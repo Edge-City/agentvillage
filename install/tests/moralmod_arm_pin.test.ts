@@ -818,7 +818,10 @@ function moveCheckout(revision: "fixture" | typeof BUMPED, activated: boolean): 
   if (revision === "fixture") {
     for (const [file, line] of [["runtime/dist/negotiator.js", "// upstream rebuild"], ["morning.py", "# upstream change"], ["sidecar.py", "# upstream change"]] as const)
       writeFileSync(join(plugin, file), readFileSync(join(plugin, file), "utf8") + `\n${line} after the pin\n`);
-    git(plugin, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "--no-verify", "-am", "upstream after the pin");
+    // No auto maintenance: git (2.56 on CI) detaches a `maintenance run --auto` after a commit that goes on
+    // writing .git/objects/info/commit-graphs here; the recorder's rmSync of this tree a few ms later could
+    // then return with the tree left, and its clone failed ("already exists"): failed "hermes".
+    git(plugin, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "commit", "--quiet", "--no-verify", "-am", "upstream after the pin");
   } else git(plugin, "checkout", "--quiet", revision);
   const head = git(plugin, "rev-parse", "HEAD").trim();
   expect(head).not.toBe(INDEX_PLUGIN_REF);
