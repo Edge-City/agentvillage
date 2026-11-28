@@ -76,14 +76,26 @@ test("follow-up revocation after opportunities avoids second fetch and all repor
 
 test("direct brief revocation during awaited task completion withholds public body", async () => {
   mkdirSync(join(home, "av-events")); const policy = join(home, "av-events/post-village-policy.json"); writeFileSync(policy, '{"version":1,"enabled":["daily_digest"]}');
-  const stateFile = join(home, "state.json"); writeFileSync(stateFile, JSON.stringify({ prepared: { date: "2026-11-28", taskId: "t_digest", opportunityIds: ["opp-1"] } }));
-  let completed = false;
-  const result = await sendDailyBrief({ home, date: "2026-11-28", stateFile, outgoingFile: join(home, "outgoing.md"), hermes: async (args) => {
-    if (args[1] === "show") return JSON.stringify({ task: { id: "t_digest", status: "ready", body: "🌞 Good morning\nA current brief." } });
-    if (args[1] === "complete") { completed = true; writeFileSync(policy, '{"version":1,"enabled":[]}'); return "completed"; }
-    throw new Error("unexpected-hermes");
-  } });
-  expect(completed).toBe(true); expect(result).toEqual({ silent: true, reason: "post-village-disabled" }); expect(JSON.parse(readFileSync(stateFile, "utf8")).deliveredToday.ids).toContain("opp-1");
+  // sendDailyBrief treats a date before the real village day (deliveryClock, Asia/Kolkata) as a read-only rerun.
+  // A fixed "2026-11-28" against the real clock went back-dated once the IST day turned (28 Nov 18:30Z) and this
+  // test failed on every run after; reading the real day in the test still raced the code's own read across IST
+  // midnight. The real village day is pinned here to an instant on the brief's date, and restored after.
+  const { deliveryClock } = await import("../delivery-state");
+  const realClock = deliveryClock.now;
+  deliveryClock.now = () => new Date("2026-11-28T03:00:00Z");
+  try {
+    const date = "2026-11-28";
+    const stateFile = join(home, "state.json"); writeFileSync(stateFile, JSON.stringify({ prepared: { date, taskId: "t_digest", opportunityIds: ["opp-1"] } }));
+    let completed = false;
+    const result = await sendDailyBrief({ home, date, stateFile, outgoingFile: join(home, "outgoing.md"), hermes: async (args) => {
+      if (args[1] === "show") return JSON.stringify({ task: { id: "t_digest", status: "ready", body: "🌞 Good morning\nA current brief." } });
+      if (args[1] === "complete") { completed = true; writeFileSync(policy, '{"version":1,"enabled":[]}'); return "completed"; }
+      throw new Error("unexpected-hermes");
+    } });
+    expect(completed).toBe(true); expect(result).toEqual({ silent: true, reason: "post-village-disabled" }); expect(JSON.parse(readFileSync(stateFile, "utf8")).deliveredToday.ids).toContain("opp-1");
+  } finally {
+    deliveryClock.now = realClock;
+  }
 });
 
 test("revocation during awaited prefetch build prevents its artifact", async () => {
