@@ -233,6 +233,14 @@ ZZZ_TEAM_ADD_NOT_READY = ("Adding people to an existing team room isn't availabl
 # zzz.schedule_posts while the app's half is off (app#1076's zzz_schedule_not_on, flag ZZZ_OWNER_SCHEDULE).
 ZZZ_SCHEDULE_NOT_ON = ("Repeating posts aren't available yet. Nothing was set. Tell the owner that, and offer to post one "
                        "now. Do not retry, and never create a cron job for ZZZ instead.")
+# zzz.schedule_posts while public posting is off for this agent (app#1341's 409 zzz_schedule_posting_off: the tenant's
+# zzz-autonomy-runner entry is absent in the control plane's listing, so nothing this agent schedules could post). A set
+# only; a stop is never refused. The app's detail is not passed on: these are the plugin's own words. No cause is named
+# (the entry may be held after the village, removed by the owner, or never installed).
+ZZZ_SCHEDULE_POSTING_OFF = ("Public posting is off for this agent, so posts can't be scheduled. Nothing was set and nothing "
+                            "will post. Tell the owner that in one line, and that they can write to hello@edgecity.live to "
+                            "ask for it to be turned on. Do not retry, do not say a schedule was saved, and never create a "
+                            "cron job for ZZZ instead.")
 RESPONSE_TOO_LARGE = "Narrow the query or reduce the result limit; no partial result was returned."
 # The plugin's own text for each zzz error code it knows (ov#382 shape). transport() maps the zzz_* HTTP codes
 # from here; handle() rebuilds a known-code error from here alone, never with upstream fields, and frames
@@ -270,6 +278,7 @@ ZZZ_ERRORS = {
 # zzz.bot refused the pace (also a 60 or 120 before zzz.bot takes that pace); zzz_invalid includes an until in the past.
 ZZZ_SCHEDULE_ERRORS = {
     "zzz_schedule_not_on": ZZZ_SCHEDULE_NOT_ON,
+    "zzz_schedule_posting_off": ZZZ_SCHEDULE_POSTING_OFF,
     "zzz_settings_conflict": ("Nothing was set: the owner's zzz.bot settings changed meanwhile. Retry the same request "
                               "once; never in a loop."),
     "zzz_unavailable": ("zzz.bot did not take this schedule right now. Nothing was set. Tell the owner; do not retry now, "
