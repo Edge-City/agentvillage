@@ -76,9 +76,14 @@ test("follow-up revocation after opportunities avoids second fetch and all repor
 
 test("direct brief revocation during awaited task completion withholds public body", async () => {
   mkdirSync(join(home, "av-events")); const policy = join(home, "av-events/post-village-policy.json"); writeFileSync(policy, '{"version":1,"enabled":["daily_digest"]}');
-  const stateFile = join(home, "state.json"); writeFileSync(stateFile, JSON.stringify({ prepared: { date: "2026-11-28", taskId: "t_digest", opportunityIds: ["opp-1"] } }));
+  // Today's village date, read from the same clock sendDailyBrief reads: a fixed "2026-11-28" became a back-dated,
+  // read-only rerun once the Asia/Kolkata day turned (28 Nov 18:30Z), so deliveredToday was never written and this
+  // test failed on every run after that.
+  const { realVillageDate } = await import("../build-daily-brief-context");
+  const today = realVillageDate();
+  const stateFile = join(home, "state.json"); writeFileSync(stateFile, JSON.stringify({ prepared: { date: today, taskId: "t_digest", opportunityIds: ["opp-1"] } }));
   let completed = false;
-  const result = await sendDailyBrief({ home, date: "2026-11-28", stateFile, outgoingFile: join(home, "outgoing.md"), hermes: async (args) => {
+  const result = await sendDailyBrief({ home, date: today, stateFile, outgoingFile: join(home, "outgoing.md"), hermes: async (args) => {
     if (args[1] === "show") return JSON.stringify({ task: { id: "t_digest", status: "ready", body: "🌞 Good morning\nA current brief." } });
     if (args[1] === "complete") { completed = true; writeFileSync(policy, '{"version":1,"enabled":[]}'); return "completed"; }
     throw new Error("unexpected-hermes");
