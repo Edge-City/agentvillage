@@ -34,7 +34,7 @@ def load_plugin():
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    for name in ("AV_RATE_CARDS", "AV_RATE_SESSION_KEY", "TELEGRAM_HOME_CHANNEL", "AV_TENANT_ID", "TENANT_ID"):
+    for name in ("AV_RATE_CARDS", "AV_RATE_SESSION_KEY", "TELEGRAM_HOME_CHANNEL", "AV_TENANT_ID", "TENANT_ID", "HERMES_TIMEZONE"):
         monkeypatch.delenv(name, raising=False)
     (tmp_path / "av-events").mkdir(mode=0o700)
     return tmp_path
