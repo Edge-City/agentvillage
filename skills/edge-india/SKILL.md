@@ -28,7 +28,7 @@ Village already has the live skills.
 | The person asks about | Use |
 |---|---|
 | Housing, Riva, room shares, arrival, travel, visas, check-in, meals, venues, coworking, WiFi, health, packing, families, tickets, residencies, weekly themes, "what is Edge City" | **This skill**: the local copy of the published guide. |
-| What's on today or tomorrow, a session's time or place, whether an event moved or was cancelled, RSVPing or cancelling an RSVP | **`edgeos`** (the live calendar, read in village time). Follow its rules for when the schedule isn't connected (it then points the person to the portal) and ask before every RSVP or cancel, as that skill says. |
+| What's on today or tomorrow, a session's time or place, whether an event moved or was cancelled, RSVPing or cancelling an RSVP | **`edgeos`** (the live calendar, read in your time zone). Follow its rules for when the schedule isn't connected (it then points the person to the portal) and ask before every RSVP or cancel, as that skill says. |
 | Who to meet, intros, matching | **`index-network`**, through its own rules and approvals. It cannot look up a named person. |
 | Who is X, tell me about a person | In order: `village` `rolodex.search`, the **`edgeos`** directory, `ask_village` (what they said in the main group), then this skill's website copy. |
 | Rolodex cards, We met or Undo met; Gold Stars; Skylight characters and islands | **`rolodex`**, **`gold-stars`** or **`skylight`**. These skills give the right website links and current capability boundaries. |
@@ -41,7 +41,7 @@ current schedule. Never use an India weekly theme to fill in what is on this wee
 
 - **Historical dates:** October 11 – November 1, 2026 (three weeks); the event has ended.
 - **Location:** Mandrem, North Goa, India.
-- **Timezone:** `Asia/Kolkata` (IST, UTC+05:30, no daylight saving). Read "today", "tomorrow" and weekdays in IST and label times you show.
+- **Timezone:** `Asia/Kolkata` (IST, UTC+05:30, no daylight saving), the village's own. Read "today", "tomorrow" and weekdays in your time zone, the one your newest message stamp names, and label times you show.
 - **Organizer:** Edge City, a nonprofit society incubator.
 - **Website and FAQ:** https://www.edgecity.live/india26
 - **Attendee portal:** https://portal.edgecity.live/portal/edge-india

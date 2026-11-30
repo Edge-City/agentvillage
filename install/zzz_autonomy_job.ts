@@ -42,6 +42,8 @@ export const AUTONOMY_SHIPPED = {
     "287b31467c14c2d5a478617f13f4330241d61e32a6ee7cb7a860789875dd5c8d", // historical India skill text, current exact skill pins; Esmeralda retired
     "8c3ec8dc765e46213fe0b5ee5bf4c28b348750162309d950cd7e22229778894e", // explicit post-village policy gate and pinned canonical reader
     "a4ee9ccde9fa06c48cd0920fb6bc8873e09c71ddb4cd0b722278f90a7e85ccd3", // + a turn carrying the app's schedule line also needs zzz_owner_repeating (review-b ov#632 S2)
+    "24554bdf84635fcfd6334e6f9679a5fe41ce3c4fa9fb577fb8c927ce1912495f", // + the edgeos SKILL.md pin for the zone words (lead L67953; ov#637)
+    "f7f7f0f6c15f6fdb8bcf43f65bdec8444babdf9ab3ceea730e67bf50968a729f", // + the edge-india SKILL.md pin for the zone words (plan L67999 S1, lead L68000; ov#637)
   ],
   "prompts/autonomy.md": ["93b8442797de1957ac5e64eb7477e1288601654fdaccb56fc4791f0bfd608587"],
 } as const;

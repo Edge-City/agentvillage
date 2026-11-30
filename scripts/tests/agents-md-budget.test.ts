@@ -118,7 +118,7 @@ describe("AGENTS.md budget (AGENTS-MD-CAP)", () => {
     expect(line).toBeDefined();
     const example = line!.match(/`(\[[^`]+\])`/)?.[1];
     expect(example).toMatch(/^\[[A-Z][a-z]{2} \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} IST\]$/);
-    for (const words of ["in IST", "The newest is today", "conversation's start date", "your notes", "anything said earlier", "today, tomorrow and weekdays"]) {
+    for (const words of ["in your time zone, ending with its abbreviation", "The newest is today", "conversation's start date", "your notes", "anything said earlier", "today, tomorrow and weekdays"]) {
       expect(line).toContain(words);
     }
     // DATE-1: the rule names the trap. Hermes's one date line, "Conversation started: <day>", is built
