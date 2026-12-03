@@ -152,13 +152,14 @@ def test_the_script_drains_then_exits_0_and_is_safe_twice(av, plugin, home, monk
         assert [e["event_id"] for e in ingest.received] == ids
 
 
-def test_ingest_refusing_leaves_the_batch_and_exits_3_by_the_budget(av, plugin, home, monkeypatch):
+def test_ingest_refusing_leaves_the_batch_and_exits_1_an_error_wins_over_the_timeout(av, plugin, home, monkeypatch):
+    """ov#652 S1 (the lead's ruling): a failed send with events left and the budget also spent is exit 1, never 3."""
     with av.StubIngest(statuses=[503] * 50) as ingest:
         rotated_batch(make_collector(plugin, monkeypatch, ingest.url))
         proc, took = run_script(av, home, 2, {"AV_EVENTS_URL": ingest.url})
-        assert proc.returncode == 3 and took < 2 + 5
+        assert proc.returncode == 1 and took < 2 + 5
         out = json.loads(proc.stdout.strip().splitlines()[-1])
-        assert out["events"] in ("left", "sending") and out["left"] >= 1
+        assert out["sendFailed"] is True and out["events"] in ("failed", "sending") and out["left"] >= 1
         assert ingest.received == []
 
 
@@ -186,6 +187,23 @@ def test_an_error_loading_the_plugin_exits_1(av, home, tmp_path):
     assert json.loads(proc.stdout.strip().splitlines()[-1])["events"] == "error"
 
 
+def test_a_failed_backup_with_events_left_and_the_time_spent_is_an_error(av, plugin, home, monkeypatch):
+    """ov#652 S1, the reviewer's case: the backup upload fails and ingest refuses; the budget runs out. Exit 1."""
+    (home / "MEMORY.md").write_text("- remembers the resident's last ask\n")
+    monkeypatch.setenv("AV_BACKUP_URL", "https://backup.invalid")
+    monkeypatch.setenv("AV_BACKUP_TOKEN", "backup-token")
+    monkeypatch.setenv("AV_TENANT_ID", TENANT)
+    with av.StubIngest(statuses=[503] * 50) as ingest:
+        collector = make_collector(plugin, monkeypatch, ingest.url)
+        collector.backup_uploader = lambda *a, **k: sys.modules[f"{plugin.__name__}._core"].SendResult(False, 503)
+        rotated_batch(collector)
+        q = load_quiesce(av)
+        out = q.quiesce(collector, time.monotonic() + 1.5, {"backup": "unconfigured", "events": "", "sent": 0, "left": 0}, sleep=lambda s: time.sleep(0.05))
+        out["timedOut"] = True
+        assert out["backup"] == "failed" and out["left"] >= 1
+        assert q.outcome(out) == 1
+
+
 @pytest.mark.parametrize("out,expected", [
     ({"backup": "unconfigured", "events": "drained", "timedOut": False}, 0),
     ({"backup": "unchanged", "events": "inactive", "timedOut": False}, 0),
@@ -199,6 +217,15 @@ def test_an_error_loading_the_plugin_exits_1(av, home, tmp_path):
     ({"backup": "unconfigured", "events": "error", "timedOut": False}, 1),
     ({"backup": "failed", "events": "drained", "timedOut": False}, 1),
     ({"backup": "error", "events": "drained", "timedOut": False}, 1),
+    # ov#652 S1: an error wins over a timeout.
+    ({"backup": "failed", "events": "left", "timedOut": True}, 1),
+    ({"backup": "failed", "events": "sending", "timedOut": True}, 1),
+    ({"backup": "running", "events": "error", "timedOut": True}, 1),
+    ({"backup": "unconfigured", "events": "failed", "timedOut": False}, 1),
+    ({"backup": "unconfigured", "events": "sending", "sendFailed": True, "timedOut": True}, 1),
+    ({"backup": "unconfigured", "events": "left", "timedOut": True}, 3),
+    # A send that failed and was then retried through: drained is done.
+    ({"backup": "unconfigured", "events": "drained", "sendFailed": True, "timedOut": False}, 0),
 ])
 def test_outcome(av, out, expected):
     assert load_quiesce(av).outcome(out) == expected
