@@ -1,0 +1,430 @@
+{
+  "steps": [
+    {
+      "name": "first sync, no SNAPSHOT.json upstream",
+      "result": {
+        "status": "ok",
+        "reason": "written",
+        "files": 3,
+        "bytes": 428,
+        "sha256": "5666bd8ffc361b0e8a27382995c3f0daf61f1726a13da5cd943ca8f4170e9601",
+        "fetched_at": "2026-10-11T04:00:00.000Z",
+        "index": "written"
+      },
+      "requests": [
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/manifest.json",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/SNAPSHOT.json",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/index.md",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/wiki-content.md",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/newsletter/housing.md",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        }
+      ],
+      "files": {
+        "av-events/knowledge/sync.jsonl": "600 b8f4f513b869364da042d66e0557b294ce431bb76f2d6363f3fa8dae5f23f765",
+        "knowledge/edge-india/SNAPSHOT.json": "600 2d6b6ddfc7a32500cba2e1bde5596e12cccb6ecf84f6df95da8e0bbe9660101a",
+        "knowledge/edge-india/_sync.json": "600 343ba0e125cb5b867901c00f4c6666148dfab00d0347f0b6253741efc4f61d83",
+        "knowledge/edge-india/index.md": "600 eb9ab63dc04b9099f6a3723bf8216dcf110d9b207c3d9d96c13f915caabf61db",
+        "knowledge/edge-india/manifest.json": "600 5666bd8ffc361b0e8a27382995c3f0daf61f1726a13da5cd943ca8f4170e9601",
+        "knowledge/edge-india/newsletter/housing.md": "600 4f4560786833e15c03954600c616801c519d95f1e56ec6a8ccb738a3fbdf1e0a",
+        "knowledge/edge-india/wiki-content.md": "600 4208f7737d44d1e8fa0e8c02e839939c2d176d969a98b1c826dea09033806590"
+      }
+    },
+    {
+      "name": "304 to the stored ETag",
+      "result": {
+        "status": "unchanged",
+        "reason": "etag",
+        "files": 3,
+        "bytes": 428,
+        "sha256": "5666bd8ffc361b0e8a27382995c3f0daf61f1726a13da5cd943ca8f4170e9601",
+        "fetched_at": "2026-10-11T05:00:00.000Z",
+        "index": "written"
+      },
+      "requests": [
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/manifest.json",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9",
+            "if-none-match": "\"e1\""
+          }
+        }
+      ],
+      "files": {
+        "av-events/knowledge/sync.jsonl": "600 b5267893b93ee8163593528beebd1d6aaf65076d047d8cb456e50cd391defb5b",
+        "knowledge/edge-india/SNAPSHOT.json": "600 2d6b6ddfc7a32500cba2e1bde5596e12cccb6ecf84f6df95da8e0bbe9660101a",
+        "knowledge/edge-india/_sync.json": "600 ba84327cc00f76084d7426e12cf36f5ae41a9b558c11fd218afa7794cb00d39d",
+        "knowledge/edge-india/index.md": "600 eb9ab63dc04b9099f6a3723bf8216dcf110d9b207c3d9d96c13f915caabf61db",
+        "knowledge/edge-india/manifest.json": "600 5666bd8ffc361b0e8a27382995c3f0daf61f1726a13da5cd943ca8f4170e9601",
+        "knowledge/edge-india/newsletter/housing.md": "600 4f4560786833e15c03954600c616801c519d95f1e56ec6a8ccb738a3fbdf1e0a",
+        "knowledge/edge-india/wiki-content.md": "600 4208f7737d44d1e8fa0e8c02e839939c2d176d969a98b1c826dea09033806590"
+      }
+    },
+    {
+      "name": "no ETag, same manifest sha256",
+      "result": {
+        "status": "unchanged",
+        "reason": "same-sha256",
+        "files": 3,
+        "bytes": 428,
+        "sha256": "5666bd8ffc361b0e8a27382995c3f0daf61f1726a13da5cd943ca8f4170e9601",
+        "fetched_at": "2026-10-11T06:00:00.000Z",
+        "index": "written"
+      },
+      "requests": [
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/manifest.json",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9",
+            "if-none-match": "\"e1\""
+          }
+        }
+      ],
+      "files": {
+        "av-events/knowledge/sync.jsonl": "600 6f0bddf81187d9248720cbcb6c9e9534a0202e0163791c07f1f723e8bfc09675",
+        "knowledge/edge-india/SNAPSHOT.json": "600 2d6b6ddfc7a32500cba2e1bde5596e12cccb6ecf84f6df95da8e0bbe9660101a",
+        "knowledge/edge-india/_sync.json": "600 025d36647c335daffa6c968da1e471e7028928100fc73f12e1a9042541f2ac27",
+        "knowledge/edge-india/index.md": "600 eb9ab63dc04b9099f6a3723bf8216dcf110d9b207c3d9d96c13f915caabf61db",
+        "knowledge/edge-india/manifest.json": "600 5666bd8ffc361b0e8a27382995c3f0daf61f1726a13da5cd943ca8f4170e9601",
+        "knowledge/edge-india/newsletter/housing.md": "600 4f4560786833e15c03954600c616801c519d95f1e56ec6a8ccb738a3fbdf1e0a",
+        "knowledge/edge-india/wiki-content.md": "600 4208f7737d44d1e8fa0e8c02e839939c2d176d969a98b1c826dea09033806590"
+      }
+    },
+    {
+      "name": "a new snapshot with SNAPSHOT.json: swap, previous kept",
+      "result": {
+        "status": "ok",
+        "reason": "written",
+        "files": 3,
+        "bytes": 406,
+        "sha256": "751cca65bbcad42f813f4a2fa871238315585bef67835f30de7def918d2ae4da",
+        "fetched_at": "2026-10-11T07:00:00.000Z",
+        "index": "written"
+      },
+      "requests": [
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/manifest.json",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9",
+            "if-none-match": "\"e1\""
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/SNAPSHOT.json",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/index.md",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/wiki-content.md",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/website.md",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        }
+      ],
+      "files": {
+        "av-events/knowledge/sync.jsonl": "600 5f53b60df882bf95c38f5b9872941b2890c257a92599e2b242552dba60666353",
+        "knowledge/edge-india/SNAPSHOT.json": "600 950eaee8ccd1bd8a50c19df77ea40f231797ff286bc185c1f406c25d90891c1f",
+        "knowledge/edge-india/_sync.json": "600 9e29de7fa11478b5014ddb9c2028a2b8f3fbf9218c0a19d8a9581ecf62612ea0",
+        "knowledge/edge-india/index.md": "600 eb9ab63dc04b9099f6a3723bf8216dcf110d9b207c3d9d96c13f915caabf61db",
+        "knowledge/edge-india/manifest.json": "600 751cca65bbcad42f813f4a2fa871238315585bef67835f30de7def918d2ae4da",
+        "knowledge/edge-india/website.md": "600 acc88566af21da34336073acfa06440d6e5f269a0242a06e3a1bc07288c0bee4",
+        "knowledge/edge-india/wiki-content.md": "600 c67ba25d93525661b1596f03a7b8e6c0ca198eccef894a2a5fd2554580a428b5",
+        "knowledge-prev/edge-india/SNAPSHOT.json": "600 2d6b6ddfc7a32500cba2e1bde5596e12cccb6ecf84f6df95da8e0bbe9660101a",
+        "knowledge-prev/edge-india/_sync.json": "600 025d36647c335daffa6c968da1e471e7028928100fc73f12e1a9042541f2ac27",
+        "knowledge-prev/edge-india/index.md": "600 eb9ab63dc04b9099f6a3723bf8216dcf110d9b207c3d9d96c13f915caabf61db",
+        "knowledge-prev/edge-india/manifest.json": "600 5666bd8ffc361b0e8a27382995c3f0daf61f1726a13da5cd943ca8f4170e9601",
+        "knowledge-prev/edge-india/newsletter/housing.md": "600 4f4560786833e15c03954600c616801c519d95f1e56ec6a8ccb738a3fbdf1e0a",
+        "knowledge-prev/edge-india/wiki-content.md": "600 4208f7737d44d1e8fa0e8c02e839939c2d176d969a98b1c826dea09033806590"
+      }
+    },
+    {
+      "name": "a file edited on disk: fetched again in full",
+      "result": {
+        "status": "ok",
+        "reason": "written",
+        "files": 3,
+        "bytes": 406,
+        "sha256": "751cca65bbcad42f813f4a2fa871238315585bef67835f30de7def918d2ae4da",
+        "fetched_at": "2026-10-11T08:00:00.000Z",
+        "index": "written"
+      },
+      "requests": [
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/manifest.json",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/SNAPSHOT.json",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/index.md",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/wiki-content.md",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/website.md",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        }
+      ],
+      "files": {
+        "av-events/knowledge/sync.jsonl": "600 78fd0a5b76465663633545a581c7b6eae625a73ab9a86e99a0bf5604b4d01940",
+        "knowledge/edge-india/SNAPSHOT.json": "600 950eaee8ccd1bd8a50c19df77ea40f231797ff286bc185c1f406c25d90891c1f",
+        "knowledge/edge-india/_sync.json": "600 0fed28f224b6e24f8c4fd6e83c6c033b1214c74c971e64374fe680c6d6de327e",
+        "knowledge/edge-india/index.md": "600 eb9ab63dc04b9099f6a3723bf8216dcf110d9b207c3d9d96c13f915caabf61db",
+        "knowledge/edge-india/manifest.json": "600 751cca65bbcad42f813f4a2fa871238315585bef67835f30de7def918d2ae4da",
+        "knowledge/edge-india/website.md": "600 acc88566af21da34336073acfa06440d6e5f269a0242a06e3a1bc07288c0bee4",
+        "knowledge/edge-india/wiki-content.md": "600 c67ba25d93525661b1596f03a7b8e6c0ca198eccef894a2a5fd2554580a428b5",
+        "knowledge-prev/edge-india/SNAPSHOT.json": "600 950eaee8ccd1bd8a50c19df77ea40f231797ff286bc185c1f406c25d90891c1f",
+        "knowledge-prev/edge-india/_sync.json": "600 9e29de7fa11478b5014ddb9c2028a2b8f3fbf9218c0a19d8a9581ecf62612ea0",
+        "knowledge-prev/edge-india/index.md": "600 eb9ab63dc04b9099f6a3723bf8216dcf110d9b207c3d9d96c13f915caabf61db",
+        "knowledge-prev/edge-india/manifest.json": "600 751cca65bbcad42f813f4a2fa871238315585bef67835f30de7def918d2ae4da",
+        "knowledge-prev/edge-india/website.md": "600 c283b1958f22f0bde940fbd9244ada369493000c470ba916ddb3561c16c01a30",
+        "knowledge-prev/edge-india/wiki-content.md": "600 c67ba25d93525661b1596f03a7b8e6c0ca198eccef894a2a5fd2554580a428b5"
+      }
+    },
+    {
+      "name": "a listed document is missing: failed, the set kept",
+      "result": {
+        "status": "failed",
+        "reason": "http-404",
+        "files": 0,
+        "bytes": 0,
+        "sha256": null,
+        "fetched_at": "2026-10-11T09:00:00.000Z"
+      },
+      "requests": [
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/manifest.json",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9",
+            "if-none-match": "\"e2\""
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/SNAPSHOT.json",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/index.md",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/wiki-content.md",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/p2p-lanes/edge-agent-skill/main/references/website.md",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        }
+      ],
+      "files": {
+        "av-events/knowledge/sync.jsonl": "600 cf4cd994be8b2220d288bdb154717da4eb374a683ab747841715bd80be1b1f71",
+        "knowledge/edge-india/SNAPSHOT.json": "600 950eaee8ccd1bd8a50c19df77ea40f231797ff286bc185c1f406c25d90891c1f",
+        "knowledge/edge-india/_sync.json": "600 0fed28f224b6e24f8c4fd6e83c6c033b1214c74c971e64374fe680c6d6de327e",
+        "knowledge/edge-india/index.md": "600 eb9ab63dc04b9099f6a3723bf8216dcf110d9b207c3d9d96c13f915caabf61db",
+        "knowledge/edge-india/manifest.json": "600 751cca65bbcad42f813f4a2fa871238315585bef67835f30de7def918d2ae4da",
+        "knowledge/edge-india/website.md": "600 acc88566af21da34336073acfa06440d6e5f269a0242a06e3a1bc07288c0bee4",
+        "knowledge/edge-india/wiki-content.md": "600 c67ba25d93525661b1596f03a7b8e6c0ca198eccef894a2a5fd2554580a428b5",
+        "knowledge-prev/edge-india/SNAPSHOT.json": "600 950eaee8ccd1bd8a50c19df77ea40f231797ff286bc185c1f406c25d90891c1f",
+        "knowledge-prev/edge-india/_sync.json": "600 9e29de7fa11478b5014ddb9c2028a2b8f3fbf9218c0a19d8a9581ecf62612ea0",
+        "knowledge-prev/edge-india/index.md": "600 eb9ab63dc04b9099f6a3723bf8216dcf110d9b207c3d9d96c13f915caabf61db",
+        "knowledge-prev/edge-india/manifest.json": "600 751cca65bbcad42f813f4a2fa871238315585bef67835f30de7def918d2ae4da",
+        "knowledge-prev/edge-india/website.md": "600 c283b1958f22f0bde940fbd9244ada369493000c470ba916ddb3561c16c01a30",
+        "knowledge-prev/edge-india/wiki-content.md": "600 c67ba25d93525661b1596f03a7b8e6c0ca198eccef894a2a5fd2554580a428b5"
+      }
+    },
+    {
+      "name": "a held lock: skipped",
+      "result": {
+        "status": "skipped",
+        "reason": "locked",
+        "files": 0,
+        "bytes": 0,
+        "sha256": null,
+        "fetched_at": "2026-10-11T10:00:00.000Z"
+      },
+      "requests": [],
+      "files": {
+        "av-events/knowledge/sync.jsonl": "600 ab2ab736d6e34e6f2ae56057604924ff5a1e7c1dd16c43d577f36f257ef3e14e",
+        "knowledge/edge-india/SNAPSHOT.json": "600 950eaee8ccd1bd8a50c19df77ea40f231797ff286bc185c1f406c25d90891c1f",
+        "knowledge/edge-india/_sync.json": "600 0fed28f224b6e24f8c4fd6e83c6c033b1214c74c971e64374fe680c6d6de327e",
+        "knowledge/edge-india/index.md": "600 eb9ab63dc04b9099f6a3723bf8216dcf110d9b207c3d9d96c13f915caabf61db",
+        "knowledge/edge-india/manifest.json": "600 751cca65bbcad42f813f4a2fa871238315585bef67835f30de7def918d2ae4da",
+        "knowledge/edge-india/website.md": "600 acc88566af21da34336073acfa06440d6e5f269a0242a06e3a1bc07288c0bee4",
+        "knowledge/edge-india/wiki-content.md": "600 c67ba25d93525661b1596f03a7b8e6c0ca198eccef894a2a5fd2554580a428b5",
+        "knowledge-prev/edge-india/SNAPSHOT.json": "600 950eaee8ccd1bd8a50c19df77ea40f231797ff286bc185c1f406c25d90891c1f",
+        "knowledge-prev/edge-india/_sync.json": "600 9e29de7fa11478b5014ddb9c2028a2b8f3fbf9218c0a19d8a9581ecf62612ea0",
+        "knowledge-prev/edge-india/index.md": "600 eb9ab63dc04b9099f6a3723bf8216dcf110d9b207c3d9d96c13f915caabf61db",
+        "knowledge-prev/edge-india/manifest.json": "600 751cca65bbcad42f813f4a2fa871238315585bef67835f30de7def918d2ae4da",
+        "knowledge-prev/edge-india/website.md": "600 c283b1958f22f0bde940fbd9244ada369493000c470ba916ddb3561c16c01a30",
+        "knowledge-prev/edge-india/wiki-content.md": "600 c67ba25d93525661b1596f03a7b8e6c0ca198eccef894a2a5fd2554580a428b5"
+      }
+    },
+    {
+      "name": "switched off in .env: unconfigured",
+      "result": {
+        "status": "unconfigured",
+        "reason": "unset",
+        "files": 0,
+        "bytes": 0,
+        "sha256": null,
+        "fetched_at": "2026-10-11T11:00:00.000Z"
+      },
+      "requests": [],
+      "files": {
+        ".env": "644 e70d07f8dc6990e816a7cd8df07b374c5d4d7a6affd3227c3cba564f118f2642",
+        "av-events/knowledge/sync.jsonl": "600 09dde9c3cee0ccc40a5226faaebf48a2b6b373de7a8b9621a9337967e1d98548",
+        "knowledge/edge-india/SNAPSHOT.json": "600 950eaee8ccd1bd8a50c19df77ea40f231797ff286bc185c1f406c25d90891c1f",
+        "knowledge/edge-india/_sync.json": "600 0fed28f224b6e24f8c4fd6e83c6c033b1214c74c971e64374fe680c6d6de327e",
+        "knowledge/edge-india/index.md": "600 eb9ab63dc04b9099f6a3723bf8216dcf110d9b207c3d9d96c13f915caabf61db",
+        "knowledge/edge-india/manifest.json": "600 751cca65bbcad42f813f4a2fa871238315585bef67835f30de7def918d2ae4da",
+        "knowledge/edge-india/website.md": "600 acc88566af21da34336073acfa06440d6e5f269a0242a06e3a1bc07288c0bee4",
+        "knowledge/edge-india/wiki-content.md": "600 c67ba25d93525661b1596f03a7b8e6c0ca198eccef894a2a5fd2554580a428b5",
+        "knowledge-prev/edge-india/SNAPSHOT.json": "600 950eaee8ccd1bd8a50c19df77ea40f231797ff286bc185c1f406c25d90891c1f",
+        "knowledge-prev/edge-india/_sync.json": "600 9e29de7fa11478b5014ddb9c2028a2b8f3fbf9218c0a19d8a9581ecf62612ea0",
+        "knowledge-prev/edge-india/index.md": "600 eb9ab63dc04b9099f6a3723bf8216dcf110d9b207c3d9d96c13f915caabf61db",
+        "knowledge-prev/edge-india/manifest.json": "600 751cca65bbcad42f813f4a2fa871238315585bef67835f30de7def918d2ae4da",
+        "knowledge-prev/edge-india/website.md": "600 c283b1958f22f0bde940fbd9244ada369493000c470ba916ddb3561c16c01a30",
+        "knowledge-prev/edge-india/wiki-content.md": "600 c67ba25d93525661b1596f03a7b8e6c0ca198eccef894a2a5fd2554580a428b5"
+      }
+    },
+    {
+      "name": "a .env without the line: the default mirror",
+      "result": {
+        "status": "ok",
+        "reason": "written",
+        "files": 2,
+        "bytes": 218,
+        "sha256": "0901022640730fd81b2ca8fbbcd01dffbe79543f38dd5ffc175f808ba30ef313",
+        "fetched_at": "2026-10-11T12:00:00.000Z",
+        "index": "written"
+      },
+      "requests": [
+        {
+          "url": "https://raw.githubusercontent.com/Edge-City/agentvillage/main/skills/edge-india/references/manifest.json",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/Edge-City/agentvillage/main/skills/edge-india/references/SNAPSHOT.json",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/Edge-City/agentvillage/main/skills/edge-india/references/index.md",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        },
+        {
+          "url": "https://raw.githubusercontent.com/Edge-City/agentvillage/main/skills/edge-india/references/a.md",
+          "headers": {
+            "accept": "text/markdown, text/plain, application/json;q=0.9"
+          }
+        }
+      ],
+      "files": {
+        ".env": "644 605cd15f9db43cf796a259e64dc7286955a98ce5351875eca8285088018e1e48",
+        "av-events/knowledge/sync.jsonl": "600 2762975c30e45f444cc7a0a0529ac20f8e9da3d059df87f595b982f5c7093496",
+        "knowledge/edge-india/SNAPSHOT.json": "600 a623c34186a9e8cf12aee1c88bacc534365e7a97e9349a223336fb615409fdad",
+        "knowledge/edge-india/_sync.json": "600 652a8cd483380dda476753640bc1cc4df8383a62c563dc87bbd4ba70713a0145",
+        "knowledge/edge-india/a.md": "600 06f961b802bc46ee168555f066d28f4f0e9afdf3f88174c1ee6f9de004fc30a0",
+        "knowledge/edge-india/index.md": "600 eb9ab63dc04b9099f6a3723bf8216dcf110d9b207c3d9d96c13f915caabf61db",
+        "knowledge/edge-india/manifest.json": "600 0901022640730fd81b2ca8fbbcd01dffbe79543f38dd5ffc175f808ba30ef313",
+        "knowledge-prev/edge-india/SNAPSHOT.json": "600 950eaee8ccd1bd8a50c19df77ea40f231797ff286bc185c1f406c25d90891c1f",
+        "knowledge-prev/edge-india/_sync.json": "600 0fed28f224b6e24f8c4fd6e83c6c033b1214c74c971e64374fe680c6d6de327e",
+        "knowledge-prev/edge-india/index.md": "600 eb9ab63dc04b9099f6a3723bf8216dcf110d9b207c3d9d96c13f915caabf61db",
+        "knowledge-prev/edge-india/manifest.json": "600 751cca65bbcad42f813f4a2fa871238315585bef67835f30de7def918d2ae4da",
+        "knowledge-prev/edge-india/website.md": "600 acc88566af21da34336073acfa06440d6e5f269a0242a06e3a1bc07288c0bee4",
+        "knowledge-prev/edge-india/wiki-content.md": "600 c67ba25d93525661b1596f03a7b8e6c0ca198eccef894a2a5fd2554580a428b5"
+      }
+    },
+    {
+      "name": "a refused URL in .env",
+      "result": {
+        "status": "failed",
+        "reason": "host-not-allowed",
+        "files": 0,
+        "bytes": 0,
+        "sha256": null,
+        "fetched_at": "2026-10-11T13:00:00.000Z"
+      },
+      "requests": [],
+      "files": {
+        ".env": "644 3545ef499ae2b2cb040de1f7d5b29d15ebc3246f99a596873794d8864fcbd569",
+        "av-events/knowledge/sync.jsonl": "600 dd1b3717cb3f2715cf79723ae0ac74f7ca06b9f585142dbc26b4cceabcc201a5",
+        "knowledge/edge-india/SNAPSHOT.json": "600 a623c34186a9e8cf12aee1c88bacc534365e7a97e9349a223336fb615409fdad",
+        "knowledge/edge-india/_sync.json": "600 652a8cd483380dda476753640bc1cc4df8383a62c563dc87bbd4ba70713a0145",
+        "knowledge/edge-india/a.md": "600 06f961b802bc46ee168555f066d28f4f0e9afdf3f88174c1ee6f9de004fc30a0",
+        "knowledge/edge-india/index.md": "600 eb9ab63dc04b9099f6a3723bf8216dcf110d9b207c3d9d96c13f915caabf61db",
+        "knowledge/edge-india/manifest.json": "600 0901022640730fd81b2ca8fbbcd01dffbe79543f38dd5ffc175f808ba30ef313",
+        "knowledge-prev/edge-india/SNAPSHOT.json": "600 950eaee8ccd1bd8a50c19df77ea40f231797ff286bc185c1f406c25d90891c1f",
+        "knowledge-prev/edge-india/_sync.json": "600 0fed28f224b6e24f8c4fd6e83c6c033b1214c74c971e64374fe680c6d6de327e",
+        "knowledge-prev/edge-india/index.md": "600 eb9ab63dc04b9099f6a3723bf8216dcf110d9b207c3d9d96c13f915caabf61db",
+        "knowledge-prev/edge-india/manifest.json": "600 751cca65bbcad42f813f4a2fa871238315585bef67835f30de7def918d2ae4da",
+        "knowledge-prev/edge-india/website.md": "600 acc88566af21da34336073acfa06440d6e5f269a0242a06e3a1bc07288c0bee4",
+        "knowledge-prev/edge-india/wiki-content.md": "600 c67ba25d93525661b1596f03a7b8e6c0ca198eccef894a2a5fd2554580a428b5"
+      }
+    }
+  ]
+}

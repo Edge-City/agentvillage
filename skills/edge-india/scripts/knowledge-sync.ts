@@ -116,6 +116,31 @@
  * and `incomplete` (Hermes records the failure and notifies the job's failure
  * target, `local`); 0 on `ok`, `unchanged`, `unconfigured` and `skipped` (a run
  * that found another one holding the lock).
+ *
+ * Other sets, and a pinned version (`SyncOptions.set`, `SyncOptions.pin`; the
+ * v3 community packs, docs/sleep-mode.md). Neither is given by the job or the
+ * CLI, which sync `edge-india` exactly as above.
+ *   `set`: the set's directory name, a provider id (`^[a-z0-9][a-z0-9-]{1,40}$`,
+ *     install/knowledge-index.ts); anything else fails the run (`bad-set`)
+ *     before anything is read or written. Its files are `knowledge/<set>/`, the
+ *     replaced copy `knowledge-prev/<set>/`, its lock `knowledge/.<set>.lock`,
+ *     as above for `edge-india`. A set other than `edge-india` adds `set` to
+ *     the result and the log line.
+ *   `pin`: `{url, manifestSha256, hosts?}`, from the caller only: the manifest
+ *     URL and extra hosts are these, and `.env` and the process environment
+ *     are never read (`KNOWLEDGE_SNAPSHOT_URL`, `KNOWLEDGE_SNAPSHOT_HOSTS`). The
+ *     URL passes the same `urlAllowed` check. `manifestSha256` must be 64
+ *     lowercase hex (`bad-pin`). When the stored `_sync.json` names this URL
+ *     and this sha256, the stored manifest hashes to it and lists exactly the
+ *     stored files, and the set holds exactly those files, the manifest,
+ *     SNAPSHOT.json and `_sync.json`, each a regular file (no symlink, nothing
+ *     extra or missing) matching the stored SNAPSHOT.json: `unchanged`, reason
+ *     `pinned`, and NO request is made; only `checked_at` is rewritten.
+ *     Otherwise the set is fetched in full (no ETag, no same-sha256 shortcut,
+ *     no stale-document heuristic: a commit-pinned URL serves one commit), and
+ *     the run is accepted only when the fetched manifest's sha256 equals the
+ *     pin: else `failed`, reason `pin-mismatch`, before any other file is
+ *     fetched, the current set untouched.
  */
 
 import { createHash, randomBytes } from "node:crypto";
@@ -126,6 +151,10 @@ export const SET_NAME = "edge-india";
 export const STATE_FILE = "_sync.json";
 export const ENTRY_FILE = "index.md";
 export const MANIFEST_FILE = "manifest.json";
+/** A set name: install/knowledge-index.ts's provider id rule (PROVIDER_ID_RE), so knowledge/index.md lists it. */
+export const SET_NAME_RE = /^[a-z0-9][a-z0-9-]{1,40}$/;
+/** A pinned manifest sha256. */
+export const PIN_SHA256_RE = /^[0-9a-f]{64}$/;
 export const FILE_CAP_BYTES = 2 * 1024 * 1024;
 export const TOTAL_CAP_BYTES = 20 * 1024 * 1024;
 export const FETCH_TIMEOUT_MS = 20_000;
@@ -162,6 +191,8 @@ export interface SyncResult {
   path?: string;
   /** The `knowledge/index.md` step's outcome, when it ran (never fails the run). */
   index?: string;
+  /** The set, when it is not `edge-india`. */
+  set?: string;
 }
 
 /** The job's exit code: a failure for Hermes only when the run failed or must be retried. */
@@ -181,6 +212,19 @@ export interface SyncOptions {
   totalCapBytes?: number;
   /** Stand-in for install/knowledge-index.ts's `regenerateKnowledgeIndex` (tests); null: the module is not there. */
   knowledgeIndex?: ((home: string) => unknown) | null;
+  /** The set to write (`knowledge/<set>/`); default SET_NAME. */
+  set?: string;
+  /** A pinned version, from the caller only (see the file header); `.env` is then never read. */
+  pin?: SyncPin;
+}
+
+export interface SyncPin {
+  /** The manifest URL (the same allowlist applies). */
+  url: string;
+  /** The sha256 the manifest's bytes must have (64 lowercase hex). */
+  manifestSha256: string;
+  /** Extra host names, as KNOWLEDGE_SNAPSHOT_HOSTS (comma or space separated); default none. */
+  hosts?: string;
 }
 
 interface SyncState {
@@ -460,8 +504,8 @@ export function knowledgeDir(home: string): string {
   return join(home, "knowledge");
 }
 
-export function currentSetDir(home: string): string {
-  return join(knowledgeDir(home), SET_NAME);
+export function currentSetDir(home: string, set: string = SET_NAME): string {
+  return join(knowledgeDir(home), set);
 }
 
 /** Where the replaced set is kept: outside `knowledge/`, so a search there never finds the stale copy. */
@@ -469,17 +513,17 @@ export function previousRoot(home: string): string {
   return join(home, "knowledge-prev");
 }
 
-export function previousSetDir(home: string): string {
-  return join(previousRoot(home), SET_NAME);
+export function previousSetDir(home: string, set: string = SET_NAME): string {
+  return join(previousRoot(home), set);
 }
 
 export function syncLogPath(home: string): string {
   return join(home, "av-events", "knowledge", "sync.jsonl");
 }
 
-function readState(home: string): SyncState | null {
+function readState(home: string, set: string): SyncState | null {
   try {
-    const parsed = JSON.parse(readFileSync(join(currentSetDir(home), STATE_FILE), "utf8"));
+    const parsed = JSON.parse(readFileSync(join(currentSetDir(home, set), STATE_FILE), "utf8"));
     if (parsed && parsed.v === 1 && typeof parsed.manifest_sha256 === "string" && Array.isArray(parsed.files)) {
       const hashes = parsed.hashes && typeof parsed.hashes === "object" && !Array.isArray(parsed.hashes) ? parsed.hashes : {};
       return { ...parsed, hashes } as SyncState;
@@ -495,9 +539,9 @@ function readState(home: string): SyncState | null {
  * and rename, so a reader never sees half a file). Best effort: a failed
  * rewrite leaves the old time, which only makes the copy look older.
  */
-function touchChecked(home: string, state: SyncState, checkedAt: string): void {
-  const target = join(currentSetDir(home), STATE_FILE);
-  const tmp = join(currentSetDir(home), `.${STATE_FILE}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
+function touchChecked(home: string, set: string, state: SyncState, checkedAt: string): void {
+  const target = join(currentSetDir(home, set), STATE_FILE);
+  const tmp = join(currentSetDir(home, set), `.${STATE_FILE}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
   try {
     writeFileSync(tmp, `${JSON.stringify({ ...state, checked_at: checkedAt }, null, 2)}\n`, { mode: 0o600 });
     renameSync(tmp, target);
@@ -507,9 +551,9 @@ function touchChecked(home: string, state: SyncState, checkedAt: string): void {
 }
 
 /** The stored copy of a document in the current set, or null. */
-function storedBytes(home: string, path: string): Uint8Array | null {
+function storedBytes(home: string, set: string, path: string): Uint8Array | null {
   try {
-    return readFileSync(join(currentSetDir(home), path));
+    return readFileSync(join(currentSetDir(home, set), path));
   } catch {
     return null;
   }
@@ -550,8 +594,8 @@ function readRegularUnder(dir: string, rel: string): Uint8Array | null {
  * gone; no stored record) means a full sync, so the unchanged path only ever
  * confirms a set with a valid record.
  */
-function setIntact(home: string, state: SyncState): boolean {
-  const dir = currentSetDir(home);
+function setIntact(home: string, set: string, state: SyncState): boolean {
+  const dir = currentSetDir(home, set);
   let record: Map<string, string>;
   try {
     const bytes = readRegularUnder(dir, SNAPSHOT_RECORD_FILE);
@@ -568,27 +612,79 @@ function setIntact(home: string, state: SyncState): boolean {
   });
 }
 
+/** Every entry under a directory as relative paths (files and directories apart); null when anything is neither (a symlink). */
+function treeEntries(dir: string): { files: Set<string>; dirs: Set<string> } | null {
+  const out = { files: new Set<string>(), dirs: new Set<string>() };
+  const walk = (at: string, prefix: string): boolean => {
+    for (const entry of readdirSync(at)) {
+      const stat = lstatSync(join(at, entry));
+      const rel = `${prefix}${entry}`;
+      if (stat.isDirectory()) {
+        out.dirs.add(rel);
+        if (!walk(join(at, entry), `${rel}/`)) return false;
+      } else if (stat.isFile()) {
+        out.files.add(rel);
+      } else {
+        return false;
+      }
+    }
+    return true;
+  };
+  try {
+    return walk(dir, "") ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A pinned set needs no request: `_sync.json` names this source and this
+ * sha256, the stored manifest hashes to it and lists exactly the stored
+ * files, every file matches the stored SNAPSHOT.json (setIntact), and the set
+ * holds nothing else (no extra file or directory, no symlink).
+ */
+function pinnedIntact(home: string, set: string, state: SyncState, source: string, pinSha256: string): boolean {
+  if (state.source !== source || state.manifest_sha256 !== pinSha256) return false;
+  const dir = currentSetDir(home, set);
+  const manifest = readRegularUnder(dir, MANIFEST_FILE);
+  if (manifest === null || createHash("sha256").update(manifest).digest("hex") !== pinSha256) return false;
+  let paths: string[];
+  try {
+    paths = manifestFiles(textOk(manifest, false)).paths;
+  } catch {
+    return false;
+  }
+  if (paths.length !== state.files.length || paths.some((path, at) => path !== state.files[at])) return false;
+  if (!setIntact(home, set, state)) return false;
+  const entries = treeEntries(dir);
+  if (entries === null) return false;
+  const files = new Set([MANIFEST_FILE, SNAPSHOT_RECORD_FILE, STATE_FILE, ...paths]);
+  const dirs = new Set(paths.flatMap((path) => path.split("/").slice(0, -1).map((_, at, segments) => segments.slice(0, at + 1).join("/"))));
+  return entries.files.size === files.size && [...entries.files].every((file) => files.has(file))
+    && entries.dirs.size === dirs.size && [...entries.dirs].every((sub) => dirs.has(sub));
+}
+
 /**
  * Before any work, under the lock: a run killed between the two renames of a
  * swap left no current set and the previous one, so the previous one comes
  * back; temp directories a killed run left behind are removed.
  */
-function recover(home: string): void {
+function recover(home: string, set: string): void {
   const dir = knowledgeDir(home);
-  if (!existsSync(currentSetDir(home)) && existsSync(previousSetDir(home))) {
+  if (!existsSync(currentSetDir(home, set)) && existsSync(previousSetDir(home, set))) {
     try {
-      renameSync(previousSetDir(home), currentSetDir(home));
+      renameSync(previousSetDir(home, set), currentSetDir(home, set));
     } catch {
       // the next run tries again
     }
   }
   for (const entry of readdirSync(dir)) {
-    if (entry.startsWith(`.${SET_NAME}.tmp-`)) rmSync(join(dir, entry), { recursive: true, force: true });
+    if (entry.startsWith(`.${set}.tmp-`)) rmSync(join(dir, entry), { recursive: true, force: true });
   }
 }
 
-function acquireLock(home: string, now: number): string | null {
-  const lock = join(knowledgeDir(home), `.${SET_NAME}.lock`);
+function acquireLock(home: string, set: string, now: number): string | null {
+  const lock = join(knowledgeDir(home), `.${set}.lock`);
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       mkdirSync(lock, { mode: 0o700 });
@@ -609,9 +705,9 @@ function acquireLock(home: string, now: number): string | null {
 }
 
 /** Build the set in a temp directory, then swap it in: current → prev, temp → current. */
-function writeSet(home: string, files: Map<string, Uint8Array>, state: SyncState): void {
+function writeSet(home: string, set: string, files: Map<string, Uint8Array>, state: SyncState): void {
   const root = knowledgeDir(home);
-  const tmp = join(root, `.${SET_NAME}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
+  const tmp = join(root, `.${set}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
   try {
     mkdirSync(tmp, { mode: 0o700 });
     for (const [path, bytes] of files) {
@@ -624,8 +720,8 @@ function writeSet(home: string, files: Map<string, Uint8Array>, state: SyncState
     rmSync(tmp, { recursive: true, force: true });
     throw new SyncFailure("write-failed");
   }
-  const current = currentSetDir(home);
-  const prev = previousSetDir(home);
+  const current = currentSetDir(home, set);
+  const prev = previousSetDir(home, set);
   try {
     mkdirSync(previousRoot(home), { recursive: true, mode: 0o700 });
     rmSync(prev, { recursive: true, force: true });
@@ -682,29 +778,42 @@ async function pool<T, R>(items: T[], limit: number, work: (item: T) => Promise<
 }
 
 async function sync(options: SyncOptions, fetchedAt: string): Promise<SyncResult> {
-  const { home } = options;
+  const { home, pin } = options;
   const env = options.env ?? process.env;
+  const set = options.set ?? SET_NAME;
+  const setValid = typeof set === "string" && SET_NAME_RE.test(set);
+  // Only a valid set other than the default is named: the default's result and log line are as before.
+  const named = setValid && set !== SET_NAME;
   const result = (status: SyncStatus, reason: string, files = 0, bytes = 0, sha256: string | null = null): SyncResult =>
-    ({ status, reason, files, bytes, sha256, fetched_at: fetchedAt });
+    named ? { status, reason, files, bytes, sha256, fetched_at: fetchedAt, set } : { status, reason, files, bytes, sha256, fetched_at: fetchedAt };
+  if (!setValid) return result("failed", "bad-set");
 
   let raw: string;
   let extraHosts: Set<string>;
-  try {
-    raw = snapshotUrl(home, env);
-    extraHosts = parseExtraHosts(configValue("KNOWLEDGE_SNAPSHOT_HOSTS", home, env) ?? "");
-  } catch (err) {
-    return result("failed", err instanceof SyncFailure ? err.code : "error");
+  if (pin) {
+    // A pinned call: the URL and hosts are the caller's; .env and the environment are never read.
+    if (typeof pin.manifestSha256 !== "string" || !PIN_SHA256_RE.test(pin.manifestSha256)) return result("failed", "bad-pin");
+    if (typeof pin.url !== "string" || (pin.hosts !== undefined && typeof pin.hosts !== "string")) return result("failed", "bad-url");
+    raw = pin.url;
+    extraHosts = parseExtraHosts(pin.hosts ?? "");
+  } else {
+    try {
+      raw = snapshotUrl(home, env);
+      extraHosts = parseExtraHosts(configValue("KNOWLEDGE_SNAPSHOT_HOSTS", home, env) ?? "");
+    } catch (err) {
+      return result("failed", err instanceof SyncFailure ? err.code : "error");
+    }
+    if (!raw) return result("unconfigured", "unset");
   }
-  if (!raw) return result("unconfigured", "unset");
   const source = snapshotSource(raw, extraHosts);
   if (!source.ok) return result("failed", source.reason);
 
   mkdirSync(knowledgeDir(home), { recursive: true, mode: 0o700 });
-  const lock = acquireLock(home, Date.now());
+  const lock = acquireLock(home, set, Date.now());
   // Another run holds the lock (a manual `hermes cron run` overlapping a scheduled one): benign.
   if (!lock) return result("skipped", "locked");
   try {
-    recover(home);
+    recover(home, set);
     const ctx: FetchContext = {
       fetchImpl: options.fetchImpl ?? ((url, init) => fetch(url, init)),
       extraHosts,
@@ -714,18 +823,25 @@ async function sync(options: SyncOptions, fetchedAt: string): Promise<SyncResult
       fileCapBytes: options.fileCapBytes ?? FILE_CAP_BYTES,
     };
     const totalCap = options.totalCapBytes ?? TOTAL_CAP_BYTES;
-    const state = readState(home);
-    const sameSource = state !== null && state.source === source.manifest.href && setIntact(home, state);
+    const state = readState(home, set);
+    if (pin && state !== null && pinnedIntact(home, set, state, source.manifest.href, pin.manifestSha256)) {
+      // The pinned version is on disk, whole: no request at all.
+      touchChecked(home, set, state, fetchedAt);
+      return result("unchanged", "pinned", state.files.length, state.bytes, pin.manifestSha256);
+    }
+    // Pinned and not intact: a full fetch (no ETag, no same-sha256 shortcut), accepted only at the pin.
+    const sameSource = !pin && state !== null && state.source === source.manifest.href && setIntact(home, set, state);
 
     const manifest = await fetchFile(ctx, source.manifest, MANIFEST_TYPES, sameSource ? state!.etag : null);
     if (manifest.status === 304) {
-      touchChecked(home, state!, fetchedAt);
+      touchChecked(home, set, state!, fetchedAt);
       return result("unchanged", "etag", state!.files.length, state!.bytes, state!.manifest_sha256);
     }
     const manifestText = textOk(manifest.bytes, false);
     const sha256 = createHash("sha256").update(manifest.bytes).digest("hex");
+    if (pin && sha256 !== pin.manifestSha256) return result("failed", "pin-mismatch");
     if (sameSource && state!.manifest_sha256 === sha256) {
-      touchChecked(home, state!, fetchedAt);
+      touchChecked(home, set, state!, fetchedAt);
       return result("unchanged", "same-sha256", state!.files.length, state!.bytes, sha256);
     }
 
@@ -758,7 +874,7 @@ async function sync(options: SyncOptions, fetchedAt: string): Promise<SyncResult
       for (const [path, bytes] of check) {
         if (record.get(path) !== createHash("sha256").update(bytes).digest("hex")) return { ...result("incomplete", "snapshot-mismatch"), path };
       }
-    } else if (state !== null && state.source === source.manifest.href) {
+    } else if (!pin && state !== null && state.source === source.manifest.href) {
       // No SNAPSHOT.json: the manifest says a document changed, but its URL
       // still serves exactly the bytes stored under the old hash (the CDN's
       // cached copy). Write nothing and keep the ETag and sha256, so the next
@@ -766,7 +882,7 @@ async function sync(options: SyncOptions, fetchedAt: string): Promise<SyncResult
       for (const [at, path] of paths.entries()) {
         const before = state.hashes[path];
         if (before === undefined || hashes[path] === undefined || before === hashes[path]) continue;
-        const stored = storedBytes(home, path);
+        const stored = storedBytes(home, set, path);
         if (stored !== null && sameBytes(stored, bodies[at])) return { ...result("incomplete", "stale-document"), path };
       }
     }
@@ -784,7 +900,7 @@ async function sync(options: SyncOptions, fetchedAt: string): Promise<SyncResult
       synced_at: fetchedAt,
       files: [...files].map(([path, bytes]) => ({ path, sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.byteLength })),
     }, null, 2)}\n`));
-    writeSet(home, files, {
+    writeSet(home, set, files, {
       v: 1,
       source: source.manifest.href,
       manifest_sha256: sha256,
