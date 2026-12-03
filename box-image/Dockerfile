@@ -32,6 +32,7 @@ RUN set -eu; \
 # community record the supervisor writes here at each start (community.json; the plugins insist on root's file).
 RUN install -d -o root -g root -m 0755 /opt/av-box
 COPY --chown=root:root --chmod=0755 supervisor.py /opt/av-box/supervisor.py
+COPY --chown=root:root --chmod=0755 fly_proxy.py /opt/av-box/fly_proxy.py
 COPY --chown=root:root --chmod=0644 hermes-env.names /opt/av-box/hermes-env.names
 
 # The supervisor's interpreter, by absolute path (push security review on main d8c57c4b, item 2): never a PATH lookup.

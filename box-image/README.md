@@ -8,6 +8,7 @@ the overlay install, and no build job or installer reads this folder.
 |---|---|
 | `Dockerfile` | A pinned Hermes image, the user `hermes` with its home at `/home/hermes`, and the supervisor as the entrypoint, run by `/usr/bin/python3 -I` (an absolute path, isolated: no PATH lookup, no PYTHON* variable, nothing imported from the script's folder; the build checks that interpreter is root's). No `EXPOSE`. |
 | `supervisor.py` | The root first process. Checks the box is ready to run (else HOLD), starts approvald, waits for its endpoint, then starts `hermes gateway run --external-supervisor` as the user `hermes` with only the named variables; stops both, gateway first, on SIGINT and SIGTERM. Standard library only. |
+| `fly_proxy.py` | The suspend-only proxy for Fly's machine socket: the supervisor's third child, as root. It passes one request, this machine's suspend, and refuses every other (below). Standard library only. |
 | `hermes-env.names` | The named list: the only variables Hermes may see (box agent design 2.1). |
 | `patch_telegram_conflict.py` | The Telegram conflict patch (upstream's v0.23.1 fix, carried early), applied to the base's Hermes by the build, as root (below). |
 
@@ -169,9 +170,98 @@ launcher) and the **Hermes gateway**. In order, at each start:
 
   Hermes's own codes pass through as they are (its 78 is a fatal configuration of the gateway, not a refusal
   of the supervisor's; the stderr lines tell them apart).
-- **No listener.** It opens no port and imports no network code. approvald listens on a unix-domain endpoint
-  under `/run/av-approvald`, not a port, so nothing listens on the network.
+- **No listener.** It opens no port and imports no network code. Its one socket is the Fly proxy's unix-domain
+  listener (below), made for that child. approvald listens on a unix-domain endpoint under `/run/av-approvald`, not
+  a port, so nothing listens on the network.
 - **No PATH lookup as root.** What the supervisor itself runs as root it names by absolute path (`/bin/sh`).
+
+## The Fly machine socket (v3 O1b)
+
+**What.** Stock Hermes suspends its own machine with one HTTP request on the unix socket `/.fly/api`:
+`POST /v1/apps/<FLY_APP_NAME>/machines/<FLY_MACHINE_ID>/suspend HTTP/1.1`, with `Host: flaps`, `Content-Length: 0`,
+`Connection: close` and no body. Fly mounts that socket root's, so the user `hermes` cannot open it. On Fly the
+supervisor puts a socket of its own at that path, and a small proxy, `fly_proxy.py`, passes that one request to Fly's
+socket and refuses every other. Hermes is not patched. Hermes arms its own suspend only when both `FLY_` names
+are in its environment and `/.fly/api` exists, so the named list must carry the two names; this change does not
+touch the list.
+
+**Why not a grant.** Handing Fly's socket to the agent's group would give the agent's shell the whole Machines API:
+stop, destroy, exec, a config update that opens a service, calls on other machines and volumes. So root keeps the
+real socket, and root's code decides what passes. The agent can suspend its own machine at will, which is the point;
+a suspended box wakes on the next message.
+
+**The three paths.**
+
+| Path | What it is |
+|---|---|
+| `/.fly/api` | What Hermes dials. After the setup it is the proxy's socket, bind-mounted over Fly's. |
+| `/run/av-fly/real.sock` | Fly's own socket, bind-mounted here. `/run/av-fly` is root's and 0700, so only root reaches it. |
+| `/run/av-fly/proxy.sock` | The proxy's listening socket: owner root, group the gateway user's primary group, mode 0660. |
+
+**The setup**, as root, once, after the home and before HOLD (so before any child, at every start; the root
+filesystem is fresh after every stop). Each step is checked before the next:
+
+1. `FLY_APP_NAME` and `FLY_MACHINE_ID` from the host env. Either unset, or nothing at `/.fly/api`: not on Fly.
+   Nothing is made, no line is written, the box starts.
+2. Their shapes (app `[a-z0-9][a-z0-9-]{0,62}`, machine `[a-z0-9]{1,32}`), and `/.fly/api` a unix socket by `lstat`,
+   reached through directories only root can change (opened one by one from `/`, no link followed). A link there is
+   a failure.
+3. `/run/av-fly` made fresh, root's, 0700: a mount left at `real.sock` and a folder left from an earlier start are
+   detached and removed first.
+4. `/.fly/api` bind-mounted onto `/run/av-fly/real.sock` (a fresh empty file as the target; libc's `mount(2)`, as the
+   store's pin is), and checked through the mount: a socket, the device and inode step 2 saw.
+5. The supervisor binds `/run/av-fly/proxy.sock` itself, gives it to root and the group, mode 0660, and listens
+   (backlog 8).
+6. `proxy.sock` bind-mounted over `/.fly/api`, checked through `/.fly/api`: a socket, `proxy.sock`'s device and inode,
+   its group and mode.
+7. The proxy child: `/usr/bin/python3 -I /opt/av-box/fly_proxy.py`, as root, in its own session, stdin `/dev/null`,
+   the listening socket as its descriptor 3, the environment exactly `FLY_APP_NAME`, `FLY_MACHINE_ID` and `PATH`.
+   The supervisor then closes its own copy of the socket: the child's descriptor 3 is the only one, so when the
+   child dies a connection is refused at once instead of waiting in a queue nobody reads.
+
+Any failure in steps 2 to 7 is undone in reverse (`/.fly/api` detached first, then `real.sock`, the socket closed, the
+folder removed), one line `av-box: fly-proxy state=failed` and one log line with the step and the errno name, and
+**the box starts all the same**. Nothing in the setup ever changes the owner, group or mode of Fly's socket, so no
+half-done setup lets `hermes` reach it.
+
+**The proxy**, one connection at a time:
+
+- It reads the request head: at most 4096 bytes, at most 5 s, up to the blank line.
+- A head it cannot read as one HTTP request is **400**: over 4096 bytes, not finished in 5 s, closed early (a client
+  that has gone gets no answer), a byte outside printable ASCII in the request line, or a request line that is not
+  three parts, one space apart, ending `HTTP/1.x`.
+- Every head that does read as a request and is not the one allowed is **403**, with the body
+  `{"error":"av-box: only suspend of this machine is allowed"}` and `Connection: close`. Allowed, compared as bytes:
+  exactly the request line above, with the app and machine from the proxy's own env; headers in any order and case;
+  `Content-Length` absent or `0`, once; no `Transfer-Encoding`; no byte after the blank line. So another method,
+  path, query string, app, machine, version, or any body is refused.
+- The one allowed request: the proxy writes **its own** request to `real.sock` (Hermes's four lines, built from its
+  env; no byte of the client's goes on), reads at most 64 KB of answer for at most 10 s, relays it and closes. No
+  answer from Fly's socket: **502**.
+- Neither refusal ever reaches Fly's socket. The proxy reads its env once, opens no other path and has no other
+  route. Any exception around one connection is caught and logged as its type alone, and the loop goes on. SIGTERM
+  ends it with 0.
+
+**The lines** (stderr, the supervisor's and the proxy's):
+
+| Line | When |
+|---|---|
+| `av-box: fly-proxy state=started` | The setup finished and the child started. |
+| `av-box: fly-proxy state=failed` | A setup step failed; undone; the box starts without the proxy. |
+| `av-box: fly-proxy exited` | The child exited while the box runs. |
+| `av-box: fly-proxy refused method=<token> path=<class>` | A 400 or a 403. `<token>` is the method only when it is 1 to 16 ASCII capitals, else `other`; `<class>` is `suspend-other`, `machine-other`, `app-other` or `other` (a 400 is always `method=other path=other`). Never the raw path: it is the agent's text. |
+| `av-box: fly-proxy forwarded status=<3 digits or none>` | The one request went to Fly's socket; Fly's status, or `none` (no answer, and the client got 502). |
+
+**A dead proxy.** The proxy is the supervisor's third child. If it exits, for any reason: one line `av-box: fly-proxy
+exited`, and nothing else changes. It is **not** restarted, it is never a reason for the supervisor to exit, and its
+exit is never taken for approvald's or the gateway's (the exit table above is unchanged). Hermes's suspend then gets
+a refused connection and the box stays awake; the control plane's backstop sleeps it. A box whose setup failed is in
+the same state from the start.
+
+**On the way out** (every path after a setup that started, HOLD and the 78s after it included): once approvald has
+stopped and the store's pin is detached, SIGKILL to the proxy's process group (it holds no state, so no grace, and
+the stop budget does not change), reap it, then detach `/.fly/api`, then `real.sock`. Best effort: each failure is one
+log line and changes no exit code. The supervisor's own kill writes no `exited` line.
 
 ## The Telegram conflict patch (build step)
 
@@ -214,6 +304,14 @@ hand-over of a root-owned home is called directly with `os.fchown` recorded), an
 listener. `test_telegram_patch.py` holds the build step (it exists, root's, before anything drops to `hermes`, its failure fails the build) and runs the script on the Hermes excerpts in `install/tests/fixtures/` for each word, `upstream-fixed` (v0.23.1) included. `test_entrypoint.py` holds the ENTRYPOINT to an absolute interpreter with `-I`, and runs the supervisor with `-I` beside a planted module that it must not import. The home tests point the supervisor's `WALK_ROOT` (where the check of the directories above the home
 starts; the literal `"/"` in the image, set by no env variable) at their own folder, so they pass wherever pytest's
 temp folder lives: CI's `/tmp` is 1777, which the walk from `/` refuses, and one test holds exactly that.
+`test_fly_proxy.py` runs the real `fly_proxy.py` as a subprocess (its socket on descriptor 3) in front of a fake of
+Fly's socket that records every byte reaching it: the one request forwarded as the proxy's own bytes, each 403 and
+each 400 with nothing forwarded, 502, the bounds (shortened through its constants, no real wait), seeded random
+heads, and the Dockerfile's copy. `test_fly_setup.py` runs the setup in the stand-in box (the stand-in says it is
+root; the two mounts replaced by a hard link of the socket file over the path, put back on the detach, recorded call
+by call): off Fly, each step failing and its undo, the child's argv, env and descriptor 3, no descriptor left in the
+supervisor, the child killed while running and in HOLD, and every way out. Unix socket paths must stay under about
+100 bytes, so those tests make their folders under a short temp prefix, not pytest's `tmp_path`.
 
 ## What needs a built image to check
 
@@ -240,3 +338,17 @@ temp folder lives: CI's `/tmp` is 1777, which the walk from `/` refuses, and one
   approvald, and both have flushed their files. The flush time is measured in B3 of the plan; the graces are
   set from it.
 - Nothing listens: `ss -ltn` in the container is empty.
+- The Fly proxy, on a real Fly machine. The tests
+  replace both mounts with hard links and never run as root, so only a machine proves these:
+  1. Root in the machine may bind-mount a socket file, and over `/.fly/api`; Fly's own processes keep working after
+     it.
+  2. As user `hermes`: stock Hermes's own suspend through `/.fly/api` suspends the machine, and it wakes.
+  3. As user `hermes`, each refused, one row each in the receipt. For every row the evidence is three things: the
+     client's status (403, or 400 for the malformed one), the proxy's line in the machine's log (`av-box: fly-proxy
+     refused method=... path=...`), and no `av-box: fly-proxy forwarded` line for it. The rows: a wrong method on the
+     right path (`GET` and `DELETE` on this machine's suspend path); another app's name with this machine's id;
+     another machine id in this app; stop; a config update that adds a service; destroy; exec; a read of the machine;
+     a volume list; a malformed head (400). And two that never reach the proxy: connecting to
+     `/run/av-fly/real.sock` is denied by the folder, and `umount /.fly/api` is denied.
+  4. With the proxy child killed: one line `av-box: fly-proxy exited`; a connection to `/.fly/api` is refused at once;
+     Hermes's suspend fails, the box stays up, the backstop sleeps it.
