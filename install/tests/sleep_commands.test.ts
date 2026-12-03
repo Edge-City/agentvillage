@@ -145,7 +145,7 @@ test("fire: a paused job is resumed, run once and paused again, its schedule kep
   expect(storedJobEnabled(after)).toBe(false);
   expect(after.schedule).toEqual(before.schedule);
   expect(calls().filter((a) => a[0] === "cron" && a[1] !== "create").map((a) => a.slice(0, 2).join(" "))).toEqual(["cron resume", "cron run", "cron pause"]);
-  // Twice is safe: one more run, still paused.
+  // Twice, without `--slot`, is one more run, still paused (with the slot it is `skipped`: below).
   expect(fire("evening").out.ok).toBe(true);
   expect(runs()).toHaveLength(2);
   expect(storedJobEnabled(byName("Edge — evening questions"))).toBe(false);
@@ -310,6 +310,22 @@ test("an unknown command or extra arguments are refused, exit 2", async () => {
   expect(await runSleepCommand(["fire", "--job"], home)).toEqual({ code: EXIT.refused, out: { ok: false, error: "usage" } });
   expect((await runSleepCommand(["fire", "--job", "x".repeat(65)], home)).out).toMatchObject({ error: "usage" });
   expect((await runSleepCommand([], home)).code).toBe(EXIT.refused);
+  for (const argv of [["fire", "--job", "evening", "--slot"], ["fire", "--job", "evening", "--slot", "2026-12-03T19:00:00Z", "x"], ["fire", "--slot", "2026-12-03T19:00:00Z"], ["fire", "--job", "evening", "--job", "brief"], ["fire", "--job", "evening", "--slot", "x".repeat(65)]]) {
+    expect(await runSleepCommand(argv, home)).toEqual({ code: EXIT.refused, out: { ok: false, error: "usage" } });
+  }
+});
+
+test("review S1 (#645): `fire --job <name> --slot <ISO>` from the command line, twice for one slot: one run, the second `skipped`", async () => {
+  expect(reconcile()).toEqual([]);
+  const slot = new Date(Date.now() - 60_000).toISOString();
+  const first = await quiet(() => runSleepCommand(["fire", "--job", "evening-questions", "--slot", slot], home));
+  expect(first).toMatchObject({ code: EXIT.done, out: { ok: true, job: "evening", outcome: "succeeded", paused: true } });
+  // Either order of the two flags.
+  const second = await quiet(() => runSleepCommand(["fire", "--slot", slot, "--job", "evening-questions"], home));
+  expect(second).toMatchObject({ code: EXIT.done, out: { ok: true, job: "evening", outcome: "skipped", ranBy: "earlier-run", lastStatus: "ok", paused: true } });
+  expect(runs()).toHaveLength(1);
+  expect((await quiet(() => runSleepCommand(["fire", "--job", "evening", "--slot", "today"], home))).out).toEqual({ ok: false, error: "invalid-slot" });
+  expect(runs()).toHaveLength(1);
 });
 
 test("wake: the copy's own checked_at counts as a run", async () => {
