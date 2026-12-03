@@ -1,26 +1,48 @@
 #!/usr/bin/env python3
-"""The box image's root supervisor (v3 hosting spec 3.1 and 4.1; box agent design 2.1).
+"""The box image's root supervisor (v3 hosting spec 3.1 and 4.1; box agent design 2.1; box image plan B2).
 
 It is the image's first process, as root, on Fly and Maritime. Railway boxes have no image and never run it.
+It owns two children, started in this order: approvald (the approval daemon's launcher) and the Hermes gateway.
 
-  - It starts one command (by default `hermes gateway run`) as the non-root user AV_BOX_USER (default
-    `hermes`), with a fresh environment that holds only the names in `hermes-env.names` that the host env
-    sets. This is `env -i` plus the named list, done with exec's own env so no value appears in an argv.
-    Anything else in the host env (host tokens, machine ids) never reaches Hermes.
-  - The command's HOME, and its working directory, is the user's passwd home (/home/hermes in the image), never the
-    host env's HOME (a container runtime gives root's /root). Before the start, as root, it makes sure that home is a
-    real directory the user owns (ensure_home): the control plane mounts the box's volume directly on it, so a fresh
-    one is root's. A home that is a link, not a directory or someone else's: it refuses to start (exit 78).
-  - On SIGINT or SIGTERM it passes the same signal to the command so it can flush, and exits when the command
-    does. A command still running the grace period later (AV_BOX_STOP_GRACE_S from the host env, default
-    4 s) is killed with its whole process group, so with the default the supervisor is gone inside the 5 s
-    the host allows between its signals. A host that raises its kill_timeout raises this with it.
-  - Before the start it writes the community record (AV_COMMUNITY_AUDIENCE_ID and AV_COMMUNITY_SHARE_LABEL from the
-    host env, never passed on) to a root-owned file the plugins read and the agent cannot write (write_community).
-    Without both it refuses to start (exit 78): an image box always names its community.
-  - When the command exits by itself the supervisor exits with its code; the host's restart policy decides
-    what happens next. It reaps orphans meanwhile, as a first process must.
-  - It opens no port and reads no input.
+  - One-time checks, as root, before anything else: the named list, the user, the stop settings, the community
+    record and the home (below). Any refusal: exit 78, nothing started.
+  - The ready check (ready_check): approvald's user and uid, its store and env file under the agent's home (owned
+    by approvald, modes 0700 and 0600, opened through descriptors with no link followed), the image's overlay ref
+    and the ref the last overlay install recorded on the volume. Not ready: HOLD. The supervisor starts nothing,
+    writes `av-box: hold reason=<word>` (again only when the word changes), reaps orphans, and checks again only
+    on SIGUSR1 (the control plane provisions by host exec, then sends it). HOLD never creates, chowns or
+    initialises the store. A box with no approvald user, or an image with no overlay ref, is a refusal (78).
+  - Ready: the store, as judged through its descriptor, is bind-mounted (by that descriptor) onto STORE_PIN, a
+    root-made folder under /run, and checked through the pin (the same device and inode, approvald's, 0700, its
+    env file approvald's and 0600). The home is the agent's, so no path through it is trusted after the check:
+    approvald only ever sees the pin. A pin that fails: `av-box: refuse reason=store-pin`, exit 78. The pin is
+    made once and detached on every way out. Then SOCKET_DIR is made fresh (emptied of the endpoint approvald
+    binds, owned by approvald, 0755), so an endpoint there can only come from the approvald started next.
+    approvald starts as its own user, in the pinned store, with HOME, TMPDIR and PATH only, through the control
+    plane's own loop form: a shell that sources the env file and execs the launcher. The supervisor never reads,
+    parses or logs the env file's values.
+  - It waits, polling every 0.2 s for at most AV_BOX_APPROVALD_READY_S (default 30 s), until SOCKET exists, is a
+    unix-domain endpoint (S_ISSOCK) and approvald's uid owns it. approvald exits first, or the bound passes:
+    approvald's group is stopped, `av-box: approvald not ready`, exit 69, and the gateway never starts.
+  - It starts the gateway (`hermes gateway run --external-supervisor`) as the non-root user AV_BOX_USER (default
+    `hermes`), with a fresh environment that holds only the names in `hermes-env.names` that the host env sets
+    (`env -i` plus the named list, done with exec's own env so no value appears in an argv), HOME and the working
+    directory its passwd home. Anything else in the host env (host tokens, the stop settings) never reaches Hermes.
+    approvald must still be alive at that moment (a reap just before); else `av-box: approvald exited`, exit 69.
+  - While both run: approvald exits (any status) -> the gateway is stopped, exit 69; approvald is never
+    restarted. The gateway exits 75 (Hermes's own restart under --external-supervisor) -> it is started again, at
+    most 5 restarts in any 600 s; the sixth is `av-box: gateway restart limit`, approvald is stopped, exit 69. The
+    gateway exits otherwise -> approvald is stopped and the supervisor exits with the gateway's code.
+  - On SIGINT or SIGTERM: the same signal to the gateway only; when it has gone, or its grace (AV_BOX_STOP_GRACE_S,
+    default 15 s) has passed, its process group is killed; then SIGTERM to approvald, its own grace
+    (AV_BOX_APPROVALD_STOP_GRACE_S, default 12 s), and its process group is killed. Exit 128 + the signal. The two
+    graces plus 2 s must fit in the host's stop timeout (AV_BOX_STOP_TIMEOUT_S, default 30 s), or it refuses (78).
+  - Before the one-time checks pass, the home: the user's passwd home (/home/hermes in the image), never the host
+    env's HOME, made sure to be a real directory the user owns (ensure_home): the control plane mounts the box's
+    volume directly on it, so a fresh one is root's. A link, not a directory or someone else's: exit 78.
+  - The community record (AV_COMMUNITY_AUDIENCE_ID and AV_COMMUNITY_SHARE_LABEL from the host env, never passed on)
+    goes to a root-owned file the plugins read and the agent cannot write (write_community). Without both: 78.
+  - It opens no port and reads no input. Everything it runs as root it names by absolute path (/bin/sh).
 
 Standard library only: it runs before anything is installed for it.
 """
@@ -29,21 +51,50 @@ import json
 import os
 import pwd
 import re
+import select
 import signal
 import stat
 import subprocess
 import sys
+import time
+from collections import deque
 from pathlib import Path
 
 NAMES_FILE = Path(__file__).resolve().parent / "hermes-env.names"
-DEFAULT_COMMAND = ["hermes", "gateway", "run"]
+#: --external-supervisor (Hermes v2026.9.24, hermes_cli/subcommands/gateway.py): an in-chat restart or update exits
+#: back to this process with status 75 instead of spawning a detached gateway this process did not start.
+DEFAULT_COMMAND = ["hermes", "gateway", "run", "--external-supervisor"]
 DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-#: The host waits 5 s between SIGINT and SIGTERM (spec 4.1); leave a second for the kill and our own exit.
-GRACE_SECONDS = 4.0
-#: The host env's override of the grace, in seconds: set it beside a raised kill_timeout (it is not passed on).
+#: THE STOP SETTINGS, from the host env and never passed to a child. A value that is not a number of seconds in
+#: (0, max] is a refusal (exit 78); unset or empty, the default. The two graces run one after the other (the
+#: gateway's, then approvald's), so their sum plus STOP_MARGIN_S (the kills and the reaping) must fit in the host's
+#: stop timeout, which the control plane sets at create (30 s) and passes as AV_BOX_STOP_TIMEOUT_S. All proposals
+#: until the flush time is measured (plan B3).
+GRACE_SECONDS = 15.0
 GRACE_VAR = "AV_BOX_STOP_GRACE_S"
 MAX_GRACE_SECONDS = 300.0
+APPROVALD_GRACE_SECONDS = 12.0
+APPROVALD_GRACE_VAR = "AV_BOX_APPROVALD_STOP_GRACE_S"
+MAX_APPROVALD_GRACE_SECONDS = 60.0
+STOP_TIMEOUT_SECONDS = 30.0
+STOP_TIMEOUT_VAR = "AV_BOX_STOP_TIMEOUT_S"
+MAX_STOP_TIMEOUT_SECONDS = 300.0
+STOP_MARGIN_S = 2.0
+#: How long approvald has to make its endpoint, and how often the supervisor looks.
+READY_SECONDS = 30.0
+READY_VAR = "AV_BOX_APPROVALD_READY_S"
+MAX_READY_SECONDS = 120.0
+READY_POLL_S = 0.2
 EX_CONFIG = 78
+EX_UNAVAILABLE = 69
+EX_NOT_STARTED = 127
+#: Hermes's "restart me" status (gateway/restart.py GATEWAY_SERVICE_RESTART_EXIT_CODE), and the restart limit: a
+#: restart is a start after an exit 75 (the first start is not one); at most RESTART_LIMIT in any RESTART_WINDOW_S.
+RESTART_STATUS = 75
+RESTART_LIMIT = 5
+RESTART_WINDOW_S = 600.0
+#: Every deadline and the restart window are read on this clock (a test steps it; nothing else sets it).
+CLOCK = time.monotonic
 #: COMMUNITY AUDIENCE (v3 O2a; hosting spec v8 8.0 item 10): the control plane's community record for this box, as
 #: two host env values, written for the plugins to a root-owned file in this root-owned folder (village-memory's
 #: community_audience, community.ts communityAudience read it). Not in hermes-env.names: Hermes never sees the names,
@@ -63,14 +114,61 @@ SHARE_LABEL_SHAPE = re.compile(r"[A-Z0-9](?:[A-Za-z0-9 .-]{0,62}[A-Za-z0-9])?")
 #: directory: ensure_home hands its top to the user, as root, before the drop.
 HOME_MODE = 0o700  # a home made here: useradd -m's on Debian trixie, the base's distribution (Railway's, by cp notes)
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+#: A file opened for a look (fstat) or a short read: no link followed, and a fifo the agent planted never blocks.
+FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 #: Where ensure_home's walk starts, itself checked like every directory below it: "/" in the image, always. A
 #: constant in this root-owned file, read from no env variable and no file, so neither the host env nor the agent can
 #: move it; only a test that imports the module points it at its own folder (CI's /tmp is 1777, not root's).
 WALK_ROOT = "/"
+#: APPROVALD (box image plan B2, section 7). Every path below is a constant of this root-owned file, like WALK_ROOT:
+#: no env variable and no file moves one; only a test that imports the module points them at its own folder.
+#: The user and its uid, which the hook checks the endpoint's owner against (AV_APPROVAL_DAEMON_UID, 10001).
+APPROVALD_USER = "approvald"
+APPROVALD_UID = 10001
+#: The control plane's launcher, root's in the image (`approval up` and `approval serve`).
+APPROVALD_BIN = "/opt/approvald/bin/approvald"
+#: The store, on the volume under the agent's home (lead ruling: a missing or wrongly owned store is HOLD, never a
+#: fresh init), and the env file the control plane writes into it (the values never pass through this process).
+STORE_DIR = "/home/hermes/.approvald"
+STORE_MODE = 0o700
+ENV_FILE = "/home/hermes/.approvald/env"
+ENV_MODE = 0o600
+#: approvald's environment, exactly: HOME (the store), TMPDIR (the store's run/) and this PATH. The loop form is
+#: the control plane's own (sandbox-exec.js): `set -a` exports what the env file sets, then exec the launcher.
+APPROVALD_PATH = "/usr/local/bin:/usr/bin:/bin"
+APPROVALD_SHELL = "/bin/sh"
+APPROVALD_LOOP = 'set -a; . "$1"; set +a; exec "$2"'
+#: The unix-domain endpoint approvald binds (the env file's APPROVAL_SERVE_LISTEN names it), in a root-made folder
+#: outside the store so the store stays 0700 and the hook can still reach it.
+SOCKET_DIR = "/run/av-approvald"
+SOCKET_DIR_MODE = 0o755
+SOCKET = "/run/av-approvald/serve.sock"
+#: THE STORE'S PIN. The store sits in the agent's home, and the agent owns the home: after the check, the path
+#: /home/hermes/.approvald can be renamed aside and replaced at any moment, so no path through the home is trusted
+#: once the store has been judged. Root keeps the descriptor it judged the store on and bind-mounts that directory
+#: (by /proc/self/fd/<fd>, not by path) onto this root-made folder, checks through the pin that it is the same
+#: directory (device and inode), and from then on approvald sees only the pin: its working directory, HOME,
+#: TMPDIR and the env file it sources. The pin is made once per supervisor and detached on the way out.
+STORE_PIN = "/run/av-approvald-store"
+STORE_PIN_MODE = 0o755
+#: mount(2) and umount2(2) flags (Linux).
+MS_BIND = 4096
+MNT_DETACH = 2
+UMOUNT_NOFOLLOW = 8
+#: The overlay commit the image was built from (root's, in the image), and the one the last install on the volume
+#: recorded (one line, the agent's file: faking it skips only an install of files the agent can already edit).
+OVERLAY_REF_FILE = "/opt/av-box/OVERLAY_REF"
+INSTALLED_REF_FILE = "/home/hermes/.hermes/av-events/installed-overlay-ref"
+REF_MAX_BYTES = 4096
 
 
 def log(message):
     print(f"[supervisor] {message}", file=sys.stderr, flush=True)
+
+
+def say(line):
+    """One of the fixed `av-box: ...` lines the control plane reads (no value from the environment, ever)."""
+    print(line, file=sys.stderr, flush=True)
 
 
 def named_list(path=NAMES_FILE):
@@ -85,19 +183,50 @@ def child_env(host_env, names):
     return env
 
 
-def grace_seconds(host_env):
-    """AV_BOX_STOP_GRACE_S when it is a number in (0, MAX_GRACE_SECONDS]; else GRACE_SECONDS, logged."""
-    raw = host_env.get(GRACE_VAR, "").strip()
+def _seconds(host_env, var, default, most):
+    """`var` from the host env as seconds in (0, most]; unset or empty: `default`. Anything else is a refusal
+    (ValueError, exit 78), whose message names the variable, never its value."""
+    raw = host_env.get(var, "").strip()
     if not raw:
-        return GRACE_SECONDS
+        return default
     try:
         value = float(raw)
     except ValueError:
-        value = -1.0
-    if 0 < value <= MAX_GRACE_SECONDS:
+        value = float("nan")
+    if 0 < value <= most:  # nan and inf fail here
         return value
-    log(f"{GRACE_VAR} is not a number of seconds in (0, {MAX_GRACE_SECONDS:g}]: using {GRACE_SECONDS:g}")
-    return GRACE_SECONDS
+    raise ValueError(f"{var} is not a number of seconds in (0, {most:g}]")
+
+
+def grace_seconds(host_env):
+    """The gateway's stop grace: AV_BOX_STOP_GRACE_S, default 15 s, at most 300."""
+    return _seconds(host_env, GRACE_VAR, GRACE_SECONDS, MAX_GRACE_SECONDS)
+
+
+def approvald_grace_seconds(host_env):
+    """approvald's stop grace: AV_BOX_APPROVALD_STOP_GRACE_S, default 12 s, at most 60."""
+    return _seconds(host_env, APPROVALD_GRACE_VAR, APPROVALD_GRACE_SECONDS, MAX_APPROVALD_GRACE_SECONDS)
+
+
+def ready_seconds(host_env):
+    """The bound on approvald's readiness: AV_BOX_APPROVALD_READY_S, default 30 s, at most 120."""
+    return _seconds(host_env, READY_VAR, READY_SECONDS, MAX_READY_SECONDS)
+
+
+def stop_timeout_seconds(host_env):
+    """The host's stop timeout: AV_BOX_STOP_TIMEOUT_S, default 30 s, at most 300."""
+    return _seconds(host_env, STOP_TIMEOUT_VAR, STOP_TIMEOUT_SECONDS, MAX_STOP_TIMEOUT_SECONDS)
+
+
+def stop_settings(host_env):
+    """(gateway grace, approvald grace, readiness bound): refused (ValueError) when the two graces plus
+    STOP_MARGIN_S do not fit in the host's stop timeout, so the host never cuts the stop short."""
+    grace, approvald_grace = grace_seconds(host_env), approvald_grace_seconds(host_env)
+    ready, timeout = ready_seconds(host_env), stop_timeout_seconds(host_env)
+    if grace + approvald_grace + STOP_MARGIN_S > timeout:
+        raise ValueError(f"{GRACE_VAR} {grace:g} s + {APPROVALD_GRACE_VAR} {approvald_grace:g} s + "
+                         f"{STOP_MARGIN_S:g} s is more than {STOP_TIMEOUT_VAR} {timeout:g} s")
+    return grace, approvald_grace, ready
 
 
 def write_community(host_env, path=COMMUNITY_FILE):
@@ -128,15 +257,71 @@ def write_community(host_env, path=COMMUNITY_FILE):
     return body
 
 
-def _open_dir(name, dir_fd, home):
+class _AgentPath(Exception):
+    """A directory in the agent's own part of a path (its home or below) is missing, a link or not a directory."""
+
+    def __init__(self, err):
+        super().__init__(err)
+        self.errno = err
+
+
+def _open_dir(name, dir_fd, what):
     """`name` in the directory `dir_fd`, opened as a directory without following a link (FileNotFoundError when
     there is nothing there; ValueError for a link or anything not a directory)."""
     try:
         return os.open(name, DIR_FLAGS, dir_fd=dir_fd)
     except OSError as err:
         if err.errno in (errno.ELOOP, errno.ENOTDIR, errno.EMLINK):  # a link (EMLINK: BSD's word for it), a file
-            raise ValueError(f"the home {home} is reached through a link or something not a directory") from None
+            raise ValueError(f"{what} is reached through a link or something not a directory") from None
         raise
+
+
+def _names(path, what):
+    """`path`'s names below WALK_ROOT (ValueError for a path that is not plain, absolute and below it)."""
+    parts = path.split("/")
+    if not path.startswith("/") or len(parts) < 2 or any(part in ("", ".", "..") for part in parts[1:]):
+        raise ValueError(f"{what} {path!r} is not a plain absolute path below /")
+    above = [] if WALK_ROOT == "/" else WALK_ROOT.split("/")[1:]  # [] in the image
+    if parts[1:len(above) + 1] != above or len(parts) < len(above) + 2:
+        raise ValueError(f"{what} {path} is not below {WALK_ROOT}")
+    return parts[len(above) + 1:]
+
+
+def _open_parent(path, what, home=None):
+    """(fd, name): the directory `path` is in, and `path`'s last name. Each directory is opened from the one above
+    it, from WALK_ROOT down, with O_NOFOLLOW, never by path. Every directory above `home` (every directory, when
+    `home` is None) must be root's (or this process's) and writable by no group or other (ValueError otherwise):
+    only root can replace them. `home` and anything below it are the agent's: opened the same way but not
+    owner-checked, and a missing one, a link or a non-directory there raises _AgentPath for the caller to name."""
+    names = _names(path, what)
+    if home is None:
+        checked = len(names) - 1
+    else:
+        home_names = _names(home, "the home")
+        if len(names) <= len(home_names) or names[:len(home_names)] != home_names:
+            raise ValueError(f"{what} {path} is not below the home {home}")
+        checked = len(home_names) - 1  # WALK_ROOT and the directories above the home
+    trusted = {0, os.geteuid()}
+    fd = os.open(WALK_ROOT, DIR_FLAGS)
+    try:
+        for depth, name in enumerate([None, *names[:-1]]):  # None: WALK_ROOT itself, checked like the rest
+            if name is not None:
+                if depth <= checked:
+                    parent, fd = fd, _open_dir(name, fd, f"{what} {path}")
+                else:
+                    try:
+                        parent, fd = fd, os.open(name, DIR_FLAGS, dir_fd=fd)
+                    except OSError as err:
+                        raise _AgentPath(err.errno) from None
+                os.close(parent)
+            if depth <= checked:
+                st = os.fstat(fd)
+                if st.st_uid not in trusted or st.st_mode & 0o022:
+                    raise ValueError(f"{what} {path} is below a directory that someone other than root can change")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, names[-1]
 
 
 def ensure_home(home, uid, gid):
@@ -154,29 +339,15 @@ def ensure_home(home, uid, gid):
     or an image directory under them). Each is opened from the one above with O_NOFOLLOW, never by path, so a link
     is refused, not followed; the home itself is opened the same way, and checked and changed through that one
     descriptor (fstat, fchown), so what is checked is what is changed. No agent process runs yet at this point."""
-    parts = home.split("/")
-    if not home.startswith("/") or len(parts) < 2 or any(part in ("", ".", "..") for part in parts[1:]):
-        raise ValueError(f"the home {home!r} is not a plain absolute path below /")
-    above = [] if WALK_ROOT == "/" else WALK_ROOT.split("/")[1:]  # [] in the image
-    if parts[1:len(above) + 1] != above or len(parts) < len(above) + 2:
-        raise ValueError(f"the home {home} is not below {WALK_ROOT}")
-    trusted = {0, os.geteuid()}
-    fd = os.open(WALK_ROOT, DIR_FLAGS)
+    fd, name = _open_parent(home, "the home")
     try:
-        for name in [None, *parts[len(above) + 1:-1]]:  # None: WALK_ROOT itself, checked like the rest
-            if name is not None:
-                parent, fd = fd, _open_dir(name, fd, home)
-                os.close(parent)
-            st = os.fstat(fd)
-            if st.st_uid not in trusted or st.st_mode & 0o022:
-                raise ValueError(f"the home {home} is below a directory that someone other than root can change")
         made = False
         try:
-            top = _open_dir(parts[-1], fd, home)
+            top = _open_dir(name, fd, f"the home {home}")
         except FileNotFoundError:
-            os.mkdir(parts[-1], HOME_MODE, dir_fd=fd)
+            os.mkdir(name, HOME_MODE, dir_fd=fd)
             made = True
-            top = _open_dir(parts[-1], fd, home)
+            top = _open_dir(name, fd, f"the home {home}")
         try:
             st = os.fstat(top)
             if not stat.S_ISDIR(st.st_mode):
@@ -185,7 +356,7 @@ def ensure_home(home, uid, gid):
                 os.fchmod(top, HOME_MODE)  # whatever the umask
             if st.st_uid == uid:
                 return "made" if made else "kept"
-            if st.st_uid not in trusted:
+            if st.st_uid not in {0, os.geteuid()}:
                 raise ValueError(f"the home {home} is owned by uid {st.st_uid}, neither root nor the user's {uid}")
             os.fchown(top, uid, gid)  # the top only: a fresh volume (or the directory just made) becomes the user's
             return "made" if made else "handed over"
@@ -195,7 +366,7 @@ def ensure_home(home, uid, gid):
         os.close(fd)
 
 
-def drop_to(user):
+def drop_to(user, who="Hermes"):
     """Popen's uid arguments for `user`, and its passwd entry (None for no user). An empty name means "stay as
     I am", for a run outside the image only."""
     if not user:
@@ -207,7 +378,7 @@ def drop_to(user):
     except KeyError:
         raise ValueError(f"no such user: {user}") from None
     if entry.pw_uid == 0:
-        raise ValueError(f"{user} is root: Hermes never runs as root")
+        raise ValueError(f"{user} is root: {who} never runs as root")
     if os.geteuid() == entry.pw_uid:
         return {}, entry
     if os.geteuid() != 0:
@@ -215,15 +386,488 @@ def drop_to(user):
     return {"user": entry.pw_uid, "group": entry.pw_gid, "extra_groups": os.getgrouplist(user, entry.pw_gid)}, entry
 
 
+def approvald_entry():
+    """approvald's passwd entry. No such user (an image built before approvald was added), root, or a uid other
+    than APPROVALD_UID (the one the hook checks the endpoint's owner against): ValueError, exit 78."""
+    try:
+        entry = pwd.getpwnam(APPROVALD_USER)
+    except KeyError:
+        raise ValueError(f"no such user: {APPROVALD_USER} (approvald-user)") from None
+    if entry.pw_uid == 0 or entry.pw_uid != APPROVALD_UID:
+        raise ValueError(f"the user {APPROVALD_USER} has uid {entry.pw_uid}, not {APPROVALD_UID} (approvald-user)")
+    return entry
+
+
+def _open_file(name, dir_fd):
+    """(fd, fstat) of the regular file `name` in `dir_fd`, opened without following a link and without blocking;
+    None when there is nothing there, or a link, a fifo, an endpoint, a directory: anything but a regular file."""
+    try:
+        fd = os.open(name, FILE_FLAGS, dir_fd=dir_fd)
+    except OSError as err:
+        if err.errno in (errno.ENOENT, errno.ELOOP, errno.EMLINK, errno.ENXIO, errno.ENOTDIR, errno.EOPNOTSUPP):
+            return None
+        raise
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        return None
+    return fd, st
+
+
+def _read_ref(fd):
+    """At most REF_MAX_BYTES + 1 bytes: one more than a ref may hold, so an overlong file is seen as one."""
+    data = b""
+    while len(data) <= REF_MAX_BYTES:
+        chunk = os.read(fd, REF_MAX_BYTES + 1 - len(data))
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+def image_ref():
+    """The overlay commit the image was built from. Unreadable or empty: ValueError (exit 78), a fault of the image."""
+    try:
+        fd = os.open(OVERLAY_REF_FILE, FILE_FLAGS)
+    except OSError:
+        raise ValueError(f"the image's overlay ref {OVERLAY_REF_FILE} cannot be read") from None
+    try:
+        data = _read_ref(fd) if stat.S_ISREG(os.fstat(fd).st_mode) else b""
+    finally:
+        os.close(fd)
+    if not data.strip() or len(data) > REF_MAX_BYTES:
+        raise ValueError(f"the image's overlay ref {OVERLAY_REF_FILE} is empty or not one ref")
+    return data.strip()
+
+
+def ready_check(home):
+    """The HOLD word, or None when the box is ready to run (_ready, with the store's descriptor closed)."""
+    word, store = _ready(home)
+    if store is not None:
+        os.close(store)
+    return word
+
+
+def _ready(home):
+    """(None, the store's descriptor) when the box is ready to run: the descriptor the store was judged on, left
+    open for the pin. Else (the HOLD word, None): the first that applies, in this order: store-missing,
+    store-not-dir (a link too), store-owner, store-mode, env-missing, env-owner, env-mode, install-ref-missing,
+    install-ref-mismatch. Refusals raise ValueError (exit 78): no approvald user or the wrong uid (first), an image
+    without its overlay ref (after the env file), a path that is not where it must be.
+
+    It only looks. Every path below the agent's home (`home`; None outside the image, where every directory is
+    checked like the ones above a home) is opened from the directory above it with O_NOFOLLOW and judged through
+    the open descriptor (fstat), so the agent cannot swap a link in. It never creates, chowns or initialises
+    anything: a store the agent moved aside or replaced is HOLD, and only the control plane provisions."""
+    approvald_entry()
+    if os.path.dirname(ENV_FILE) != STORE_DIR:
+        raise ValueError(f"the env file {ENV_FILE} is not in the store {STORE_DIR}")
+    try:
+        parent, name = _open_parent(STORE_DIR, "approvald's store", home)
+    except _AgentPath as err:
+        return ("store-missing" if err.errno == errno.ENOENT else "store-not-dir"), None
+    try:
+        try:
+            store = os.open(name, DIR_FLAGS, dir_fd=parent)
+        except FileNotFoundError:
+            return "store-missing", None
+        except OSError as err:
+            if err.errno in (errno.ELOOP, errno.ENOTDIR, errno.EMLINK):
+                return "store-not-dir", None
+            raise
+    finally:
+        os.close(parent)
+    keep = False
+    try:
+        word = _judge_store(store)
+        if word is not None:
+            return word, None
+        image = image_ref()
+        try:
+            parent, name = _open_parent(INSTALLED_REF_FILE, "the install's ref", home)
+        except _AgentPath:
+            return "install-ref-missing", None
+        try:
+            opened = _open_file(name, parent)
+        finally:
+            os.close(parent)
+        if opened is None:
+            return "install-ref-missing", None
+        fd, _st = opened
+        try:
+            data = _read_ref(fd)
+        finally:
+            os.close(fd)
+        if not data.strip():
+            return "install-ref-missing", None
+        if len(data) > REF_MAX_BYTES or data.strip() != image:
+            return "install-ref-mismatch", None
+        keep = True
+        return None, store
+    finally:
+        if not keep:
+            os.close(store)
+
+
+def _judge_store(store):
+    """The store's HOLD word, or None, judged through its descriptor: a directory approvald owns, STORE_MODE, holding
+    a regular env file approvald owns, ENV_MODE (looked at, never read)."""
+    st = os.fstat(store)
+    if not stat.S_ISDIR(st.st_mode):
+        return "store-not-dir"
+    if st.st_uid != APPROVALD_UID:
+        return "store-owner"
+    if stat.S_IMODE(st.st_mode) != STORE_MODE:
+        return "store-mode"
+    opened = _open_file(os.path.basename(ENV_FILE), store)
+    if opened is None:
+        return "env-missing"
+    fd, st = opened
+    os.close(fd)
+    if st.st_uid != APPROVALD_UID:
+        return "env-owner"
+    if stat.S_IMODE(st.st_mode) != ENV_MODE:
+        return "env-mode"
+    return None
+
+
+class StorePinError(ValueError):
+    """The store could not be pinned, or the pin is not the store that was judged: a refusal (78), not a HOLD."""
+
+    def __init__(self, message, err=None):
+        super().__init__(message)
+        self.errno = err
+
+
+def _libc():
+    import ctypes  # only here: the mount calls are the one use, and a test replaces both functions
+    return ctypes, ctypes.CDLL(None, use_errno=True)
+
+
+def bind_mount(src, dst):
+    """mount(src, dst, NULL, MS_BIND, NULL) as root, through libc (no mount(8), no PATH). OSError on failure."""
+    ctypes, libc = _libc()
+    libc.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_void_p]
+    if libc.mount(os.fsencode(src), os.fsencode(dst), None, MS_BIND, None) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), dst)
+
+
+def unmount(path):
+    """umount2(path, MNT_DETACH | UMOUNT_NOFOLLOW). OSError on failure (EINVAL: nothing is mounted there)."""
+    ctypes, libc = _libc()
+    libc.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    if libc.umount2(os.fsencode(path), MNT_DETACH | UMOUNT_NOFOLLOW) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), path)
+
+
+def _open_pin():
+    parent, name = _open_parent(STORE_PIN, "the store's pin")
+    try:
+        try:
+            return _open_dir(name, parent, f"the store's pin {STORE_PIN}"), parent, name
+        except FileNotFoundError:
+            return None, parent, name
+    except BaseException:
+        os.close(parent)
+        raise
+
+
+def pin_store(store):
+    """Bind-mount the store judged on the descriptor `store` onto STORE_PIN, as root, and check the pin through a
+    descriptor: the same directory (st_dev, st_ino), approvald's, STORE_MODE, its env file approvald's regular file,
+    ENV_MODE. Before: a pin left from an earlier start is detached, and STORE_PIN made (root's, STORE_PIN_MODE) the
+    careful way, from the directory above with no link followed. Any failure: whatever was mounted here is
+    detached again and StorePinError (exit 78). Returns once pinned."""
+    judged = os.fstat(store)
+    try:
+        unmount(STORE_PIN)  # a pin left from an earlier start; EINVAL or ENOENT: there was none
+    except OSError as err:
+        if err.errno not in (errno.EINVAL, errno.ENOENT):
+            raise StorePinError(f"the old pin {STORE_PIN} could not be detached", err.errno) from None
+    try:
+        fd, parent, name = _open_pin()
+        try:
+            if fd is None:
+                os.mkdir(name, STORE_PIN_MODE, dir_fd=parent)
+                fd = _open_dir(name, parent, f"the store's pin {STORE_PIN}")
+        finally:
+            os.close(parent)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid not in {0, os.geteuid()}:
+                raise ValueError(f"the store's pin {STORE_PIN} is not a directory root owns")
+            if os.geteuid() == 0 and (st.st_uid, st.st_gid) != (0, 0):
+                os.fchown(fd, 0, 0)
+            if stat.S_IMODE(st.st_mode) != STORE_PIN_MODE:
+                os.fchmod(fd, STORE_PIN_MODE)
+        finally:
+            os.close(fd)
+    except OSError as err:
+        raise StorePinError(f"the store's pin {STORE_PIN} could not be made: {err}", err.errno) from None
+    except ValueError as err:
+        raise StorePinError(str(err)) from None
+    try:
+        bind_mount(f"/proc/self/fd/{store}", STORE_PIN)
+    except OSError as err:
+        raise StorePinError(f"the store could not be bound onto {STORE_PIN}", err.errno) from None
+    try:
+        pin, parent, _name = _open_pin()
+        os.close(parent)
+        if pin is None:
+            raise ValueError("the pin is gone")
+        try:
+            st = os.fstat(pin)
+            if (st.st_dev, st.st_ino) != (judged.st_dev, judged.st_ino):
+                raise ValueError("the pin is not the store that was checked")
+            if _judge_store(pin) is not None:
+                raise ValueError("the store seen through the pin is not approvald's")
+        finally:
+            os.close(pin)
+    except (OSError, ValueError) as err:
+        release_pin()
+        raise StorePinError(f"{STORE_PIN}: {err}") from None
+
+
+def release_pin():
+    """Detach the pin, best effort: a failure is logged and changes no exit code."""
+    try:
+        unmount(STORE_PIN)
+    except OSError as err:
+        log(f"could not detach {STORE_PIN}: {errno.errorcode.get(err.errno, err.errno)}")
+
+
+def make_endpoint_dir(gid):
+    """SOCKET_DIR made fresh, as root, before approvald starts: made if missing, owned by approvald (APPROVALD_UID,
+    `gid`), SOCKET_DIR_MODE, and the entry at SOCKET removed. So an endpoint there afterwards can only come from the
+    approvald about to start: a leftover never counts as ready. ValueError (exit 78) when SOCKET_DIR is a link, not
+    a directory, or a directory someone other than root or approvald owns, or when SOCKET is a directory."""
+    if os.path.dirname(SOCKET) != SOCKET_DIR:
+        raise ValueError(f"{SOCKET} is not in {SOCKET_DIR}")
+    what = f"approvald's run folder {SOCKET_DIR}"
+    parent, name = _open_parent(SOCKET_DIR, "approvald's run folder")
+    try:
+        try:
+            fd = _open_dir(name, parent, what)
+        except FileNotFoundError:
+            os.mkdir(name, SOCKET_DIR_MODE, dir_fd=parent)
+            fd = _open_dir(name, parent, what)
+    finally:
+        os.close(parent)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid not in {0, os.geteuid(), APPROVALD_UID}:
+            raise ValueError(f"{what} is owned by uid {st.st_uid}, neither root nor {APPROVALD_USER}")
+        if (st.st_uid, st.st_gid) != (APPROVALD_UID, gid):
+            os.fchown(fd, APPROVALD_UID, gid)
+        if stat.S_IMODE(st.st_mode) != SOCKET_DIR_MODE:
+            os.fchmod(fd, SOCKET_DIR_MODE)
+        leaf = os.path.basename(SOCKET)
+        try:
+            old = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if stat.S_ISDIR(old.st_mode):
+            raise ValueError(f"{SOCKET} is a directory")
+        os.unlink(leaf, dir_fd=fd)  # a stale endpoint from an earlier start (or anything else under its name)
+    finally:
+        os.close(fd)
+
+
+def approvald_is_ready():
+    """SOCKET exists, is a unix-domain endpoint (S_ISSOCK, by lstat) and approvald's uid owns it. Only a look at the
+    file: the supervisor makes no connection (a listener that has bound and not yet begun to accept is covered by
+    the hook, which fails closed)."""
+    try:
+        st = os.lstat(SOCKET)
+    except OSError:
+        return False
+    return stat.S_ISSOCK(st.st_mode) and st.st_uid == APPROVALD_UID
+
+
+def approvald_command():
+    """Through the pin only: the env file approvald's shell sources is the pinned store's, never a path in the home."""
+    return [APPROVALD_SHELL, "-c", APPROVALD_LOOP, "av-approvald", f"{STORE_PIN}/{os.path.basename(ENV_FILE)}",
+            APPROVALD_BIN]
+
+
+def approvald_env():
+    return {"HOME": STORE_PIN, "TMPDIR": f"{STORE_PIN}/run", "PATH": APPROVALD_PATH}
+
+
+def start_approvald(ids):
+    """approvald as its own user (`ids`, from drop_to), in its own session, in the pinned store, with approvald_env()
+    and nothing from the host env. The env file's path is an argument; its values reach only the shell's exec."""
+    return subprocess.Popen(approvald_command(), env=approvald_env(), cwd=STORE_PIN, stdin=subprocess.DEVNULL,
+                            start_new_session=True, **ids)
+
+
 def exit_code(status):
     return 128 + os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
 
 
-def main(argv):
-    command = argv[1:] or DEFAULT_COMMAND
+class Events:
+    """The signals and the children's exits, as flags the main loop reads: the handlers only record. A wake-up
+    pipe (signal.set_wakeup_fd) lets the loop sleep in select() until a signal, a child's exit (SIGCHLD) or a
+    deadline on CLOCK, with no timer signal: each stop step has its own monotonic deadline."""
+
+    def __init__(self):
+        self.stop = None  # the first SIGINT or SIGTERM; a second one changes nothing
+        self.recheck = False  # SIGUSR1: read only in HOLD
+        self.exited = {}  # pid -> wait status, for the children started here
+        self.ours = set()
+        self._r, self._w = os.pipe()
+        os.set_blocking(self._r, False)
+        os.set_blocking(self._w, False)
+
+    def arm(self):
+        signal.set_wakeup_fd(self._w, warn_on_full_buffer=False)
+        signal.signal(signal.SIGINT, self._on_stop)
+        signal.signal(signal.SIGTERM, self._on_stop)
+        signal.signal(signal.SIGUSR1, self._on_recheck)  # its default action would end the supervisor
+        signal.signal(signal.SIGCHLD, self._on_child)
+
+    def _on_stop(self, signum, _frame):
+        if self.stop is None:
+            self.stop = signum
+
+    def _on_recheck(self, _signum, _frame):
+        self.recheck = True
+
+    def _on_child(self, _signum, _frame):
+        pass  # the wake-up pipe is what matters
+
+    def track(self, popen):
+        """Watch a child just started. A status left under its pid (an earlier child that had the same pid) is
+        dropped first: a tracked pid never carries an old status. No reap runs between the start and this call, so
+        no status of this child can be lost here."""
+        self.exited.pop(popen.pid, None)
+        self.ours.add(popen.pid)
+        return popen
+
+    def forget(self, pid):
+        """A child whose exit has been handled: no longer ours, its status gone, so a later child that gets the same
+        pid is never read as exited. Only for a child nothing will wait on or signal again."""
+        self.exited.pop(pid, None)
+        self.ours.discard(pid)
+
+    def reap(self):
+        """Reap every child that has exited, orphans included (the first process must); never blocks."""
+        while True:
+            try:
+                pid, status = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                return
+            if pid == 0:
+                return
+            if pid in self.ours:
+                self.exited[pid] = status
+
+    def wait(self, seconds=None):
+        """Sleep until a signal or a child's exit, at most `seconds` (None: no bound), then reap."""
+        try:
+            select.select([self._r], [], [], None if seconds is None else max(0.0, seconds))
+        except InterruptedError:
+            pass
+        try:
+            while os.read(self._r, 512):
+                pass
+        except BlockingIOError:
+            pass
+        self.reap()
+
+    def wait_exit(self, pid, deadline):
+        """True once `pid` has exited (and been reaped); False when CLOCK passes `deadline` first."""
+        while pid not in self.exited:
+            left = deadline - CLOCK()
+            if left <= 0:
+                return False
+            self.wait(left)
+        return True
+
+    def wait_reaped(self, pid):
+        while pid not in self.exited:
+            self.wait()
+
+
+def _killpg(pgid, signum):
     try:
+        os.killpg(pgid, signum)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def stop_gateway(events, pid, signum, grace):
+    """The signal to the gateway, then up to `grace` s for it to exit, then SIGKILL of its whole process group
+    (always: nothing the gateway started outlives it). Returns once the gateway has been reaped."""
+    if pid not in events.exited:
+        log(f"{signal.Signals(signum).name}: passing it on to the gateway, {grace:g} s to exit")
+        try:
+            os.kill(pid, signum)
+        except ProcessLookupError:
+            pass
+        if not events.wait_exit(pid, CLOCK() + grace):
+            log("the gateway is still running at its deadline: killing its process group")
+    _killpg(pid, signal.SIGKILL)
+    events.wait_reaped(pid)
+
+
+def stop_approvald(events, pid, grace):
+    """SIGTERM to approvald, up to `grace` s for it to exit, then SIGKILL of its whole process group. When
+    approvald has already exited, SIGTERM goes to what is left of its group, which gets the same grace before the
+    kill. Returns once approvald has been reaped."""
+    deadline = CLOCK() + grace
+    if pid not in events.exited:
+        log(f"stopping approvald, {grace:g} s to exit")
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        if not events.wait_exit(pid, deadline):
+            log("approvald is still running at its deadline: killing its process group")
+    else:
+        _killpg(pid, signal.SIGTERM)
+        while _group_alive(pid) and CLOCK() < deadline:
+            events.wait(min(READY_POLL_S, deadline - CLOCK()))
+    _killpg(pid, signal.SIGKILL)
+    events.wait_reaped(pid)
+
+
+class RestartWindow:
+    """The gateway's restarts (starts after an exit 75; the first start is not one), as CLOCK times. A restart is
+    allowed when fewer than RESTART_LIMIT remain after dropping those more than RESTART_WINDOW_S old."""
+
+    def __init__(self):
+        self.times = deque()
+
+    def allow(self, now):
+        while self.times and now - self.times[0] > RESTART_WINDOW_S:
+            self.times.popleft()
+        if len(self.times) >= RESTART_LIMIT:
+            return False
+        self.times.append(now)
+        return True
+
+
+def main(argv):
+    events = Events()
+    events.arm()  # first: a SIGUSR1 before this point would end the supervisor
+    command = argv[1:] or DEFAULT_COMMAND
+    try:  # THE ONE-TIME CHECKS: never run again
         env = child_env(os.environ, named_list())
         ids, user = drop_to(os.environ.get("AV_BOX_USER", "hermes"))
+        grace, approvald_grace, ready_bound = stop_settings(os.environ)
         write_community(os.environ, COMMUNITY_FILE)
         if user is not None:  # after the community: a refusal of the pair changes nothing on disk
             home_state = ensure_home(user.pw_dir, user.pw_uid, user.pw_gid)
@@ -232,65 +876,139 @@ def main(argv):
     except (OSError, ValueError) as err:
         log(f"refused to start: {err}")
         return EX_CONFIG
-
-    grace = grace_seconds(os.environ)
+    home = user.pw_dir if user is not None else None
     if user is not None:  # the user's passwd home, always: never the host env's (HOME is not on the list), never root's
         env["HOME"] = user.pw_dir
-    state = {"pid": None, "stopping": False, "signum": signal.SIGTERM}
 
-    def on_stop(signum, _frame):
-        if state["stopping"]:
-            return
-        state["stopping"] = True
-        state["signum"] = signum
-        if state["pid"] is None:
-            return
-        log(f"{signal.Signals(signum).name}: passing it on, {grace:g} s to exit")
-        signal.setitimer(signal.ITIMER_REAL, grace)
+    # READY TO RUN, or HOLD until a SIGUSR1 finds it ready. Only the ready check runs again.
+    shown = None
+    while True:
+        if events.stop is not None:
+            log(f"{signal.Signals(events.stop).name} in HOLD: nothing to stop")
+            return 128 + events.stop
+        events.recheck = False
         try:
-            os.kill(state["pid"], signum)
-        except ProcessLookupError:
-            pass
-
-    def on_deadline(_signum, _frame):
-        log("still running at the deadline: killing its process group")
-        try:
-            os.killpg(state["pid"], signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-
-    signal.signal(signal.SIGALRM, on_deadline)
-    signal.signal(signal.SIGINT, on_stop)
-    signal.signal(signal.SIGTERM, on_stop)
-
-    home = user.pw_dir if user is not None else ""  # ensure_home has just made it a real directory
-    try:
-        child = subprocess.Popen(
-            command, env=env, cwd=home if os.path.isdir(home) else "/",
-            stdin=subprocess.DEVNULL, start_new_session=True, **ids,
-        )
-    except OSError as err:
-        log(f"could not start {command[0]}: {err}")
-        return 127
-    state["pid"] = child.pid
-    log(f"started {command[0]} as pid {child.pid} with {len(env)} named variables")
-    if state["stopping"]:  # a signal landed between the handlers and the start
-        state["stopping"] = False
-        on_stop(state["signum"], None)  # the signal that landed, passed on as it came
-
-    while True:  # waits without polling; a handler runs and the wait resumes
-        pid, status = os.waitpid(-1, 0)
-        if pid == child.pid:
+            word, store = _ready(home)
+        except (OSError, ValueError) as err:
+            log(f"refused to start: {err}")
+            return EX_CONFIG
+        if word is None:
             break
-    signal.setitimer(signal.ITIMER_REAL, 0)
-    if state["stopping"]:
-        try:  # nothing the command started outlives it on a stop
-            os.killpg(child.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-    code = exit_code(status)
-    log(f"{command[0]} ended with {code}")
-    return code
+        if word != shown:
+            say(f"av-box: hold reason={word}")
+            shown = word
+        while not events.recheck and events.stop is None:
+            events.wait()
+        if events.stop is None:
+            log("SIGUSR1: checking again")
+    # From here on SIGUSR1 is ignored for the rest of the process's life: at most one pair of children.
+
+    # THE PIN, once: the store judged on `store` is bound onto STORE_PIN, and approvald only ever sees the pin.
+    try:
+        pin_store(store)
+    except StorePinError as err:
+        say("av-box: refuse reason=store-pin" + (f" errno={errno.errorcode.get(err.errno, err.errno)}"
+                                                 if err.errno else ""))
+        log(f"refused to start: {err}")
+        return EX_CONFIG
+    finally:
+        os.close(store)
+    try:
+        return run_children(events, command, env, ids, home, grace, approvald_grace, ready_bound)
+    finally:
+        release_pin()  # on every way out once pinned
+
+
+def run_children(events, command, env, ids, home, grace, approvald_grace, ready_bound):
+    """approvald, its readiness, then the gateway, until one of the exit rules ends it (README: exit codes)."""
+    try:
+        approvald_ids, entry = drop_to(APPROVALD_USER, "approvald")
+        make_endpoint_dir(entry.pw_gid)
+    except (OSError, ValueError) as err:
+        log(f"refused to start: {err}")
+        return EX_CONFIG
+    if events.stop is not None:
+        return 128 + events.stop
+    try:
+        approvald = events.track(start_approvald(approvald_ids))
+    except OSError as err:
+        log(f"could not start approvald: {err}")
+        return EX_NOT_STARTED
+    log(f"started approvald as pid {approvald.pid}")
+
+    deadline = CLOCK() + ready_bound
+    while True:
+        if events.stop is not None:
+            stop_approvald(events, approvald.pid, approvald_grace)
+            return 128 + events.stop
+        if approvald.pid in events.exited or CLOCK() >= deadline:
+            stop_approvald(events, approvald.pid, approvald_grace)
+            say("av-box: approvald not ready")
+            return EX_UNAVAILABLE
+        if approvald_is_ready():
+            break
+        events.wait(min(READY_POLL_S, deadline - CLOCK()))
+
+    def start_gateway():
+        """The gateway, if approvald is still alive this moment (a reap just before): else None, and the caller
+        exits 69. The same named env, HOME, cwd and user at every start."""
+        events.reap()
+        if approvald.pid in events.exited:
+            return None
+        return events.track(subprocess.Popen(
+            command, env=env, cwd=home if home is not None and os.path.isdir(home) else "/",
+            stdin=subprocess.DEVNULL, start_new_session=True, **ids,
+        ))
+
+    def approvald_gone():
+        say("av-box: approvald exited")
+        stop_approvald(events, approvald.pid, approvald_grace)  # what is left of its group
+        return EX_UNAVAILABLE
+
+    restarts = RestartWindow()
+    gateway = None
+    while True:  # the gateway's (re)starts; `gateway` is None before each start
+        if gateway is None:
+            if events.stop is not None:
+                stop_approvald(events, approvald.pid, approvald_grace)
+                return 128 + events.stop
+            try:
+                gateway = start_gateway()
+            except OSError as err:
+                log(f"could not start {command[0]}: {err}")
+                stop_approvald(events, approvald.pid, approvald_grace)
+                return EX_NOT_STARTED
+            if gateway is None:
+                return approvald_gone()
+            log(f"started {command[0]} as pid {gateway.pid} with {len(env)} named variables")
+
+        events.wait()
+        events.recheck = False  # SIGUSR1 outside HOLD: ignored
+        if events.stop is not None:
+            stop_gateway(events, gateway.pid, events.stop, grace)
+            stop_approvald(events, approvald.pid, approvald_grace)
+            return 128 + events.stop
+        if approvald.pid in events.exited:  # beats a gateway exit found in the same pass; never restarted
+            say("av-box: approvald exited")
+            stop_gateway(events, gateway.pid, signal.SIGTERM, grace)
+            stop_approvald(events, approvald.pid, approvald_grace)
+            return EX_UNAVAILABLE
+        if gateway.pid in events.exited:
+            status = events.exited[gateway.pid]
+            gateway.returncode = exit_code(status)  # reaped here: subprocess must not wait for it again
+            _killpg(gateway.pid, signal.SIGKILL)  # nothing the gateway started outlives it
+            code = exit_code(status)
+            log(f"{command[0]} ended with {code}")
+            if os.WIFEXITED(status) and code == RESTART_STATUS:
+                if not restarts.allow(CLOCK()):
+                    say("av-box: gateway restart limit")
+                    stop_approvald(events, approvald.pid, approvald_grace)
+                    return EX_UNAVAILABLE
+                events.forget(gateway.pid)  # handled: its pid may come back for a later child
+                gateway = None  # started again at the top, unless a stop or approvald's exit comes first
+                continue
+            stop_approvald(events, approvald.pid, approvald_grace)
+            return code
 
 
 if __name__ == "__main__":

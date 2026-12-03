@@ -12,14 +12,18 @@ The walk that checks the directories above the home starts at the supervisor's W
 tests point it at their own tmp_path (in the launcher, and by load_supervisor), so they pass wherever pytest's temp
 folder lives: CI's /tmp is 1777, which the production walk rightly refuses. The production value, the production walk
 under a 1777 directory, and the checks on the walk root itself are tested below.
+
+Since B2 the command starts only once approvald is up and the box is ready, so the tests that run main() do it in the
+stand-in box of box_world.py (its launcher fakes this user the same way, its home at tmp_path/home/hermes).
 """
 import importlib.util
 import json
 import os
 import re
+import signal
 import stat
-import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -33,23 +37,10 @@ FAKE_USER = "av-home-test"
 #: A uid and gid that are not this process's: the user a root-owned home is handed to.
 OTHER_UID, OTHER_GID = os.getuid() + 4242, os.getgid() + 4242
 
-LAUNCHER = """
-import importlib.util, json, os, pwd, sys
-from pathlib import Path
-spec = importlib.util.spec_from_file_location("av_box_supervisor", sys.argv[1])
-sup = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(sup)
-sup.COMMUNITY_FILE = Path(sys.argv[2])
-fake = json.loads(sys.argv[3])
-sup.WALK_ROOT = fake["walk_root"]
-real = pwd.getpwnam
-def getpwnam(name):
-    if name != fake["name"]:
-        return real(name)
-    return pwd.struct_passwd((name, "x", os.getuid(), os.getgid(), "", fake["home"], "/bin/sh"))
-pwd.getpwnam = getpwnam
-sys.exit(sup.main([sys.argv[1], *sys.argv[4:]]))
-"""
+_spec = importlib.util.spec_from_file_location("av_box_world_home", Path(__file__).with_name("box_world.py"))
+bw = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(bw)
+assert bw.HERMES_NAME == FAKE_USER
 
 #: The child reports what it was given, then marks that it ran.
 CHILD = """
@@ -69,21 +60,37 @@ def load_supervisor(walk_root=None):
     return module
 
 
-def run(tmp_path, home, host_home="unset", user=FAKE_USER):
-    """The supervisor's main() with the fake user whose passwd home is `home`; the host env's HOME as given."""
-    (tmp_path / "launch.py").write_text(LAUNCHER)
+def start(tmp_path, host_home="unset", user=FAKE_USER):
+    """The supervisor's main() in the stand-in box, with the fake user whose passwd home is tmp_path/home/hermes (or
+    no user); the host env's HOME as given. The box is provisioned when its home is already a real directory."""
+    world = bw.World(tmp_path, user=bool(user))
+    home = world.home
+    if not user or (home.is_dir() and not home.is_symlink()):
+        world.provision()
     (tmp_path / "child.py").write_text(CHILD)
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "AV_BOX_USER": user, **COMMUNITY}
+    extra = {"AV_BOX_USER": user} if user else {}
     if host_home != "unset":
-        env["HOME"] = host_home
-    done = subprocess.run(
-        [sys.executable, str(tmp_path / "launch.py"), str(SUPERVISOR), str(tmp_path / "community.json"),
-         json.dumps({"name": FAKE_USER, "home": str(home), "walk_root": str(tmp_path)}), sys.executable, str(tmp_path / "child.py"),
-         str(tmp_path / "ran")],
-        env=env, capture_output=True, text=True, timeout=30,
-    )
-    report = json.loads(done.stdout.splitlines()[0]) if done.returncode == 0 and done.stdout else None
+        extra["HOME"] = host_home
+    world.start([sys.executable, str(tmp_path / "child.py"), str(tmp_path / "ran")], extra)
+    return world
+
+
+def finished(world):
+    try:
+        code, out, err = world.finish(timeout=30)
+    finally:
+        world.cleanup()
+    done = types.SimpleNamespace(returncode=code, stdout=out, stderr=err)
+    report = json.loads(out.splitlines()[0]) if code == 0 and out else None
     return done, report
+
+
+def run(tmp_path, home, host_home="unset", user=FAKE_USER):
+    """The supervisor's main() with the fake user whose passwd home is `home` (always tmp_path/home/hermes, the stand-in
+    box's); the host env's HOME as given."""
+    if user:
+        assert home == tmp_path / "home" / "hermes"
+    return finished(start(tmp_path, host_home, user))
 
 
 def a_home(tmp_path):
@@ -119,12 +126,23 @@ def test_with_no_user_named_the_host_env_home_still_never_reaches_the_child(tmp_
 
 
 def test_a_missing_home_is_created_closed_and_owned_by_the_user(tmp_path):
+    """B2: a home made here is empty, so approvald's store is missing: HOLD (store-missing), and the store is not
+    made. Once the control plane has provisioned it, SIGUSR1 starts the box, with the home made here as HOME."""
     home = a_home(tmp_path)
-    done, report = run(tmp_path, home, "/root")
+    world = start(tmp_path, "/root")
+    try:
+        world.wait_err("av-box: hold reason=store-missing")
+        st = os.lstat(home)
+        assert stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()
+        assert stat.S_IMODE(st.st_mode) == 0o700
+        assert os.listdir(home) == []  # HOLD makes nothing in it
+        world.provision()
+        world.signal(signal.SIGUSR1)
+    except BaseException:
+        world.cleanup()
+        raise
+    done, report = finished(world)
     assert done.returncode == 0, done.stderr
-    st = os.lstat(home)
-    assert stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()
-    assert stat.S_IMODE(st.st_mode) == 0o700
     assert report["HOME"] == str(home) and os.path.samefile(report["cwd"], home)
 
 
