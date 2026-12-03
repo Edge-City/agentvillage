@@ -24,10 +24,14 @@ What it does, in this process, alongside a running gateway or without one:
    stored once.
 
 It prints one JSON line, `{"backup": <status>, "events": <status>, "sent": n,
-"left": n, "timedOut": bool}`, and always exits 0 within the budget (the work
-runs on a daemon thread, and the process leaves through `os._exit` when the
-budget is spent). Safe to call twice (the second finds nothing to do) and safe
-to skip: whatever is not sent stays on disk for the next process, as today.
+"left": n, "timedOut": bool}`, and exits within the budget (the work runs on a
+daemon thread, and the process leaves through `os._exit` when the budget is
+spent) with its outcome (`outcome`): 0 when the flush finished (everything sent,
+or nothing to send), 1 when the backup failed or a send failed with events left
+(`events: "failed"`, `sendFailed`), EXIT_TIMEOUT (3) only when the budget ran
+out with work left and no error seen. An error wins over a timeout. Safe to call twice (the second finds
+nothing to do) and safe to skip: whatever is not sent stays on disk for the
+next process, as today. Whether a job runs is `install/sleep.ts quiesce`'s check.
 """
 
 from __future__ import annotations
@@ -46,6 +50,10 @@ DEFAULT_BUDGET_S = 20.0
 MAX_BUDGET_S = 120.0
 #: Between two event passes while a batch is still waiting.
 PASS_INTERVAL_S = 0.5
+#: The exits: the flush finished; it failed; its budget ran out with work left (install/sleep.ts QUIESCE_STEP_TIMEOUT_EXIT).
+EXIT_DONE = 0
+EXIT_ERROR = 1
+EXIT_TIMEOUT = 3
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 MODULE_NAME = "hermes_plugins.av_events"
@@ -115,13 +123,36 @@ def quiesce(collector: Any, deadline: float, out: dict, sleep: Callable[[float],
         left = waiting(buffer.root)
         out["left"] = left
         out["sent"] = max(0, before - left)
+        # A send that failed (ingest refused or errored: the batch waits in the retry backoff, or this token is
+        # blocked) is recorded at once, so a budget that runs out after it still reads as a failure (outcome).
+        if left and send_failed(collector):
+            out["sendFailed"] = True
+        else:
+            out.pop("sendFailed", None)
         if left == 0:
             out["events"] = "drained"
             return out
         if time.monotonic() + PASS_INTERVAL_S >= deadline:
-            out["events"] = "left"
+            out["events"] = "failed" if out.get("sendFailed") else "left"
             return out
         sleep(PASS_INTERVAL_S)
+
+
+def send_failed(collector: Any) -> bool:
+    """Whether the last pass left a batch waiting on a failed send: in the retry backoff, or this token blocked."""
+    return bool(getattr(collector, "_backoff", None)) or bool(getattr(collector, "_auth_blocked_until", 0.0))
+
+
+def outcome(out: dict) -> int:
+    """The exit for a recorded `out`. An error wins over a timeout (the lead's ruling on ov#652 S1): a failed backup,
+    or events left behind a failed send, is EXIT_ERROR even when the budget also ran out. EXIT_TIMEOUT is only for
+    work the budget cut short with no error seen."""
+    if (out.get("events") in ("error", "failed") or out.get("backup") in ("error", "failed")
+            or (out.get("sendFailed") and out.get("events") != "drained")):
+        return EXIT_ERROR
+    if out.get("timedOut") or out.get("events") in ("starting", "sending", "left") or out.get("backup") == "running":
+        return EXIT_TIMEOUT
+    return EXIT_DONE
 
 
 def budget_from(argv: list[str]) -> float:
@@ -156,7 +187,7 @@ def main(argv: list[str]) -> None:
     sys.stdout.write(json.dumps(out, sort_keys=True) + "\n")
     sys.stdout.flush()
     # No atexit drain and no waiting on the daemon thread: the budget is the bound.
-    os._exit(0)
+    os._exit(outcome(out))
 
 
 if __name__ == "__main__":

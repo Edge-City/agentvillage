@@ -1,4 +1,4 @@
-import { postVillageRuntimeAllowed } from "../skills/index-network/scripts/post-village-policy";
+import { zzzTickerAllowed } from "./zzz_sleep_gate";
 /** Installer-owned Hermes job for enabled zzzbot projections. No resident-created cron. */
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -337,7 +337,7 @@ function confirmed(list: Job[], prompt: string, policyOn = true): boolean {
 export function verifyZzzManagedJob(home: string, installed: boolean, script: Buffer | null): void {
   if (installed) {
     stateDirUsable(home);
-    if (!confirmed(jobs(home), readFileSync(join(home, PROMPT), "utf8").trimEnd(), postVillageRuntimeAllowed(home, "zzz_pairs"))) throw new Error("zzz_job_not_confirmed");
+    if (!confirmed(jobs(home), readFileSync(join(home, PROMPT), "utf8").trimEnd(), zzzTickerAllowed(home, "zzz_pairs"))) throw new Error("zzz_job_not_confirmed");
     const dir = realScriptsDir(home);
     const shim = dir && join(dir, ZZZ_JOB_SCRIPT);
     if (!shim || !plainFile(shim) || !script || !readFileSync(shim).equals(script)) throw new Error("zzz_shim_mismatch");
@@ -393,9 +393,9 @@ export function reconcileZzzManagedJob(home: string, installed: boolean): void {
   if (id !== undefined && (typeof id !== "string" || !ID.test(id))) throw new Error("zzz_job_invalid");
   jobApi(python, home, { action: "install", ...(id ? { id } : {}), name: ZZZ_JOB_NAME,
     prompt, script: ZZZ_JOB_SCRIPT, schedule: ZZZ_JOB_SCHEDULE,
-    toolsets: [...ZZZ_JOB_TOOLSETS], home, post_village: true, accepted_schedules: [ZZZ_JOB_SCHEDULE], keep_paused: !postVillageRuntimeAllowed(home, "zzz_pairs") || current[0]?.enabled !== true });
+    toolsets: [...ZZZ_JOB_TOOLSETS], home, post_village: true, accepted_schedules: [ZZZ_JOB_SCHEDULE], keep_paused: !zzzTickerAllowed(home, "zzz_pairs") || current[0]?.enabled !== true });
   const installedJob = jobs(home);
-  if (!confirmed(installedJob, prompt, postVillageRuntimeAllowed(home, "zzz_pairs"))) throw new Error("zzz_job_not_confirmed");
+  if (!confirmed(installedJob, prompt, zzzTickerAllowed(home, "zzz_pairs"))) throw new Error("zzz_job_not_confirmed");
   const confirmedId = installedJob[0].id;
   if (typeof confirmedId !== "string" || !ID.test(confirmedId)) throw new Error("zzz_job_invalid");
   syncZzzInstalledJobId(home, confirmedId);

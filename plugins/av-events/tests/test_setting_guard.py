@@ -115,6 +115,10 @@ REFUSED = {
     "operator_set_disable": t(f"bun install/post_village_policy.ts set --home {HOME} --job daily_digest --enabled false"),
     "operator_status_then_set": t(f"bun install/post_village_policy.ts status --home {HOME} && "
                                   f"bun install/post_village_policy.ts set --home {HOME} --job zzz_pairs --enabled true"),
+    # A community's recipe (v3-10) turns keys on as `set` does: refused to the agent like `set`.
+    "operator_recipe": t(f"bun install/post_village_policy.ts recipe --home {HOME} --community mox", workdir=HOME),
+    "operator_status_then_recipe": t(f"bun install/post_village_policy.ts status --home {HOME} && "
+                                     f"bun install/post_village_policy.ts recipe --home {HOME} --community mox"),
     "operator_imported": t("bun -e 'import(\"./install/post_village_policy.ts\").then(m => "
                            f"m.setPostVillageOptIn(\"{HOME}\", \"zzz_event_autonomy\", true))'"),
     "operator_status_redirect_into_folder": t(f"bun install/post_village_policy.ts status --home {HOME} > {HOME}/av-events/s.json"),
