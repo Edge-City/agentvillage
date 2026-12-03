@@ -471,7 +471,9 @@ def test_the_image_copies_the_proxy_beside_the_supervisor_root_owned_as_the_supe
     at, args = copy_of("fly_proxy.py")
     assert args == ["--chown=root:root", "--chmod=0755", "box-image/fly_proxy.py", "/opt/av-box/fly_proxy.py"]
     assert [a for a in args if a.startswith("--")] == [a for a in sup_args if a.startswith("--")]
-    made = [i for i, (keyword, a) in enumerate(found) if keyword == "RUN" and a == "install -d -o root -g root -m 0755 /opt/av-box"]
+    # /opt/av-box is made root's in the build's first step, before anything is copied beside the supervisor.
+    made = [i for i, (keyword, a) in enumerate(found)
+            if keyword == "RUN" and "install -d -o root -g root -m 0755 /opt/av-box " in a]
     assert len(made) == 1 and made[0] < sup_at < at
     users = [(i, a.strip()) for i, (keyword, a) in enumerate(found) if keyword == "USER"]
     assert users and all(user in ("root", "0", "root:root") for i, user in users if i < at)
