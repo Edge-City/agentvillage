@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync }
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 
-import { EXIT, KNOWLEDGE_STALE_MS, runSleepCommand, staleWake } from "../sleep";
+import { EXIT, KNOWLEDGE_STALE_MS, QUIESCE_KILL_GRACE_MS, quiesceCommand, runSleepCommand, staleWake } from "../sleep";
 
 // install/sleep.ts, the control plane's commands on a sleeping box (docs/sleep-mode.md).
 // The community pack arguments of `wake` are in sleep_wake_pack.test.ts. Since them, the
@@ -91,3 +91,30 @@ test("the command line: one JSON line on stdout, exit 0", () => {
   expect(off.stdout.toString().trim().split("\n")).toHaveLength(1);
   expect(JSON.parse(off.stdout.toString())).toEqual({ ok: true, knowledgeSync: "unconfigured", reason: "unset" });
 });
+
+// ── quiesce (the wrapper; plugins/av-events/tests/test_quiesce.py tests the Python step) ──
+
+test("quiesce: a Python step that hangs is killed at budget + grace and reported, exit 0", () => {
+  const script = join(home, "hang.py");
+  writeFileSync(script, "import time\ntime.sleep(60)\n");
+  const started = Date.now();
+  const result = quiesceCommand(home, "python3", 1, script);
+  const took = Date.now() - started;
+  expect(result).toEqual({ code: 0, out: { ok: true, quiesce: "timeout" } });
+  expect(took).toBeGreaterThanOrEqual(1000);
+  expect(took).toBeLessThan(1000 + QUIESCE_KILL_GRACE_MS + 3000);
+}, 20_000);
+
+test("quiesce: the step's JSON line is passed on; no Python or no script is reported, exit 0", () => {
+  const script = join(home, "ok.py");
+  writeFileSync(script, "import json, sys\nprint('noise')\nprint(json.dumps({'backup': 'unchanged', 'budget': sys.argv[2]}))\n");
+  expect(quiesceCommand(home, "python3", 7, script)).toEqual({ code: 0, out: { ok: true, quiesce: "done", backup: "unchanged", budget: "7" } });
+  expect(quiesceCommand(home, join(home, "no-python"), 1, script).out).toEqual({ ok: true, quiesce: "no-python" });
+  expect(quiesceCommand(home, "python3", 1, join(home, "absent.py")).out).toEqual({ ok: true, quiesce: "no-script" });
+});
+
+test("quiesce: the real plugins/av-events/quiesce.py on a box with no events token is inactive, exit 0", () => {
+  const result = quiesceCommand(home, "python3", 5);
+  expect(result.code).toBe(0);
+  expect(result.out).toMatchObject({ ok: true, quiesce: "done", events: "inactive", backup: "unconfigured", timedOut: false });
+}, 30_000);

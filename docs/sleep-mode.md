@@ -24,6 +24,7 @@ Each prints one JSON line. Exit codes: 0 done, 1 a step failed, 2 refused before
 | Command | When | What |
 |---|---|---|
 | `wake [pack arguments]` | Right after a box starts or resumes | With pack arguments: the community knowledge pack they name, whatever the sleep-mode switch says, and never the Edge City India sync (below). With none: nothing under sleep mode; off, the Edge City India sync when stale, as before. Always exit 0 |
+| `quiesce` | Right before a suspend or stop | `plugins/av-events/quiesce.py` in Hermes's Python: one memory snapshot pass now (content-addressed, so an unchanged workspace uploads nothing), then the buffered events sent until none waits. At most 20 s; the wrapper kills the Python step 5 s later. Always exit 0, safe twice, and safe to skip: what is not sent stays on disk for the next process, as today. Run it no sooner than about 10 s after the last turn: it does not wait for Hermes's background memory review |
 
 ### `wake` and the community knowledge pack
 
