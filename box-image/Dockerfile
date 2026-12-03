@@ -66,6 +66,13 @@ RUN set -eu; \
     install -d -o hermes -g "$(id -g hermes)" -m 0700 /home/hermes; \
     test "$(getent passwd hermes | cut -d: -f6)" = /home/hermes
 
+# Hermes's data folder is under that home, so on the box's volume. The pinned base's config has
+# `ENV HERMES_HOME=/opt/data` (and `VOLUME /opt/data`), and every process in a container inherits an image's ENV:
+# left as it was, Hermes and the installer would read and write /opt/data, off the volume, and never see the
+# `$HOME/.hermes/.env` the control plane's setEnv writes. The supervisor gives its own child this value whatever the
+# host says; this line is for the processes it does not start (the control plane's host exec).
+ENV HERMES_HOME=/home/hermes/.hermes
+
 # The programs the control plane's host exec runs (`runuser -u hermes -- bash ...` as the agent, `bash` as root),
 # and /bin/sh, which the supervisor starts approvald's loop with: each must be on the base, and the file it
 # resolves to, and every folder above that, root's and not writable by group or other. Nobody had checked the

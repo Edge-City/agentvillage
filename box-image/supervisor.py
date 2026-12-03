@@ -131,6 +131,12 @@ JS_TRIM = ("\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2
 #: home whatever the host env says (HOME is not on hermes-env.names), and so is its cwd. The control plane mounts the
 #: box's volume directly at /home/hermes, so at start it may be a fresh, root-owned mount hiding the image's
 #: directory: ensure_home hands its top to the user, as root, before the drop.
+#: HERMES'S DATA FOLDER (F-37 run 1c C24): <home>/.hermes, given to the child whatever the host env says, as HOME is.
+#: The pinned base's image config sets HERMES_HOME=/opt/data, a folder off the box's volume, and a container's
+#: processes inherit an image's ENV: passed on as it came, Hermes would read /opt/data/.env, never the
+#: $HOME/.hermes/.env the control plane's setEnv writes, and keep its state where a stop loses it. The Dockerfile sets
+#: the same value for the processes this supervisor does not start (the control plane's host exec).
+HERMES_DIR = ".hermes"
 HOME_MODE = 0o700  # a home made here: useradd -m's on Debian trixie, the base's distribution (Railway's, by cp notes)
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 #: A file opened for a look (fstat) or a short read: no link followed, and a fifo the agent planted never blocks.
@@ -950,6 +956,10 @@ def main(argv):
     home = user.pw_dir if user is not None else None
     if user is not None:  # the user's passwd home, always: never the host env's (HOME is not on the list), never root's
         env["HOME"] = user.pw_dir
+        hermes_home = f"{user.pw_dir}/{HERMES_DIR}"  # under the home, so on the volume: never the host env's
+        if os.environ.get("HERMES_HOME") not in (None, hermes_home):
+            log("HERMES_HOME: the host env's value is not the home's .hermes and is not used")
+        env["HERMES_HOME"] = hermes_home
 
     # READY TO RUN, or HOLD until a SIGUSR1 finds it ready. Only the ready check runs again.
     shown = None

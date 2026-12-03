@@ -241,7 +241,7 @@ launcher) and the **Hermes gateway**. In order, at each start:
   `HERMES_SCALE_TO_ZERO` on, every suspend fails `EACCES`, Hermes abandons it and re-dials: fail-awake, nothing
   lost, the control plane's backstop the only sleep. The grant is the B2 image's, after each socket verb is
   measured. Until then the control plane leaves `HERMES_SCALE_TO_ZERO` unset; nothing in this repo sets it.
-  `HERMES_HOME` is passed on as the host sets it; the supervisor does not invent it.
+  `HERMES_HOME` is on the list, but in the image the supervisor sets it itself (see Home).
 - **Home** (lead ruling on ov#647 review N1). The agent's home is `/home/hermes` on every host, as on
   Railway. The Dockerfile makes it `hermes`'s passwd home: the pinned Hermes base has the user (uid 10000)
   with the home `/opt/data`, and that is replaced with `usermod -d` (nothing is moved; `/opt/data` stays as
@@ -249,6 +249,13 @@ launcher) and the **Hermes gateway**. In order, at each start:
   passwd home, whatever the host env says (a container runtime gives root's `/root`), and its working
   directory is that home. With `AV_BOX_USER` empty (a run outside the image, not as root) Hermes gets no
   `HOME`.
+  - **Hermes's data folder is `<home>/.hermes`**, so `/home/hermes/.hermes`, on the volume. The supervisor gives
+    Hermes that `HERMES_HOME` whatever the host env says, and the Dockerfile sets the same value as the image's
+    `ENV` for the processes the supervisor does not start (the control plane's host exec). The pinned base's
+    image config has `HERMES_HOME=/opt/data`, a folder off the volume: passed on as it came, Hermes would read
+    `/opt/data/.env` and never the `$HOME/.hermes/.env` the control plane's setEnv writes, and a stop would lose
+    its state. A host value that differs is logged by name and not used. With `AV_BOX_USER` empty, `HERMES_HOME`
+    is passed on as the host sets it.
   - The control plane mounts the box's volume directly at `/home/hermes`, so at start it may be a fresh,
     root-owned mount hiding the image's directory. Before Hermes starts, as root, the supervisor makes sure
     the home is a real directory `hermes` owns: missing, it is made (0700); owned by root, its top directory

@@ -45,7 +45,7 @@ assert bw.HERMES_NAME == FAKE_USER
 #: The child reports what it was given, then marks that it ran.
 CHILD = """
 import json, os, pathlib, sys
-print(json.dumps({"HOME": os.environ.get("HOME"), "cwd": os.getcwd(), "uid": os.getuid(), "names": sorted(os.environ)}))
+print(json.dumps({"HOME": os.environ.get("HOME"), "HERMES_HOME": os.environ.get("HERMES_HOME"), "cwd": os.getcwd(), "uid": os.getuid(), "names": sorted(os.environ)}))
 pathlib.Path(sys.argv[1]).write_text("up")
 """
 
@@ -60,7 +60,7 @@ def load_supervisor(walk_root=None):
     return module
 
 
-def start(tmp_path, host_home="unset", user=FAKE_USER):
+def start(tmp_path, host_home="unset", user=FAKE_USER, host_hermes_home="unset"):
     """The supervisor's main() in the stand-in box, with the fake user whose passwd home is tmp_path/home/hermes (or
     no user); the host env's HOME as given. The box is provisioned when its home is already a real directory."""
     world = bw.World(tmp_path, user=bool(user))
@@ -71,6 +71,8 @@ def start(tmp_path, host_home="unset", user=FAKE_USER):
     extra = {"AV_BOX_USER": user} if user else {}
     if host_home != "unset":
         extra["HOME"] = host_home
+    if host_hermes_home != "unset":
+        extra["HERMES_HOME"] = host_hermes_home
     world.start([sys.executable, str(tmp_path / "child.py"), str(tmp_path / "ran")], extra)
     return world
 
@@ -109,11 +111,43 @@ def test_the_childs_home_is_the_users_passwd_home_whatever_the_host_env_says(tmp
     assert report["uid"] == os.getuid()
 
 
+@pytest.mark.parametrize("host_value", ["/opt/data", "/root/.hermes", "unset", "", "own"])
+def test_the_childs_hermes_home_is_the_homes_dot_hermes_whatever_the_host_env_says(tmp_path, host_value):
+    """F-37 run 1c C24: the pinned base's image config sets HERMES_HOME=/opt/data, off the box's volume; the control
+    plane's setEnv writes $HOME/.hermes/.env. The child's HERMES_HOME is under its HOME, always."""
+    home = a_home(tmp_path)
+    home.mkdir(mode=0o700)
+    want = f"{home}/.hermes"
+    done, report = finished(start(tmp_path, host_hermes_home=want if host_value == "own" else host_value))
+    assert done.returncode == 0, done.stderr
+    assert report["HERMES_HOME"] == want == os.path.join(report["HOME"], ".hermes")
+    said = "HERMES_HOME: the host env's value is not the home's .hermes and is not used" in done.stderr
+    assert said == (host_value in ("/opt/data", "/root/.hermes", ""))
+    assert "/opt/data" not in done.stderr and "/root/.hermes" not in done.stderr  # named, its value never printed
+
+
+def test_with_no_user_named_hermes_home_is_passed_on_as_the_host_sets_it(tmp_path):
+    done, report = finished(start(tmp_path, user="", host_hermes_home="/somewhere/else"))
+    assert done.returncode == 0, done.stderr
+    assert report["HERMES_HOME"] == "/somewhere/else"
+
+
+def test_the_image_sets_hermes_home_under_the_home_after_the_home_is_made():
+    sup = load_supervisor()
+    assert sup.HERMES_DIR == ".hermes"
+    lines = [line.strip() for line in (BOX / "Dockerfile").read_text().splitlines() if not line.lstrip().startswith("#")]
+    assert [line for line in lines if "HERMES_HOME" in line] == ["ENV HERMES_HOME=/home/hermes/.hermes"]
+    body = "\n".join(lines)
+    assert body.index("usermod -d /home/hermes hermes") < body.index("ENV HERMES_HOME=") < body.index("ENTRYPOINT")
+    # The supervisor's own paths under Hermes's data folder agree with it.
+    assert sup.INSTALLED_REF_FILE.startswith("/home/hermes/.hermes/")
+
+
 def test_home_is_not_taken_from_the_host_env():
     sup = load_supervisor()
     names = sup.named_list()
     assert "HOME" not in names
-    assert "HERMES_HOME" in names  # the control plane sets it; the supervisor passes it on as it came
+    assert "HERMES_HOME" in names  # passed on by the list only with no user; main() sets it under the home
     assert sup.child_env({"HOME": "/root", "HERMES_HOME": "/home/hermes/.hermes", "PATH": "/bin"}, names) == {
         "HERMES_HOME": "/home/hermes/.hermes", "PATH": "/bin"}
 
