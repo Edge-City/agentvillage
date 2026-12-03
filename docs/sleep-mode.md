@@ -101,6 +101,7 @@ cd "$HOME/.hermes/edge-src" && export HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}
 | 4 | false | `busy` | Another job command holds the jobs lock; retry shortly |
 | 4 | false | (`busy: true`, `reason`: `draining` or `state-unreadable`) | Under sleep mode only: Hermes is going down, or its state cannot be read (the keep-awake lease, above). Nothing ran, nothing changed. Wake the box and fire again |
 | 1 | false | `lease-failed` | Under sleep mode only: the lease's touch failed (above). Nothing ran |
+| 2 | false | `lease-as-root` | Under sleep mode only: `fire` runs as root. Run it as the agent. Nothing made, opened or run |
 
 Each reply with a job also carries `job` (its key), `id`, `outcome` and `paused` (the job's state at the end, read back: true under sleep mode unless the error says otherwise), and `ranBy` / `lastStatus` when the scheduler had the occurrence.
 
@@ -134,10 +135,10 @@ bun install/sleep.ts hold --for 900
 | 4 | `{"ok":false,"busy":true,"reason":"draining"}` | Hermes is going down: nothing may run. Wait, read the host, wake it and hold again. The touch stays: if Hermes abandons its sleep, the hold is in place |
 | 4 | `{"ok":false,"busy":true,"reason":"state-unreadable"}` | `gateway_state.json` could not be read or is not a JSON object (a link, over 64 KB), twice, 200 ms apart: treated as busy. A missing file is not draining (no gateway has run) |
 | 1 | `{"ok":false,"error":"lease-failed","reason":<word>}` | The touch failed: `lease-not-file` (a link, or not a regular file, at the heartbeat path; a link's target is never touched), `lease-not-dir` (`state` is not a real folder), or the filesystem's code |
-| 2 | `{"ok":false,"error":"usage"}` / `"sleep-mode-off"` | Not exactly `--for <s>` with `s` a whole number from 1 to 3600; or sleep mode is off. Nothing touched |
+| 2 | `{"ok":false,"error":"usage"}` / `"sleep-mode-off"` / `"lease-as-root"` | Not exactly `--for <s>` with `s` a whole number from 1 to 3600; sleep mode is off; or the command runs as root (below). Nothing touched |
 
 - **`fire` holds its own lease under sleep mode,** before the jobs lock and before any Hermes step: the heartbeat set to now plus 60 s (`FIRE_LEASE_MS`), then the `draining` read, with the same exit 4 lines (nothing run, nothing changed, no lock taken) and exit 1 `lease-failed` (nothing run). While it lives it renews to now plus 60 s every 20 s, from a thread of its own process. At its end it stops renewing and does nothing else to the file. So `fire` holds 60 s at a time while it runs: a finished `fire` leaves at most 60 s, and a `fire` killed outright stops renewing, so its own lease ends at most 60 s later. A longer `hold` set before it stays. With sleep mode off `fire` takes no lease, as before.
-- **The file stays the agent's.** It is made with this process's owner; a lease taken as root gives the file (and a `state` folder it made) to the owner of `$HERMES_HOME`.
+- **Run as the agent; refused as root.** `hold` and `fire` run as root answer exit 2 `lease-as-root` before anything is made or opened (and `fire` runs nothing): as root, any path under the agent's home could be swapped under the call. Run as the agent, the file is the agent's by construction; ownership is never changed.
 - **The idle tail** is `gateway.scale_to_zero.idle_timeout_minutes`, written by the install under sleep mode from `AV_IDLE_TAIL_MIN` (default 2; above). A box is then awake for its lease plus that tail after its last work.
 - **What only a real box proves.** That the heartbeat holds a real Hermes awake, and that `draining` reaches the disk in time for the read after a touch, are proven only by a run on a real box: these tests use files, not a running Hermes.
 

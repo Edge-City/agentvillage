@@ -64,7 +64,7 @@ import { readHolds } from "../skills/index-network/scripts/job-holds";
 import { TEMPLATE_NAMES, isTemplateName, parseStoredCron } from "../skills/index-network/scripts/job-settings";
 import { HERMES_JOB_ID_RE, jobsLockPath, missedSlot, rawSchedule, readJobsStore } from "../skills/index-network/scripts/message-labels";
 import { postVillageKeyForAction, postVillageRuntimeAllowed } from "../skills/index-network/scripts/post-village-policy";
-import { FIRE_LEASE_MS, LEASE_TOUCH_MS, type LeaseKeeper, keepLease, leaseErrorCode, readDraining, touchLease } from "./sleep_lease";
+import { FIRE_LEASE_MS, LEASE_TOUCH_MS, LeaseError, type LeaseKeeper, keepLease, leaseErrorCode, readDraining, touchLease } from "./sleep_lease";
 import { type HeldLock, LOCK_STALE_MS, holdsLock, tryAcquireLock } from "../skills/index-network/scripts/state-lock";
 import {
   PIN_SHA256_RE,
@@ -323,13 +323,15 @@ const leaseBusy = (reason: "draining" | "state-unreadable"): Result => ({ code: 
 
 /**
  * The lease, as `hold` and `fire` take it: set the heartbeat's time to `untilMs` (never back), THEN read the gateway's
- * state. null when the command may go on; else its answer: exit 1 `lease-failed` (the touch failed), or exit 4
- * leaseBusy. The touch stays either way: if Hermes abandons its sleep, the hold is already in place.
+ * state. null when the command may go on; else its answer: exit 2 `lease-as-root` (run as the agent; nothing made or
+ * opened), exit 1 `lease-failed` (the touch failed), or exit 4 leaseBusy. The touch stays: if Hermes abandons its
+ * sleep, the hold is already in place.
  */
 function takeLease(home: string, untilMs: number): Result | null {
   try {
     touchLease(home, untilMs);
   } catch (err) {
+    if (err instanceof LeaseError && err.code === "lease-as-root") return refused("lease-as-root");
     return failed("lease-failed", { reason: leaseErrorCode(err) });
   }
   const state = readDraining(home);
@@ -570,7 +572,8 @@ function notPaused(state: PauseState, extra: Record<string, unknown>): Result {
  *
  * Under sleep mode, the keep-awake lease (install/sleep_lease.ts) before anything else: the heartbeat set to now plus
  * FIRE_LEASE_MS (never back), then the gateway's state read; going down (`draining`) or unreadable answers exit 4
- * `{"ok":false,"busy":true,"reason":...}` with nothing run or changed, a failed touch exit 1 `lease-failed`. Then the
+ * `{"ok":false,"busy":true,"reason":...}` with nothing run or changed, a failed touch exit 1 `lease-failed`, and a
+ * fire run as root exit 2 `lease-as-root` (run it as the agent), nothing made, opened or run. Then the
  * lease is renewed every LEASE_TOUCH_MS while the fire lives, and the renewals stop on every way out. With sleep mode
  * off there is no lease, as before.
  */

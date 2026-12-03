@@ -22,6 +22,7 @@ import {
   pauseMs,
   readDraining,
   touchLease,
+  useEffectiveUidForTests,
 } from "../sleep_lease";
 
 const keys = ["HERMES_HOME", "AV_SLEEP_MODE"];
@@ -36,6 +37,7 @@ beforeEach(() => {
   process.env.AV_SLEEP_MODE = "1";
 });
 afterEach(() => {
+  useEffectiveUidForTests();
   rmSync(home, { recursive: true, force: true });
   for (const key of keys) if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
 });
@@ -63,8 +65,8 @@ test("touch: makes state/ and the file when missing, its time the hold's end", (
   expect(lstatSync(join(home, "state")).isDirectory()).toBe(true);
   expect(lstatSync(heartbeatPath(home)).isFile()).toBe(true);
   expect(Math.abs(mtime() - until)).toBeLessThan(5);
-  // Not root here: the file is this user's, as it was made.
-  expect(statSync(heartbeatPath(home)).uid).toBe(process.getuid!());
+  // Made by this process, as the agent: the file is the agent's by construction.
+  expect(statSync(heartbeatPath(home)).uid).toBe(process.geteuid!());
 });
 
 test("touch never moves the time back; a later time moves it forward", () => {
@@ -229,6 +231,32 @@ test("hold with a link at the heartbeat path: exit 1 lease-failed, the target un
   const result = await hold("--for", "60");
   expect(result).toEqual({ code: EXIT.failed, out: { ok: false, error: "lease-failed", reason: "lease-not-file" } });
   expect(statSync(target).mtimeMs).toBe(old.getTime());
+});
+
+test("as root (effective uid 0) the lease is refused before anything is made or opened: touch throws, hold answers exit 2", async () => {
+  useEffectiveUidForTests(0);
+  let caught: unknown;
+  try {
+    touchLease(home, Date.now() + 60_000);
+  } catch (err) {
+    caught = err;
+  }
+  expect((caught as LeaseError).code).toBe("lease-as-root");
+  expect(existsSync(join(home, "state"))).toBe(false);
+  gateway(JSON.stringify({ gateway_state: "running" }));
+  const result = await hold("--for", "900");
+  expect(result).toEqual({ code: EXIT.refused, out: { ok: false, error: "lease-as-root" } });
+  expect(existsSync(join(home, "state"))).toBe(false);
+  // An existing heartbeat is not opened either: its time stays.
+  useEffectiveUidForTests();
+  touchLease(home, Date.now());
+  const before = mtime();
+  useEffectiveUidForTests(0);
+  expect((await hold("--for", "900")).out).toEqual({ ok: false, error: "lease-as-root" });
+  expect(mtime()).toBe(before);
+  // Any other uid takes the lease.
+  useEffectiveUidForTests(10001);
+  expect((await hold("--for", "60")).code).toBe(EXIT.done);
 });
 
 // ── the keeper ──

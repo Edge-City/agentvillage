@@ -18,7 +18,7 @@
  * `draining` already on disk. Whether the touch holds a real Hermes awake, and how soon `draining` reaches the disk,
  * only a run on a real box shows.
  */
-import { closeSync, constants, fchownSync, fstatSync, futimesSync, lchownSync, lstatSync, mkdirSync, openSync, readSync, statSync, type Stats } from "node:fs";
+import { closeSync, constants, fstatSync, futimesSync, lstatSync, mkdirSync, openSync, readSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { Worker, isMainThread, workerData } from "node:worker_threads";
 
@@ -36,11 +36,27 @@ export const GATEWAY_STATE_MAX_BYTES = 64 * 1024;
 /** An unreadable gateway state file is read once more after this (Hermes replaces it whole, temp file then rename). */
 export const GATEWAY_STATE_RETRY_MS = 200;
 
-/** A lease step that refused the path: `lease-not-file` (the heartbeat is a link or not a regular file) or `lease-not-dir` (`state` is not a real folder). */
+/**
+ * A lease step that refused: `lease-as-root` (the process runs as root; nothing was made or opened), `lease-not-file`
+ * (the heartbeat is a link or not a regular file) or `lease-not-dir` (`state` is not a real folder).
+ */
 export class LeaseError extends Error {
-  constructor(readonly code: "lease-not-file" | "lease-not-dir") {
+  constructor(readonly code: "lease-as-root" | "lease-not-file" | "lease-not-dir") {
     super(code);
   }
+}
+
+let euidForTests: number | undefined;
+
+/** Tests only: answer `uid` as this process's effective uid; no argument restores the real one. */
+export function useEffectiveUidForTests(uid?: number): void {
+  euidForTests = uid;
+}
+
+/** This process's effective uid (the tests' stand-in when set); null where the platform has none. */
+function effectiveUid(): number | null {
+  if (euidForTests !== undefined) return euidForTests;
+  return typeof process.geteuid === "function" ? process.geteuid() : null;
 }
 
 /** A lease failure as one word: LeaseError's code, else the error's errno code (`EACCES`, ...), else `error`. Never a path. */
@@ -61,20 +77,20 @@ function lstatOrNull(path: string): Stats | null {
 
 /**
  * Hold the box awake until `untilMs` (epoch ms) plus Hermes's idle timeout: the heartbeat's modified time becomes the
- * later of its current time and `untilMs`, never earlier. `state/` and the file are made when missing; the file is
- * opened without following a link. As uid 0 the file (and a `state/` made here) is given to the owner of `home`, so
- * it stays the agent's; any other user leaves ownership alone. Throws LeaseError for a link or a non-regular file at
- * the path (the link's target is not touched), or the filesystem's error.
+ * later of its current time and `untilMs`, never earlier. `state/` and the file are made when missing; `state/` must
+ * be a real folder (not followed when a link) and the file is opened without following a link. Run as the agent: as
+ * root (effective uid 0) it throws `lease-as-root` before it makes or opens anything, since any path under the agent's
+ * home can be swapped under a root call; the file is then the agent's by construction, and ownership is never changed.
+ * Throws LeaseError for a link or a non-regular file at the path (the link's target is not touched), or the
+ * filesystem's error.
  */
 export function touchLease(home: string, untilMs: number): void {
-  const root = typeof process.getuid === "function" && process.getuid() === 0;
+  if (effectiveUid() === 0) throw new LeaseError("lease-as-root");
   const dir = join(home, "state");
-  let made = false;
   let folder = lstatOrNull(dir);
   if (!folder) {
     try {
       mkdirSync(dir, { mode: 0o700 });
-      made = true;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     }
@@ -93,16 +109,6 @@ export function touchLease(home: string, untilMs: number): void {
   try {
     const meta = fstatSync(fd);
     if (!meta.isFile()) throw new LeaseError("lease-not-file");
-    if (root) {
-      // Root gives the file away, so it must be the one file it opened in the agent's own `state/`: no second name,
-      // and `state/` still the folder it checked (not swapped for a link meanwhile).
-      if (meta.nlink !== 1) throw new LeaseError("lease-not-file");
-      const again = lstatSync(dir);
-      if (!again.isDirectory() || again.ino !== folder.ino || again.dev !== folder.dev) throw new LeaseError("lease-not-dir");
-      const owner = statSync(home);
-      fchownSync(fd, owner.uid, owner.gid);
-      if (made) lchownSync(dir, owner.uid, owner.gid);
-    }
     futimesSync(fd, new Date(), new Date(Math.max(meta.mtimeMs, untilMs)));
   } finally {
     closeSync(fd);

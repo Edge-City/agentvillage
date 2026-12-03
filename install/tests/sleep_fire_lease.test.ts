@@ -12,8 +12,9 @@ import { tmpdir } from "node:os";
 
 import { DIGEST_CRON_SPECS, reconcileDigestCronJobs, storedJobEnabled } from "../install_index";
 import { EXIT, type FireContext, defaultFireContext, fireCommand, runSleepCommand } from "../sleep";
-import { FIRE_LEASE_MS, GATEWAY_STATE_FILE, type LeaseKeeper, heartbeatPath, keepLease, pauseMs, touchLease } from "../sleep_lease";
+import { FIRE_LEASE_MS, GATEWAY_STATE_FILE, type LeaseKeeper, heartbeatPath, keepLease, pauseMs, touchLease, useEffectiveUidForTests } from "../sleep_lease";
 import { jobsLockPath } from "../../skills/index-network/scripts/message-labels";
+import { tryAcquireLock } from "../../skills/index-network/scripts/state-lock";
 
 const keys = ["HERMES_HOME", "HERMES_BIN", "INDEX_API_KEY", "TOKEN_USAGE_AUDIT_CRON", "PENDING_ALERT_ENABLED", "AV_SLEEP_MODE"];
 let saved: Record<string, string | undefined>;
@@ -60,6 +61,7 @@ beforeEach(() => {
   }
 });
 afterEach(() => {
+  useEffectiveUidForTests();
   rmSync(home, { recursive: true, force: true });
   for (const key of keys) if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
 });
@@ -111,6 +113,36 @@ test("fire on a draining box: exit 4 with exactly the draining line; no lock, no
   // The touch is the lease's first step (now plus 60 s) and stays, as `hold`'s does.
   expect(mtime()).toBeGreaterThanOrEqual(before + FIRE_LEASE_MS - 5);
   expect(mtime()).toBeLessThanOrEqual(Date.now() + FIRE_LEASE_MS + 5);
+});
+
+test("the lease comes before the jobs lock: with the lock held by another command, a draining box answers draining, not busy", () => {
+  setUp(true);
+  gateway({ gateway_state: "draining" });
+  const lock = tryAcquireLock(jobsLockPath(home));
+  expect(lock).not.toBeNull();
+  try {
+    const result = fire(defaultFireContext(home), "evening-questions");
+    expect(result.code).toBe(EXIT.busy);
+    expect(JSON.stringify(result.out)).toBe('{"ok":false,"busy":true,"reason":"draining"}');
+  } finally {
+    lock!.release();
+  }
+});
+
+test("fire as root (effective uid 0): exit 2 lease-as-root, nothing made, no lock, no Hermes step", () => {
+  setUp(true);
+  useEffectiveUidForTests(0);
+  const store = jobsBytes();
+  const calls = callsText();
+  const tally = counted(defaultFireContext(home));
+  const result = fire(tally.ctx, "evening-questions");
+  expect(result).toEqual({ code: EXIT.refused, out: { ok: false, error: "lease-as-root" } });
+  expect(existsSync(join(home, "state"))).toBe(false);
+  expect(existsSync(jobsLockPath(home))).toBe(false);
+  expect(jobsBytes()).toBe(store);
+  expect(callsText()).toBe(calls);
+  expect(runs()).toEqual([]);
+  expect(tally.started).toBe(0);
 });
 
 test("fire on an unreadable gateway file: exit 4 state-unreadable, nothing run", () => {
