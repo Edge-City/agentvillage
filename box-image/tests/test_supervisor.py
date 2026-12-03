@@ -302,3 +302,6 @@ def test_no_listener():
         assert word not in src
     assert re.findall(r"\bbind\(", src) == ["bind("] and "listener.bind(FLY_PROXY_SOCK)" in src
     assert re.findall(r"\blisten\(", src) == ["listen("] and "listener.listen(FLY_PROXY_BACKLOG)" in src
+    # The socket module is used for that one listener and nothing else: no other call, constant or import form.
+    assert set(re.findall(r"\bsocket\.(\w+)", src)) == {"socket", "AF_UNIX", "SOCK_STREAM"}
+    assert not re.search(r"^\s*from\s+socket\b", src, re.M)

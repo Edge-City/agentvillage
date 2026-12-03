@@ -953,5 +953,9 @@ def test_the_supervisor_imports_no_network_code_and_runs_nothing_as_root_by_path
     # no other socket, no network family, no outgoing connection.
     assert re.findall(r"socket\.socket\([^)]*\)", src) == ["socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)"]
     assert "AF_INET" not in src and ".connect(" not in src and "SOCK_DGRAM" not in src
+    # Every use of the module, by name: the class and the two constants, nothing else (no create_connection,
+    # create_server, socketpair, fromfd), and no `from socket import`.
+    assert set(re.findall(r"\bsocket\.(\w+)", src)) == {"socket", "AF_UNIX", "SOCK_STREAM"}
+    assert not re.search(r"^\s*from\s+socket\b", src, re.M) and len(re.findall(r"^import socket$", src, re.M)) == 1
     sup = load_supervisor()
     assert sup.APPROVALD_SHELL == "/bin/sh" and os.path.isabs(sup.APPROVALD_BIN)
