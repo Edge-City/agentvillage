@@ -33,11 +33,12 @@ export interface MessageSpec {
 /** A live store: the writer connection stays open (the gateway's), so the WAL sidecars exist. */
 export class FakeStore {
   readonly db: Database;
-  constructor(readonly home: string, journal: "wal" | "delete" = "wal") {
+  /** `existing`: open a store already there (a restored volume), adding no table. */
+  constructor(readonly home: string, journal: "wal" | "delete" = "wal", existing = false) {
     mkdirSync(home, { recursive: true });
-    this.db = new Database(storePath(home), { create: true });
+    this.db = new Database(storePath(home), existing ? { readwrite: true } : { create: true });
     this.db.exec(`PRAGMA journal_mode=${journal}`);
-    for (const ddl of hermesDdl()) this.db.exec(ddl);
+    if (!existing) for (const ddl of hermesDdl()) this.db.exec(ddl);
   }
   session(s: SessionSpec): this {
     this.db.query("INSERT INTO sessions (id, source, chat_type, started_at) VALUES (?, ?, ?, ?)")
