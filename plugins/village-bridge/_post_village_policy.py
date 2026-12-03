@@ -33,7 +33,41 @@ def parse_policy(raw):
     return value
 
 
+# The box image's root-owned policy (skills/index-network/scripts/post-village-policy.ts IMAGE_POLICY_FILE, the same
+# rule): when it exists it is the only policy and the home file is not opened; it must be root's regular file, writable
+# by nobody else, at most 4096 bytes, not a link, and parse; else 'invalid' (every covered job refused). Tests point
+# _image_file and _image_owner at a file of their own.
+IMAGE_POLICY_FILE = '/opt/av-box/post-village-policy.json'
+_image_file = IMAGE_POLICY_FILE
+_image_owner = 0
+
+
+def _image_policy():
+    try:
+        fd = os.open(_image_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return 'invalid', None
+    try:
+        with os.fdopen(fd, 'rb') as stream:
+            meta = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != _image_owner or meta.st_mode & 0o022 or
+                    meta.st_size > 4096):
+                return 'invalid', None
+            raw = stream.read(4097).decode('utf-8')
+        return 'ok', parse_policy(raw)
+    except (OSError, ValueError, UnicodeError):
+        return 'invalid', None
+
+
 def read_policy(home):
+    try:
+        os.lstat(_image_file)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return 'invalid', None
+    else:
+        return _image_policy()
     home = Path(home)
     try:
         folder = home / 'av-events'

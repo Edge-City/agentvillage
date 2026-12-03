@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-POLICY_READER_SHA256 = "57c6ad036e45d397dffb6305059e92e09d03b7e116fcebdb2ad68cbacf4f765d"
+POLICY_READER_SHA256 = "11e067d1f44766b07d9d09c7faa41f05e775c221d4c4ae32a8f7efaded506b18"
 JOB_NAME = "Edge — zzz event autonomy"
 RUNNER_ACCEPTS_ANY_SLOT = True  # A-93: the job check accepts any of the five phases; cp greps this line
 JOB_SCRIPT = "zzz_autonomy_runner.py"
