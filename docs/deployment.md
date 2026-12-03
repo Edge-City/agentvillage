@@ -450,7 +450,8 @@ How the value reaches each process: set it in `$HERMES_HOME/.env` (or the box's
 environment). Hermes loads `.env` into every hermes process with override, so
 the gateway, its plugins and the cron scripts it starts see it. The TypeScript
 readers read `$HERMES_HOME/.env` first and then the environment, in Hermes's
-order, so a command the control plane runs (`install/jobs.ts`,
+order, and parse `.env` as Hermes does (python-dotenv: inline `#` comments,
+quotes, `${VAR}`), so a command the control plane runs (`install/jobs.ts`,
 `install/install.ts`) agrees with the gateway. The zone is not a gate.
 
 **A new community's scheduled jobs.** The post-village end stays Edge City

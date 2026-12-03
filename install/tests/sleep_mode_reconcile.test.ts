@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { DIGEST_CRON_SPECS, KNOWLEDGE_SYNC_JOB, reconcileDigestCronJobs, storedJobEnabled, templateJobName } from "../install_index";
-import { SLEEP_PAUSED_REASON, readSleepPaused } from "../install_index";
+import { SLEEP_PAUSED_REASON, readSleepPaused, recordSleepPaused, resumeSleepPaused } from "../install_index";
 
 // v3 sleep mode (AV_SLEEP_MODE): no Edge job may run on Hermes's ticker, which would fire it while
 // the box is awake for a message and catch up missed slots at every wake. The knowledge sync is not
@@ -187,4 +187,70 @@ test("off again: a resume that does not read back keeps the job listed and named
   const failed = reconcile();
   expect(failed).toContain("Edge — evening questions");
   expect(readSleepPaused(home)).toContain(jobs().find((job) => job.name === "Edge — evening questions").id);
+});
+
+// Codex integ-overlay S3: a resume Hermes saved, then a failed re-anchor, left the job running with its
+// passed slot due, while the warning said it stayed paused; the next roll then dropped it from the list
+// without re-anchoring. Here the job is one record in memory; `hermes` applies each call to it.
+function switchOff(job: Record<string, unknown>, fail: Partial<Record<"resume" | "edit" | "pause", true>>): { failed: string[]; calls: string[] } {
+  const failed: string[] = [];
+  const seen: string[] = [];
+  const hermes = (args: string[]) => {
+    const step = args[1] as "resume" | "edit" | "pause";
+    seen.push(step);
+    if (step === "resume") Object.assign(job, { enabled: true, state: "scheduled", paused_at: null });
+    if (step === "pause" && !fail.pause) Object.assign(job, { enabled: false, state: "paused", paused_at: "2026-12-01T00:00:00Z" });
+    if (step === "edit" && !fail.edit) job.next_run_at = new Date(Date.now() + 3_600_000).toISOString();
+    if (fail[step]) throw new Error(`synthetic ${step} failure`);
+  };
+  const log = console.log, warn = console.warn;
+  console.log = console.warn = () => {};
+  try {
+    resumeSleepPaused(home, hermes, () => [job as any], failed);
+  } finally {
+    console.log = log;
+    console.warn = warn;
+  }
+  return { failed, calls: seen };
+}
+const overdue = () => ({ id: "f22222222222", name: "Edge — evening questions", enabled: false, state: "paused", paused_at: "2026-12-01T00:00:00Z", next_run_at: "2026-01-01T00:00:00Z", schedule: { kind: "cron", expr: "0 19 * * *" } });
+
+test("off again (review S3): a re-anchor that fails after the resume pauses the job back, keeps it listed, and the next roll finishes it", () => {
+  const job: Record<string, unknown> = overdue();
+  recordSleepPaused(home, [job.id as string]);
+  const first = switchOff(job, { edit: true });
+  expect(first.calls).toEqual(["resume", "edit", "pause"]);
+  expect(first.failed).toEqual(["Edge — evening questions"]);
+  expect(storedJobEnabled(job)).toBe(false);
+  expect(readSleepPaused(home)).toEqual([job.id as string]);
+  const second = switchOff(job, {});
+  expect(second.calls).toEqual(["resume", "edit"]);
+  expect(second.failed).toEqual([]);
+  expect(storedJobEnabled(job)).toBe(true);
+  expect(Date.parse(job.next_run_at as string)).toBeGreaterThan(Date.now());
+  expect(readSleepPaused(home)).toEqual([]);
+});
+
+test("off again (review S3): a job left running (its pause back failed too) is re-anchored at the next roll, not dropped with its slot due", () => {
+  const job: Record<string, unknown> = overdue();
+  recordSleepPaused(home, [job.id as string]);
+  const first = switchOff(job, { edit: true, pause: true });
+  expect(first.failed).toEqual(["Edge — evening questions"]);
+  expect(storedJobEnabled(job)).toBe(true);
+  expect(readSleepPaused(home)).toEqual([job.id as string]);
+  const second = switchOff(job, {});
+  expect(second.calls).toEqual(["edit"]);
+  expect(Date.parse(job.next_run_at as string)).toBeGreaterThan(Date.now());
+  expect(readSleepPaused(home)).toEqual([]);
+});
+
+test("off again: unreadable jobs keep the whole list, with no Hermes call", () => {
+  const job: Record<string, unknown> = overdue();
+  recordSleepPaused(home, [job.id as string]);
+  mkdirSync(join(home, "cron"), { recursive: true });
+  writeFileSync(join(home, "cron/jobs.json"), "{broken");
+  const result = switchOff(job, {});
+  expect(result.calls).toEqual([]);
+  expect(result.failed).toEqual(["sleep-paused jobs"]);
+  expect(readSleepPaused(home)).toEqual([job.id as string]);
 });

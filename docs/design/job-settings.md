@@ -251,6 +251,8 @@ worth retrying from one that is not. That is why exit 1 means "read back first",
 | `settings-write-failed` | 1 | `applied` | the settings file could not be written | read back, then once |
 | `prompt-missing`, `shim-missing` | 1 | `applied: []` | the overlay's prompt or shim is not installed. Nothing changed. | after a roll |
 | `job-not-found-after-create` | 1 | `applied` | Hermes said it created the job, but no new job with a valid id is in `jobs.json` | no; alert |
+| `holds-unreadable` | 1 | `applied: []` | `set --enabled false` under `AV_SLEEP_MODE`: the admin hold it places (docs/sleep-mode.md) could not be read first. Nothing changed | read back, then once |
+| `hold-write-failed` | 1 | `applied` | `set --enabled false` under `AV_SLEEP_MODE`: the admin hold could not be written | read back, then once |
 | `sleep-paused-readback-mismatch` | 1 | `applied` | under `AV_SLEEP_MODE`, `add` created the template job with `--paused` and Hermes holds it running | no; alert (the next roll pauses it) |
 | `schedule-readback-mismatch` | 1 | `applied` | after the edit or create, Hermes holds a schedule other than the canonical form sent | no; alert |
 | `fault` | 1 | `applied` | an unexpected error (a bug) | no; alert |
