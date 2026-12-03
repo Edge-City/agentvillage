@@ -43,6 +43,15 @@ plugins/village-memory/
 - **The share rule in a private session:** when the file tags its lines (`profile_tagged`), the block's note
   says that whatever leaves the chat (a zzz.bot room, a group, ODIN, the village, Index, another agent) uses
   only lines tagged Edge City India 2026; an untagged file gets no rule.
+- **The box's community** (v3 O2a, `community_audience` in the USER.md gate block): "Edge City India 2026"
+  and `agentvillage/edgecityindia2026` above are the default. A v3 box image's root supervisor writes the
+  control plane's community record to `/opt/av-box/community.json` (root's file, which the agent cannot
+  write, unlike `.env`). When it names another community, that community's sharing label and audience id
+  take their place: in the shared lines, both notes, and the tags entry's Shape I mark. With no file (every
+  Railway box) nothing changes. If the file is there but unusable (not root's regular file, writable by
+  others, or misshapen), nothing is shared: no block outside a private session, no share rule, no item of
+  the USER.md tags entry outside a private session (an entry with no marks included), and no stated goal,
+  interest or preference to Index (`stated_goals`, `statedItems`).
 - **The built-in USER.md** (review-b L32588, ov#558 S1/S2, the context seat on N3): Hermes core puts
   `memories/USER.md` into every session's prompt. Two of its entries are Private (`PRIVATE_ENTRY_MARKS`, cp
   memory-entry.js CP_ENTRY_MARKS): the app's raw setup profile `[Edge City profile, written at setup]`

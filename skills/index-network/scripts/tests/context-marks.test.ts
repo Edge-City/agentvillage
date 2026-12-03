@@ -349,11 +349,15 @@ describe("the golden: today's inputs give byte-identical outputs", () => {
    * VISIBILITY B3 (stacked on #415): an entry with no marks at all (no mark, and every token that is no
    * mark) is byte-identical to main; an entry WITH marks now drops its Private and unmarked lines from
    * the stated items (context-private-skip.test.ts holds what it reads instead), so its outputs differ.
+   * AUDIENCE SETS (lead L71716): a token that is no mark, after a marker (`(you, everyone)`, `(you, )`), is a
+   * mark this box does not know (holdsUnknownMark): its entry is a marked entry too, so of the 24 entries main
+   * read as unmarked only "no mark" holds no mark of either kind and stays byte-identical.
    */
-  const unmarked = (name: string) => !name.startsWith("old mark") && name !== "mixed old marks";
+  const unmarked = (name: string) => name === "no mark";
 
   test("TypeScript: every unmarked entry's outputs are byte-identical; every marked one's differ (B3)", () => {
-    expect(now.entries.filter((e) => unmarked(e.name)).length).toBe(24);
+    expect(now.entries.filter((e) => unmarked(e.name)).length).toBe(1);
+    expect(now.entries.filter((e) => e.name.startsWith("not a mark ")).length).toBe(23);
     for (let i = 0; i < now.entries.length; i++) {
       const same = now.entries[i]!.ts_sha256 === golden.entries[i].ts_sha256;
       expect([now.entries[i]!.name, same]).toEqual([golden.entries[i].name, unmarked(golden.entries[i].name)]);
@@ -368,9 +372,12 @@ describe("the golden: today's inputs give byte-identical outputs", () => {
   });
 
   test("the corpus is not vacuous: it holds stated items, guesses, removals and words that kept a parenthesis", () => {
+    const plain = JSON.parse(tsOutputs(todayEntries().find((e) => e.name === "no mark")!.entry));
+    expect(plain.stated.here.length).toBeGreaterThan(0);
     const out = JSON.parse(tsOutputs(todayEntries().find((e) => e.name === 'not a mark "agentvillage/private "')!.entry));
-    expect(out.stated.here.length).toBeGreaterThan(0);
     expect(JSON.stringify(out.tags)).toContain("agentvillage/private )");
+    // AUDIENCE SETS: main stated these words (the parenthesis kept); a mark this box does not know is Private now.
+    expect(out.stated.here).toEqual([]);
     const old = JSON.parse(tsOutputs(todayEntries().find((e) => e.name === "old mark village")!.entry));
     expect(old.tags.groups.here.some((it: { marker: string }) => it.marker === "guess")).toBe(true);
     expect(old.tags.removed.length).toBe(3);
@@ -494,6 +501,11 @@ describe("writers are unchanged: nothing in the overlay writes a new id", () => 
       if (text.includes("agentvillage/private") || text.includes("agentvillage/edgecityindia2026")) hits.push(rel);
     }
     expect(hits.sort()).toEqual([
+      // COMMUNITY AUDIENCE (v3 O2a): the box image's supervisor writes the control plane's community record (an
+      // audience id from the host env, never a resident's line) to a root-owned file and refuses the Private id;
+      // community.ts reads it (the Python copies are in files listed below). Its tests and shared cases name ids.
+      "box-image/supervisor.py",
+      "box-image/tests/test_community.py",
       // ov#431: the developer docs describe the vocabulary; write nothing.
       "docs/MINI-APPS-DEVELOPER.md",
       // Lead L32765 R1 (ov#604): the USER.md gate's tags allowlist (one block, byte-identical in both plugins) keeps a
@@ -503,10 +515,14 @@ describe("writers are unchanged: nothing in the overlay writes a new id", () => 
       "plugins/av-events/_user_md_gate.py",
       "plugins/village-memory/README.md",
       "plugins/village-memory/__init__.py",
+      "plugins/village-memory/tests/test_community_audience.py",
       "plugins/village-memory/tests/test_user_md_tags.py",
       "scripts/tests/memory-signal-gate.test.ts",
+      "skills/index-network/scripts/community.ts",
       "skills/index-network/scripts/context-tags.ts",
       "skills/index-network/scripts/memory_signal_gate.py",
+      "skills/index-network/scripts/tests/community-audience-vectors.json",
+      "skills/index-network/scripts/tests/community-audience.test.ts",
       "skills/index-network/scripts/tests/context-marks-corpus.ts",
       "skills/index-network/scripts/tests/context-marks.test.ts",
       "skills/index-network/scripts/tests/context-private-skip.test.ts",

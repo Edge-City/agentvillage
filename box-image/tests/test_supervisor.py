@@ -40,15 +40,33 @@ def names():
     return [line.strip() for line in lines if line.strip() and not line.startswith("#")]
 
 
+#: An image box always names its community (review S2 on ov#647: neither name set, it does not start).
+COMMUNITY = {"AV_COMMUNITY_AUDIENCE_ID": "agentvillage/mox2026", "AV_COMMUNITY_SHARE_LABEL": "Mox 2026"}
+
+#: The supervisor's own main(), with its community file in the test's folder (the real one is root's
+#: /opt/av-box/community.json, which this user cannot write).
+LAUNCHER = """
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("av_box_supervisor", sys.argv[1])
+sup = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sup)
+sup.COMMUNITY_FILE = Path(sys.argv[2])
+sys.exit(sup.main([sys.argv[1], *sys.argv[3:]]))
+"""
+
+
 def run_supervisor(tmp_path, child, env_extra=None):
-    """Start the supervisor over a command (a list) or a Python child (its source); stdout is the child's."""
+    """Start the supervisor over a command (a list) or a Python child (its source); stdout is the child's. The host
+    env names a community, and the record goes to tmp_path / "community.json"."""
     if isinstance(child, str):
         (tmp_path / "child.py").write_text(child)
         child = [sys.executable, str(tmp_path / "child.py")]
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "AV_BOX_USER": ""}
+    (tmp_path / "launch.py").write_text(LAUNCHER)
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "AV_BOX_USER": "", **COMMUNITY}
     env.update(env_extra or {})
     return subprocess.Popen(
-        [sys.executable, str(SUPERVISOR), *child],
+        [sys.executable, str(tmp_path / "launch.py"), str(SUPERVISOR), str(tmp_path / "community.json"), *child],
         env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
 
@@ -71,11 +89,13 @@ DESIGN_NAMES = {
 }
 
 
-def test_the_named_list_is_the_design_notes_list_and_the_community_zone():
+def test_the_named_list_is_the_design_notes_list_and_the_community_zone_less_home():
+    """HOME is the design note's but not the list's: the supervisor gives the child its user's passwd home whatever
+    the host env says (test_home.py)."""
     listed = names()
     assert len(DESIGN_NAMES) == 26
     assert len(listed) == len(set(listed))
-    assert set(listed) == DESIGN_NAMES | {"AV_COMMUNITY_TIMEZONE"}
+    assert set(listed) == (DESIGN_NAMES - {"HOME"}) | {"AV_COMMUNITY_TIMEZONE"}
     assert not set(listed) & set(HOST_ONLY)
     assert "AV_BOX_STOP_GRACE_S" not in listed
 
@@ -100,6 +120,15 @@ def test_child_exit_code_is_the_supervisors(tmp_path):
     proc = run_supervisor(tmp_path, "import sys\nsys.exit(7)\n")
     proc.communicate(timeout=20)
     assert proc.returncode == 7
+
+
+def test_a_named_community_starts_the_command_after_its_record_is_written(tmp_path):
+    proc = run_supervisor(tmp_path, "import pathlib, sys\npathlib.Path(sys.argv[0]).with_name('ran').write_text('up')\n")
+    _out, err = proc.communicate(timeout=20)
+    assert proc.returncode == 0, err
+    assert (tmp_path / "ran").read_text() == "up"
+    assert (tmp_path / "community.json").read_text() == (
+        '{"version": 1, "audience_id": "agentvillage/mox2026", "share_label": "Mox 2026"}\n')
 
 
 POLITE = """
@@ -196,6 +225,7 @@ def test_refuses_to_start_hermes_as_root_or_as_an_unknown_user(tmp_path):
         proc = run_supervisor(tmp_path, "print('ran')\n", {"AV_BOX_USER": user})
         out, err = proc.communicate(timeout=20)
         assert proc.returncode == 78 and "ran" not in out, (user, err)
+        assert "AV_COMMUNITY" not in err  # the user's refusal, the community being named
 
 
 def test_no_listener():
