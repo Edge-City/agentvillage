@@ -208,6 +208,32 @@ bun install/sleep.ts wake                                       # no pack argume
 
 **Sleep mode off** (today's boxes): `wake` with no argument prints exactly what it did before, and runs the Edge City India sync when its last run (the newer of `knowledge/edge-india/_sync.json` `checked_at` and the `av-events/knowledge/sync.jsonl` time) is over 30 minutes old, or more than a minute in the future (with what is left of the wake's 120 s, at most the sync's own 90 s; an empty `KNOWLEDGE_SNAPSHOT_URL=` makes it a no-op, `unconfigured`). **Pack arguments win over the switch.** Whenever a wake carries any pack argument, valid or not, the unpinned sync does not run in that invocation, whatever `AV_SLEEP_MODE` says: valid arguments run the pack path above (the pinned sync, or `--pack none`), malformed ones sync nothing. The switch can come from `$HERMES_HOME/.env`, which the agent can write, so it must never turn a wake that names a pack back into an Edge City India sync. For the knowledge step only a bare `wake` reads the switch (the sweep reads it at every wake, as above).
 
+## The install attempt (v3 image boxes)
+
+On a v3 image box the control plane runs the install over an exec whose answer can be lost (a timeout), so a missing result cannot say whether the install failed, was killed, or is still running. `install/install.ts --attempt <id>` makes the install one flight the control plane can read back (`install/install_attempt.ts`). `<id>` is 1 to 64 characters of `A-Z`, `a-z`, `0-9`, `_` and `-`; anything else, or the flag given twice, is the installer's usage refusal (`error: --attempt …` on stderr, exit 1).
+
+**Without `--attempt`** (every Railway install today) none of this is read, written or checked: the installer's output, files and exit codes are what they were.
+
+**With it**, before the install changes anything:
+
+1. The image's ref is read from `/opt/av-box/OVERLAY_REF`: a regular file, not a link, at most 4096 bytes, a 40-hex commit once the whitespace around it is stripped. Otherwise: exit 2, `{"ok":false,"error":"image-ref-missing"}`.
+2. `$HERMES_HOME/av-events/` is made if missing (0700). A link or a non-directory there, or at the lock's path: exit 2, `{"ok":false,"error":"attempt-path-invalid"}`. An I/O failure while the lock or the record is set up: exit 2, `{"ok":false,"error":"attempt-setup-failed"}`, with the reason on stderr.
+3. The exclusive lock `av-events/install.lock` is taken. When a live installer holds it (its pid is alive and, where `/proc` exists, its command line runs `install/install.ts`), nothing is changed and the answer is exit 4, `{"ok":false,"error":"install-running","attempt":"<the running attempt's id>"}`. A lock whose holder is dead is taken over. Two installers started together: exactly one proceeds.
+4. `av-events/install-attempt.json` (0600) is written: `{"attempt":"<id>","pid":<n>,"image_ref":"<40 hex>","state":"running","started_at":"<ISO UTC>","ended_at":null}`.
+5. The receipt an earlier install left, `av-events/installed-overlay-ref`, is removed. From here until this attempt succeeds the image's supervisor finds no receipt and holds, so a re-install of the same ref that fails or is killed half-way never leaves a receipt beside a half-written overlay. A directory at that path is left alone (the supervisor never reads one as a ref). A receipt that cannot be removed: `state: "failed"`, the lock released, exit 2, `{"ok":false,"error":"attempt-setup-failed"}`, before the install has changed anything.
+
+Then the install runs exactly as without the flag. At its end:
+
+| The run | Then |
+|---|---|
+| Succeeds (exit 0) | First the receipt `av-events/installed-overlay-ref` (0644, one line: the image's ref), then `state: "succeeded"` with `ended_at`, then the lock is released. Nothing more is printed. A receipt that cannot be written fails the install: `state: "failed"`, exit 1, one line on stderr. A record that cannot then be set `succeeded`: exit 1, one line on stderr, the lock released, and this install's own receipt kept (the install itself completed); the record keeps what it last held |
+| Ends any other way it lives to see, the install itself not completed (a non-zero exit, `process.exit`, a thrown error) | `state: "failed"` with `ended_at`, the lock released. No receipt: none is written, and step 5 removed any an earlier attempt left (naming this ref or another), so the box stays in HOLD |
+| Is killed outright | Nothing more: the record stays `running` with a pid that is no longer alive, the lock stays with that dead holder, and there is no receipt, so the box stays in HOLD. The control plane's read tells this apart from a live install; the next `--attempt` takes the lock over |
+
+Every file is written temp, fsync, rename. The image's supervisor starts the box only when the receipt equals the image's ref. The receipt follows `$HERMES_HOME` (`install/paths.ts`), but the supervisor reads the fixed path `/home/hermes/.hermes/av-events/installed-overlay-ref` (`box-image/supervisor.py`, `INSTALLED_REF_FILE`): the control plane's exec must leave `HERMES_HOME` unset or set it to `/home/hermes/.hermes`, or the box stays in HOLD.
+
+These files are the agent's own, and it can forge them. That gains it only a repeat or a skip of an install of files it can already edit. The control plane reads the pid's liveness from `/proc` as root, and the supervisor compares the receipt with the image's own ref.
+
 ## Which jobs a new community runs
 
 The post-village end stays Edge City India's for every box, so a new community's box starts with every covered job (the brief and digest prepare, both drops, the negotiation summary, the pending alert) refused `post-village-disabled`. The one way to say "this community is live, these jobs allowed" is the operator's policy file: `bun install/post_village_policy.ts set --home <home> --job <key> --enabled true` for each key (`docs/deployment.md`, `docs/past-village-scheduled-jobs.md`). Under sleep mode the control plane then chooses which allowed jobs run, and when, by firing them. The uncovered jobs (evening questions, memory signal sync, token usage audit) need no policy entry.
