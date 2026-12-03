@@ -176,7 +176,7 @@ launcher) and the **Hermes gateway**. In order, at each start:
   - A list is malformed when an item is not one of the nine keys (an empty item, so a leading, trailing or
     doubled comma; a space; a capital; any other character) or names a key twice.
   - What the supervisor does turns on `AV_SLEEP_MODE`, read from the host env exactly as the overlay's switch
-    reads it (`install/config.ts` `sleepModeOn`: `1`, `true`, `yes` or `on`, in any case, with whitespace
+    reads it (`install/sleep_switch.ts` `sleepModeOn`: `1`, `true`, `yes` or `on`, in any case, with whitespace
     trimmed; anything else is off), and never from the agent's `.env`:
 
     | `AV_SLEEP_MODE` | `AV_COMMUNITY_JOBS` | The supervisor |
@@ -256,7 +256,7 @@ temp folder lives: CI's `/tmp` is 1777, which the walk from `/` refuses, and one
 in the stand-in box (the file's exact bytes, or no file; 78 with nothing started; the box starting with one line), the
 malformed lists, a refusal that leaves an earlier file as it was, the list's value in no line and in neither child's
 environment, and the keys and the sleep switch held equal to the overlay's own (`post-village-policy.ts`,
-`install/config.ts`).
+`install/sleep_switch.ts`).
 
 ## What needs a built image to check
 

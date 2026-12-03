@@ -119,9 +119,9 @@ POLICY_FILE = Path("/opt/av-box/post-village-policy.json")
 JOBS_VAR = "AV_COMMUNITY_JOBS"
 POLICY_KEYS = ("daily_digest", "opportunity_midday", "opportunity_evening", "negotiation_summary", "pending_alert",
                "zzz_pairs", "zzz_event_autonomy", "zzz_owner_repeating", "welcome_seed")
-#: The overlay's sleep switch, read here as it reads it (install/config.ts TRUTHY and sleepModeOn: the value trimmed
-#: as JavaScript's trim() trims, lowercased, one of these words; a test holds both equal). Only the host env is read:
-#: never $HERMES_HOME/.env, the agent's own file.
+#: The overlay's sleep switch, read here as it reads it (install/sleep_switch.ts TRUTHY and sleepModeOn: the value
+#: trimmed as JavaScript's trim() trims, lowercased, one of these words; a test holds both equal). Only the host env
+#: is read: never $HERMES_HOME/.env, the agent's own file.
 SLEEP_MODE_VAR = "AV_SLEEP_MODE"
 TRUTHY = ("1", "true", "yes", "on")
 JS_TRIM = ("\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"

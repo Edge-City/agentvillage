@@ -204,6 +204,32 @@ def test_a_rewrite_replaces_the_file_whole(sup, tmp_path):
     assert path.read_text() == body([])
 
 
+def test_a_rewrite_is_a_whole_temp_file_renamed_over_the_old_one(sup, tmp_path, monkeypatch):
+    """A reader (the overlay, at any moment of a start) sees the old file whole or the new file whole, never none and
+    never a part: the new body is complete in a temp file beside it before one rename puts it in place. The old file
+    is not written in place (its inode keeps the old bytes) and is never removed first."""
+    path = tmp_path / "policy.json"
+    sup.write_policy({"AV_SLEEP_MODE": "1", "AV_COMMUNITY_JOBS": JOBS}, path)
+    old_body, new_body = path.read_text(), body([])
+    old_inode = path.stat().st_ino
+    kept = open(path)  # the old file, held open across the rewrite
+    seen = []
+    real_replace = sup.os.replace
+
+    def replace(src, dst):
+        # The moment of the rename: the target is still there, whole and old; the temp file is whole and new.
+        seen.append((Path(dst).read_text(), Path(src).read_text(), Path(src).name, Path(dst).stat().st_ino))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(sup.os, "replace", replace)
+    sup.write_policy({"AV_SLEEP_MODE": "1"}, path)
+    assert seen == [(old_body, new_body, ".policy.json.tmp", old_inode)]
+    assert path.read_text() == new_body and path.stat().st_ino != old_inode
+    assert kept.read() == old_body  # never written in place
+    kept.close()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["policy.json"]  # no temp file left
+
+
 def test_a_link_at_the_temp_name_is_not_followed(sup, tmp_path):
     """The temp name is removed and made afresh with O_EXCL and O_NOFOLLOW: a link there never takes the write."""
     path = tmp_path / "policy.json"
