@@ -133,6 +133,9 @@ def test_a_misshapen_pair_stops_the_box_with_exit_78(tmp_path):
 
 def test_the_image_makes_the_folder_root_s_and_closed_to_hermes():
     text = (BOX / "Dockerfile").read_text()
-    made = text.index("RUN install -d -o root -g root -m 0755 /opt/av-box")
-    assert made < text.index("COPY --chown=root:root --chmod=0755 supervisor.py /opt/av-box/supervisor.py")
+    # B2: the build's first RUN makes it (the pins and build scripts are copied in just before), and makes sure of
+    # root's ownership and 0755 even where a COPY made the folder first.
+    made = text.index("install -d -o root -g root -m 0755 /opt/av-box /opt/av-box/build;")
+    assert made < text.index("chmod 0755 /opt/av-box /opt/av-box/build;")
+    assert made < text.index("COPY --chown=root:root --chmod=0755 box-image/supervisor.py /opt/av-box/supervisor.py")
     assert text.index("USER root") < made

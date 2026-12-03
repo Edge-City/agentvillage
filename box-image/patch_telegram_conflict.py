@@ -4,7 +4,7 @@ Usage: /usr/bin/python3 -I patch_telegram_conflict.py <adapter.py>
 
 The Python port of install/hermes_runtime_patches.ts patchTelegramConflictSource: the same anchors, the same edit, the
 same words, byte for byte (install/tests/telegram_conflict_patch.test.ts runs this file on every case the TS test holds
-and compares). The image cannot run the TS: the Hermes base has no bun, and the build context is box-image/ alone.
+and compares). The image cannot run the TS here: the Hermes base has no bun, and the build installs Bun later.
 
 The patch is upstream's own fix carried early (NousResearch/hermes-agent issue #143871, PR #150983, merge commit
 369e7d66e9a4d99979efbc4519bc48ee24921526, first released in v0.23.1): Hermes's conflict restart passes

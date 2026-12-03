@@ -1,0 +1,28 @@
+# The box image's build context is this repo's root (box-image/Dockerfile): the overlay tree goes into the image at
+# /opt/av-box/overlay. Kept out: what the installer and the skills never read at run time, and what must never be
+# in an image. The installer reads install/, workspace/, skills/ and plugins/ beside itself; nothing below is one.
+
+# Git's own data: history, remotes, hooks. The image records its commit in /opt/av-box/OVERLAY_REF instead.
+.git
+
+# CI's workflows and their tests (one holds a fake Telegram token, which the image's hygiene step would refuse).
+.github
+
+# Packages: the build installs node_modules itself, from bun.lock, inside the image.
+node_modules
+**/node_modules
+
+# Python and test caches.
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+**/.pytest_cache
+
+# Local and private material that .gitignore keeps out of the repo: never in an image either.
+private
+.local
+controlplane
+landing
+**/*.session
+**/*.session-journal
+**/.env

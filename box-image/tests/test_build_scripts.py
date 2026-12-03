@@ -1,0 +1,380 @@
+"""The box image's build scripts, run here on test values and fake trees: check_pins.py, image_hygiene.py and
+check_approval_help.py. The Dockerfile runs each as root under /usr/bin/python3 -I; here they run as this user,
+with image_hygiene's ROOT and OWNER_UID pointed at a folder and a uid of the test's own.
+
+Token-shaped strings below are built from pieces at run time: this file is in the overlay tree the image carries,
+which the hygiene step sweeps, so its source must not look like a token itself.
+"""
+import importlib.util
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+BOX = Path(__file__).resolve().parents[1]
+PINS = BOX / "pins.env"
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+check_pins = _load("box_check_pins_scripts", BOX / "check_pins.py")
+hygiene = _load("box_image_hygiene_scripts", BOX / "image_hygiene.py")
+helpcheck = _load("box_check_approval_help", BOX / "check_approval_help.py")
+
+
+# ---- check_pins.py --------------------------------------------------------------------------------------------------
+
+def with_value(name, value, text=None):
+    """The repo's pins text with `name`'s value replaced (a test value; the real file is never changed)."""
+    text = PINS.read_text() if text is None else text
+    lines = [f"{name}={value}" if line.startswith(name + "=") else line for line in text.split("\n")]
+    return "\n".join(lines)
+
+
+def run_check(tmp_path, text, *extra):
+    path = tmp_path / "pins.env"
+    path.write_text(text, newline="")
+    proc = subprocess.run([sys.executable, "-I", str(BOX / "check_pins.py"), str(path), *extra],
+                          capture_output=True, text=True, timeout=30)
+    return proc.returncode, proc.stdout.strip(), proc.stderr
+
+
+@pytest.mark.parametrize("name", sorted(check_pins.SHAPES))
+def test_a_pin_left_pending_stops_the_build(tmp_path, name):
+    code, word, err = run_check(tmp_path, with_value(name, "PENDING"))
+    assert (code, word) == (1, "pins=pending")
+    assert name in err
+
+
+@pytest.mark.parametrize("name", sorted(check_pins.SHAPES))
+def test_an_empty_or_missing_pin_stops_the_build(tmp_path, name):
+    assert run_check(tmp_path, with_value(name, ""))[:2] == (1, "pins=empty")
+    text = "\n".join(line for line in PINS.read_text().split("\n") if not line.startswith(name + "="))
+    assert run_check(tmp_path, text)[:2] == (1, "pins=missing")
+
+
+@pytest.mark.parametrize("name, value", [
+    ("BUN_VERSION", "latest"), ("BUN_VERSION", "1.1.9"), ("BUN_VERSION", "1.4"),
+    ("BUN_SHA256", "36368FAE" + "0" * 56), ("BUN_SHA256", "0" * 63),
+    ("NODE_VERSION", "18.20.0"), ("NODE_VERSION", "v22.1.0"), ("NODE_SHA256", "g" * 64),
+    ("APPROVAL_MD_VERSION", "0.4"), ("APPROVAL_MD_VERSION", "latest"),
+    ("APPROVAL_MD_INTEGRITY", "sha256-abc="), ("APPROVAL_MD_INTEGRITY", "sha512-" + "A" * 85 + "=="),
+    ("CP_COMMIT", "78bcebec"), ("APPROVALD_LAUNCHER_SHA256", "0" * 65), ("SHELL_HOOKS_PATCH_SHA256", "x"),
+    ("HERMES_VERSION", "v2026.9.20"), ("HERMES_VERSION", "2026.9.24"), ("HERMES_VERSION", "latest"),
+])
+def test_a_misshapen_pin_stops_the_build(tmp_path, name, value):
+    assert run_check(tmp_path, with_value(name, value))[:2] == (1, "pins=misshapen")
+
+
+@pytest.mark.parametrize("line, word", [
+    ("NODE_VERSION='22.1.0'", "bad-line"),
+    ("NODE_VERSION=$(id)", "bad-line"),
+    ("NODE_VERSION=22.1.0 # note", "bad-line"),
+    ("export NODE_VERSION=22.1.0", "bad-line"),
+    (" # an indented comment", "bad-line"),
+    ("NODE_VERISON=22.1.0", "unknown"),
+    ("BUN_VERSION=1.4.2", "duplicate"),
+])
+def test_a_line_the_shell_would_read_otherwise_stops_the_build(tmp_path, line, word):
+    assert run_check(tmp_path, PINS.read_text() + line + "\n")[:2] == (1, f"pins={word}")
+
+
+def test_a_crlf_file_stops_the_build(tmp_path):
+    assert run_check(tmp_path, PINS.read_text().replace("\n", "\r\n"))[:2] == (1, "pins=bad-line")
+
+
+def test_the_image_must_be_named_by_digest(tmp_path):
+    good = "nousresearch/hermes-agent:v2026.9.24@sha256:" + "a" * 64
+    assert run_check(tmp_path, PINS.read_text(), "--image", good)[:2] == (0, "pins=ok")
+    for bad in ("", "nousresearch/hermes-agent:v2026.9.24", "x@sha256:" + "a" * 63, "x@sha256:" + "A" * 64):
+        assert run_check(tmp_path, PINS.read_text(), "--image", bad)[:2] == (1, "pins=image-not-by-digest"), bad
+
+
+def test_the_overlay_ref_must_be_a_full_commit(tmp_path):
+    assert run_check(tmp_path, PINS.read_text(), "--overlay-ref", "3bb6ebe8" + "0" * 32)[:2] == (0, "pins=ok")
+    for bad in ("", "main", "v2.2.6", "3bb6ebe8", "3BB6EBE8" + "0" * 32, "0" * 41):
+        assert run_check(tmp_path, PINS.read_text(), "--overlay-ref", bad)[:2] == (1, "pins=overlay-ref-misshapen")
+
+
+def test_an_unreadable_file_and_a_bad_call(tmp_path):
+    proc = subprocess.run([sys.executable, "-I", str(BOX / "check_pins.py"), str(tmp_path / "none")],
+                          capture_output=True, text=True, timeout=30)
+    assert (proc.returncode, proc.stdout.strip()) == (1, "pins=unreadable")
+    proc = subprocess.run([sys.executable, "-I", str(BOX / "check_pins.py")], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 64
+
+
+# ---- check_approval_help.py -----------------------------------------------------------------------------------------
+
+UP_HELP = """Usage: approval up [options]
+  --dir <path>        every daemon run flag
+  --no-preflight      skip the preflight
+  --no-web            no web UI
+  --api-base <url>    relay
+  --no-telegram       no Telegram channel
+"""
+SERVE_HELP = """Usage: approval serve [--dir <path>] [--listen <127.0.0.1:port|unix:<path>>]
+  --hook-harness-cap <d>
+  --hook-threads <n>
+  --as <agent>
+"""
+
+
+def test_every_launcher_flag_and_a_unix_listen_pass():
+    assert helpcheck.check({"up": UP_HELP, "serve": SERVE_HELP}) == ("ok", [])
+
+
+def test_a_missing_flag_fails_and_a_longer_flag_does_not_count():
+    up = UP_HELP.replace("--no-web            no web UI", "--no-web-ui         no web UI")
+    assert helpcheck.check({"up": up, "serve": SERVE_HELP}) == ("missing-flags", ["up --no-web"])
+    serve = SERVE_HELP.replace("--as <agent>", "--as-agent <agent>")
+    assert helpcheck.check({"up": UP_HELP, "serve": serve}) == ("missing-flags", ["serve --as"])
+
+
+def test_a_serve_without_unix_sockets_fails():
+    serve = SERVE_HELP.replace("|unix:<path>", "")
+    assert helpcheck.check({"up": UP_HELP, "serve": serve}) == ("no-unix-listen", [])
+
+
+def test_no_help_fails(tmp_path):
+    assert helpcheck.check({"up": "", "serve": SERVE_HELP})[0] == "no-help"
+    (tmp_path / "up.txt").write_text(UP_HELP)
+    (tmp_path / "serve.txt").write_text(SERVE_HELP)
+    script = str(BOX / "check_approval_help.py")
+    proc = subprocess.run([sys.executable, "-I", script, str(tmp_path / "up.txt"), str(tmp_path / "serve.txt")],
+                          capture_output=True, text=True, timeout=30)
+    assert (proc.returncode, proc.stdout.strip()) == (0, "approval_md_capabilities=ok")
+    proc = subprocess.run([sys.executable, "-I", script, str(tmp_path / "up.txt"), str(tmp_path / "none.txt")],
+                          capture_output=True, text=True, timeout=30)
+    assert (proc.returncode, proc.stdout.strip()) == (1, "approval_md_capabilities=no-help")
+
+
+# ---- image_hygiene.py -----------------------------------------------------------------------------------------------
+
+def put(root, path, text="x\n", mode=0o644):
+    real = root / path.lstrip("/")
+    real.parent.mkdir(parents=True, exist_ok=True)
+    real.write_text(text)
+    real.chmod(mode)
+    return real
+
+
+@pytest.fixture
+def image(tmp_path, monkeypatch):
+    """A clean fake image: every tree the build installs, owned by this uid (standing in for root), modes as built."""
+    root = tmp_path / "root"
+    root.mkdir()
+    put(root, "/opt/av-box/supervisor.py", mode=0o755)
+    put(root, "/opt/av-box/hermes-env.names")
+    put(root, "/opt/av-box/OVERLAY_REF", "3bb6ebe8" + "0" * 32 + "\n")
+    put(root, "/opt/av-box/pins.env", PINS.read_text())
+    put(root, "/opt/av-box/bin/bun", mode=0o755)
+    put(root, "/opt/av-box/overlay/install/install.ts")
+    put(root, "/opt/av-box/overlay/node_modules/yaml/package.json", "{}\n")
+    put(root, "/opt/approvald/bin/approvald", mode=0o755)
+    put(root, "/opt/node/bin/node", mode=0o755)
+    put(root, "/opt/node/bin/npm", mode=0o755)
+    put(root, "/opt/node/bin/npx", mode=0o755)
+    put(root, "/usr/local/lib/node_modules/approval-md/dist/cli.js", mode=0o755)
+    (root / "usr/local/bin").mkdir(parents=True)
+    for b in ("node", "npm", "npx"):
+        os.symlink(f"../../../opt/node/bin/{b}", root / "usr/local/bin" / b)
+    os.symlink("../lib/node_modules/approval-md/dist/cli.js", root / "usr/local/bin/approval")
+    put(root, "/opt/hermes/agent/shell_hooks.py")
+    put(root, "/opt/hermes/plugins/platforms/telegram/adapter.py")
+    put(root, "/etc/passwd", "root:x:0:0::/root:/bin/sh\nhermes:x:10000:10000::/home/hermes:/bin/bash\n"
+                             "approvald:x:10001:999::/nonexistent:/usr/sbin/nologin\n")
+    put(root, "/etc/group", "root:x:0:\nsudo:x:27:\nhermes:x:10000:\napprovald:x:999:\n")
+    put(root, "/etc/sudoers", "root ALL=(ALL:ALL) ALL\n%sudo ALL=(ALL:ALL) ALL\n", mode=0o440)
+    (root / "home/hermes").mkdir(parents=True)
+    for current, dirs, _ in os.walk(root):
+        for d in dirs:
+            os.chmod(os.path.join(current, d), 0o755)
+    root.chmod(0o755)
+    monkeypatch.setattr(hygiene, "ROOT", str(root))
+    monkeypatch.setattr(hygiene, "OWNER_UID", os.getuid())
+    monkeypatch.setattr(hygiene, "caps_of", lambda path: False)
+    return root
+
+
+EXTRA = ("/opt/hermes/agent/shell_hooks.py", "/opt/hermes/plugins/platforms/telegram/adapter.py")
+
+
+def kinds(findings):
+    return sorted(findings)
+
+
+def test_a_clean_tree_passes(image, capsys, tmp_path):
+    before = hygiene.baseline()
+    assert hygiene.check(before, EXTRA) == []
+    base = tmp_path / "baseline.json"
+    assert hygiene.main(["image_hygiene.py", "baseline", str(base)]) == 0
+    assert capsys.readouterr().out.strip() == "image_hygiene_baseline=taken"
+    assert hygiene.main(["image_hygiene.py", "check", str(base), *EXTRA]) == 0
+    assert capsys.readouterr().out.strip() == "image_hygiene=clean"
+
+
+def test_a_setuid_file_the_build_added_is_found_and_one_the_base_had_is_not(image, capsys, tmp_path):
+    put(image, "/usr/bin/passwd", mode=0o755)
+    (image / "usr/bin/passwd").chmod(0o4755)
+    before = hygiene.baseline()
+    assert before["setid"] == ["/usr/bin/passwd"]
+    put(image, "/usr/bin/added", mode=0o755)
+    (image / "usr/bin/added").chmod(0o4755)
+    if not (image / "usr/bin/added").stat().st_mode & stat.S_ISUID:
+        pytest.skip("this filesystem drops a setuid bit set by its owner")
+    assert hygiene.check(before, EXTRA) == [("setid", "/usr/bin/added")]
+    base = tmp_path / "baseline.json"
+    base.write_text(json.dumps(before))
+    assert hygiene.main(["image_hygiene.py", "check", str(base), *EXTRA]) == 1
+    out = capsys.readouterr()
+    assert out.out.strip() == "image_hygiene=dirty"
+    assert "dirty setid /usr/bin/added" in out.err
+
+
+def test_a_setuid_file_inside_an_installed_tree_is_found_even_in_the_baseline(image):
+    (image / "opt/av-box/bin/bun").chmod(0o4755)
+    if not (image / "opt/av-box/bin/bun").stat().st_mode & stat.S_ISUID:
+        pytest.skip("this filesystem drops a setuid bit set by its owner")
+    before = hygiene.baseline()
+    assert ("setid-installed", "/opt/av-box/bin/bun") in hygiene.check(before, EXTRA)
+
+
+@pytest.mark.parametrize("path", ["/opt/av-box/overlay/install/install.ts", "/opt/approvald/bin/approvald",
+                                  "/opt/av-box/overlay", "/opt", "/opt/hermes/agent/shell_hooks.py",
+                                  "/usr/local/lib/node_modules/approval-md/dist/cli.js"])
+def test_a_group_writable_file_or_folder_is_found(image, path):
+    before = hygiene.baseline()
+    real = image / path.lstrip("/")
+    real.chmod(real.stat().st_mode | 0o020)
+    found = hygiene.check(before, EXTRA)
+    assert ("writable", path) in found and {kind for kind, _ in found} == {"writable"}
+    if path.endswith("cli.js"):  # and the CLI's link, judged by what it points at
+        assert ("writable", "/usr/local/bin/approval") in found
+
+
+def test_an_other_writable_link_target_is_found_through_the_link(image):
+    before = hygiene.baseline()
+    (image / "opt/node/bin/npx").chmod(0o757)
+    assert ("writable", "/usr/local/bin/npx") in hygiene.check(before, EXTRA)
+    assert ("writable", "/opt/node/bin/npx") in hygiene.check(before, EXTRA)
+
+
+def test_a_file_not_roots_is_found(image, monkeypatch):
+    before = hygiene.baseline()
+    monkeypatch.setattr(hygiene, "OWNER_UID", os.getuid() + 1)
+    found = hygiene.check(before, EXTRA)
+    assert ("owner", "/opt/av-box/supervisor.py") in found and ("owner", "/") in found
+    assert {kind for kind, _ in found} == {"owner"}
+
+
+def test_a_dangling_link_and_a_missing_tree_are_found(image):
+    before = hygiene.baseline()
+    os.symlink("/nowhere/at/all", image / "opt/av-box/overlay/stale")
+    (image / "opt/node/bin/npm").unlink()
+    found = kinds(hygiene.check(before, EXTRA))
+    assert ("dangling-link", "/opt/av-box/overlay/stale") in found
+    assert ("dangling-link", "/usr/local/bin/npm") in found
+    assert ("missing", "/opt/node/bin/npm") not in found  # the tree is there; its link's target is not
+
+
+def test_a_missing_installed_tree_is_found(image):
+    before = hygiene.baseline()
+    for current, dirs, files in os.walk(image / "opt/approvald", topdown=False):
+        for name in files:
+            os.unlink(os.path.join(current, name))
+        for name in dirs:
+            os.rmdir(os.path.join(current, name))
+    os.rmdir(image / "opt/approvald")
+    assert hygiene.check(before, EXTRA) == [("missing", "/opt/approvald")]
+
+
+def secret_lines():
+    return {
+        "private key": "-----BEGIN " + "OPENSSH PRIVATE" + " KEY-----\nAAAA\n",
+        "github": "token: " + "gh" + "p_" + "A1b2" * 9 + "\n",
+        "telegram": "bot = '" + "123456789" + ":A" + "A" + "b" * 33 + "'\n",
+        "env line": "APPROVAL_SERVE_AGENT" + "_TOKEN=" + "q" * 32 + "\n",
+        "openrouter": "key = " + "sk-" + "or-v1-" + "0" * 64 + "\n",
+    }
+
+
+@pytest.mark.parametrize("what", sorted(secret_lines()))
+def test_a_token_shaped_content_is_found(image, what):
+    before = hygiene.baseline()
+    put(image, "/opt/av-box/overlay/skills/notes.txt", secret_lines()[what])
+    assert hygiene.check(before, EXTRA) == [("token", "/opt/av-box/overlay/skills/notes.txt")]
+
+
+@pytest.mark.parametrize("name", [".env", ".npmrc", "agent-token", "server.pem", "tls.key", "id_ed25519"])
+def test_a_token_shaped_name_is_found(image, name):
+    before = hygiene.baseline()
+    put(image, f"/opt/approvald/{name}", "nothing secret\n")
+    found = hygiene.check(before, EXTRA)
+    assert ("token", f"/opt/approvald/{name}") in found
+
+
+def test_a_token_like_name_outside_the_two_trees_is_not_a_token_finding(image):
+    before = hygiene.baseline()
+    put(image, "/opt/hermes/docs/example.env.md", "PLAIN=1\n")
+    put(image, "/usr/share/doc/notes/tls.key", "public notes\n")
+    assert hygiene.check(before, EXTRA) == []
+
+
+@pytest.mark.parametrize("path", ["/home/hermes/.approvald/env", "/var/lib/approvald/t1/env",
+                                  "/home/hermes/.hermes/approval/agent-token", "/run/av-approvald/serve.sock",
+                                  "/run/av-approvald-store/env", "/opt/data/.approvald/data/x",
+                                  "/srv/anything/agent-token"])
+def test_an_approvald_store_env_or_token_anywhere_is_found(image, path):
+    before = hygiene.baseline()
+    put(image, path)
+    found = hygiene.check(before, EXTRA)
+    assert found and {kind for kind, _ in found} == {"store"}, found
+
+
+def test_empty_store_folders_pass(image):
+    for path in ("/var/lib/approvald", "/run/av-approvald", "/run/av-approvald-store"):
+        (image / path.lstrip("/")).mkdir(parents=True)
+    assert hygiene.check(hygiene.baseline(), EXTRA) == []
+
+
+def test_a_file_capability_the_build_added_is_found(image, monkeypatch):
+    marked = {str(image / "usr/bin/ping")}
+    put(image, "/usr/bin/ping", mode=0o755)
+    monkeypatch.setattr(hygiene, "caps_of", lambda path: path in marked)
+    before = hygiene.baseline()
+    assert before["caps"] == ["/usr/bin/ping"]
+    assert hygiene.check(before, EXTRA) == []
+    put(image, "/opt/av-box/bin/helper", mode=0o755)
+    marked.add(str(image / "opt/av-box/bin/helper"))
+    assert hygiene.check(before, EXTRA) == [("capability", "/opt/av-box/bin/helper")]
+
+
+def test_a_sudo_rule_or_a_privileged_group_is_found(image):
+    before = hygiene.baseline()
+    put(image, "/etc/sudoers.d/agent", "hermes ALL=(ALL) NOPASSWD: ALL\n", mode=0o440)
+    assert hygiene.check(before, EXTRA) == [("sudoers", "/etc/sudoers.d/agent")]
+    (image / "etc/sudoers.d/agent").unlink()
+    put(image, "/etc/group", "root:x:0:\nsudo:x:27:approvald\nhermes:x:10000:\napprovald:x:999:\n")
+    assert hygiene.check(before, EXTRA) == [("group", "approvald:sudo")]
+
+
+def test_the_images_own_build_files_are_not_token_shaped(image):
+    """The pins (hashes), the build scripts and both vendored files sit under /opt/av-box and /opt/approvald."""
+    before = hygiene.baseline()
+    for source in ["pins.env", "check_pins.py", "image_hygiene.py", "check_approval_help.py", "supervisor.py",
+                   "patch_telegram_conflict.py", "vendor/hermes-shell-hooks-fail-closed.py",
+                   "vendor/approvald-launcher.sh"]:
+        put(image, f"/opt/av-box/build/{Path(source).name}", (BOX / source).read_text())
+    put(image, "/opt/approvald/bin/approvald", (BOX / "vendor/approvald-launcher.sh").read_text(), mode=0o755)
+    put(image, "/opt/av-box/build/baseline.json", json.dumps(before))
+    assert hygiene.check(before, EXTRA) == []
