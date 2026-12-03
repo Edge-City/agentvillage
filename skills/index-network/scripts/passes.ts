@@ -62,6 +62,7 @@
  */
 import { setting } from "../../edgeos/scripts/events";
 import { type Env, TIMEOUT_MS, UUID, attempt, controlPlaneBase } from "../../edgeos/scripts/directory";
+import { communityTimeZone } from "./community";
 import { DEFAULT_INDEX_MCP_URL, INDEX_MCP_TIMEOUT_MS, callIndexTool, toolJsonArray } from "./index-mcp";
 
 /** The cp route's own range (index-passes.js LIMIT_DEFAULT / LIMIT_MAX). */
@@ -245,14 +246,18 @@ function peerLink(raw: unknown, opportunityId: string): string | null {
   return raw;
 }
 
-/** The day a pass was made, in village time (IST, UTC+5:30): `20 Oct`; null when the time is unreadable. */
+/**
+ * The day a pass was made, in village time: `20 Oct`; null when the time is unreadable. Village time is the
+ * community's zone (community.ts; IST, UTC+5:30, when AV_COMMUNITY_TIMEZONE is unset).
+ */
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-function villageDay(iso: string | null): string | null {
+export function villageDay(iso: string | null): string | null {
   if (!iso) return null;
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return null;
-  const ist = new Date(ms + 330 * 60_000);
-  return `${ist.getUTCDate()} ${MONTHS[ist.getUTCMonth()]}`;
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: communityTimeZone(), month: "numeric", day: "numeric" }).formatToParts(new Date(ms));
+  const part = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+  return `${part("day")} ${MONTHS[part("month") - 1]}`;
 }
 
 function reasonLabel(code: string | null): string {

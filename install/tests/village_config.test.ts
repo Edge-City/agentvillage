@@ -130,6 +130,41 @@ describe("F1: cron runs in village time", () => {
     expect(warned()).toContain('HERMES_TIMEZONE is "America/New_York"');
   });
 
+  test("a Mox-like community (AV_COMMUNITY_TIMEZONE=America/Los_Angeles): that zone is written, and it is India's that draws the warning", () => {
+    process.env.AV_COMMUNITY_TIMEZONE = "America/Los_Angeles";
+    try {
+      withDoc({});
+      process.env.HERMES_TIMEZONE = "America/Los_Angeles";
+      configureVillageTimezone();
+      expect(read()).toEqual({ timezone: "America/Los_Angeles" });
+      expect(logged()).toContain("set timezone: America/Los_Angeles");
+      configureVillageTimezone();
+      expect(logged()).toContain("timezone already America/Los_Angeles");
+      expect(warnSpy.mock.calls).toHaveLength(0);
+
+      withDoc({ timezone: "Asia/Calcutta" });
+      configureVillageTimezone();
+      expect(read()).toEqual({ timezone: "Asia/Calcutta" });
+      expect(warned()).toContain('"Asia/Calcutta", not America/Los_Angeles');
+    } finally {
+      delete process.env.AV_COMMUNITY_TIMEZONE;
+    }
+  });
+
+  test("AV_COMMUNITY_TIMEZONE from $HERMES_HOME/.env is the zone written; a refused value warns and India's is written", () => {
+    withDoc({});
+    writeFileSync(join(home, ".env"), "AV_COMMUNITY_TIMEZONE=America/Los_Angeles\n");
+    configureVillageTimezone();
+    expect(read()).toEqual({ timezone: "America/Los_Angeles" });
+    expect(warnSpy.mock.calls).toHaveLength(0);
+
+    withDoc({});
+    writeFileSync(join(home, ".env"), "AV_COMMUNITY_TIMEZONE=UTC\n");
+    configureVillageTimezone();
+    expect(read()).toEqual({ timezone: VILLAGE_TIMEZONE });
+    expect(warned()).toContain('AV_COMMUNITY_TIMEZONE is "UTC", not an Area/Location zone');
+  });
+
   test("HERMES_TIMEZONE already the village zone and no key: the key is written too (the multiplexed gateway reads only config.yaml)", () => {
     withDoc({});
     process.env.HERMES_TIMEZONE = "Asia/Kolkata";

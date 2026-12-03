@@ -115,7 +115,7 @@ import stat
 import threading
 import time
 import warnings
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -214,6 +214,11 @@ _ZONE = re.compile(r"^([A-Z][A-Za-z]+)/[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z][A-Za-
 #: The village's zone: job-settings.ts DEFAULT_TZ (a resident window without a `tz` is read in it), and
 #: the box zone's fallback (av-events _clock.py DEFAULT_ZONE).
 DEFAULT_TZ = "Asia/Kolkata"
+#: The community's IANA zone, set on the box by the control plane: the zone a resident window without a `tz`
+#: is read in, as job-settings.ts DEFAULT_TZ reads it (skills/index-network/scripts/community.ts). Unset: DEFAULT_TZ.
+COMMUNITY_ZONE_ENV = "AV_COMMUNITY_TIMEZONE"
+#: Edge City India's zone as a fixed offset (no daylight time): community_zone()'s default.
+IST = timezone(timedelta(hours=5, minutes=30))
 #: The box's zone, as Hermes and the av-events clock line read it.
 BOX_ZONE_VAR = "HERMES_TIMEZONE"
 #: Quiet hours when the resident set no evening window: deliver 08:00 to 22:00 in the box's zone
@@ -551,11 +556,50 @@ def box_zone(home: Optional[str] = None) -> str:
     return name
 
 
+#: Zone names already checked (the name: its zone, or None when refused); a refused one is logged once.
+_COMMUNITY_ZONES: dict = {}
+
+
+def community_zone():
+    """The community's zone: `AV_COMMUNITY_TIMEZONE` when it is an `Area/Location` name this box's tz database
+    knows in exactly that spelling, daylight time included (skills/index-network/scripts/community.ts applies the
+    same rule; tests/community-zone-vectors.json holds the cases). Unset, blank or Asia/Kolkata: IST, fixed. A value
+    that is set and refused (a typo, `UTC`, an offset, no tz database on the box) is logged once and gives IST."""
+    name = os.environ.get(COMMUNITY_ZONE_ENV, "").strip()
+    if not name or name == "Asia/Kolkata":
+        return IST
+    if name not in _COMMUNITY_ZONES:
+        import logging
+        import re as _re
+
+        zone = None
+        if len(name) <= 64 and _re.fullmatch(r"[A-Z][A-Za-z0-9_+-]*(?:/[A-Z][A-Za-z0-9_+-]*){1,2}", name):
+            try:
+                from zoneinfo import ZoneInfo, available_timezones
+
+                zone = ZoneInfo(name) if name in available_timezones() else None
+            except Exception:  # noqa: BLE001 - no tz database, or a zone file that will not load
+                zone = None
+        if zone is None:
+            logging.getLogger("agentvillage.community").warning(
+                "%s=%r is not an Area/Location zone this box's tz database knows; using Asia/Kolkata",
+                COMMUNITY_ZONE_ENV, name[:80])
+        _COMMUNITY_ZONES[name] = zone
+    zone = _COMMUNITY_ZONES[name]
+    return IST if zone is None else zone
+
+
+def community_zone_name() -> str:
+    """community_zone() as a zone name: DEFAULT_TZ for Edge City India's fixed offset."""
+    zone = community_zone()
+    return DEFAULT_TZ if zone is IST else zone.key
+
+
 def quiet_delivery(home: Optional[str] = None) -> tuple[Optional[tuple[int, int]], str, Optional[str]]:
     """`(window, tz, invalid_code)` for the cards: the resident's evening entry in
     `av-events/job-settings.json` (job-settings.ts readJobSettings and validateEntry, read the
     same strict way), else the default quiet hours in the box's zone (box_zone). The resident's
-    own `tz` always wins; a window they set without one is read in DEFAULT_TZ, as job-settings.ts
+    own `tz` always wins; a window they set without one is read in the community's zone, as job-settings.ts
     reads it. An invalid file or entry is `(None, tz, code)`: the trigger holds the evening run
     silent in that case, and the pick-up defers."""
     path = os.path.join(home or hermes_home(), "av-events", "job-settings.json")
@@ -588,7 +632,7 @@ def quiet_delivery(home: Optional[str] = None) -> tuple[Optional[tuple[int, int]
             return None, DEFAULT_TZ, "tz"
         tz = entry["tz"]
     else:
-        tz = DEFAULT_TZ if window is not None else box_zone(home)
+        tz = community_zone_name() if window is not None else box_zone(home)
     return window or QUIET_DEFAULT_WINDOW, tz, None
 
 

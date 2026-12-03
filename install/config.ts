@@ -4,6 +4,7 @@ import { join } from "node:path";
 import YAML from "yaml";
 
 import { hermesHome } from "./paths";
+import { COMMUNITY_TIMEZONE_VAR, DEFAULT_COMMUNITY_TIMEZONE, communityTimeZone, refusedCommunityTimeZone } from "../skills/index-network/scripts/community";
 
 const DEFAULT_MODEL_MAX_TOKENS = 4096;
 
@@ -772,10 +773,8 @@ export function configureModelAllow(): string | null {
   return null;
 }
 
-/** The village's zone: every schedule this overlay installs is written in it (DATA-314). */
-export const VILLAGE_TIMEZONE = "Asia/Kolkata";
-/** Names Hermes's zoneinfo resolves to the village's zone (the IANA link included). */
-const VILLAGE_ZONE_NAMES = new Set([VILLAGE_TIMEZONE, "Asia/Calcutta"]);
+/** Edge City India's zone: the village zone of a box whose environment names no community. */
+export const VILLAGE_TIMEZONE = DEFAULT_COMMUNITY_TIMEZONE;
 
 /**
  * Make Hermes run its cron schedules in village time (DATA-314, B1-fix F1).
@@ -788,6 +787,10 @@ const VILLAGE_ZONE_NAMES = new Set([VILLAGE_TIMEZONE, "Asia/Calcutta"]);
  * morning brief's trigger delivers only between 05:00 and 11:00 IST, so on a
  * host whose Hermes zone is not IST the jobs fire at the wrong village hour
  * and the brief is silent every day.
+ *
+ * The village zone is the community's (community.ts: `AV_COMMUNITY_TIMEZONE`
+ * in the installer's environment). Unset, it is Asia/Kolkata, which is the
+ * zone the words below name.
  *
  * - No zone configured (no `timezone` key, or an empty one, which is what
  *   Hermes writes by default) and `HERMES_TIMEZONE` unset or the village
@@ -803,6 +806,16 @@ const VILLAGE_ZONE_NAMES = new Set([VILLAGE_TIMEZONE, "Asia/Calcutta"]);
  * it takes effect at the restart that ends every install.
  */
 export function configureVillageTimezone(): void {
+  // The village's zone: every schedule this overlay installs is written in it (DATA-314). Read as the
+  // box's other readers read it: $HERMES_HOME/.env first, else the environment (community.ts).
+  const communityEnv = { ...process.env, HERMES_HOME: hermesHome() };
+  const VILLAGE_TIMEZONE = communityTimeZone(communityEnv);
+  const refusedZone = refusedCommunityTimeZone(communityEnv);
+  if (refusedZone !== null) {
+    console.warn(`!! WARNING: ${COMMUNITY_TIMEZONE_VAR} is ${JSON.stringify(refusedZone)}, not an Area/Location zone this box knows; using ${VILLAGE_TIMEZONE}.`);
+  }
+  // Names Hermes's zoneinfo resolves to the village's zone (the IANA link included).
+  const VILLAGE_ZONE_NAMES = new Set(VILLAGE_TIMEZONE === DEFAULT_COMMUNITY_TIMEZONE ? [VILLAGE_TIMEZONE, "Asia/Calcutta"] : [VILLAGE_TIMEZONE]);
   let envZone: string | undefined;
   try {
     envZone = (dotenvFileValue("HERMES_TIMEZONE") ?? process.env.HERMES_TIMEZONE)?.trim() || undefined;

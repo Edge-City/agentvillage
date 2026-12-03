@@ -435,6 +435,34 @@ brief is silent every day. The installer therefore:
   starting `!! WARNING:` that names the zone and says the seven jobs will run at
   the wrong village time and the brief will be silent. Fix it by hand.
 
+**Another community's zone.** `AV_COMMUNITY_TIMEZONE`, an IANA `Area/Location`
+zone such as `America/Los_Angeles`, replaces Asia/Kolkata as village time: the
+zone the installer writes and warns about, the brief's day, the default zone of
+a delivery window without a `tz` (`skills/index-network/scripts/community.ts`),
+the day of a pass, the memory signal sync's run date, and the plugins' quiet
+hours, send window, stage date, pickup hours and a rating card's evening
+window without a `tz`. Daylight time is followed. Unset, a box is an Edge City India box
+and nothing above changes. A value that is set and refused (`UTC`, `EST`, an
+offset, a wrong case, a zone the box's tz database lacks) counts as unset; the
+installer prints one `!! WARNING:` line and each plugin logs it once.
+
+How the value reaches each process: set it in `$HERMES_HOME/.env` (or the box's
+environment). Hermes loads `.env` into every hermes process with override, so
+the gateway, its plugins and the cron scripts it starts see it. The TypeScript
+readers read `$HERMES_HOME/.env` first and then the environment, in Hermes's
+order, and parse `.env` as Hermes does (python-dotenv: inline `#` comments,
+quotes, `${VAR}`), so a command the control plane runs (`install/jobs.ts`,
+`install/install.ts`) agrees with the gateway. The zone is not a gate.
+
+**A new community's scheduled jobs.** The post-village end stays Edge City
+India's, 2026-11-01T18:30Z, for every box, and no variable moves it. A new
+community's box is therefore past that end: the nine covered job kinds (the
+brief, both drops, the negotiation summary, the pending alert, the zzz jobs and
+the welcome seed) stay off until the operator allows each one in the policy
+file, `bun install/post_village_policy.ts set --home <home> --job <key>
+--enabled true` (`docs/past-village-scheduled-jobs.md`). That file is the one
+way to say "this community is live, these jobs allowed".
+
 Hermes reads the key when the gateway starts, so it takes effect at the
 restart that ends the install. Each existing job's stored `next_run_at` is an
 absolute time; Hermes fires it once more at that time (its
