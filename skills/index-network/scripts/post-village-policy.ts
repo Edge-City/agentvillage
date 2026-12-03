@@ -34,7 +34,58 @@ export function parsePostVillagePolicy(raw: string): PostVillagePolicy {
   return { version: 1, enabled: [...record.enabled] };
 }
 
-export function readPostVillagePolicy(home: string): { status: "ok"; policy: PostVillagePolicy } | { status: "missing" | "invalid" } {
+/**
+ * THE IMAGE'S POLICY (the Mox Fly path, v3 O4): on a v3 box image the root supervisor writes the community's job list
+ * to this file at every start, root-owned, from the machine's env, so the agent cannot open its own gate the way it can
+ * write `av-events/post-village-policy.json`. When the file exists (lstat: anything there, whatever its state) it is
+ * the only policy and the home file is not opened: it must be root's regular file, writable by nobody else, at most
+ * 4096 bytes, opened without following a link, the same check as the community record (community.ts
+ * communityAudience), and parse as today's shape (parsePostVillagePolicy); anything else is `invalid`, so every
+ * covered job is refused (fail closed, no fallback). An lstat error other than ENOENT counts as there and invalid.
+ * When it does not exist (every Railway box: no /opt/av-box), the home file is read exactly as before. The Python
+ * reader (plugins/village-bridge/_post_village_policy.py) applies the same rule.
+ */
+export const IMAGE_POLICY_FILE = "/opt/av-box/post-village-policy.json";
+let imagePolicyFile = IMAGE_POLICY_FILE;
+let imagePolicyOwner = 0;
+
+/** Tests only: read a file of the test's own as the image's, owned by `owner`; no arguments restores the real one. */
+export function usePostVillageImageFileForTests(path: string = IMAGE_POLICY_FILE, owner = 0): void {
+  imagePolicyFile = path;
+  imagePolicyOwner = owner;
+}
+
+/** Whether the image's policy file governs this box: lstat finds something there, or fails other than ENOENT. */
+export function postVillageImagePolicyPresent(): boolean {
+  try {
+    lstatSync(imagePolicyFile);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
+function readImagePolicy(): { status: "ok"; policy: PostVillagePolicy; source: "image" } | { status: "invalid"; source: "image" } {
+  let fd: number | undefined;
+  try {
+    fd = openSync(imagePolicyFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const meta = fstatSync(fd);
+    if (!meta.isFile() || meta.uid !== imagePolicyOwner || (meta.mode & 0o022) !== 0 || meta.size > 4096) return { status: "invalid", source: "image" };
+    const bytes = Buffer.alloc(4097);
+    const count = readSync(fd, bytes, 0, bytes.length, 0);
+    const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, count));
+    return { status: "ok", policy: parsePostVillagePolicy(raw), source: "image" };
+  } catch {
+    return { status: "invalid", source: "image" };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+export function readPostVillagePolicy(home: string):
+  | { status: "ok"; policy: PostVillagePolicy; source?: "image" }
+  | { status: "missing" | "invalid"; source?: "image" } {
+  if (postVillageImagePolicyPresent()) return readImagePolicy();
   let fd: number | undefined;
   try {
     if (lstatSync(join(home, "av-events")).isSymbolicLink()) return { status: "invalid" };
