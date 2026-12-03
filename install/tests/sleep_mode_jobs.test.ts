@@ -128,3 +128,46 @@ test("a resident's resume with sleep mode off resumes the job on Hermes, as befo
   expect(resumed.out.sleepMode).toBeUndefined();
   expect(storedJobEnabled(byName("Edge — evening questions"))).toBe(true);
 });
+
+// Codex integ-overlay S2: under sleep mode every job is already paused on Hermes, so an admin's
+// `set --enabled false` changed nothing and was lost: `fire` still ran the job and switching sleep
+// mode off resumed it. The disable is now an admin hold, which both honour.
+const holdsFile = () => JSON.parse(readFileSync(join(home, "av-events/job-holds.json"), "utf8"));
+
+test("set --enabled false under sleep mode keeps the admin's intent as an admin hold; switching off leaves the job paused (review S2)", () => {
+  process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]);
+  const id = byName("Edge — evening questions").id;
+  expect(readSleepPaused(home)).toContain(id);
+  const n = calls().length;
+  expect(jobsCmd("set", "--job", "evening", "--enabled", "false")).toMatchObject({ code: EXIT.done, out: { ok: true, enabled: false, held: true, sleepMode: true, changed: ["hold"] } });
+  expect(calls()).toHaveLength(n); // already paused on Hermes: no Hermes call
+  expect(holdsFile().holds[id]).toBe("paused");
+  expect(holdsFile().by[id]).toBe("admin");
+  // Again: nothing more to write.
+  expect(jobsCmd("set", "--job", "evening", "--enabled", "false")).toMatchObject({ code: EXIT.done, out: { held: true, changed: [] } });
+
+  delete process.env.AV_SLEEP_MODE;
+  expect(reconcile()).toEqual([]);
+  expect(storedJobEnabled(byName("Edge — evening questions"))).toBe(false);
+  expect(storedJobEnabled(byName("Edge — memory signal sync"))).toBe(true);
+  expect(readSleepPaused(home)).not.toContain(id);
+});
+
+test("set --enabled false under sleep mode with the holds file unreadable: refused as a failure, nothing written", () => {
+  process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]);
+  mkdirSync(join(home, "av-events"), { recursive: true });
+  writeFileSync(join(home, "av-events/job-holds.json"), "{broken");
+  expect(jobsCmd("set", "--job", "evening", "--enabled", "false")).toMatchObject({ code: EXIT.failed, out: { ok: false, error: "holds-unreadable", applied: [] } });
+  expect(readFileSync(join(home, "av-events/job-holds.json"), "utf8")).toBe("{broken");
+});
+
+test("set --enabled false with sleep mode off pauses on Hermes and writes no hold, as before", () => {
+  expect(reconcile()).toEqual([]);
+  const out = jobsCmd("set", "--job", "evening", "--enabled", "false");
+  expect(out).toMatchObject({ code: EXIT.done, out: { ok: true, enabled: false, changed: ["enabled"] } });
+  expect(out.out.held).toBeUndefined();
+  expect(existsSync(join(home, "av-events/job-holds.json"))).toBe(false);
+  expect(storedJobEnabled(byName("Edge — evening questions"))).toBe(false);
+});

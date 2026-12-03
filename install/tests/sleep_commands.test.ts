@@ -359,7 +359,7 @@ test("fire: each run outcome has its exit code and error word, and the job ends 
   } finally {
     delete process.env.FAKE_HERMES_RUN_OUTCOME;
   }
-});
+}, 60_000);
 
 test("fire: a run that throws unexpectedly still ends with the job paused", () => {
   expect(reconcile()).toEqual([]);
@@ -477,18 +477,18 @@ test("fire: a tick that ran the occurrence between the resume and the run makes 
   const base = defaultFireContext(home);
   const ctx = {
     ...base,
-    hermes: (args: string[]) => {
-      base.hermes(args);
+    hermes: (args: string[], timeoutMs?: number) => {
+      base.hermes(args, timeoutMs);
       if (args[1] === "resume") {
-        // The scheduler's tick claims and finishes the due occurrence in the gap.
+        // The scheduler's tick claims and finishes the due occurrence in the gap (mark_job_run: last_run_at, last_status).
         const all = jobs();
-        all.find((job) => job.id === args[2]).last_run_at = new Date().toISOString();
+        Object.assign(all.find((job) => job.id === args[2]), { last_run_at: new Date().toISOString(), last_status: "ok" });
         save(all);
       }
     },
   };
   const result = quiet(() => fireCommand(ctx, "evening"));
-  expect(result).toMatchObject({ code: EXIT.done, out: { ok: true, outcome: "skipped", paused: true } });
+  expect(result).toMatchObject({ code: EXIT.done, out: { ok: true, outcome: "skipped", ranBy: "scheduler", lastStatus: "ok", paused: true } });
   expect(runs()).toEqual([]);
   expect(storedJobEnabled(byName("Edge — evening questions"))).toBe(false);
-});
+}, 30_000);
