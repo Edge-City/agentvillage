@@ -1,0 +1,559 @@
+/**
+ * `--attempt <id>` (install_attempt.ts; docs/sleep-mode.md, "The install attempt"): the real install entry
+ * point, run as the control plane runs it on a v3 image box (--no-restart), against a temp HERMES_HOME and
+ * a stub `hermes`, as code_exec_install.test.ts runs it. install_attempt_preload.ts points the image's ref
+ * and /proc into the test's folder.
+ *
+ * "A step the test controls": the install's Hermes YAML read-back (AV_APPROVAL_HERMES_PYTHON) is a script
+ * here. `hold.sh` records the installer's pid in `reached` and waits for the file `go` before it answers
+ * `strict`; `project.sh` answers `project`, which fails the install (code_execution_failed, exit 1). So a
+ * test holds an installer open half-way, after the lock and the record and after files have changed, for
+ * exactly as long as it needs, and never sleeps blind.
+ */
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const REPO = join(import.meta.dir, "..", "..");
+const INSTALL = join(REPO, "install", "install.ts");
+const PRELOAD = join(import.meta.dir, "install_attempt_preload.ts");
+const RECEIPT_PRELOAD = join(import.meta.dir, "gate_receipt_preload.ts");
+const NONCE = "0123456789abcdef0123456789abcdef";
+const REF = "0123456789abcdef0123456789abcdef01234567";
+const OTHER_REF = "89abcdef0123456789abcdef0123456789abcdef";
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const ATTEMPT_FILES = ["install.lock", "install-attempt.json", "installed-overlay-ref"];
+
+let base: string;
+let home: string;
+let aux: string;
+let events: string;
+const children: { pid: number; exited: Promise<number> }[] = [];
+
+beforeEach(() => {
+  base = mkdtempSync(join(tmpdir(), "install-attempt-"));
+  home = join(base, "home");
+  aux = join(base, "aux");
+  events = join(home, "av-events");
+  mkdirSync(home);
+  mkdirSync(join(aux, "user"), { recursive: true });
+  writeFileSync(join(aux, "hermes"), '#!/usr/bin/env bash\nif [ "$1" = "--version" ]; then echo "stub 0.0.0"; fi\nexit 0\n');
+  chmodSync(join(aux, "hermes"), 0o755);
+  writeFileSync(join(home, "config.yaml"), "model:\n  default: m\n");
+  writeFileSync(join(aux, "OVERLAY_REF"), `${REF}\n`);
+  const reached = JSON.stringify(join(aux, "reached"));
+  const go = JSON.stringify(join(aux, "go"));
+  writeFileSync(
+    join(aux, "hold.sh"),
+    `#!/bin/sh\necho "$PPID" >> ${reached}\ni=0\nwhile [ ! -e ${go} ]; do\n  kill -0 "$PPID" 2>/dev/null || exit 0\n  i=$((i+1)); [ "$i" -gt 500 ] && exit 3\n  sleep 0.04\ndone\necho strict\n`,
+  );
+  writeFileSync(join(aux, "project.sh"), "#!/bin/sh\necho project\n");
+  chmodSync(join(aux, "hold.sh"), 0o755);
+  chmodSync(join(aux, "project.sh"), 0o755);
+});
+
+afterEach(async () => {
+  // Release any held step, then wait for every child this test started (none is left behind).
+  writeFileSync(join(aux, "go"), "");
+  for (const child of children.splice(0)) await child.exited;
+  rmSync(base, { recursive: true, force: true });
+});
+
+function installEnv(extra: Record<string, string> = {}): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    HOME: join(aux, "user"),
+    HERMES_HOME: home,
+    HERMES_BIN: join(aux, "hermes"),
+    AV_TEST_IMAGE_REF_FILE: join(aux, "OVERLAY_REF"),
+    ...extra,
+  };
+  for (const key of ["AV_APPROVAL_ENABLED", "AV_RECALL_ENABLED", "HERMES_TIMEZONE", "AV_APPROVAL_HERMES_PYTHON", "AV_GATE_NONCE", "AV_TEST_PROC_ROOT", "AV_TEST_INSTALL_THROW", "AV_TEST_INSTALL_REJECT"]) {
+    if (!(key in extra)) delete env[key];
+  }
+  return env;
+}
+
+function command(flags: string[], preloads: string[] = [PRELOAD]): string[] {
+  return ["bun", ...preloads.flatMap((p) => ["--preload", p]), INSTALL, "--index-api-key", "ix_attempt_seed", "--no-restart", "--skip-index", ...flags];
+}
+
+type Run = { code: number; stdout: string; stderr: string };
+
+function run(flags: string[], extra: Record<string, string> = {}, preloads?: string[]): Run {
+  const done = Bun.spawnSync(command(flags, preloads), { cwd: REPO, env: installEnv(extra), stdout: "pipe", stderr: "pipe" });
+  return { code: done.exitCode ?? -1, stdout: done.stdout.toString(), stderr: done.stderr.toString() };
+}
+
+/** An installer that will stop at the held step; its pid is saved for a kill by pid. */
+function start(flags: string[], extra: Record<string, string> = {}) {
+  const proc = Bun.spawn(command(flags), {
+    cwd: REPO,
+    env: installEnv({ AV_APPROVAL_HERMES_PYTHON: join(aux, "hold.sh"), ...extra }),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const stdout = new Response(proc.stdout).text();
+  const stderr = new Response(proc.stderr).text();
+  const exited = proc.exited;
+  children.push({ pid: proc.pid, exited });
+  return {
+    pid: proc.pid,
+    async done(): Promise<Run> {
+      const code = await exited;
+      return { code, stdout: await stdout, stderr: await stderr };
+    },
+  };
+}
+
+async function waitFor(what: string, cond: () => boolean, ms = 30_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(20);
+  }
+}
+
+const reachedPids = (): number[] =>
+  existsSync(join(aux, "reached")) ? readFileSync(join(aux, "reached"), "utf8").split("\n").filter(Boolean).map(Number) : [];
+
+const readJson = (path: string) => JSON.parse(readFileSync(path, "utf8"));
+const record = () => readJson(join(events, "install-attempt.json"));
+const mode = (path: string) => statSync(path).mode & 0o777;
+
+/** Every entry under `root`, with its kind, mode, mtime, inode and content hash or link target. */
+function snapshot(root: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (path: string, rel: string) => {
+    const st = lstatSync(path);
+    const head = `${st.mode.toString(8)} ${st.mtimeMs} ${st.ino}`;
+    if (st.isSymbolicLink()) out[rel] = `${head} -> ${readlinkSync(path)}`;
+    else if (st.isDirectory()) {
+      out[rel] = `${head} dir`;
+      for (const name of readdirSync(path).sort()) walk(join(path, name), `${rel}/${name}`);
+    } else out[rel] = `${head} ${createHash("sha256").update(readFileSync(path)).digest("hex")}`;
+  };
+  walk(root, ".");
+  return out;
+}
+
+/** A pid that existed and is now gone. */
+function deadPid(): number {
+  const done = Bun.spawnSync(["/bin/sh", "-c", "exit 0"]);
+  return done.pid;
+}
+
+function leftovers(): string[] {
+  return existsSync(events) ? readdirSync(events).filter((n) => n.endsWith(".tmp") || n.includes(".takeover-")) : [];
+}
+
+const runningLine = (id: string | null) => `${JSON.stringify({ ok: false, error: "install-running", attempt: id })}\n`;
+
+// ---- Without --attempt: nothing of this is read, written or checked ----
+
+test("without --attempt the representative run (code_exec_install.test.ts's clean run) writes none of the files and prints the same as with it", () => {
+  writeFileSync(join(home, "config.yaml"), "model:\n  default: m\ncode_execution:\n  mode: project\n");
+  const env = { HOME: home, AV_GATE_NONCE: NONCE };
+  const plain = run([], env, [RECEIPT_PRELOAD]);
+  expect({ code: plain.code, stderr: plain.stderr }).toEqual({ code: 0, stderr: "" });
+  for (const name of ATTEMPT_FILES) expect([name, existsSync(join(events, name))]).toEqual([name, false]);
+  expect(leftovers()).toEqual([]);
+  expect(JSON.parse(plain.stdout.trimEnd().split("\n").at(-1)!).av_gate.nonce).toBe(NONCE);
+
+  // The same run with --attempt, on a fresh home: the bookkeeping prints nothing on success, so stdout and
+  // stderr are the same bytes once the home's path is read as one word (the gate receipt still last).
+  const plainOut = plain.stdout.replaceAll(home, "<HOME>");
+  rmSync(home, { recursive: true, force: true });
+  mkdirSync(home);
+  writeFileSync(join(home, "config.yaml"), "model:\n  default: m\ncode_execution:\n  mode: project\n");
+  const flown = run(["--attempt", "same-1"], env, [RECEIPT_PRELOAD, PRELOAD]);
+  expect({ code: flown.code, stderr: flown.stderr }).toEqual({ code: 0, stderr: "" });
+  expect(flown.stdout.replaceAll(home, "<HOME>")).toBe(plainOut);
+  expect(record().state).toBe("succeeded");
+}, 120_000);
+
+// ---- Bad ids: the installer's usage refusal ----
+
+for (const [name, flags] of [
+  ["empty", ["--attempt="]],
+  ["65 characters", ["--attempt", "a".repeat(65)]],
+  ["a space", ["--attempt", "a b"]],
+  ["a slash", ["--attempt", "a/b"]],
+  ["a dot", ["--attempt", "a.b"]],
+  ["non-ASCII", ["--attempt", "café"]],
+  ["no value", ["--attempt"]],
+  ["a flag as its value", ["--attempt", "--dev"]],
+  ["given twice", ["--attempt", "a", "--attempt", "b"]],
+] as const) {
+  test(`--attempt with ${name} is the usage refusal (stderr, exit 1) and changes nothing`, () => {
+    const before = snapshot(home);
+    const out = run([...flags]);
+    expect(out.code).toBe(1);
+    expect(out.stdout).toBe("");
+    expect(out.stderr).toStartWith("error: --attempt");
+    expect(snapshot(home)).toEqual(before);
+  }, 60_000);
+}
+
+test("64 characters of the allowed set is a valid id", () => {
+  const id = `${"A".repeat(20)}${"z".repeat(20)}0123456789_-_-_-_-_-_-_-`;
+  expect(id.length).toBe(64);
+  const out = run(["--attempt", id]);
+  expect(out.code).toBe(0);
+  expect(record().attempt).toBe(id);
+}, 60_000);
+
+// ---- The image's ref ----
+
+const imageRefCases: [string, () => void][] = [
+  ["missing", () => rmSync(join(aux, "OVERLAY_REF"))],
+  ["empty", () => writeFileSync(join(aux, "OVERLAY_REF"), "")],
+  ["not hex", () => writeFileSync(join(aux, "OVERLAY_REF"), "v3.1.0\n")],
+  ["39 hex", () => writeFileSync(join(aux, "OVERLAY_REF"), `${REF.slice(1)}\n`)],
+  ["41 hex", () => writeFileSync(join(aux, "OVERLAY_REF"), `${REF}0\n`)],
+  ["two lines", () => writeFileSync(join(aux, "OVERLAY_REF"), `${REF}\n${REF}\n`)],
+  ["upper-case hex", () => writeFileSync(join(aux, "OVERLAY_REF"), `${REF.toUpperCase()}\n`)],
+  ["oversized (a valid ref padded past 4096 bytes)", () => writeFileSync(join(aux, "OVERLAY_REF"), `${REF}${" ".repeat(4096 - 40)}\n`)],
+  ["a link to a valid file", () => {
+    writeFileSync(join(aux, "REAL_REF"), `${REF}\n`);
+    rmSync(join(aux, "OVERLAY_REF"));
+    symlinkSync(join(aux, "REAL_REF"), join(aux, "OVERLAY_REF"));
+  }],
+  ["a directory", () => {
+    rmSync(join(aux, "OVERLAY_REF"));
+    mkdirSync(join(aux, "OVERLAY_REF"));
+  }],
+];
+
+for (const [name, make] of imageRefCases) {
+  test(`an image ref that is ${name}: exit 2, image-ref-missing, nothing changed`, () => {
+    make();
+    const before = snapshot(home);
+    const out = run(["--attempt", "ref-1"]);
+    expect(out).toEqual({ code: 2, stdout: '{"ok":false,"error":"image-ref-missing"}\n', stderr: "" });
+    expect(snapshot(home)).toEqual(before);
+  }, 60_000);
+}
+
+test("an image ref of exactly 4096 bytes with whitespace around the commit is read as the commit", () => {
+  writeFileSync(join(aux, "OVERLAY_REF"), `\n ${REF}${" ".repeat(4096 - 43)}\n`);
+  expect(statSync(join(aux, "OVERLAY_REF")).size).toBe(4096);
+  const out = run(["--attempt", "ref-2"]);
+  expect(out.code).toBe(0);
+  expect(readFileSync(join(events, "installed-overlay-ref"), "utf8")).toBe(`${REF}\n`);
+}, 60_000);
+
+// ---- av-events and the lock path ----
+
+test("av-events as a link: exit 2, attempt-path-invalid, nothing changed on either side of the link", () => {
+  const elsewhere = join(aux, "elsewhere");
+  mkdirSync(elsewhere);
+  symlinkSync(elsewhere, events);
+  const before = { home: snapshot(home), elsewhere: snapshot(elsewhere) };
+  const out = run(["--attempt", "path-1"]);
+  expect(out).toEqual({ code: 2, stdout: '{"ok":false,"error":"attempt-path-invalid"}\n', stderr: "" });
+  expect({ home: snapshot(home), elsewhere: snapshot(elsewhere) }).toEqual(before);
+}, 60_000);
+
+test("av-events as a file: exit 2, attempt-path-invalid, nothing changed", () => {
+  writeFileSync(events, "not a directory\n");
+  const before = snapshot(home);
+  const out = run(["--attempt", "path-2"]);
+  expect(out).toEqual({ code: 2, stdout: '{"ok":false,"error":"attempt-path-invalid"}\n', stderr: "" });
+  expect(snapshot(home)).toEqual(before);
+}, 60_000);
+
+test("install.lock as a link: exit 2, attempt-path-invalid, the link and its target left alone", () => {
+  mkdirSync(events, { mode: 0o700 });
+  writeFileSync(join(aux, "target"), "x\n");
+  symlinkSync(join(aux, "target"), join(events, "install.lock"));
+  const before = { home: snapshot(home), aux: readFileSync(join(aux, "target"), "utf8") };
+  const out = run(["--attempt", "path-3"]);
+  expect(out.code).toBe(2);
+  expect(out.stdout).toBe('{"ok":false,"error":"attempt-path-invalid"}\n');
+  expect({ home: snapshot(home), aux: readFileSync(join(aux, "target"), "utf8") }).toEqual(before);
+}, 60_000);
+
+test("a missing av-events is made 0700", () => {
+  expect(existsSync(events)).toBe(false);
+  const out = run(["--attempt", "mk-1"]);
+  expect(out.code).toBe(0);
+  expect(mode(events)).toBe(0o700);
+}, 60_000);
+
+// ---- The record, the receipt, the lock ----
+
+test("while it runs, the record holds exactly the six fields, state running, 0600, and the lock is held", async () => {
+  const first = start(["--attempt", "run-1"]);
+  await waitFor("the held step", () => reachedPids().length === 1);
+  expect(reachedPids()).toEqual([first.pid]);
+  const rec = record();
+  expect(Object.keys(rec)).toEqual(["attempt", "pid", "image_ref", "state", "started_at", "ended_at"]);
+  expect(rec).toEqual({ attempt: "run-1", pid: first.pid, image_ref: REF, state: "running", started_at: rec.started_at, ended_at: null });
+  expect(rec.started_at).toMatch(ISO);
+  expect(mode(join(events, "install-attempt.json"))).toBe(0o600);
+  expect(readJson(join(events, "install.lock"))).toMatchObject({ attempt: "run-1", pid: first.pid });
+  // Files have changed by now (the run is half-way), and no receipt exists yet.
+  expect(existsSync(join(home, "SOUL.md"))).toBe(true);
+  expect(existsSync(join(events, "installed-overlay-ref"))).toBe(false);
+  writeFileSync(join(aux, "go"), "");
+  const done = await first.done();
+  expect(done.code).toBe(0);
+}, 60_000);
+
+test("success: the receipt (the image ref and a newline, 0644), then state succeeded with ended_at, then no lock", () => {
+  const out = run(["--attempt", "ok-1"]);
+  expect({ code: out.code, stderr: out.stderr }).toEqual({ code: 0, stderr: "" });
+  const rec = record();
+  expect(rec).toEqual({ attempt: "ok-1", pid: rec.pid, image_ref: REF, state: "succeeded", started_at: rec.started_at, ended_at: rec.ended_at });
+  expect(typeof rec.pid).toBe("number");
+  expect(rec.ended_at).toMatch(ISO);
+  expect(Date.parse(rec.ended_at)).toBeGreaterThanOrEqual(Date.parse(rec.started_at));
+  expect(readFileSync(join(events, "installed-overlay-ref"), "utf8")).toBe(`${REF}\n`);
+  expect(mode(join(events, "installed-overlay-ref"))).toBe(0o644);
+  expect(mode(join(events, "install-attempt.json"))).toBe(0o600);
+  expect(existsSync(join(events, "install.lock"))).toBe(false);
+  expect(leftovers()).toEqual([]);
+  expect(out.stdout).not.toContain('"ok":false');
+}, 60_000);
+
+test("order on success: the receipt is in place before the record says succeeded (the record's mtime is not earlier)", () => {
+  const out = run(["--attempt", "order-1"]);
+  expect(out.code).toBe(0);
+  const receiptAt = statSync(join(events, "installed-overlay-ref"), { bigint: true }).mtimeNs;
+  const recordAt = statSync(join(events, "install-attempt.json"), { bigint: true }).mtimeNs;
+  expect(recordAt >= receiptAt).toBe(true);
+}, 60_000);
+
+test("order on success: when the record cannot be set at the end, the receipt is already written; exit 1, a stderr line, no lock", async () => {
+  const first = start(["--attempt", "order-2"]);
+  await waitFor("the held step", () => reachedPids().length === 1);
+  // The record's path becomes a directory: its final rename fails after the receipt's has run.
+  rmSync(join(events, "install-attempt.json"));
+  mkdirSync(join(events, "install-attempt.json"));
+  writeFileSync(join(aux, "go"), "");
+  const done = await first.done();
+  expect(done.code).toBe(1);
+  expect(done.stderr.split("\n").filter(Boolean)).toEqual([
+    expect.stringMatching(/^error: the install's attempt record \(av-events\/install-attempt\.json\) could not be written \(E[A-Z]+\)$/),
+  ]);
+  expect(readFileSync(join(events, "installed-overlay-ref"), "utf8")).toBe(`${REF}\n`);
+  expect(existsSync(join(events, "install.lock"))).toBe(false);
+  expect(leftovers()).toEqual([]);
+}, 60_000);
+
+test("a receipt that cannot be written fails the install: state failed, exit 1, one stderr line, no receipt, no lock", () => {
+  // A directory where the receipt goes: its rename fails, so success must not be recorded before it.
+  mkdirSync(join(events, "installed-overlay-ref"), { recursive: true });
+  writeFileSync(join(events, "installed-overlay-ref", "keep"), "x\n");
+  const out = run(["--attempt", "rcpt-1"]);
+  expect(out.code).toBe(1);
+  expect(out.stderr.split("\n").filter(Boolean)).toEqual([
+    expect.stringMatching(/^error: the install's receipt \(av-events\/installed-overlay-ref\) could not be written \(E[A-Z]+\); attempt rcpt-1 failed$/),
+  ]);
+  const rec = record();
+  expect([rec.state, rec.ended_at === null]).toEqual(["failed", false]);
+  expect(statSync(join(events, "installed-overlay-ref")).isDirectory()).toBe(true);
+  expect(readdirSync(join(events, "installed-overlay-ref"))).toEqual(["keep"]);
+  expect(existsSync(join(events, "install.lock"))).toBe(false);
+  expect(leftovers()).toEqual([]);
+}, 60_000);
+
+// ---- Every end the process lives to see: failed, lock released, no receipt ----
+
+const failingEnds: [string, () => Record<string, string>, (out: Run) => void][] = [
+  ["a non-zero exit at main's end (code_execution not strict for Hermes: process.exitCode)", () => ({ AV_APPROVAL_HERMES_PYTHON: join(aux, "project.sh") }), (out) => {
+    expect(out.stdout).toContain("agentvillage-install: code_execution_failed=not-strict-for-hermes");
+  }],
+  ["process.exit(1) mid-run (the approval step requested without credentials)", () => ({ AV_APPROVAL_ENABLED: "1" }), (out) => {
+    expect(out.stderr).toContain("error: the approval gate was requested (AV_APPROVAL_ENABLED) but not installed");
+  }],
+  ["an uncaught throw mid-run", () => ({ AV_TEST_INSTALL_THROW: "1" }), (out) => {
+    expect(out.stderr).toContain("thrown by install_attempt_preload");
+  }],
+  ["an unhandled promise rejection mid-run (Bun reports exit code 0 to the exit event for it)", () => ({ AV_TEST_INSTALL_REJECT: "1" }), (out) => {
+    expect(out.stderr).toContain("rejected by install_attempt_preload");
+  }],
+  ["an early return before any step (config.yaml that cannot be parsed)", () => {
+    writeFileSync(join(home, "config.yaml"), "model: a\nmodel: b\n");
+    return {};
+  }, (out) => {
+    expect(out.stderr).toContain("error: config.yaml could not be parsed");
+  }],
+];
+
+for (const [name, setup, check] of failingEnds) {
+  test(`${name}: state failed with ended_at, no lock, no receipt`, () => {
+    const out = run(["--attempt", "fail-1"], setup());
+    expect(out.code).toBe(1);
+    check(out);
+    const rec = record();
+    expect(rec).toEqual({ attempt: "fail-1", pid: rec.pid, image_ref: REF, state: "failed", started_at: rec.started_at, ended_at: rec.ended_at });
+    expect(rec.ended_at).toMatch(ISO);
+    expect(existsSync(join(events, "install.lock"))).toBe(false);
+    expect(existsSync(join(events, "installed-overlay-ref"))).toBe(false);
+    expect(leftovers()).toEqual([]);
+  }, 60_000);
+}
+
+for (const [which, ref] of [["the same image ref", REF], ["another ref", OTHER_REF]] as const) {
+  test(`a failed install leaves an earlier receipt naming ${which} alone`, () => {
+    mkdirSync(events, { mode: 0o700 });
+    const receipt = join(events, "installed-overlay-ref");
+    writeFileSync(receipt, `${ref}\n`, { mode: 0o644 });
+    const before = snapshot(receipt);
+    const out = run(["--attempt", "fail-2"], { AV_APPROVAL_HERMES_PYTHON: join(aux, "project.sh") });
+    expect(out.code).toBe(1);
+    expect(record().state).toBe("failed");
+    expect(snapshot(receipt)).toEqual(before);
+    expect(readFileSync(receipt, "utf8")).toBe(`${ref}\n`);
+  }, 60_000);
+}
+
+// ---- Two installers ----
+
+test("a second installer while the first runs changes nothing and answers exit 4 with the running attempt's id", async () => {
+  const first = start(["--attempt", "first-1"]);
+  await waitFor("the first installer's held step", () => reachedPids().length === 1);
+  const before = snapshot(home);
+  const second = run(["--attempt", "second-1"], { AV_APPROVAL_HERMES_PYTHON: join(aux, "hold.sh") });
+  expect(second).toEqual({ code: 4, stdout: runningLine("first-1"), stderr: "" });
+  expect(snapshot(home)).toEqual(before);
+  expect(reachedPids()).toEqual([first.pid]);
+  writeFileSync(join(aux, "go"), "");
+  const done = await first.done();
+  expect(done.code).toBe(0);
+  expect(record()).toMatchObject({ attempt: "first-1", pid: first.pid, state: "succeeded" });
+}, 60_000);
+
+test("two installers started together: exactly one proceeds, the other answers exit 4 naming it", async () => {
+  const a = start(["--attempt", "pair-a"]);
+  const b = start(["--attempt", "pair-b"]);
+  // One reaches the held step; the other ends at the lock. Neither is released until both are seen.
+  let loser: Run | null = null;
+  const settle = Promise.race([a.done().then((r) => ({ who: "a", r })), b.done().then((r) => ({ who: "b", r }))]);
+  await waitFor("one installer at the held step", () => reachedPids().length >= 1);
+  const ended = await settle;
+  loser = ended.r;
+  const winner = ended.who === "a" ? { id: "pair-b", proc: b } : { id: "pair-a", proc: a };
+  expect(loser).toEqual({ code: 4, stdout: runningLine(winner.id), stderr: "" });
+  expect(reachedPids()).toEqual([winner.proc.pid]);
+  writeFileSync(join(aux, "go"), "");
+  expect((await winner.proc.done()).code).toBe(0);
+  expect(record()).toMatchObject({ attempt: winner.id, state: "succeeded" });
+  expect(reachedPids()).toEqual([winner.proc.pid]);
+}, 60_000);
+
+test("a lock whose holder is dead is taken over, with no marker or temp file left", () => {
+  mkdirSync(events, { mode: 0o700 });
+  const dead = deadPid();
+  writeFileSync(join(events, "install.lock"), `${JSON.stringify({ attempt: "old-1", pid: dead, token: "t", started_at: "2026-12-01T00:00:00.000Z" })}\n`);
+  writeFileSync(join(events, "install-attempt.json"), `${JSON.stringify({ attempt: "old-1", pid: dead, image_ref: REF, state: "running", started_at: "2026-12-01T00:00:00.000Z", ended_at: null })}\n`);
+  const out = run(["--attempt", "new-1"]);
+  expect(out.code).toBe(0);
+  expect(record()).toMatchObject({ attempt: "new-1", state: "succeeded" });
+  expect(existsSync(join(events, "install.lock"))).toBe(false);
+  expect(leftovers()).toEqual([]);
+}, 60_000);
+
+test("a lock that does not parse names no live holder and is taken over", () => {
+  mkdirSync(events, { mode: 0o700 });
+  writeFileSync(join(events, "install.lock"), "not json");
+  const out = run(["--attempt", "new-2"]);
+  expect(out.code).toBe(0);
+  expect(record()).toMatchObject({ attempt: "new-2", state: "succeeded" });
+}, 60_000);
+
+test("where /proc is absent, a live pid holds the lock: exit 4 with the holder's id, nothing changed", () => {
+  mkdirSync(events, { mode: 0o700 });
+  writeFileSync(join(events, "install.lock"), `${JSON.stringify({ attempt: "live-1", pid: process.pid, token: "t", started_at: "2026-12-01T00:00:00.000Z" })}\n`);
+  const before = snapshot(home);
+  const out = run(["--attempt", "new-3"]);
+  expect(out).toEqual({ code: 4, stdout: runningLine("live-1"), stderr: "" });
+  expect(snapshot(home)).toEqual(before);
+}, 60_000);
+
+for (const [cmdline, live] of [
+  [["/opt/av-box/bin/bun", "--no-env-file", "install/install.ts", "--no-restart", "--attempt", "live-2"], true],
+  [["/opt/av-box/bin/bun", "/opt/av-box/overlay/install/install.ts", "--attempt", "live-2"], true],
+  [["/usr/bin/python3", "/opt/hermes/gateway.py"], false],
+  [["/opt/av-box/bin/bun", "install/install.ts.bak"], false],
+] as const) {
+  test(`with /proc, a live pid whose cmdline is ${JSON.stringify(cmdline.join(" "))} ${live ? "holds the lock" : "is not an installer: taken over"}`, () => {
+    const proc = join(aux, "proc");
+    mkdirSync(join(proc, String(process.pid)), { recursive: true });
+    writeFileSync(join(proc, String(process.pid), "cmdline"), `${cmdline.join("\0")}\0`);
+    mkdirSync(events, { mode: 0o700 });
+    writeFileSync(join(events, "install.lock"), `${JSON.stringify({ attempt: "live-2", pid: process.pid, token: "t", started_at: "2026-12-01T00:00:00.000Z" })}\n`);
+    const out = run(["--attempt", "new-4"], { AV_TEST_PROC_ROOT: proc });
+    if (live) expect(out).toEqual({ code: 4, stdout: runningLine("live-2"), stderr: "" });
+    else {
+      expect(out.code).toBe(0);
+      expect(record()).toMatchObject({ attempt: "new-4", state: "succeeded" });
+    }
+  }, 60_000);
+}
+
+test("with /proc, a pid with no /proc entry is dead: taken over", () => {
+  const proc = join(aux, "proc");
+  mkdirSync(proc);
+  mkdirSync(events, { mode: 0o700 });
+  writeFileSync(join(events, "install.lock"), `${JSON.stringify({ attempt: "live-3", pid: process.pid, token: "t", started_at: "2026-12-01T00:00:00.000Z" })}\n`);
+  const out = run(["--attempt", "new-5"], { AV_TEST_PROC_ROOT: proc });
+  expect(out.code).toBe(0);
+}, 60_000);
+
+test("a lock naming the installer's own pid (a pid reused after a restart) is a dead holder, not install-running", () => {
+  // A shell writes the lock with its own pid, then execs the installer, which keeps that pid.
+  mkdirSync(events, { mode: 0o700 });
+  const lock = join(events, "install.lock");
+  const script = `printf '{"attempt":"self-1","pid":%s,"token":"t"}\\n' "$$" > "$1"; shift; exec "$@"`;
+  const done = Bun.spawnSync(["/bin/sh", "-c", script, "sh", lock, ...command(["--attempt", "new-6"])], {
+    cwd: REPO, env: installEnv(), stdout: "pipe", stderr: "pipe",
+  });
+  expect({ code: done.exitCode, stderr: done.stderr.toString() }).toEqual({ code: 0, stderr: "" });
+  expect(record()).toMatchObject({ attempt: "new-6", pid: done.pid, state: "succeeded" });
+}, 60_000);
+
+for (const pid of [0, -1, "123", null]) {
+  test(`a lock naming pid ${JSON.stringify(pid)} names no live holder and is taken over`, () => {
+    mkdirSync(events, { mode: 0o700 });
+    writeFileSync(join(events, "install.lock"), `${JSON.stringify({ attempt: "odd-1", pid, token: "t" })}\n`);
+    const out = run(["--attempt", "new-7"]);
+    expect(out.code).toBe(0);
+  }, 60_000);
+}
+
+test("a killed installer (SIGKILL by its saved pid) leaves state running with its dead pid and the lock; the next attempt proceeds", async () => {
+  const first = start(["--attempt", "killed-1"]);
+  const pid = first.pid;
+  await waitFor("the held step", () => reachedPids().length === 1);
+  process.kill(pid, "SIGKILL");
+  const done = await first.done();
+  expect(done.code).not.toBe(0);
+  expect(record()).toEqual({ attempt: "killed-1", pid, image_ref: REF, state: "running", started_at: expect.stringMatching(ISO), ended_at: null });
+  expect(readJson(join(events, "install.lock"))).toMatchObject({ attempt: "killed-1", pid });
+  expect(existsSync(join(events, "installed-overlay-ref"))).toBe(false);
+
+  const next = run(["--attempt", "after-1"]);
+  expect({ code: next.code, stderr: next.stderr }).toEqual({ code: 0, stderr: "" });
+  expect(record()).toMatchObject({ attempt: "after-1", image_ref: REF, state: "succeeded" });
+  expect(readFileSync(join(events, "installed-overlay-ref"), "utf8")).toBe(`${REF}\n`);
+  expect(existsSync(join(events, "install.lock"))).toBe(false);
+  expect(leftovers()).toEqual([]);
+}, 60_000);
