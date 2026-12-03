@@ -24,6 +24,7 @@ import { type BriefOpportunity, type DailyBriefContext, buildDailyBriefContext, 
 import {
   CONTEXT_INTEREST_CHARS,
   CONTEXT_TAGS_MARK,
+  VISIBILITY_PRIVATE,
   contextInterests,
   contextPreferences,
   contextTagsEntry,
@@ -172,7 +173,10 @@ describe("grammar e3: a marked entry reads as the e2 entry, less its Private lin
 
   test("anything but the three sections stays part of the words, as an unknown marker does", () => {
     const tags = parseContextTags(`${CONTEXT_TAGS_MARK}\nHere to:\n- Learn Konkani (you, everyone)`);
-    expect(tags.groups.here).toEqual([{ text: "Learn Konkani (you, everyone)", marker: "telegram" }]);
+    // AUDIENCE SETS (lead L71716): the tail is a mark this box does not know, so the line is Private and
+    // never stated (main stated it as words).
+    expect(tags.groups.here).toEqual([{ text: "Learn Konkani (you, everyone)", marker: "telegram", visibility: VISIBILITY_PRIVATE }]);
+    expect(statedItems(tags, "here")).toEqual([]);
   });
 });
 

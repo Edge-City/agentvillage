@@ -718,6 +718,18 @@ def parse_item_line(line: str) -> Optional[tuple[str, str, Optional[str], str]]:
     return text, marker, mark, mark_visibility(mark, guess, box_marks(audience_id))
 
 
+#: AUDIENCE SETS (lead L71716; `context-tags.ts` holdsUnknownMark): words that end in a marker tail ITEM_LINE did not
+#: read (`(you, <anything else>)`: several ids, another community's id, an empty mark) hold a mark this box does not
+#: know. The writers strip such a tail from an item's words (app render.ts, control plane context-claims-render.js
+#: `stripMarker`), so only a writer's mark ends a line so. The line reads as Private and its entry is a marked entry
+#: (VISIBILITY B3): never a stated goal, whatever a later grammar means by it. ASCII-lowered, no `re.I`.
+UNKNOWN_MARK_TAIL = re.compile(r"\((?:setup|telegram|you|guess|chat),[^()]*\)\Z")
+
+
+def holds_unknown_mark(words: str) -> bool:
+    return UNKNOWN_MARK_TAIL.search(_ascii_lower(words)) is not None
+
+
 def context_tags_entry(user_text: Optional[str]) -> Optional[str]:
     """The app's Context tags entry: the LAST entry that starts with CONTEXT_TAGS_MARK, JavaScript-trimmed
     (context-tags.ts `contextTagsEntry`, the same entry for every text); None without one. LAST because
@@ -736,7 +748,8 @@ def context_tags_entry(user_text: Optional[str]) -> Optional[str]:
 def context_tags(user_text: Optional[str]) -> tuple[dict[str, list[tuple[str, ...]]], list[str]]:
     """(group -> [(text, marker)], removed texts) of the Context tags entry (`context_tags_entry`: the last
     one); empty without one.
-    VISIBILITY B3 (`context-tags.ts` parseContextTags): when any item line carries a mark, every item is
+    VISIBILITY B3 (`context-tags.ts` parseContextTags): when any item line carries a mark (or one this box does
+    not know: holds_unknown_mark), every item is
     (text, marker, visibility), an unmarked line, a guess or a chat line being Private; an entry with no
     marks at all keeps (text, marker), exactly as before."""
     groups: dict[str, list[tuple[str, ...]]] = {}
@@ -761,7 +774,7 @@ def context_tags(user_text: Optional[str]) -> tuple[dict[str, list[tuple[str, ..
         if read is None:
             continue
         text, marker = read[0], read[1]
-        marked = marked or read[2] is not None
+        marked = marked or read[2] is not None or holds_unknown_mark(text)
         if group == REMOVED_HEADING:
             removed.append(text)
         else:

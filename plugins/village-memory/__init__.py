@@ -172,8 +172,15 @@ OFF_VALUES = frozenset({"0", "false", "no", "off"})
 #: `- t (Edge City India 2026)` and `Summary (Edge City India 2026): t`. The tag is the line's LAST parenthesis.
 #: These are Edge City India 2026's; a box whose community file names another community reads that community's
 #: sharing label in their place (`shared_patterns`, `for_audience`; COMMUNITY AUDIENCE in the USER.md gate block).
+#: AUDIENCE SETS (lead L71716): the part before the label is one of the control plane's markers and nothing else
+#: (PROFILE_MARKER: a card's `marker(itemOf(c))`, `gift <seal>`, `group <ref>`; fixed words and hex only). So a
+#: tail naming two labels (`(Mox 2026; Edge City India 2026)`, `(you; X; Edge City India 2026)`) or a marker
+#: carrying another label or id (`(you, Mox 2026; Edge City India 2026)`), whatever a later grammar means by it,
+#: is not shared here: this box cannot know that grammar.
+PROFILE_MARKER = (r"(?:(?:setup|you|telegram|chat|guess|group)(?:, intros chat [0-9a-f]{12})?(?:, guess)?"
+                  r"(?:, (?:public|village|private))?|gift [0-9a-f]{6}|group [0-9a-f]{12})")
 SHARED_LABEL = "Edge City India 2026"
-SHARED_LINE_RE = re.compile(r"^- \S.*\((?:[^()]*; )?Edge City India 2026\)$")
+SHARED_LINE_RE = re.compile(r"^- \S.*\((?:" + PROFILE_MARKER + r"; )?Edge City India 2026\)$")
 SHARED_SUMMARY_RE = re.compile(r"^Summary \(Edge City India 2026\): \S")
 #: The line cp#487 puts under each raw section's heading; both present = the file is tagged.
 PRIVATE_SECTION = "(Private: for your human and you only; never shared)"
@@ -207,7 +214,7 @@ def shared_patterns(audience: Any) -> Optional[Tuple[Any, Any]]:
     if audience is None:
         return None
     label = re.escape(audience[1])
-    return re.compile(rf"^- \S.*\((?:[^()]*; )?{label}\)$"), re.compile(rf"^Summary \({label}\): \S")
+    return re.compile(rf"^- \S.*\((?:{PROFILE_MARKER}; )?{label}\)$"), re.compile(rf"^Summary \({label}\): \S")
 
 
 def for_audience(note: str, audience: Tuple[str, str]) -> str:

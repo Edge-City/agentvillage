@@ -213,6 +213,20 @@ export function parseContextLine(line: string): ContextLine | null {
   return { text, marker: read, mark, visibility: markVisibility(mark, guess, boxMarks(audienceId)) };
 }
 
+/**
+ * AUDIENCE SETS (lead L71716; Carter 3 Dec: a line may later go to one, none or several communities): words that
+ * end in a marker tail LINE did not read (`(you, <anything else>)`: several ids, another community's id, an empty
+ * mark) hold a mark this box does not know. The writers strip such a tail from an item's words (app render.ts and
+ * control plane context-claims-render.js `stripMarker`), so only a writer's mark ends a line so. The line reads as
+ * Private (no mark this box knows) and its entry is a marked entry (VISIBILITY B3): never a stated item, whatever
+ * a later grammar means by it. Matched on the ASCII-lowered words with no `i` flag, as memory_signal_gate.py
+ * `holds_unknown_mark` matches them, so both read the same lines.
+ */
+const UNKNOWN_MARK_TAIL = /\((?:setup|telegram|you|guess|chat),[^()]*\)$/;
+export function holdsUnknownMark(words: string): boolean {
+  return UNKNOWN_MARK_TAIL.test(words.replace(/[A-Z]/g, (c) => c.toLowerCase()));
+}
+
 /** The interest groups the morning brief takes when av-profile.json states no interests, in this order. */
 export const INTEREST_GROUPS: readonly ContextGroup[] = ["here", "curious", "work", "meet"];
 /** At most this many interests, each at most this many code points (av-profile's 12, the brief's cleaning cap of 60). */
@@ -227,7 +241,8 @@ function emptyGroups(): Record<ContextGroup, ContextItem[]> {
 
 /**
  * The entry's groups and removals. Lines it does not know (the header, `Summary:`, notes) are skipped.
- * VISIBILITY B3: when any item line carries a mark, every item carries its visibility. Pure but for the box's
+ * VISIBILITY B3: when any item line carries a mark (or one this box does not know: holdsUnknownMark), every item
+ * carries its visibility. Pure but for the box's
  * community file (parseContextLine).
  */
 export function parseContextTags(entry: string): ContextTags {
@@ -248,7 +263,7 @@ export function parseContextTags(entry: string): ContextTags {
     const read = parseContextLine(line);
     if (!read) continue;
     const item: ContextItem = { text: read.text, marker: read.marker };
-    if (read.mark !== null) marked = true;
+    if (read.mark !== null || holdsUnknownMark(read.text)) marked = true;
     seen.push([item, read.visibility]);
     if (group === "removed") removed.push(item);
     else groups[group].push(item);

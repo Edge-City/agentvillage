@@ -257,5 +257,377 @@
    "pad": 4016,
    "want": null
   }
- ]
+ ],
+ "fail_closed": {
+  "comment": "AUDIENCE SETS (lead L71716, condition 1): a card line whose mark names several ids, or an id other than the box's own, reads as Private on every reader, whatever a later grammar means by it: an old box cannot know that grammar, so even a set holding the box's own id is Private here. Each line is read on an India box (no file) and on a box whose file names the Mox stand-in (boxes); want: private (never kept by the USER.md gate's Shape I outside a private session, never a stated item for context-tags.ts or memory_signal_gate.py) or stated (a control). The words are always \"Probe item\". Readers: village-memory tests/test_audience_sets_fail_closed.py (the gate block in both copies, memory_signal_gate.py) and tests/community-audience-fail-closed.test.ts (context-tags.ts). The Mox id and label are stand-ins.",
+  "boxes": {
+   "india": null,
+   "mox": [
+    "agentvillage/mox2026",
+    "Mox 2026"
+   ]
+  },
+  "item_lines": [
+   {
+    "name": "control: village is the box's own community",
+    "line": "- Probe item (you, village)",
+    "want": {
+     "india": "stated",
+     "mox": "stated"
+    }
+   },
+   {
+    "name": "control: India's full id alone",
+    "line": "- Probe item (you, agentvillage/edgecityindia2026)",
+    "want": {
+     "india": "stated",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "control: the Mox stand-in's full id alone",
+    "line": "- Probe item (you, agentvillage/mox2026)",
+    "want": {
+     "india": "private",
+     "mox": "stated"
+    }
+   },
+   {
+    "name": "another community's full id",
+    "line": "- Probe item (you, agentvillage/othercommunity2027)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, comma, India first",
+    "line": "- Probe item (you, agentvillage/edgecityindia2026,agentvillage/mox2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, comma, Mox first",
+    "line": "- Probe item (you, agentvillage/mox2026,agentvillage/edgecityindia2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, comma-space, India first",
+    "line": "- Probe item (you, agentvillage/edgecityindia2026, agentvillage/mox2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, comma-space, Mox first",
+    "line": "- Probe item (you, agentvillage/mox2026, agentvillage/edgecityindia2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, plus, India first",
+    "line": "- Probe item (you, agentvillage/edgecityindia2026+agentvillage/mox2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, plus, Mox first",
+    "line": "- Probe item (you, agentvillage/mox2026+agentvillage/edgecityindia2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, space, India first",
+    "line": "- Probe item (you, agentvillage/edgecityindia2026 agentvillage/mox2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, space, Mox first",
+    "line": "- Probe item (you, agentvillage/mox2026 agentvillage/edgecityindia2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, semicolon, India first",
+    "line": "- Probe item (you, agentvillage/edgecityindia2026;agentvillage/mox2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, semicolon, Mox first",
+    "line": "- Probe item (you, agentvillage/mox2026;agentvillage/edgecityindia2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, semicolon-space, India first",
+    "line": "- Probe item (you, agentvillage/edgecityindia2026; agentvillage/mox2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, semicolon-space, Mox first",
+    "line": "- Probe item (you, agentvillage/mox2026; agentvillage/edgecityindia2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, pipe, India first",
+    "line": "- Probe item (you, agentvillage/edgecityindia2026|agentvillage/mox2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, pipe, Mox first",
+    "line": "- Probe item (you, agentvillage/mox2026|agentvillage/edgecityindia2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, pipe spaced, India first",
+    "line": "- Probe item (you, agentvillage/edgecityindia2026 | agentvillage/mox2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, pipe spaced, Mox first",
+    "line": "- Probe item (you, agentvillage/mox2026 | agentvillage/edgecityindia2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, a JSON list",
+    "line": "- Probe item (you, [\"agentvillage/edgecityindia2026\", \"agentvillage/mox2026\"])",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, a JSON list, Mox first, compact",
+    "line": "- Probe item (you, [\"agentvillage/mox2026\",\"agentvillage/edgecityindia2026\"])",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, a bracketed list",
+    "line": "- Probe item (you, [agentvillage/edgecityindia2026, agentvillage/mox2026])",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids, upper case",
+    "line": "- Probe item (you, AGENTVILLAGE/EDGECITYINDIA2026,agentvillage/mox2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "an old mark and another id",
+    "line": "- Probe item (you, village, agentvillage/mox2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "an old mark and India's id",
+    "line": "- Probe item (you, village, agentvillage/edgecityindia2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "another id and an old mark",
+    "line": "- Probe item (you, agentvillage/mox2026, public)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "an old mark plus another id",
+    "line": "- Probe item (you, public+agentvillage/mox2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids after setup",
+    "line": "- Probe item (setup, agentvillage/edgecityindia2026, agentvillage/mox2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids after an intros-chat telegram",
+    "line": "- Probe item (telegram, intros chat 0123456789ab, agentvillage/mox2026, agentvillage/edgecityindia2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids after an upper-case marker",
+    "line": "- Probe item (SETUP, agentvillage/mox2026; agentvillage/edgecityindia2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "two ids after you, guess",
+    "line": "- Probe item (you, guess, agentvillage/edgecityindia2026, agentvillage/mox2026)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "an empty mark",
+    "line": "- Probe item (you, )",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "an empty mark, no blank",
+    "line": "- Probe item (you,)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "a mark of commas",
+    "line": "- Probe item (you, , ,)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "a mark of a semicolon",
+    "line": "- Probe item (you, ;)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "a mark of a pipe",
+    "line": "- Probe item (you, |)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "a mark of a plus",
+    "line": "- Probe item (you, +)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "a mark of an empty list",
+    "line": "- Probe item (you, [])",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "a marker carrying another community's label",
+    "line": "- Probe item (you, Mox 2026, village)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "a marker carrying another community's label, lower case",
+    "line": "- Probe item (you, mox 2026, village)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "a marker carrying a label that starts with a digit",
+    "line": "- Probe item (you, 2027 other village, village)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "setup carrying another community's label",
+    "line": "- Probe item (setup, Other Village 2027, public)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "an intros-chat telegram carrying another community's label",
+    "line": "- Probe item (telegram, intros chat 0123456789ab, Mox 2026, village)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   },
+   {
+    "name": "you, guess carrying another community's label",
+    "line": "- Probe item (you, guess, Mox 2026, village)",
+    "want": {
+     "india": "private",
+     "mox": "private"
+    }
+   }
+  ]
+ }
 }

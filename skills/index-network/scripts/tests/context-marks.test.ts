@@ -349,11 +349,15 @@ describe("the golden: today's inputs give byte-identical outputs", () => {
    * VISIBILITY B3 (stacked on #415): an entry with no marks at all (no mark, and every token that is no
    * mark) is byte-identical to main; an entry WITH marks now drops its Private and unmarked lines from
    * the stated items (context-private-skip.test.ts holds what it reads instead), so its outputs differ.
+   * AUDIENCE SETS (lead L71716): a token that is no mark, after a marker (`(you, everyone)`, `(you, )`), is a
+   * mark this box does not know (holdsUnknownMark): its entry is a marked entry too, so of the 24 entries main
+   * read as unmarked only "no mark" holds no mark of either kind and stays byte-identical.
    */
-  const unmarked = (name: string) => !name.startsWith("old mark") && name !== "mixed old marks";
+  const unmarked = (name: string) => name === "no mark";
 
   test("TypeScript: every unmarked entry's outputs are byte-identical; every marked one's differ (B3)", () => {
-    expect(now.entries.filter((e) => unmarked(e.name)).length).toBe(24);
+    expect(now.entries.filter((e) => unmarked(e.name)).length).toBe(1);
+    expect(now.entries.filter((e) => e.name.startsWith("not a mark ")).length).toBe(23);
     for (let i = 0; i < now.entries.length; i++) {
       const same = now.entries[i]!.ts_sha256 === golden.entries[i].ts_sha256;
       expect([now.entries[i]!.name, same]).toEqual([golden.entries[i].name, unmarked(golden.entries[i].name)]);
@@ -368,9 +372,12 @@ describe("the golden: today's inputs give byte-identical outputs", () => {
   });
 
   test("the corpus is not vacuous: it holds stated items, guesses, removals and words that kept a parenthesis", () => {
+    const plain = JSON.parse(tsOutputs(todayEntries().find((e) => e.name === "no mark")!.entry));
+    expect(plain.stated.here.length).toBeGreaterThan(0);
     const out = JSON.parse(tsOutputs(todayEntries().find((e) => e.name === 'not a mark "agentvillage/private "')!.entry));
-    expect(out.stated.here.length).toBeGreaterThan(0);
     expect(JSON.stringify(out.tags)).toContain("agentvillage/private )");
+    // AUDIENCE SETS: main stated these words (the parenthesis kept); a mark this box does not know is Private now.
+    expect(out.stated.here).toEqual([]);
     const old = JSON.parse(tsOutputs(todayEntries().find((e) => e.name === "old mark village")!.entry));
     expect(old.tags.groups.here.some((it: { marker: string }) => it.marker === "guess")).toBe(true);
     expect(old.tags.removed.length).toBe(3);

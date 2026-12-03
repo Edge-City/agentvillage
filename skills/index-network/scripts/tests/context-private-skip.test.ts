@@ -6,8 +6,9 @@
  *
  *   - an entry that carries marks: a Private-marked line and an UNMARKED line (the note's rule: no mark
  *     is private) are never stated; public, village and agentvillage/edgecityindia2026 lines are;
- *   - an entry with no marks at all reads exactly as on main (no capability loss: the golden's 24
- *     unmarked entries, context-marks.test.ts);
+ *   - an entry with no marks at all reads exactly as on main (no capability loss: the golden's
+ *     unmarked entry, context-marks.test.ts); a marker tail with a token that is no mark is a mark this box
+ *     does not know (AUDIENCE SETS, lead L71716), so its entry is marked;
  *   - TypeScript and Python read every case alike.
  *
  *   bun test skills/index-network/scripts/tests/context-private-skip.test.ts
@@ -108,7 +109,10 @@ describe("the skip is an allowlist: only Edge City India 2026 (or no visibility 
 });
 
 describe("an entry with no marks at all reads as on main", () => {
-  const entries = [...todayEntries().filter((e) => !e.name.startsWith("old mark") && e.name !== "mixed old marks").map((e) => e.entry), entryFor(null, "Plain")];
+  // AUDIENCE SETS (lead L71716): the corpus's "not a mark" entries hold a mark this box does not know
+  // (holdsUnknownMark), so they are marked entries now (below); "no mark" and a plain entry hold none.
+  const entries = [...todayEntries().filter((e) => e.name === "no mark").map((e) => e.entry), entryFor(null, "Plain"),
+    entry(["Here to:", "- Words (with friends, outdoors)", "- Words (you know who)", "- Plain unmarked"])];
 
   test("no item carries a visibility; every stated line is stated (TypeScript)", () => {
     for (const e of entries) {
@@ -126,14 +130,22 @@ describe("an entry with no marks at all reads as on main", () => {
     });
   });
 
-  test("a token that is no mark does not make an entry marked: the line stays stated words", () => {
-    const tokens = NOT_MARKS.filter(Boolean);
+  /**
+   * AUDIENCE SETS (lead L71716, condition 1 on ov#647): main read a token that is no mark as words, so the line
+   * and its entry's unmarked lines were stated items: a later grammar's set of ids, or another community's id,
+   * would have reached Index from an old box. Such a tail is a mark this box does not know: the line is Private
+   * and its entry is a marked entry (B3), in both languages. Its words still keep the parenthesis.
+   */
+  test("a token that is no mark after a marker makes its entry marked: neither it nor an unmarked line is stated", () => {
+    const tokens = [...NOT_MARKS];
     const es = tokens.map((token) => entry(["Here to:", `- Words (you, ${token})`, "- Plain unmarked"]));
     const py = pyGoals(es); // one python3 for all of them
     tokens.forEach((token, i) => {
-      const want = [`Words (you, ${token})`, "Plain unmarked"];
-      expect([token, statedItems(parseContextTags(es[i]!), "here")]).toEqual([token, want]);
-      expect([token, py[i]]).toEqual([token, want]);
+      const tags = parseContextTags(es[i]!);
+      expect([token, statedItems(tags, "here")]).toEqual([token, []]);
+      expect([token, py[i]]).toEqual([token, []]);
+      expect([token, tags.groups.here.map((item) => [item.text, item.visibility])]).toEqual([
+        token, [[`Words (you, ${token})`, VISIBILITY_PRIVATE], ["Plain unmarked", VISIBILITY_PRIVATE]]]);
     });
   });
 });
