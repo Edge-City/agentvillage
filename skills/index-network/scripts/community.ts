@@ -142,7 +142,7 @@ export function refusedCommunityTimeZone(env: Record<string, string | undefined>
  * resident's shared lines go, as the control plane's community record names
  * it: an audience id (agentvillage.visibility/1) and its sharing label. A v3
  * box image's root supervisor writes the file from the host env before Hermes
- * starts (box-image/supervisor.py write_community), root-owned, so the agent
+ * starts (box-image/supervisor.py, its community-file writer), root-owned, so the agent
  * cannot change it the way it can change `.env`; it is read from nowhere
  * else. No file (every Railway box): Edge City India 2026, as before. A file
  * that is there but is not root's regular file, is writable by anyone else,
