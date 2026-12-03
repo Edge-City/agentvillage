@@ -1,28 +1,40 @@
-# The box image's build context is this repo's root (box-image/Dockerfile): the overlay tree goes into the image at
-# /opt/av-box/overlay. Kept out: what the installer and the skills never read at run time, and what must never be
-# in an image. The installer reads install/, workspace/, skills/ and plugins/ beside itself; nothing below is one.
+# The box image's build context (box-image/Dockerfile, built from this repo's root) is an ALLOWLIST: everything is
+# left out, then only what the image reads is let back in. The overlay step copies the whole context to
+# /opt/av-box/overlay, a tree any user in the image can read, so anything not named here (a stray credentials file,
+# a local notes folder, a top-level folder added later) never reaches the image.
+#
+# A new top-level name gets in by one reviewed line here and one in box-image/tests/test_image_build.py
+# (CONTEXT_TOP_LEVEL). In Docker's rules the last matching line wins, so the exclusions come after the re-includes.
+*
 
-# Git's own data: history, remotes, hooks. The image records its commit in /opt/av-box/OVERLAY_REF instead.
-.git
+# What the overlay runs from /opt/av-box/overlay: the installer (install/install.ts reads ../workspace, ../skills
+# and ../plugins beside itself), the skills and plugins it copies into the home, the workspace files, and the
+# package files `bun install --frozen-lockfile` installs node_modules from. LICENSE travels with the code.
+!install
+!skills
+!plugins
+!workspace
+!package.json
+!bun.lock
+!LICENSE
 
-# CI's workflows and their tests (one holds a fake Telegram token, which the image's hygiene step would refuse).
-.github
+# What the Dockerfile copies by name from box-image/ (nothing else of it: not its tests, README or Dockerfile).
+!box-image/pins.env
+!box-image/check_pins.py
+!box-image/image_hygiene.py
+!box-image/check_approval_help.py
+!box-image/write_approval_wrapper.py
+!box-image/supervisor.py
+!box-image/hermes-env.names
+!box-image/patch_telegram_conflict.py
+!box-image/vendor/hermes-shell-hooks-fail-closed.py
+!box-image/vendor/approvald-launcher.sh
 
-# Packages: the build installs node_modules itself, from bun.lock, inside the image.
-node_modules
+# Never in the image, even inside a folder let in above (and what .gitignore ignores that could sit there).
 **/node_modules
-
-# Python and test caches.
 **/__pycache__
 **/*.py[cod]
-.pytest_cache
 **/.pytest_cache
-
-# Local and private material that .gitignore keeps out of the repo: never in an image either.
-private
-.local
-controlplane
-landing
+**/.env*
 **/*.session
 **/*.session-journal
-**/.env

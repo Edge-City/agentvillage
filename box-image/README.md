@@ -32,10 +32,25 @@ docker build -f box-image/Dockerfile \
   --build-arg OVERLAY_REF=<the 40-hex commit being built> .
 ```
 
-The build context is the repo root: the overlay tree goes into the image. `.dockerignore` at the root keeps out
-git's data, CI's workflows (`.github`), `node_modules` (the build installs its own), Python and test caches, and
-the local and private material `.gitignore` keeps out of the repo (`.env` files included). The installer reads
-`install/`, `workspace/`, `skills/` and `plugins/` beside itself; none of those is excluded.
+The build context is the repo root, and **it is an allowlist**: `.dockerignore` starts with `*` (everything out)
+and then lets back in only what the image reads. The overlay step copies the whole context into
+`/opt/av-box/overlay`, a tree any user in the image can read, so a file nobody named (a stray credentials file, a
+local notes folder, a top-level folder added later) never gets in. What is let in:
+
+- `install/`, `skills/`, `plugins/`, `workspace/`: the installer, run from `/opt/av-box/overlay`, reads
+  `../workspace`, `../skills` and `../plugins` beside itself (`install/install.ts`), and the skills and plugins it
+  copies into the home read only their own folders and each other's.
+- `package.json` and `bun.lock`: the build's `bun install --frozen-lockfile` installs `node_modules` from them.
+- `LICENSE`: read by nothing at run time; it travels with the code.
+- From `box-image/`, only the files the Dockerfile copies by name (the pins, the build scripts, the supervisor, the
+  named list, the Telegram patch and the two vendored files): not its tests, README or Dockerfile.
+
+Inside those, `node_modules`, Python and test caches, `.env*` files and session files stay out (the last lines of
+`.dockerignore`, which win over the lines before them). Everything else at the top level stays out: `.git`,
+`.github`, `docs/`, `mini-apps/` (the installer delivers mini-apps from `skills/`), `release/`, `scripts/`,
+`tests/`, `README.md`, `pytest.ini` and the dotfiles. **A new top-level folder gets into the image by one reviewed
+line in `.dockerignore` and one in `CONTEXT_TOP_LEVEL` in `tests/test_image_build.py`**; a test fails until every
+tracked top-level name is classified as let in or kept out.
 
 What the image holds, all built as root and outside `/home/hermes` (the box's volume mounts there and hides
 whatever the image put there):
@@ -355,9 +370,12 @@ launcher, the capability check, the overlay and `OVERLAY_REF`, hygiene last, `ST
 `ENTRYPOINT`); every step `set -eu` with nothing swallowed; each step that sources the pins checks them first; no
 pin value in the Dockerfile; each vendored file's sha256 equal to its pin, and checked by the build before use; the
 supervisor's own paths (`APPROVALD_BIN`, `APPROVALD_UID`, `OVERLAY_REF_FILE`, `APPROVALD_PATH`, `/bin/sh`) equal to
-what the Dockerfile makes; every `COPY` source present in the repo root; `.dockerignore` keeping out git and
-packages and keeping what the installer reads; and nothing in the build context token-shaped (the hygiene step
-would refuse it). `test_build_scripts.py` runs `check_pins.py` (the real file passes; `PENDING`, empty, missing,
+what the Dockerfile makes; every `COPY` source present in the repo root; `.dockerignore` an allowlist (`*` first,
+then only re-includes, then exclusions inside them), its let-in top-level names equal to `CONTEXT_TOP_LEVEL`, every
+tracked top-level name classified, a new untracked file at the root kept out, every path the Dockerfile copies
+and every file the overlay step needs let in, and caches, `.env*` and session files kept out inside the folders let
+in (a small matcher of Docker's rules: a line matches a path or a folder above it, the last match wins); and nothing
+the allowlist admits token-shaped (the hygiene step would refuse it). `test_build_scripts.py` runs `check_pins.py` (the real file passes; `PENDING`, empty, missing,
 misshapen, unknown, duplicate and unquoted-shell lines fail, each with its word), `write_approval_wrapper.py` on a
 fake Node and package (bin as a string and as an object; a bin that is missing, not a file, or escapes the
 package, a link included, refused; an existing command, a missing node or an unsafe path refused; the wrapper
@@ -405,6 +423,13 @@ environment, and the keys and the sleep switch held equal to the overlay's own (
 - The hygiene sweep on the real tree: no false finding in Hermes's or the distribution's files under the trees it
   reads, and the baseline walk's time on a 3 GB root filesystem.
 - The image's size, with the compilers kept.
+- The allowlist as the real builder reads it: that `!box-image/<file>` lets a file back in under a folder `*` left
+  out (BuildKit walks into a folder when a later line may let something under it back in). If it did not, the
+  `COPY` of that file fails the build; nothing is let in silently.
+- approval-md's dependencies (known, and not fixed here): its own direct dependencies are pinned exactly in its
+  `package.json`, but their transitive dependencies are resolved by npm at build time (the package publishes no
+  shrinkwrap), and npm runs their install scripts as root during the build. This is how the boxes are built today
+  too. Closing it needs the package to publish a shrinkwrap or the image to carry a lockfile for it.
 - The uid drop: as root in the container, Hermes's uid, gid and groups are those of `hermes`, and approvald's
   those of `approvald` (uid 10001).
 - approvald on the real image: the launcher binds `/run/av-approvald/serve.sock` as uid 10001 within the

@@ -10,7 +10,6 @@ import os
 import re
 import subprocess
 import sys
-from fnmatch import fnmatch
 from pathlib import Path
 
 import pytest
@@ -343,51 +342,138 @@ def test_every_copy_source_is_in_the_repo_root_context():
             assert (REPO / source).exists(), source
 
 
-def ignore_patterns():
+#: THE BUILD CONTEXT'S ALLOWLIST. The top-level names .dockerignore lets back in after its first line, `*`. A new
+#: top-level name gets into the image by one reviewed line in .dockerignore and one here.
+CONTEXT_TOP_LEVEL = {"install", "skills", "plugins", "workspace", "package.json", "bun.lock", "LICENSE", "box-image"}
+#: Every other top-level name in the repo, and names that must never be let in: nothing in the image reads them.
+EXCLUDED_TOP_LEVEL = {".git", ".github", ".gitignore", ".dockerignore", ".env", ".local", ".pytest_cache", "private",
+                      "controlplane", "landing", "node_modules", "docs", "mini-apps", "release", "scripts", "tests",
+                      "README.md", "pytest.ini"}
+
+
+def ignore_lines():
     return [line.strip() for line in DOCKERIGNORE.read_text().splitlines()
-            if line.strip() and not line.startswith("#")]
+            if line.strip() and not line.strip().startswith("#")]
+
+
+def _regex(pattern):
+    """A .dockerignore pattern as Docker reads it: `**/` any folders (none included), `**` anything, `*` and `?` within
+    one name, `[...]` a class; matched against the whole path."""
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif pattern[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif pattern[i] == "?":
+            out, i = out + "[^/]", i + 1
+        elif pattern[i] == "[":
+            end = pattern.index("]", i)
+            out, i = out + pattern[i:end + 1], end + 1
+        else:
+            out, i = out + re.escape(pattern[i]), i + 1
+    return re.compile(out)
 
 
 def ignored(relative):
-    """Docker's rule, as far as this file uses it: a pattern matches the path or one of the folders above it;
-    `**/` matches at any depth."""
-    parts = relative.split("/")
+    """Docker's rule (moby patternmatcher, MatchesUsingParentResults): a line matches a path when it matches the path or
+    any folder above it; the last line that matches decides, `!` letting the path back in."""
+    parts = relative.strip("/").split("/")
     prefixes = ["/".join(parts[:i + 1]) for i in range(len(parts))]
-    for pattern in ignore_patterns():
-        if pattern.startswith("**/"):
-            tail = pattern[3:]
-            if any(fnmatch(part, tail) for part in parts) or any(fnmatch(p, tail) for p in prefixes):
-                return True
-        elif any(fnmatch(p, pattern) for p in prefixes):
-            return True
-    return False
+    result = False
+    for line in ignore_lines():
+        negate = line.startswith("!")
+        regex = _regex(line[1:] if negate else line)
+        if any(regex.fullmatch(p) for p in prefixes):
+            result = not negate
+    return result
 
 
-def test_the_dockerignore_keeps_out_git_and_packages_and_keeps_what_the_install_reads():
-    for out in (".git", ".github", "node_modules", "skills/x/node_modules/y", "box-image/tests/__pycache__/a.pyc",
-                ".pytest_cache", "private", "plugins/a/.env"):
-        assert ignored(out), out
-    for kept in ("package.json", "bun.lock", "install/install.ts", "install/paths.ts", "workspace/SOUL.md",
-                 "skills/approval/scripts/hermes-hook-shim.sh", "plugins/av-events/quiesce.py", "mini-apps/catalog.json",
-                 "box-image/supervisor.py", "box-image/pins.env", "LICENSE"):
-        assert not ignored(kept), kept
+def test_the_context_is_an_allowlist():
+    lines = ignore_lines()
+    assert lines[0] == "*"
+    let_in = [line[1:] for line in lines[1:] if line.startswith("!")]
+    for line in lines[1:]:
+        if line.startswith("!"):
+            continue
+        # An exclusion after the re-includes, inside them: at any depth, or under a folder let back in.
+        assert line.startswith("**/") or line.split("/")[0] in {p.split("/")[0] for p in let_in}, line
+    assert lines.index(next(l for l in lines if not l.startswith("!") and l != "*")) > max(
+        i for i, l in enumerate(lines) if l.startswith("!"))
+    assert {p.split("/")[0] for p in let_in} == CONTEXT_TOP_LEVEL
+    assert not CONTEXT_TOP_LEVEL & EXCLUDED_TOP_LEVEL
+
+
+def top_level_names():
+    """The repo's tracked top-level names (a copy without .git: what is on disk)."""
+    if (REPO / ".git").exists():
+        out = subprocess.run(["git", "ls-files"], cwd=REPO, capture_output=True, text=True, timeout=60, check=True)
+        return {line.split("/")[0] for line in out.stdout.splitlines() if line}
+    return set(os.listdir(REPO))
+
+
+def test_every_top_level_name_is_classified_and_only_the_allowlist_gets_in():
+    names = top_level_names()
+    unclassified = names - CONTEXT_TOP_LEVEL - EXCLUDED_TOP_LEVEL
+    assert not unclassified, f"classify each new top-level name: let in (.dockerignore and CONTEXT_TOP_LEVEL) or not"
+    # A new untracked file or folder at the root (simulated, never made in the repo) is kept out with the rest.
+    listing = names | {"secrets.txt", "notes", "credentials.json", ".env.local", "id_ed25519"}
+    let_in = [line[1:] for line in ignore_lines() if line.startswith("!")]
+    # A name gets in whole (`!skills`) or by files named under it (`!box-image/pins.env`).
+    admitted = {name for name in listing
+                if not ignored(name) or any(p.startswith(name + "/") and not ignored(p) for p in let_in)}
+    assert admitted == CONTEXT_TOP_LEVEL & names
+    for name in EXCLUDED_TOP_LEVEL | {"secrets.txt", "notes", "credentials.json", ".env.local", "id_ed25519"}:
+        assert ignored(name) and ignored(f"{name}/inner/file"), name
+
+
+def test_what_the_build_reads_by_name_is_let_in():
+    sources = [word for keyword, args in steps() if keyword == "COPY"
+               for word in args.split()[:-1] if not word.startswith("--") and word != "."]
+    assert len(sources) >= 10
+    _, overlay = the_run("/opt/av-box/OVERLAY_REF")
+    needs = overlay.split("for need in ")[1].split(";")[0].split()
+    assert needs == ["package.json", "bun.lock", "install/install.ts", "workspace", "skills", "plugins"]
+    for path in sources + needs + ["install/paths.ts", "install/nap-state-paths.json", "workspace/SOUL.md",
+                                   "skills/approval/scripts/hermes-hook-shim.sh", "plugins/av-events/quiesce.py",
+                                   "skills/index-network/scripts/memory_signal_gate.py", "LICENSE"]:
+        assert not ignored(path), path
+
+
+def test_what_must_never_go_in_stays_out_inside_the_folders_let_in():
+    for path in ("skills/x/node_modules/y/index.js", "node_modules/yaml/index.js", "plugins/a/__pycache__/b.pyc",
+                 "plugins/a/b.pyc", "install/.pytest_cache/v", "skills/edgeos/.env.example", "plugins/a/.env",
+                 "workspace/.env.local", "skills/a/x.session", "skills/a/x.session-journal",
+                 "box-image/tests/test_image_build.py", "box-image/README.md", "box-image/Dockerfile",
+                 "box-image/vendor/other.sh", "docs/sleep-mode.md", "mini-apps/catalog.json", "release/RC-MANIFEST.md",
+                 "scripts/tag-release.ts", "tests/vectors/ask-odin-contract.json", ".github/workflows/test.yml"):
+        assert ignored(path), path
 
 
 def context_files():
-    for current, dirs, files in os.walk(REPO):
-        rel = os.path.relpath(current, REPO)
-        rel = "" if rel == "." else rel + "/"
-        dirs[:] = [d for d in dirs if not ignored(rel + d)]
-        for name in files:
-            if not ignored(rel + name):
-                yield rel + name
+    """The files the allowlist admits, walked from the top-level names it lets in."""
+    for top in sorted(CONTEXT_TOP_LEVEL):
+        start = REPO / top
+        if start.is_file():
+            if not ignored(top):
+                yield top
+            continue
+        for current, dirs, files in os.walk(start):
+            rel = os.path.relpath(current, REPO) + "/"
+            dirs[:] = [d for d in dirs if not (ignored(rel + d) and d in {"node_modules", "__pycache__", ".pytest_cache"})]
+            for name in files:
+                if not ignored(rel + name):
+                    yield rel + name
 
 
 def test_nothing_in_the_build_context_is_token_shaped():
     """The overlay tree lands under /opt/av-box, which the hygiene step sweeps: a fixture with a token-shaped
-    string anywhere in the context would fail the build there. This finds it here first."""
-    found = []
+    string anywhere in what the allowlist admits would fail the build there. This finds it here first."""
+    found, seen = [], 0
     for rel in context_files():
+        seen += 1
         if hygiene.token_name(os.path.basename(rel)) or os.path.basename(rel) in hygiene.STORE_NAMES_FILE:
             found.append(rel)
             continue
@@ -397,7 +483,7 @@ def test_nothing_in_the_build_context_is_token_shaped():
             found.append(rel)
         if any(part in hygiene.STORE_NAMES_DIR for part in rel.split("/")[:-1]):
             found.append(rel)
-    assert not found, found
+    assert seen > 100 and not found, found
 
 
 def test_the_readme_gives_the_repo_root_build_line():
