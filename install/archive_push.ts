@@ -1,0 +1,853 @@
+#!/usr/bin/env bun
+/**
+ * THE ARCHIVE PUSHER (Discord spec v2.2 D15, slice 7 items 7.5, 7.5b, 7.6, with the errata after v2.2 and the lead's
+ * rulings L73090, L73100, L73119, L73293). A process on the box that sends the new part of Hermes's session store to
+ * the connector's archive intake (cp `src/archive-intake.js`, the wire in its header comment). Run as the agent,
+ * never as root, only with the switch on (archive_option.ts):
+ *
+ *   bun install/archive_push.ts start [--no-watch]   once after each start or resume (spawned by `sleep.ts wake`):
+ *                                                    the empty offer, the delta, then the watcher (unless one runs)
+ *   bun install/archive_push.ts push                 one push now (by hand), no watcher
+ *   bun install/archive_push.ts status               the counters, one line
+ *
+ * THE ONE RULE (D15): the store on the volume is the source, and the mark moves only on the intake's answer: a
+ * RECEIPT for rows it wrote, or a DISCARD the recorded answer authorises (rows it will not take). A `wait` moves it
+ * only up to the first young row. Nothing here can hold a box awake beyond one lease or lose a row it was given.
+ *
+ * - The mark is `messages.id` (7.5b), in `$HERMES_HOME/state/archive.mark` (JSON, written temp, fsync, rename), with
+ *   the consent intervals the pusher has seen. At a take naming an interval it has not seen, it rewinds the mark to
+ *   the start of the store, ONCE for that interval (errata 21:22Z (1), RULED L73293), and records it in the same
+ *   write. A recorded answer naming an older interval it has seen (a repeat of marks the intake answered before a
+ *   later grant: errata (3)) is stale: the batch is offered again one row shorter, so its marks are new.
+ * - One pusher under a lock file (`state/archive.lock`); the two triggers queue behind it.
+ * - Offer, then rows. Each start sends the empty offer (`sessions: []`, from = to = the mark). A batch is at most 500
+ *   rows of the store and 1 MiB of plain JSONL; the offer lists the sessions of the rows that could be sent, with no
+ *   text. Rows sent are `user` and `assistant` only, of the sessions `take` lists, off `skip_platforms`, at or after
+ *   `reach_from` (errata (2)), redacted (archive_redaction.ts; with no pinned copy nothing is sent), and gzip, base64,
+ *   with `plain_sha`. Everything else in the batch is discarded when the answer arrives.
+ * - A11 (errata (5), RULED L73293, this lane's first test): a `user` row is sent only when the pusher can show it is
+ *   the resident's own; what it cannot tell stays out, counted. See `residentOwn`.
+ * - Triggers (D15 "When the pusher runs"): never on a timer that could wake anything, never in front of a sleep. Once
+ *   after each start or resume (`start`), and about 20 s after a turn ends (the watcher: it looks at the store's
+ *   files every 5 s and pushes once `messages` has stopped growing for 20 s with rows past the mark; a process inside
+ *   the box, frozen with it, that calls nothing while the store is quiet). The 30-second keep-awake lease
+ *   (`sleep.ts hold`) is taken on the FIRST attempt of a trigger only; `busy` from it: nothing this time. A failure
+ *   (no network, 5xx, 408, 409, 429) is retried at 30 s, then 2 minutes, then left for the next trigger; any other
+ *   refusal is left for the next trigger. The mark never moves on a failure.
+ * - What the operator sees (D15): `$HERMES_HOME/av-events/archive-status.json`: batches, messages and bytes today,
+ *   the oldest take still without a receipt, the last answer and error codes, the rows left out by reason. Codes and
+ *   counts only: no text, no session or interval id. stderr lines are codes and counts too; never the key or text.
+ */
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { spawn } from "node:child_process";
+import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { gzipSync } from "node:zlib";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { archivePushOn } from "./archive_option";
+import { loadRedaction, type Redaction } from "./archive_redaction";
+import { readStore, StoreReadError, type StoreRow, storePath } from "./archive_store";
+import { hermesHome } from "./paths";
+import { sleepModeOn } from "./sleep_switch";
+
+export const MARK_REL = "state/archive.mark";
+export const LOCK_REL = "state/archive.lock";
+export const WATCH_REL = "state/archive.watch";
+export const STATUS_REL = "av-events/archive-status.json";
+export const OFFER_PATH = "/relay/archive/offer";
+export const ROWS_PATH = "/relay/archive/rows";
+/** The wire's limits (archive-intake.js MAX_MESSAGES, MAX_PLAIN, MAX_SESSIONS). */
+export const MAX_ROWS = 500;
+export const MAX_PLAIN = 1024 * 1024;
+/** The first attempt's keep-awake lease (D15), seconds. */
+export const LEASE_S = 30;
+/** The retries after a failure (D15): 30 s, then 2 minutes, then the next trigger. */
+export const RETRY_MS: readonly number[] = [30_000, 120_000];
+/** A turn has ended when `messages` has not grown for this long. */
+export const TURN_QUIET_MS = 20_000;
+/** How often the watcher looks at the store's files (a stat each; the store is opened only when they change). */
+export const WATCH_POLL_MS = 5_000;
+export const REQUEST_TIMEOUT_MS = 30_000;
+export const MAX_ANSWER_BYTES = 64 * 1024;
+/** A run gives the lock back after this many batches; the watcher goes on at once. */
+export const MAX_BATCHES_PER_RUN = 40;
+/** How long `start` waits for the lock. */
+export const START_LOCK_WAIT_MS = 300_000;
+/** Seen intervals kept in the mark file. */
+export const MAX_INTERVALS = 50;
+
+/**
+ * A11: the platforms whose `user` rows the box can show are its resident's own. Discord: the connector routes by
+ * author, so a box receives only its own resident's messages (spec D5; errata 21:22Z (5)). Every other platform in
+ * Hermes's own session fields can put other people's words, or an author the box cannot check, in a `user` row:
+ * group, channel and thread sessions (`sessions.chat_type`; a shared session prefixes each row `[sender]`,
+ * gateway/session.py `is_shared_multi_user_session`), channel history folded into the row (`channel_context`,
+ * gateway/run_inbound.py), and a DM whose counterpart is whoever that platform's allow-list admits (config the agent
+ * can write); a cron, cli or api session's `user` row is a prompt built by a script, which can quote other residents'
+ * data. Those rows stay out.
+ */
+export const AUTHOR_ROUTED_PLATFORMS: ReadonlySet<string> = new Set(["discord"]);
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SESSION_RE = /^[A-Za-z0-9_.:@-]{1,128}$/;
+const PLATFORM_RE = /^[a-z][a-z0-9_]{0,31}$/;
+const CHAT_TYPE_RE = /^[a-z_]{1,32}$/;
+const INTERVAL_RE = /^[0-9]{1,19}$/;
+const sha256hex = (b: Buffer | string): string => createHash("sha256").update(b).digest("hex");
+
+// ── the box's relay key ─────────────────────────────────────────────────────────────────────────────────────────────
+
+export interface Relay {
+  /** The connector's http(s) base, from GATEWAY_RELAY_URL the way Hermes derives it (gateway/relay/media.py). */
+  base: string;
+  id: string;
+  secret: string;
+}
+
+/** Hermes's dial URL normalisation (`_ws_dial_url`) then its connector base (`media_base_url`). */
+export function connectorBase(url: string): string {
+  let raw = url.trim();
+  if (raw.startsWith("https://")) raw = `wss://${raw.slice(8)}`;
+  else if (raw.startsWith("http://")) raw = `ws://${raw.slice(7)}`;
+  raw = raw.replace(/\/+$/, "");
+  if (!raw.endsWith("/relay")) raw = `${raw}/relay`;
+  if (raw.startsWith("ws://")) raw = `http://${raw.slice(5)}`;
+  else if (raw.startsWith("wss://")) raw = `https://${raw.slice(6)}`;
+  return raw.slice(0, -"/relay".length);
+}
+
+/** The relay key from the process environment, or null. Plain http only to this host (text goes over it). */
+export function relayFromEnv(env: NodeJS.ProcessEnv = process.env): Relay | null {
+  const url = env.GATEWAY_RELAY_URL?.trim();
+  const id = env.GATEWAY_RELAY_ID?.trim();
+  const secret = env.GATEWAY_RELAY_SECRET?.trim();
+  if (!url || !id || !secret || !UUID.test(id)) return null;
+  const base = connectorBase(url);
+  let parsed: URL;
+  try {
+    parsed = new URL(base);
+  } catch {
+    return null;
+  }
+  const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname);
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) return null;
+  return { base, id, secret };
+}
+
+/** The string a request's signature covers (archive-intake.js `signedString`). */
+export const signedString = (method: string, path: string, ts: string, bodySha: string): string => `${method}\n${path}\n${ts}\n${bodySha}`;
+
+/** Hex HMAC-SHA256 under the relay secret as UTF-8 bytes (relay-boxes.js `hmacHex`). */
+export function sign(secret: string, method: string, path: string, ts: string, body: Buffer): string {
+  return createHmac("sha256", Buffer.from(secret, "utf8")).update(signedString(method, path, ts, sha256hex(body)), "utf8").digest("hex");
+}
+
+// ── files: the mark, the lock, the status ───────────────────────────────────────────────────────────────────────────
+
+/** A directory under the home, made 0700 if missing; a link or a non-directory is refused. */
+function ownDir(home: string, rel: string): string {
+  const dir = join(home, rel);
+  try {
+    const meta = lstatSync(dir);
+    if (!meta.isDirectory()) throw new Error("dir_invalid");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw new Error("dir_invalid");
+    mkdirSync(dir, { mode: 0o700, recursive: false });
+  }
+  return dir;
+}
+
+/** Write a file whole: a new temp file beside it (O_EXCL, no link followed), fsync, rename, fsync the folder. */
+export function writeAtomic(path: string, text: string): void {
+  const tmp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  const fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+  try {
+    writeSync(fd, text);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    renameSync(tmp, path);
+  } catch (err) {
+    try { unlinkSync(tmp); } catch { /* gone */ }
+    throw err;
+  }
+  const dfd = openSync(dirname(path), constants.O_RDONLY);
+  try { fsyncSync(dfd); } finally { closeSync(dfd); }
+}
+
+function readSmall(path: string, max = 64 * 1024): string | null {
+  try {
+    const meta = lstatSync(path);
+    if (!meta.isFile() || meta.size > max) return null;
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+export interface MarkState {
+  mark: number;
+  /** Consent intervals seen in a take, oldest first; the last is the current one. */
+  intervals: string[];
+}
+
+export function readMark(home: string): MarkState {
+  const raw = readSmall(join(home, MARK_REL));
+  if (raw === null) return { mark: 0, intervals: [] };
+  try {
+    const v = JSON.parse(raw) as { v?: unknown; mark?: unknown; intervals?: unknown };
+    if (v.v === 1 && Number.isSafeInteger(v.mark) && (v.mark as number) >= 0 && Array.isArray(v.intervals)
+      && v.intervals.every((i) => typeof i === "string" && INTERVAL_RE.test(i))) return { mark: v.mark as number, intervals: v.intervals as string[] };
+  } catch {
+    // a mark that does not read starts again from the store's start: the estate drops repeats
+  }
+  return { mark: 0, intervals: [] };
+}
+
+export function writeMark(home: string, state: MarkState): void {
+  ownDir(home, "state");
+  writeAtomic(join(home, MARK_REL), `${JSON.stringify({ v: 1, mark: state.mark, intervals: state.intervals.slice(-MAX_INTERVALS) })}\n`);
+}
+
+const pidAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+export interface Held { release(): void }
+
+/**
+ * An exclusive file lock: `<pid> <token>` in a file made O_EXCL (no link followed). A holder whose pid is gone is
+ * taken over. Released only by the holder whose token is in the file.
+ */
+export function tryFileLock(path: string): Held | null {
+  const token = randomBytes(8).toString("hex");
+  const mine = `${process.pid} ${token}\n`;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const fd = openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+      try { writeSync(fd, mine); } finally { closeSync(fd); }
+      return {
+        release: () => {
+          if (readSmall(path) === mine) {
+            try { unlinkSync(path); } catch { /* gone */ }
+          }
+        },
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") return null;
+      const held = readSmall(path, 256);
+      const pid = Number(held?.split(" ")[0]);
+      let old = false;
+      try { old = Date.now() - lstatSync(path).mtimeMs > 600_000; } catch { /* gone */ }
+      const dead = held === null ? old : !Number.isSafeInteger(pid) || pid <= 0 || !pidAlive(pid);
+      if (!dead) return null;
+      if (readSmall(path, 256) === held) {
+        try { unlinkSync(path); } catch { /* raced */ }
+      }
+    }
+  }
+  return null;
+}
+
+export interface Status {
+  v: 1;
+  day: string;
+  batches_today: number;
+  messages_today: number;
+  bytes_today: number;
+  /** When a take with rows to send was first answered and has had no receipt or discard since; null when none. */
+  oldest_take_unreceipted_at: string | null;
+  last_offer_at: string | null;
+  last_answer: "take" | "wait" | null;
+  last_receipt_at: string | null;
+  last_error: string | null;
+  start_offers: number;
+  rewinds: number;
+  mark: number;
+  /** Rows the pusher did not send, by reason, since the status file began. */
+  left_out: Record<string, number>;
+}
+
+function readStatus(home: string, now: Date): Status {
+  const day = now.toISOString().slice(0, 10);
+  const blank: Status = { v: 1, day, batches_today: 0, messages_today: 0, bytes_today: 0, oldest_take_unreceipted_at: null, last_offer_at: null,
+    last_answer: null, last_receipt_at: null, last_error: null, start_offers: 0, rewinds: 0, mark: 0, left_out: {} };
+  const raw = readSmall(join(home, STATUS_REL));
+  let s: Status = blank;
+  try {
+    const v = raw ? (JSON.parse(raw) as Status) : null;
+    if (v && v.v === 1 && typeof v.left_out === "object") s = { ...blank, ...v };
+  } catch { /* a status that does not read starts again */ }
+  if (s.day !== day) s = { ...s, day, batches_today: 0, messages_today: 0, bytes_today: 0 };
+  return s;
+}
+
+function writeStatus(home: string, s: Status): void {
+  try {
+    ownDir(home, "av-events");
+    writeAtomic(join(home, STATUS_REL), `${JSON.stringify(s)}\n`);
+  } catch {
+    // the status is the operator's view; a failure to write it never stops a push
+  }
+}
+
+// ── a batch ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** One JSONL line, with only the keys the intake takes (archive-intake.js LINE_KEYS). */
+export interface Line {
+  id: number;
+  session_id: string;
+  role: "user" | "assistant";
+  content: string;
+  timestamp: number;
+  platform: string;
+  chat_type?: string;
+  session_started_at: number;
+}
+
+export interface OfferSession {
+  session_id: string;
+  platform: string;
+  started_at: number;
+  first_id: number;
+  last_id: number;
+  count: number;
+  oldest_at: number;
+  newest_at: number;
+  chat_type?: string;
+}
+
+export interface Batch {
+  from: number;
+  to: number;
+  /** Every store row in (from, to], any role. */
+  rows: StoreRow[];
+  /** The rows that could be sent, redacted, in id order. */
+  lines: Line[];
+  sessions: OfferSession[];
+  /** Rows of this batch that will never be sent, by reason. */
+  leftOut: Record<string, number>;
+  /** False when there is no pinned redaction: then nothing is sent. */
+  redacted: boolean;
+}
+
+/**
+ * A11 (errata 21:22Z (5), RULED L73293): whether a `user` row is shown to be the resident's own. Not when Hermes
+ * marks it observed (a group member's message it saw), not when Hermes injected it (`display_kind` other than
+ * `steer`, which is the resident's own message sent mid-run), and only on a platform whose connector routes by author.
+ */
+export function residentOwn(row: StoreRow): boolean {
+  if (row.observed) return false;
+  if (row.display_kind !== null && row.display_kind !== "steer") return false;
+  return row.platform !== null && AUTHOR_ROUTED_PLATFORMS.has(row.platform);
+}
+
+/** A message's text, as the India archive reads it (data `src/jobs/archive.ts` messageText): a string, or its text parts joined. */
+export function messageText(content: unknown): string | null {
+  if (content === null || content === undefined) return null;
+  if (typeof content === "string") return content;
+  const parts = Array.isArray(content) ? content : [content];
+  const texts: string[] = [];
+  for (const part of parts) {
+    if (typeof part === "string") texts.push(part);
+    else if (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string") texts.push((part as { text: string }).text);
+  }
+  return texts.length ? texts.join("\n") : null;
+}
+
+const lineBytes = (line: Line): number => Buffer.byteLength(`${JSON.stringify(line)}\n`, "utf8");
+
+/** The batch from the rows after `from` (id order, at most MAX_ROWS), cut so its lines fit MAX_PLAIN. */
+export function formBatch(rows: StoreRow[], from: number, redaction: Redaction | null): Batch {
+  const leftOut: Record<string, number> = {};
+  const out = (why: string) => { leftOut[why] = (leftOut[why] ?? 0) + 1; };
+  const candidates: StoreRow[] = [];
+  const reason = new Map<number, string>();
+  for (const row of rows) {
+    let why: string | null = null;
+    if (row.role !== "user" && row.role !== "assistant") why = row.role === "tool" ? "tool" : "other_role";
+    else if (!row.shown) why = "not_shown";
+    else if (row.platform === null || !PLATFORM_RE.test(row.platform) || !SESSION_RE.test(row.session_id)
+      || typeof row.started_at !== "number" || !Number.isFinite(row.started_at) || !Number.isFinite(row.timestamp)) why = "session_unreadable";
+    else if (row.role === "user" && !residentOwn(row)) why = "user_unknown_author";
+    else if (row.too_large) why = "too_large";
+    if (why) reason.set(row.id, why);
+    else candidates.push(row);
+  }
+  // Redaction before the offer (D15): the data repo's rules on the candidate rows, in order.
+  const kept = new Map<number, unknown>();
+  if (redaction) {
+    const decisions = redaction.transcript(candidates.map((r) => ({ role: r.role, content: r.content, _compressed_summary: r.compressed_summary, display_kind: r.display_kind })));
+    candidates.forEach((r, i) => {
+      const d = decisions[i]!;
+      if (d.kept === null) reason.set(r.id, `redacted_${d.rule ?? "drop"}`);
+      else kept.set(r.id, d.kept.content);
+    });
+  } else {
+    for (const r of candidates) kept.set(r.id, r.content);
+  }
+  const lines: Line[] = [];
+  let to = from;
+  let plain = 0;
+  for (const row of rows) {
+    let line: Line | null = null;
+    if (!reason.has(row.id)) {
+      const text = messageText(kept.get(row.id));
+      if (text === null || text === "") reason.set(row.id, "no_text");
+      else {
+        line = { id: row.id, session_id: row.session_id, role: row.role as "user" | "assistant", content: text, timestamp: row.timestamp,
+          platform: row.platform!, ...(row.chat_type && CHAT_TYPE_RE.test(row.chat_type) ? { chat_type: row.chat_type } : {}),
+          session_started_at: row.started_at! };
+        if (lineBytes(line) > MAX_PLAIN) {
+          reason.set(row.id, "too_large");
+          line = null;
+        }
+      }
+    }
+    if (line) {
+      const size = lineBytes(line);
+      if (plain + size > MAX_PLAIN) break; // this row and the rest are the next batch's
+      plain += size;
+      lines.push(line);
+    }
+    to = row.id;
+    const why = reason.get(row.id);
+    if (why) out(why);
+  }
+  const bySession = new Map<string, OfferSession>();
+  for (const l of lines) {
+    const s = bySession.get(l.session_id);
+    if (!s) bySession.set(l.session_id, { session_id: l.session_id, platform: l.platform, started_at: l.session_started_at, first_id: l.id, last_id: l.id,
+      count: 1, oldest_at: l.timestamp, newest_at: l.timestamp, ...(l.chat_type ? { chat_type: l.chat_type } : {}) });
+    else {
+      s.last_id = l.id;
+      s.count += 1;
+      s.oldest_at = Math.min(s.oldest_at, l.timestamp);
+      s.newest_at = Math.max(s.newest_at, l.timestamp);
+    }
+  }
+  return { from, to, rows: rows.filter((r) => r.id <= to), lines, sessions: [...bySession.values()], leftOut, redacted: redaction !== null };
+}
+
+// ── the wire ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export interface Take { interval_id: string; brief_version?: string; from_at?: string; reach_from: string | null; sessions: string[] }
+export type Answer = { take: Take; skip_platforms: string[] } | { take: null; wait: { settle_s: number } };
+
+/** The intake's answer to an offer, checked; null when it is not one. */
+export function parseAnswer(body: unknown): Answer | null {
+  if (!body || typeof body !== "object") return null;
+  const b = body as { take?: unknown; wait?: unknown; skip_platforms?: unknown };
+  if (b.take === null) {
+    const settle = (b.wait as { settle_s?: unknown } | undefined)?.settle_s;
+    return typeof settle === "number" && Number.isFinite(settle) && settle >= 0 ? { take: null, wait: { settle_s: settle } } : null;
+  }
+  const t = b.take as Record<string, unknown> | undefined;
+  if (!t || typeof t !== "object" || typeof t.interval_id !== "string" || !INTERVAL_RE.test(t.interval_id)) return null;
+  if (!Array.isArray(t.sessions) || !t.sessions.every((s) => typeof s === "string")) return null;
+  const reach = t.reach_from ?? null;
+  if (reach !== null && (typeof reach !== "string" || Number.isNaN(Date.parse(reach)))) return null;
+  const skip = b.skip_platforms ?? [];
+  if (!Array.isArray(skip) || !skip.every((p) => typeof p === "string")) return null;
+  return { take: { ...(t as unknown as Take), reach_from: reach as string | null, sessions: t.sessions as string[] }, skip_platforms: skip as string[] };
+}
+
+/** The lines a take answer takes: of the listed sessions, off the skipped platforms, at or after `reach_from`. */
+export function takenLines(batch: Batch, answer: { take: Take; skip_platforms: string[] }): Line[] {
+  const listed = new Set(answer.take.sessions);
+  const skip = new Set(answer.skip_platforms);
+  const reach = answer.take.reach_from === null ? null : Date.parse(answer.take.reach_from);
+  return batch.lines.filter((l) => listed.has(l.session_id) && !skip.has(l.platform) && (reach === null || l.timestamp * 1000 >= reach));
+}
+
+export type Post = (path: string, body: unknown) => Promise<{ status: number; body: unknown } | { error: "network" }>;
+
+/** A signed POST to the connector (archive-intake.js "Signature"). */
+export function signedPost(relay: Relay, fetchFn: typeof fetch = fetch, clock: () => number = Date.now): Post {
+  return async (path, body) => {
+    const url = `${relay.base}${path}`;
+    const bytes = Buffer.from(JSON.stringify(body), "utf8");
+    const ts = String(Math.floor(clock() / 1000));
+    try {
+      const res = await fetchFn(url, {
+        method: "POST", body: bytes, redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        headers: { "content-type": "application/json", "x-relay-id": relay.id, "x-relay-ts": ts, "x-relay-sig": sign(relay.secret, "POST", new URL(url).pathname, ts, bytes) },
+      });
+      const text = (await res.text()).slice(0, MAX_ANSWER_BYTES);
+      let parsed: unknown = null;
+      try { parsed = JSON.parse(text); } catch { /* not JSON */ }
+      return { status: res.status, body: parsed };
+    } catch {
+      return { error: "network" };
+    }
+  };
+}
+
+const RETRYABLE_STATUS = new Set([408, 409, 429]);
+
+export interface RunResult {
+  /** done: nothing past the mark; more: the batch cap; held_*: rows kept for later; else an error code. */
+  code: string;
+  retryable: boolean;
+  batches: number;
+  /** held_young: when the held rows are old enough to be discarded by the next `wait`. */
+  holdUntilMs?: number;
+}
+
+export interface PushContext {
+  home: string;
+  post: Post;
+  redaction: Redaction | null;
+  clock?: () => number;
+  /** The store read (default: archive_store.ts readStore, in a child process). */
+  read?: (home: string, mark: number, limit: number) => StoreRow[];
+  log?: (line: string) => void;
+}
+
+const defaultRead = (home: string, mark: number, limit: number): StoreRow[] => {
+  const r = readStore(home, { mark, limit });
+  return "rows" in r ? r.rows : [];
+};
+
+function httpCode(res: { status: number; body: unknown }): string {
+  const code = (res.body as { code?: unknown } | null)?.code;
+  return `http_${res.status}${typeof code === "string" && /^[a-z_]{1,40}$/.test(code) ? `_${code}` : ""}`;
+}
+
+/**
+ * One run: the empty offer when asked, then batches until nothing is past the mark, a batch is held, an error, or
+ * MAX_BATCHES_PER_RUN. The caller holds the lock. The mark is written only on a receipt or a discard.
+ */
+export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } = {}): Promise<RunResult> {
+  const clock = ctx.clock ?? Date.now;
+  const read = ctx.read ?? defaultRead;
+  const log = ctx.log ?? ((l: string) => console.error(l));
+  const status = readStatus(ctx.home, new Date(clock()));
+  let state = readMark(ctx.home);
+  let batches = 0;
+  const finish = (r: RunResult): RunResult => {
+    status.mark = state.mark;
+    status.last_error = r.retryable || !["done", "more", "held_young"].includes(r.code) ? r.code : null;
+    writeStatus(ctx.home, status);
+    log(`archive-push: run code=${r.code} batches=${r.batches}`);
+    return r;
+  };
+  const move = (to: number, why: "receipt" | "discard") => {
+    if (to <= state.mark) return;
+    state = { ...state, mark: to };
+    writeMark(ctx.home, state);
+    status.oldest_take_unreceipted_at = null;
+    if (why === "discard") log(`archive-push: discard to=${to}`);
+  };
+  /**
+   * A take's interval against the ones seen: `new` (rewind once, recorded with the mark), `current`, or `stale` (a
+   * recorded answer naming an older interval the pusher has already moved past).
+   */
+  const interval = (id: string): "new" | "current" | "stale" => {
+    if (state.intervals[state.intervals.length - 1] === id) return "current";
+    if (state.intervals.includes(id)) return "stale";
+    const moved = state.mark > 0;
+    state = { mark: 0, intervals: [...state.intervals, id].slice(-MAX_INTERVALS) };
+    writeMark(ctx.home, state);
+    if (!moved) return "current"; // already at the store's start: this answer is the new interval's
+    status.rewinds += 1;
+    log("archive-push: rewind to=0");
+    return "new";
+  };
+  const offer = async (body: unknown): Promise<Answer | RunResult> => {
+    const res = await ctx.post(OFFER_PATH, body);
+    if ("error" in res) return { code: "network", retryable: true, batches };
+    if (res.status !== 200) return { code: httpCode(res), retryable: res.status >= 500 || RETRYABLE_STATUS.has(res.status), batches };
+    const answer = parseAnswer(res.body);
+    if (!answer) return { code: "answer_invalid", retryable: false, batches };
+    status.last_offer_at = new Date(clock()).toISOString();
+    status.last_answer = answer.take ? "take" : "wait";
+    return answer;
+  };
+
+  if (opts.emptyOffer) {
+    const a = await offer({ from_mark: state.mark, to_mark: state.mark, sessions: [] });
+    if (!("take" in a)) return finish(a);
+    status.start_offers += 1;
+    if (a.take) interval(a.take.interval_id);
+  }
+
+  let limit = MAX_ROWS;
+  while (batches < MAX_BATCHES_PER_RUN) {
+    let rows: StoreRow[];
+    try {
+      rows = read(ctx.home, state.mark, limit);
+    } catch (err) {
+      const code = err instanceof StoreReadError ? err.code : "store_read_failed";
+      return finish({ code, retryable: ["store_busy", "store_unopenable", "store_timeout"].includes(code), batches });
+    }
+    if (rows.length === 0) return finish({ code: "done", retryable: false, batches });
+    const batch = formBatch(rows, state.mark, ctx.redaction);
+    const a = await offer({ from_mark: batch.from, to_mark: batch.to, sessions: batch.sessions });
+    if (!("take" in a)) return finish(a);
+    batches += 1;
+    if (!a.take) {
+      // `wait`: discard only rows older than settle_s; the mark stops in front of the first younger row (D15, T-A18).
+      const cutoff = clock() / 1000 - a.wait.settle_s;
+      const young = batch.rows.findIndex((r) => !(r.timestamp < cutoff));
+      if (young < 0) {
+        move(batch.to, "discard");
+        tally(status, batch.leftOut);
+        limit = MAX_ROWS;
+        continue;
+      }
+      if (young > 0) move(batch.rows[young - 1]!.id, "discard");
+      const holdUntilMs = Math.ceil((batch.rows[young]!.timestamp + a.wait.settle_s) * 1000) + 1_000;
+      return finish({ code: "held_young", retryable: false, batches, holdUntilMs });
+    }
+    const which = interval(a.take.interval_id);
+    if (which === "new") {
+      limit = MAX_ROWS;
+      continue; // rewound: offer again from the store's start
+    }
+    if (which === "stale") {
+      // A recorded answer for these marks from before a later grant. Offer one row fewer: new marks, a fresh answer.
+      if (batch.rows.length <= 1) return finish({ code: "held_stale", retryable: false, batches });
+      limit = batch.rows.length - 1;
+      continue;
+    }
+    limit = MAX_ROWS;
+    const send = takenLines(batch, a);
+    if (send.length === 0) {
+      move(batch.to, "discard");
+      tally(status, batch.leftOut);
+      continue;
+    }
+    if (!batch.redacted) return finish({ code: "held_redaction_unavailable", retryable: false, batches });
+    status.oldest_take_unreceipted_at ??= new Date(clock()).toISOString();
+    const plain = Buffer.from(send.map((l) => `${JSON.stringify(l)}\n`).join(""), "utf8");
+    const res = await ctx.post(ROWS_PATH, {
+      from_mark: batch.from, to_mark: batch.to, grant: a.take.interval_id, plain_sha: sha256hex(plain), redaction: ctx.redaction!.rule,
+      gz: gzipSync(plain).toString("base64"),
+    });
+    if ("error" in res) return finish({ code: "network", retryable: true, batches });
+    if (res.status !== 200) return finish({ code: httpCode(res), retryable: res.status >= 500 || RETRYABLE_STATUS.has(res.status), batches });
+    const receipt = res.body as { acked_through?: unknown; kept?: unknown } | null;
+    if (!receipt || receipt.acked_through !== batch.to || typeof receipt.kept !== "number") return finish({ code: "receipt_invalid", retryable: false, batches });
+    move(batch.to, "receipt");
+    tally(status, batch.leftOut);
+    if (receipt.kept > 0) {
+      status.batches_today += 1;
+      status.messages_today += receipt.kept;
+      status.bytes_today += plain.length;
+      status.last_receipt_at = new Date(clock()).toISOString();
+    }
+  }
+  return finish({ code: "more", retryable: false, batches });
+}
+
+function tally(status: Status, leftOut: Record<string, number>): void {
+  for (const [k, n] of Object.entries(leftOut)) status.left_out[k] = (status.left_out[k] ?? 0) + n;
+}
+
+// ── triggers ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export type LeaseAnswer = "ok" | "busy" | "failed" | "skipped";
+
+/** The keep-awake lease (sleep.ts `hold --for 30`), under sleep mode only. */
+export async function takeLease(home: string): Promise<LeaseAnswer> {
+  if (!sleepModeOn()) return "skipped";
+  const { holdCommand } = await import("./sleep");
+  const r = holdCommand(home, LEASE_S);
+  return r.code === 0 ? "ok" : r.code === 4 ? "busy" : "failed";
+}
+
+export interface TriggerDeps extends PushContext {
+  lease?: (home: string) => Promise<LeaseAnswer>;
+  sleep?: (ms: number) => Promise<void>;
+  /** How long to wait for the lock before giving up; 0: try once. */
+  lockWaitMs?: number;
+}
+
+/**
+ * One trigger: the lease on the first attempt only, then the run under the lock; a retryable failure is tried again
+ * at 30 s and 2 minutes, with no lease. `start` sends the empty offer once (on the attempt that first gets an answer).
+ */
+export async function trigger(deps: TriggerDeps, kind: "start" | "turn"): Promise<RunResult & { attempts: number; lease: LeaseAnswer }> {
+  const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms));
+  const clock = deps.clock ?? Date.now;
+  const lease = await (deps.lease ?? takeLease)(deps.home);
+  if (lease === "busy") return { code: "lease_busy", retryable: false, batches: 0, attempts: 0, lease };
+  let emptyOffer = kind === "start";
+  let last: RunResult = { code: "lock_busy", retryable: true, batches: 0 };
+  for (let attempt = 0; attempt <= RETRY_MS.length; attempt += 1) {
+    if (attempt > 0) await sleep(RETRY_MS[attempt - 1]!);
+    const lock = await waitLock(deps.home, deps.lockWaitMs ?? 0, sleep, clock);
+    if (!lock) {
+      last = { code: "lock_busy", retryable: false, batches: 0 };
+      return { ...last, attempts: attempt + 1, lease };
+    }
+    try {
+      last = await pushRun(deps, { emptyOffer });
+    } finally {
+      lock.release();
+    }
+    if (emptyOffer && (last.batches > 0 || !last.retryable)) emptyOffer = false;
+    if (!last.retryable) return { ...last, attempts: attempt + 1, lease };
+  }
+  return { ...last, attempts: RETRY_MS.length + 1, lease };
+}
+
+async function waitLock(home: string, waitMs: number, sleep: (ms: number) => Promise<void>, clock: () => number): Promise<Held | null> {
+  ownDir(home, "state");
+  const until = clock() + waitMs;
+  for (;;) {
+    const lock = tryFileLock(join(home, LOCK_REL));
+    if (lock || clock() >= until) return lock;
+    await sleep(500);
+  }
+}
+
+/** The store's files as one string that changes when either changes. */
+function storeSignature(home: string): string {
+  const parts: string[] = [];
+  for (const side of ["", "-wal"]) {
+    try {
+      const st = statSync(`${storePath(home)}${side}`);
+      parts.push(`${st.size}:${st.mtimeMs}`);
+    } catch {
+      parts.push("-");
+    }
+  }
+  return parts.join("|");
+}
+
+export interface WatchDeps extends TriggerDeps {
+  /** The highest id now (default: a bounded read in a child process). */
+  maxId?: (home: string) => number;
+  /** Stop after this many polls (tests); default forever. */
+  polls?: number;
+}
+
+/**
+ * The turn trigger: a loop inside the box that stats the store's two files every WATCH_POLL_MS. When they change it
+ * reads the highest id; once `messages` has stopped growing for TURN_QUIET_MS with rows past the mark, it runs a
+ * push: the lease on the first attempt, then 30 s and 2 minutes, then it waits for the store to grow again. A batch
+ * of young rows held by `wait` is offered again when they are old enough (a new trigger, with its lease).
+ */
+export async function watch(deps: WatchDeps): Promise<void> {
+  const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms));
+  const clock = deps.clock ?? Date.now;
+  const maxId = deps.maxId ?? ((home: string) => {
+    const r = readStore(home, { max: true });
+    return "max" in r ? r.max : 0;
+  });
+  let sig = "";
+  let max = -1;
+  let grewAt = 0;
+  let nextAt = 0;
+  let attempt = 0; // 0: a new trigger (lease); 1, 2: the retries
+  let continuing = false;
+  for (let poll = 0; deps.polls === undefined || poll < deps.polls; poll += 1) {
+    const now = clock();
+    const s = storeSignature(deps.home);
+    if (s !== sig) {
+      sig = s;
+      try {
+        const m = maxId(deps.home);
+        if (m > max) {
+          max = m;
+          grewAt = now;
+          attempt = 0;
+          nextAt = 0;
+        }
+      } catch {
+        sig = ""; // read again at the next poll
+      }
+    }
+    if (max > readMark(deps.home).mark && now - grewAt >= TURN_QUIET_MS && now >= nextAt) {
+      const lease: LeaseAnswer = attempt === 0 && !continuing ? await (deps.lease ?? takeLease)(deps.home) : "skipped";
+      continuing = false;
+      let r: RunResult;
+      if (lease === "busy") r = { code: "lease_busy", retryable: false, batches: 0 };
+      else {
+        const lock = tryFileLock(join(ownDir(deps.home, "state"), "archive.lock"));
+        if (!lock) r = { code: "lock_busy", retryable: false, batches: 0 };
+        else {
+          try {
+            r = await pushRun(deps);
+          } finally {
+            lock.release();
+          }
+        }
+      }
+      if (r.code === "lock_busy") nextAt = now + WATCH_POLL_MS;
+      else if (r.code === "more") { nextAt = now; continuing = true; }
+      else if (r.code === "held_young") { nextAt = r.holdUntilMs ?? now + 600_000; attempt = 0; }
+      else if (r.retryable && attempt < RETRY_MS.length) { nextAt = now + RETRY_MS[attempt]!; attempt += 1; }
+      else nextAt = Number.POSITIVE_INFINITY; // done, or given up: until the store grows again
+    }
+    await sleep(WATCH_POLL_MS);
+  }
+}
+
+// ── the command ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const SELF = fileURLToPath(import.meta.url);
+
+/**
+ * `sleep.ts wake` calls this when the switch is on: the pusher's `start`, detached (its own session, no stdio), so
+ * the wake ends at once and the pusher outlives the exec. It runs with the exec's environment: the machine's own,
+ * which holds the relay key. Root never spawns it.
+ */
+export function spawnStart(env: NodeJS.ProcessEnv = process.env): "spawned" | "spawn-failed" | "as-root" {
+  if (typeof process.geteuid === "function" && process.geteuid() === 0) return "as-root";
+  try {
+    const child = spawn(process.execPath, ["--no-env-file", SELF, "start"], { detached: true, stdio: "ignore", env });
+    child.unref();
+    return "spawned";
+  } catch {
+    return "spawn-failed";
+  }
+}
+
+export async function runArchiveCommand(argv: string[], env: NodeJS.ProcessEnv = process.env, home: string = hermesHome()): Promise<{ code: number; out: Record<string, unknown> }> {
+  const [command, ...rest] = argv;
+  if (command === "status" && rest.length === 0) return { code: 0, out: { ok: true, ...readStatus(home, new Date()), ...readMark(home) } };
+  if ((command !== "start" && command !== "push") || (command === "push" && rest.length > 0) || (command === "start" && rest.some((a) => a !== "--no-watch"))) {
+    return { code: 2, out: { ok: false, error: "usage" } };
+  }
+  if (typeof process.geteuid === "function" && process.geteuid() === 0) return { code: 2, out: { ok: false, error: "as-root" } };
+  if (!archivePushOn(env)) return { code: 2, out: { ok: false, error: "archive-push-off" } };
+  const relay = relayFromEnv(env);
+  if (!relay) return { code: 2, out: { ok: false, error: "relay-unset" } };
+  const loaded = await loadRedaction();
+  const redaction = "error" in loaded ? null : loaded;
+  if ("error" in loaded) console.error(`archive-push: redaction code=${loaded.error}`);
+  const deps: TriggerDeps = { home, post: signedPost(relay), redaction, lockWaitMs: command === "start" ? START_LOCK_WAIT_MS : 0 };
+  const r = await trigger(deps, command === "start" ? "start" : "turn");
+  const out = { ok: !r.retryable && !r.code.startsWith("http_") && !["network", "answer_invalid", "receipt_invalid"].includes(r.code), code: r.code, batches: r.batches, attempts: r.attempts };
+  if (command === "start" && !rest.includes("--no-watch")) {
+    const watcher = tryFileLock(join(ownDir(home, "state"), "archive.watch"));
+    if (watcher) {
+      process.stdout.write(`${JSON.stringify({ ...out, watch: "started" })}\n`);
+      try {
+        await watch(deps);
+      } finally {
+        watcher.release();
+      }
+      return { code: 0, out };
+    }
+    return { code: 0, out: { ...out, watch: "running" } };
+  }
+  return { code: out.ok ? 0 : 1, out };
+}
+
+if (import.meta.main) {
+  console.log = console.error; // stdout carries only the result line
+  const r = await runArchiveCommand(process.argv.slice(2));
+  process.stdout.write(`${JSON.stringify(r.out)}\n`, () => process.exit(r.code));
+}

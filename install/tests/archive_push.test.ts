@@ -1,0 +1,474 @@
+/**
+ * Slice 7 items 7.5 and 7.5b, the box's archive pusher (install/archive_push.ts), against a session store with
+ * Hermes's own tables and a fake intake that speaks the control plane's wire (archive_intake_fake.ts). Discord spec
+ * v2.2 D15 and 3.5c, with the errata after v2.2 and the lead's RULED L73293: A11 first, then T-A1, T-A4, T-A9,
+ * T-A13, T-A18, T-A20, T-A21, the rewind once, the reach, the stale recorded answer, the signature, the limits.
+ * Every text here is synthetic.
+ */
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { randomBytes, randomUUID } from "node:crypto";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  AUTHOR_ROUTED_PLATFORMS, LEASE_S, MARK_REL, MAX_PLAIN, RETRY_MS, STATUS_REL, TURN_QUIET_MS, WATCH_POLL_MS,
+  connectorBase, formBatch, pushRun, readMark, relayFromEnv, runArchiveCommand, sign, signedPost, signedString, trigger, watch,
+  type LeaseAnswer, type PushContext,
+} from "../archive_push";
+import { loadRedaction, REDACTION_PIN, type Redaction } from "../archive_redaction";
+import { storePath, withStore } from "../archive_store";
+import { hermesJobCommand, jobsBusy } from "../sleep";
+import { FakeIntake } from "./archive_intake_fake";
+import { FakeStore } from "./archive_fixtures";
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+const scratch = (): string => {
+  const root = mkdtempSync(join(tmpdir(), "av-test-archive-push-"));
+  roots.push(root);
+  return root;
+};
+
+const VENDORED = existsSync(join(import.meta.dir, "..", "vendor", "archive-redact", "redact.ts"));
+let redaction: Redaction | null = null;
+beforeEach(async () => {
+  const r = await loadRedaction();
+  redaction = "error" in r ? null : r;
+});
+
+const NOW = Date.parse("2026-12-03T20:00:00Z");
+const sec = (ms: number) => ms / 1000;
+
+/** A box: a live store, a fake intake, and a push context reading the store in process. */
+function box(opts: { now?: number } = {}) {
+  const home = scratch();
+  const clock = { now: opts.now ?? NOW };
+  const store = new FakeStore(home);
+  const tenant = randomUUID();
+  const secret = randomBytes(32).toString("hex");
+  const intake = new FakeIntake(tenant, secret, () => clock.now);
+  const relay = { base: "https://connector.test", id: tenant, secret };
+  const ctx = (over: Partial<PushContext> = {}): PushContext => ({
+    home, post: signedPost(relay, intake.fetch, () => clock.now), redaction, clock: () => clock.now,
+    read: (h, mark, limit) => withStore(h, (s) => s.rowsAfter(mark, limit)), log: () => {}, ...over,
+  });
+  /** Every text the box sent: each rows request's plain text and each request's JSON. */
+  const sent = () => intake.requests.map((r) => `${JSON.stringify(r.body)}\n${r.plain ?? ""}`).join("\n");
+  return { home, clock, store, intake, relay, ctx, sent, mark: () => readMark(home).mark };
+}
+
+const words = (tag: string) => `synthetic ${tag} ${randomBytes(4).toString("hex")}`;
+
+test("A11 (the first test): a user row the box cannot show is its resident's own never leaves it, and is counted", async () => {
+  const b = box();
+  const t = sec(NOW) - 60;
+  b.store
+    .session({ id: "discord-dm", source: "discord", chat_type: "dm" })
+    .session({ id: "discord-guild", source: "discord", chat_type: "group" })
+    .session({ id: "telegram-dm", source: "telegram", chat_type: "dm" })
+    .session({ id: "telegram-group", source: "telegram", chat_type: "group" })
+    .session({ id: "cron-brief", source: "cron", chat_type: null });
+  const keep: string[] = [];
+  const out: string[] = [];
+  const add = (session: string, role: string, extra: Record<string, unknown> = {}, sendIt: boolean) => {
+    const text = words(`${session}-${role}`);
+    b.store.add({ session_id: session, role, content: text, timestamp: t, ...extra });
+    (sendIt ? keep : out).push(text);
+  };
+  add("discord-dm", "user", {}, true);
+  add("discord-dm", "assistant", {}, true);
+  add("discord-guild", "user", {}, true); // the connector routes Discord by author: only the resident's reach the box
+  add("discord-guild", "user", { display_kind: "steer" }, true); // the resident's own message, sent mid-run
+  add("discord-guild", "user", { display_kind: "internal_notification" }, false); // Hermes injected it
+  add("discord-guild", "user", { observed: true }, false); // seen in a group, not addressed: someone else's
+  add("telegram-dm", "user", {}, false); // the DM's counterpart is whoever the allow-list admits
+  add("telegram-dm", "assistant", {}, true);
+  add("telegram-group", "user", {}, false); // a group: other people's words, [sender] prefixes, channel context
+  add("telegram-group", "user", { observed: true }, false);
+  add("cron-brief", "user", {}, false); // a script-built prompt, which can quote other residents' data
+  add("cron-brief", "assistant", {}, true);
+  b.intake.grant("1");
+  const r = await pushRun(b.ctx());
+  expect(r.code).toBe("done");
+  expect(b.mark()).toBe(12);
+  const sentText = b.sent();
+  for (const text of out) expect(sentText.includes(text)).toBe(false);
+  expect(b.intake.lines().map((l) => l.content).sort()).toEqual([...keep].sort());
+  const status = JSON.parse(readFileSync(join(b.home, STATUS_REL), "utf8"));
+  expect(status.left_out.user_unknown_author).toBe(out.length);
+  expect([...AUTHOR_ROUTED_PLATFORMS]).toEqual(["discord"]);
+});
+
+test("T-A1: no consent, nothing leaves: offers carry no text, no rows request, and the mark moves past old rows", async () => {
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  const texts = [words("a"), words("b"), words("c")];
+  for (const text of texts) b.store.add({ session_id: "s-1", role: "user", content: text, timestamp: sec(NOW) - 3600 });
+  const r = await pushRun(b.ctx(), { emptyOffer: true });
+  expect(r.code).toBe("done");
+  expect(b.intake.requests.map((q) => q.path)).toEqual(["/relay/archive/offer", "/relay/archive/offer"]);
+  expect(b.intake.requests[0]!.body).toEqual({ from_mark: 0, to_mark: 0, sessions: [] }); // the empty offer at a start
+  for (const text of texts) expect(b.sent().includes(text)).toBe(false);
+  expect(b.mark()).toBe(3);
+});
+
+test("T-A18: a wait discards only rows older than settle_s; the mark stops in front of the first young row, then a grant takes it", async () => {
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  const old = words("old");
+  const young = words("young");
+  b.store.add({ session_id: "s-1", role: "user", content: old, timestamp: sec(NOW) - 20 * 60 });
+  b.store.add({ session_id: "s-1", role: "user", content: young, timestamp: sec(NOW) - 2 * 60 });
+  b.store.add({ session_id: "s-1", role: "assistant", content: words("old-after"), timestamp: sec(NOW) - 30 * 60 });
+  const r = await pushRun(b.ctx());
+  expect([r.code, b.mark()]).toEqual(["held_young", 1]);
+  expect(r.holdUntilMs).toBe(Math.ceil((sec(NOW) - 120 + 600) * 1000) + 1000);
+  expect(b.sent().includes(old) || b.sent().includes(young)).toBe(false);
+  // All young: the mark does not move at all on a wait.
+  const c = box();
+  c.store.session({ id: "s-1", source: "discord" });
+  c.store.add({ session_id: "s-1", role: "user", content: words("y1"), timestamp: sec(NOW) - 10 });
+  expect((await pushRun(c.ctx())).code).toBe("held_young");
+  expect(c.mark()).toBe(0);
+  expect(existsSync(join(c.home, MARK_REL))).toBe(false);
+  // The grant reaches the cp before the next offer: the young rows are taken and sent.
+  b.intake.grant("7");
+  b.clock.now += 60_000;
+  const r2 = await pushRun(b.ctx());
+  expect(r2.code).toBe("done");
+  expect(b.intake.lines().map((l) => l.content)).toContain(young);
+  expect(b.mark()).toBe(3);
+});
+
+test("T-A4: the connection drops mid-rows: no ack, the mark unchanged; the next push sends the same rows and one object is written", async () => {
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  const text = words("cut");
+  b.store.add({ session_id: "s-1", role: "user", content: text, timestamp: sec(NOW) - 5 });
+  b.intake.grant("3");
+  b.intake.drop = { path: "/relay/archive/rows", afterWrite: false };
+  const r = await pushRun(b.ctx());
+  expect([r.code, r.retryable, b.mark(), b.intake.objects.length]).toEqual(["network", true, 0, 0]);
+  const again = await pushRun(b.ctx());
+  expect([again.code, b.mark(), b.intake.objects.length]).toEqual(["done", 1, 1]);
+  expect(b.intake.objects[0]!.lines.map((l) => l.content)).toEqual([text]);
+  // Written, and the answer lost on the wire: the retry gets the stored receipt, still one object.
+  const c = box();
+  c.store.session({ id: "s-1", source: "discord" });
+  c.store.add({ session_id: "s-1", role: "user", content: words("lost"), timestamp: sec(NOW) - 5 });
+  c.intake.grant("3");
+  c.intake.drop = { path: "/relay/archive/rows", afterWrite: true };
+  expect((await pushRun(c.ctx())).code).toBe("network");
+  expect([c.mark(), c.intake.objects.length]).toEqual([0, 1]);
+  expect((await pushRun(c.ctx())).code).toBe("done");
+  expect([c.mark(), c.intake.objects.length]).toEqual([1, 1]);
+});
+
+test("409, 4xx and 5xx leave the mark; 5xx and 409 are retryable, a 4xx is not", async () => {
+  for (const [status, code, retryable] of [[503, "store_unavailable", true], [409, "in_hand", true], [422, "row_id", false], [401, "unauthorized", false]] as const) {
+    const b = box();
+    b.store.session({ id: "s-1", source: "discord" });
+    b.store.add({ session_id: "s-1", role: "user", content: words("x"), timestamp: sec(NOW) - 5 });
+    b.intake.grant("3");
+    b.intake.failNext = { path: "/relay/archive/rows", status, code };
+    const r = await pushRun(b.ctx());
+    expect([r.code, r.retryable, b.mark()]).toEqual([`http_${status}_${code}`, retryable, 0]);
+  }
+});
+
+test("T-A13: the mark is a row id: equal timestamps across two sessions and a late row with an old timestamp are each offered once, none skipped", async () => {
+  const b = box();
+  b.store.session({ id: "s-a", source: "discord" }).session({ id: "s-b", source: "discord", chat_type: "group" });
+  const t = sec(NOW) - 30;
+  for (let i = 0; i < 6; i += 1) b.store.add({ session_id: i % 2 ? "s-a" : "s-b", role: "user", content: `same-time ${i}`, timestamp: t });
+  b.intake.grant("4");
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect(b.mark()).toBe(6);
+  b.store.add({ session_id: "s-a", role: "assistant", content: "late, older timestamp", timestamp: t - 3000 });
+  b.store.add({ session_id: "s-b", role: "user", content: "same-time 6", timestamp: t });
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  const ids = b.intake.lines().map((l) => l.id);
+  expect(ids).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  const offers = b.intake.requests.filter((q) => q.path.endsWith("offer")).map((q) => [q.body.from_mark, q.body.to_mark]);
+  expect(offers).toEqual([[0, 6], [6, 8]]);
+});
+
+test("the rewind: at a take naming an interval not seen, the mark goes back to the store's start once, and only once", async () => {
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  for (let i = 0; i < 3; i += 1) b.store.add({ session_id: "s-1", role: "user", content: `before ${i}`, timestamp: sec(NOW) - 3600 });
+  // No consent: the old rows are discarded (T-A1).
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect(b.mark()).toBe(3);
+  // A grant (Q10, retroactive): the first take names interval 9: rewind once and send the earlier rows.
+  b.intake.grant("9");
+  b.store.add({ session_id: "s-1", role: "user", content: "after", timestamp: sec(NOW) - 5 });
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect(b.intake.lines().map((l) => l.content)).toEqual(["before 0", "before 1", "before 2", "after"]);
+  expect(readMark(b.home)).toEqual({ mark: 4, intervals: ["9"] });
+  // More rows under the same interval: no second rewind.
+  b.store.add({ session_id: "s-1", role: "user", content: "later", timestamp: sec(NOW) - 1 });
+  expect((await pushRun(b.ctx(), { emptyOffer: true })).code).toBe("done");
+  expect(b.intake.lines().map((l) => l.content)).toEqual(["before 0", "before 1", "before 2", "after", "later"]);
+  const status = JSON.parse(readFileSync(join(b.home, STATUS_REL), "utf8"));
+  expect(status.rewinds).toBe(1);
+  expect(b.intake.requests.filter((q) => q.path.endsWith("offer") && q.body.from_mark === 0).length).toBe(2); // [0,3] answered wait; [3,4] named interval 9, so the rewind; then [0,4] taken
+});
+
+test("reach_from: nothing said before the last withdrawal is sent; the mark moves past it", async () => {
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  const before = words("before-withdrawal");
+  const after = words("after-withdrawal");
+  b.store.add({ session_id: "s-1", role: "user", content: before, timestamp: sec(NOW) - 7200 });
+  b.store.add({ session_id: "s-1", role: "assistant", content: after, timestamp: sec(NOW) - 600 });
+  b.intake.grant("12", "r2-brief", new Date(NOW - 3600_000).toISOString());
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect(b.sent().includes(before)).toBe(false);
+  expect(b.intake.lines().map((l) => l.content)).toEqual([after]);
+  expect(b.mark()).toBe(2);
+});
+
+test("a recorded answer for an older interval is stale: the batch is offered one row shorter and the new grant's take sends it (T-A14's brief change)", async () => {
+  const b = box();
+  b.store.session({ id: "d-1", source: "discord" }).session({ id: "c-1", source: "cron", chat_type: null });
+  const discord = words("discord");
+  b.store.add({ session_id: "d-1", role: "user", content: discord, timestamp: sec(NOW) - 600 });
+  b.store.add({ session_id: "c-1", role: "assistant", content: words("cron"), timestamp: sec(NOW) - 590 });
+  // First grant under a brief outside R2: Discord is skipped, the cron reply sent.
+  b.intake.grant("20", "old-brief");
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect(b.intake.lines().map((l) => l.platform)).toEqual(["cron"]);
+  // A second grant under an R2 brief: rewind; the intake replays its recorded answer for (0, 2), interval 20.
+  b.intake.grant("21", "r2-brief");
+  b.store.add({ session_id: "d-1", role: "assistant", content: words("new"), timestamp: sec(NOW) - 5 });
+  expect((await pushRun(b.ctx(), { emptyOffer: true })).code).toBe("done");
+  expect(b.intake.objects.at(-1)!.interval).toBe("21");
+  expect(b.intake.lines().filter((l) => l.platform === "discord").map((l) => l.content)).toContain(discord);
+  expect(readMark(b.home)).toEqual({ mark: 3, intervals: ["20", "21"] });
+});
+
+test("withdrawn between offer and rows: kept 0 and the mark moves (T-A3, the box's half)", async () => {
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  b.store.add({ session_id: "s-1", role: "user", content: words("w"), timestamp: sec(NOW) - 5 });
+  b.intake.grant("30");
+  b.intake.beforeRows = () => b.intake.withdraw();
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect([b.mark(), b.intake.objects.length]).toEqual([1, 0]);
+});
+
+test("T-A20: a signed Index link and a one-time sign-in link leave the box cut, under the rule version; no tool row is sent", async () => {
+  if (!VENDORED) {
+    // The seam with no pinned copy: offers go, a take with rows is held, the mark does not move, no text leaves.
+    const b = box();
+    b.store.session({ id: "s-1", source: "discord" });
+    const text = words("held");
+    b.store.add({ session_id: "s-1", role: "user", content: text, timestamp: sec(NOW) - 5 });
+    b.intake.grant("1");
+    expect((await pushRun(b.ctx({ redaction: null }))).code).toBe("held_redaction_unavailable");
+    expect([b.mark(), b.sent().includes(text)]).toEqual([0, false]);
+    return;
+  }
+  expect(redaction?.rule).toBe(REDACTION_PIN.rule);
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  const viewer = randomBytes(6).toString("hex");
+  const sig = randomBytes(6).toString("hex");
+  const token = randomBytes(8).toString("hex");
+  b.store.add({ session_id: "s-1", role: "assistant", content: `accept: https://index.network/o/abc?action=accept&viewer=${viewer}&sig=${sig}&surface=telegram and sign in: https://kismet-village.vercel.app/u/${token}?next=chat`, timestamp: sec(NOW) - 9 });
+  b.store.add({ session_id: "s-1", role: "tool", content: `tool output ${token}`, timestamp: sec(NOW) - 8 });
+  b.store.add({ session_id: "s-1", role: "user", content: [{ type: "text", text: "a part" }, { type: "image_url", image_url: { url: "x" } }], timestamp: sec(NOW) - 7 });
+  b.intake.grant("1");
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  const lines = b.intake.lines();
+  expect(lines.map((l) => [l.role, l.content])).toEqual([
+    ["assistant", "accept: https://index.network/o/abc and sign in: https://kismet-village.vercel.app/u/[redacted]"],
+    ["user", "a part"],
+  ]);
+  for (const secret of [viewer, sig, token]) expect(b.sent().includes(secret)).toBe(false);
+  expect(b.intake.objects[0]!.redaction).toBe("archive_redaction_v5");
+  // A compaction summary row is the rule's to drop.
+  b.store.add({ session_id: "s-1", role: "assistant", content: "[CONTEXT COMPACTION] synthetic summary", timestamp: sec(NOW) - 1, compressed_summary: true });
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect(b.intake.lines().length).toBe(2);
+});
+
+test("the redaction seam refuses a copy that does not match its pin, and the pusher then sends nothing", async () => {
+  const dir = scratch();
+  expect(await loadRedaction(dir)).toEqual({ error: "redaction_missing" });
+  writeFileSync(join(dir, "redact.ts"), "export const REDACTION_RULE = 'archive_redaction_v5'; export function redactTranscript(m) { return m.map((message) => ({ message, kept: message, rule: null, split: false, withheld: false, urls_stripped: 0 })); }\n");
+  expect(await loadRedaction(dir)).toEqual({ error: "redaction_pin_mismatch" });
+});
+
+test("T-A21: a restored volume: the mark goes back and ids repeat for new messages; a new object holds them and the estate sees the clash", async () => {
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  for (let i = 1; i <= 2; i += 1) b.store.add({ session_id: "s-1", role: "user", content: `kept ${i}`, timestamp: sec(NOW) - 100 + i });
+  b.intake.grant("1");
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  // A snapshot of the volume now (the store and the mark), then two more rows pushed.
+  b.store.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  const snap = scratch();
+  copyFileSync(storePath(b.home), join(snap, "state.db"));
+  copyFileSync(join(b.home, MARK_REL), join(snap, "archive.mark"));
+  for (let i = 3; i <= 4; i += 1) b.store.add({ session_id: "s-1", role: "user", content: `lost ${i}`, timestamp: sec(NOW) - 50 + i });
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  // The volume is restored from the snapshot; three new messages take ids 3 to 5.
+  b.store.close();
+  for (const side of ["-wal", "-shm"]) rmSync(`${storePath(b.home)}${side}`, { force: true });
+  copyFileSync(join(snap, "state.db"), storePath(b.home));
+  copyFileSync(join(snap, "archive.mark"), join(b.home, MARK_REL));
+  const restored = new FakeStore(b.home, "wal", true);
+  for (let i = 3; i <= 5; i += 1) restored.add({ session_id: "s-1", role: "user", content: `new ${i}`, timestamp: sec(NOW) + i });
+  expect(b.mark()).toBe(2);
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect(b.intake.objects.map((o) => [o.from, o.to])).toEqual([[0, 2], [2, 4], [2, 5]]);
+  // The estate's reader drops repeats on (tenant, session, id, timestamp) and flags a clash whose content differs.
+  const seen = new Map<string, string>();
+  const clashes: number[] = [];
+  for (const l of b.intake.lines()) {
+    const key = `${l.session_id}|${l.id}|${l.timestamp}`;
+    if (seen.has(key) && seen.get(key) !== l.content) clashes.push(l.id as number);
+    seen.set(key, l.content as string);
+  }
+  const byId = b.intake.lines().filter((l) => l.id === 3 || l.id === 4).map((l) => l.content);
+  expect(byId).toEqual(["lost 3", "lost 4", "new 3", "new 4"]);
+  expect(clashes).toEqual([]); // the timestamps differ, so the estate keeps both as different messages
+  restored.close();
+});
+
+test("the limits: at most 500 rows and 1 MiB of plain JSONL a batch; a row over 1 MiB on its own is left out", async () => {
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  for (let i = 0; i < 620; i += 1) b.store.add({ session_id: "s-1", role: "user", content: `row ${i}`, timestamp: sec(NOW) - 900 });
+  b.intake.grant("1");
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect(b.intake.objects.map((o) => o.lines.length)).toEqual([500, 120]);
+  const c = box();
+  c.store.session({ id: "s-1", source: "discord" });
+  const third = Math.floor(MAX_PLAIN / 3);
+  for (let i = 0; i < 4; i += 1) c.store.add({ session_id: "s-1", role: "user", content: "x".repeat(third), timestamp: sec(NOW) - 900 });
+  c.store.add({ session_id: "s-1", role: "user", content: "y".repeat(MAX_PLAIN), timestamp: sec(NOW) - 900 });
+  c.intake.grant("1");
+  expect((await pushRun(c.ctx())).code).toBe("done");
+  expect(c.intake.objects.map((o) => o.lines.length)).toEqual([2, 2]);
+  expect(c.mark()).toBe(5);
+  const status = JSON.parse(readFileSync(join(c.home, STATUS_REL), "utf8"));
+  expect(status.left_out.too_large).toBe(1);
+});
+
+test("the signature: the intake's string, under the secret as UTF-8; another key is refused and the mark does not move", async () => {
+  const b = box();
+  const body = Buffer.from("{}");
+  expect(signedString("POST", "/relay/archive/offer", "1", "ab")).toBe("POST\n/relay/archive/offer\n1\nab");
+  expect(sign(b.relay.secret, "POST", "/p", "1", body)).toMatch(/^[0-9a-f]{64}$/);
+  b.store.session({ id: "s-1", source: "discord" });
+  b.store.add({ session_id: "s-1", role: "user", content: words("k"), timestamp: sec(NOW) - 5 });
+  b.intake.grant("1");
+  const wrong = signedPost({ ...b.relay, secret: randomBytes(32).toString("hex") }, b.intake.fetch, () => b.clock.now);
+  const r = await pushRun(b.ctx({ post: wrong }));
+  expect([r.code, b.mark()]).toEqual(["http_401_unauthorized", 0]);
+  expect((await pushRun(b.ctx())).code).toBe("done");
+});
+
+test("the relay key: the connector base as Hermes derives it; plain http only to this host; a malformed id refused", () => {
+  expect(connectorBase("wss://c.example/relay")).toBe("https://c.example");
+  expect(connectorBase("https://c.example/")).toBe("https://c.example");
+  expect(connectorBase("http://127.0.0.1:8080")).toBe("http://127.0.0.1:8080");
+  const id = randomUUID();
+  const secret = randomBytes(32).toString("hex");
+  expect(relayFromEnv({ GATEWAY_RELAY_URL: "wss://c.example/relay", GATEWAY_RELAY_ID: id, GATEWAY_RELAY_SECRET: secret })).toEqual({ base: "https://c.example", id, secret });
+  expect(relayFromEnv({ GATEWAY_RELAY_URL: "ws://c.example/relay", GATEWAY_RELAY_ID: id, GATEWAY_RELAY_SECRET: secret })).toBeNull();
+  expect(relayFromEnv({ GATEWAY_RELAY_URL: "wss://c.example/relay", GATEWAY_RELAY_ID: "not-a-uuid", GATEWAY_RELAY_SECRET: secret })).toBeNull();
+  expect(relayFromEnv({ GATEWAY_RELAY_URL: "wss://c.example/relay", GATEWAY_RELAY_ID: id })).toBeNull();
+});
+
+test("T-A9: with the intake down the pusher takes one 30 s lease, retries at 30 s and 2 min with none, then stops; the delta stays on the volume and nothing it does is busy to the sleeper", async () => {
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  b.store.add({ session_id: "s-1", role: "user", content: words("down"), timestamp: sec(NOW) - 5 });
+  b.intake.grant("1");
+  b.intake.down = true;
+  const leases: string[] = [];
+  const slept: number[] = [];
+  const r = await trigger({ ...b.ctx(), lease: async () => { leases.push("lease"); return "ok" as LeaseAnswer; }, sleep: async (ms) => { slept.push(ms); b.clock.now += ms; } }, "turn");
+  expect([r.code, r.attempts, leases.length, slept]).toEqual(["network", 3, 1, [...RETRY_MS]]);
+  expect(LEASE_S).toBe(30);
+  expect(b.mark()).toBe(0);
+  expect(withStore(b.home, (s) => s.maxId())).toBe(1);
+  // The sleeper's busy check does not see the pusher's process, and the pusher holds no lock it reads.
+  expect(hermesJobCommand(["/opt/av-box/bin/bun", "--no-env-file", "/opt/av-box/overlay/install/archive_push.ts", "start"])).toBe(false);
+  expect(jobsBusy(b.home, b.clock.now, () => [["/opt/av-box/bin/bun", "--no-env-file", "/opt/av-box/overlay/install/archive_push.ts", "start"]])).toBeNull();
+  // A lease that answers busy (the box going down): nothing is done until the next trigger.
+  const busy = await trigger({ ...b.ctx(), lease: async () => "busy" as LeaseAnswer, sleep: async () => {} }, "turn");
+  expect([busy.code, busy.attempts]).toEqual(["lease_busy", 0]);
+});
+
+test("the start trigger sends the empty offer once, then the delta; a second pusher waits on the lock", async () => {
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  b.store.add({ session_id: "s-1", role: "user", content: words("s"), timestamp: sec(NOW) - 5 });
+  b.intake.grant("1");
+  b.intake.failNext = { path: "/relay/archive/offer", status: 503, code: "not_holder" };
+  const r = await trigger({ ...b.ctx(), lease: async () => "ok" as LeaseAnswer, sleep: async () => {} }, "start");
+  expect([r.code, r.attempts]).toEqual(["done", 2]);
+  const offers = b.intake.requests.filter((q) => q.path.endsWith("offer") && q.status === 200).map((q) => q.body);
+  expect(offers[0]).toEqual({ from_mark: 0, to_mark: 0, sessions: [] });
+  expect(offers.filter((o) => (o.sessions as unknown[]).length === 0 && o.from_mark === o.to_mark).length).toBe(1);
+  expect(b.mark()).toBe(1);
+});
+
+test("the watcher: a push about 20 s after the store stops growing, with the lease on the first attempt only", async () => {
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  b.intake.grant("1");
+  let leases = 0;
+  const growth = [0, 0, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2];
+  let poll = 0;
+  const pushedAt: number[] = [];
+  await watch({
+    ...b.ctx(), polls: growth.length, lease: async () => { leases += 1; return "ok"; },
+    sleep: async (ms) => {
+      b.clock.now += ms;
+      poll += 1;
+      const want = growth[poll] ?? 2;
+      while (withStore(b.home, (s) => s.maxId()) < want) b.store.add({ session_id: "s-1", role: "user", content: words("w"), timestamp: sec(b.clock.now) });
+    },
+    maxId: (h) => withStore(h, (s) => s.maxId()),
+    post: async (path, body) => {
+      if (path.endsWith("rows")) pushedAt.push(b.clock.now);
+      return signedPost(b.relay, b.intake.fetch, () => b.clock.now)(path, body);
+    },
+  });
+  expect(b.mark()).toBe(2);
+  expect(pushedAt.length).toBe(1);
+  expect(pushedAt[0]! - (NOW + 3 * WATCH_POLL_MS)).toBeGreaterThanOrEqual(TURN_QUIET_MS);
+  expect(leases).toBe(1);
+});
+
+test("the command: refused off, as root and with no relay key; on, it pushes", async () => {
+  const b = box();
+  const env = { AV_ARCHIVE_PUSH: "1", GATEWAY_RELAY_URL: "wss://c.example/relay", GATEWAY_RELAY_ID: b.relay.id, GATEWAY_RELAY_SECRET: b.relay.secret };
+  expect((await runArchiveCommand(["push"], { ...env, AV_ARCHIVE_PUSH: "" }, b.home)).out).toEqual({ ok: false, error: "archive-push-off" });
+  expect((await runArchiveCommand(["push"], { ...env, GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS: "telegram" }, b.home)).out).toEqual({ ok: false, error: "archive-push-off" });
+  expect((await runArchiveCommand(["push"], { ...env, GATEWAY_RELAY_SECRET: "" }, b.home)).out).toEqual({ ok: false, error: "relay-unset" });
+  expect((await runArchiveCommand(["bogus"], env, b.home)).out).toEqual({ ok: false, error: "usage" });
+  expect((await runArchiveCommand(["status"], env, b.home)).out.ok).toBe(true);
+});
+
+test("formBatch: rows a take could never send are counted by reason; sessions list only rows that could be sent", () => {
+  const rows = [
+    { id: 1, session_id: "s-1", role: "tool", content: null, too_large: false, timestamp: 1, observed: false, shown: true, compressed_summary: false, display_kind: null, platform: "discord", chat_type: "dm", started_at: 1 },
+    { id: 2, session_id: "s-1", role: "user", content: "x", too_large: false, timestamp: 2, observed: false, shown: false, compressed_summary: false, display_kind: null, platform: "discord", chat_type: "dm", started_at: 1 },
+    { id: 3, session_id: "bad id!", role: "user", content: "x", too_large: false, timestamp: 3, observed: false, shown: true, compressed_summary: false, display_kind: null, platform: "discord", chat_type: "dm", started_at: 1 },
+    { id: 4, session_id: "s-1", role: "assistant", content: "y", too_large: false, timestamp: 4, observed: false, shown: true, compressed_summary: false, display_kind: null, platform: "discord", chat_type: "dm", started_at: 1 },
+  ];
+  const batch = formBatch(rows, 0, null);
+  expect(batch.leftOut).toEqual({ tool: 1, not_shown: 1, session_unreadable: 1 });
+  expect(batch.sessions).toEqual([{ session_id: "s-1", platform: "discord", started_at: 1, first_id: 4, last_id: 4, count: 1, oldest_at: 4, newest_at: 4, chat_type: "dm" }]);
+  expect([batch.from, batch.to, batch.redacted]).toEqual([0, 4, false]);
+});
