@@ -49,3 +49,9 @@ GATEWAY_RELAY_WAKE_URL
 # Hermes suspends its own machine when idle (gateway/scale_to_zero.py; Carter, 3 Dec: the agent sleeps itself, the
 # control plane is the backstop). Not a secret: a switch the control plane sets.
 HERMES_SCALE_TO_ZERO
+# Fly's machine identity, which Fly sets on every machine: Hermes's self-suspend arms only when both are in its own
+# environment and /.fly/api exists (gateway/scale_to_zero.py self_suspend_available). Ids, not credentials: the lead
+# ruled on 3 Dec that FLY_MACHINE_ID may reach Hermes (the box agent design had kept it host-side). FLY_API_TOKEN and
+# every other FLY_ name stay off this list.
+FLY_APP_NAME
+FLY_MACHINE_ID

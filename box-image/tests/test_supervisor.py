@@ -21,8 +21,10 @@ BOX = Path(__file__).resolve().parents[1]
 SUPERVISOR = BOX / "supervisor.py"
 NAMES_FILE = BOX / "hermes-env.names"
 
-#: Host-side names that must never reach Hermes (BA:137).
-HOST_ONLY = ["MARITIME_INTERNAL_TOKEN", "FLY_API_TOKEN", "FLY_MACHINE_ID", "AV_RATE_CARDS", "BOX_AGENT_KEY", "PYTHONPATH"]
+#: Host-side names that must never reach Hermes (BA:137). FLY_MACHINE_ID was here until 3 Dec: the lead ruled that it
+#: may reach Hermes (an id, not a credential; Carter ruled the agent sleeps itself, and Hermes's self-suspend needs it
+#: with FLY_APP_NAME, gateway/scale_to_zero.py self_suspend_available). FLY_API_TOKEN, a credential, stays here.
+HOST_ONLY = ["MARITIME_INTERNAL_TOKEN", "FLY_API_TOKEN", "AV_RATE_CARDS", "BOX_AGENT_KEY", "PYTHONPATH"]
 
 #: macOS adds this to every process; nothing else may be outside the list.
 OS_NOISE = {"__CF_USER_TEXT_ENCODING"}
@@ -92,15 +94,16 @@ DESIGN_NAMES = {
 
 #: The relay connector's names (spec v8 3.1, S:110), each read by Hermes v2026.9.24 from its own environment:
 #: gateway/relay/__init__.py (GATEWAY_RELAY_URL, _ID, _SECRET, _PLATFORMS, _BOT_IDS, _WAKE_URL) and
-#: gateway/scale_to_zero.py (HERMES_SCALE_TO_ZERO: Hermes suspends its own machine when idle).
+#: gateway/scale_to_zero.py (HERMES_SCALE_TO_ZERO: Hermes suspends its own machine when idle; FLY_APP_NAME and
+#: FLY_MACHINE_ID: its self-suspend arms only with both, self_suspend_available).
 RELAY_NAMES = {
     "GATEWAY_RELAY_URL", "GATEWAY_RELAY_ID", "GATEWAY_RELAY_SECRET", "GATEWAY_RELAY_PLATFORMS",
-    "GATEWAY_RELAY_BOT_IDS", "GATEWAY_RELAY_WAKE_URL", "HERMES_SCALE_TO_ZERO",
+    "GATEWAY_RELAY_BOT_IDS", "GATEWAY_RELAY_WAKE_URL", "HERMES_SCALE_TO_ZERO", "FLY_APP_NAME", "FLY_MACHINE_ID",
 }
 #: A child that prints the NAMES of its relay variables, one per line, and never a value.
 PRINT_RELAY_NAMES = (
     "import os\n"
-    "print('\\n'.join(sorted(k for k in os.environ if k.startswith(('GATEWAY_RELAY_', 'HERMES_SCALE_TO_ZERO')))))\n"
+    "print('\\n'.join(sorted(k for k in os.environ if k.startswith(('GATEWAY_RELAY_', 'HERMES_SCALE_TO_ZERO', 'FLY_')))))\n"
 )
 
 
@@ -133,8 +136,9 @@ def test_the_relay_variables_reach_hermes_only_when_the_host_sets_them(tmp_path,
     out, err = proc.communicate(timeout=20)
     assert proc.returncode == 0, err
     assert names_in(out) == (RELAY_NAMES if set_on_host else set())
-    # A relay name the list does not hold stops at the supervisor.
-    proc = run_supervisor(tmp_path, PRINT_RELAY_NAMES, {"GATEWAY_RELAY_SLEEP_URL": "placeholder", "GATEWAY_RELAY_URL": "placeholder"})
+    # A relay name the list does not hold stops at the supervisor, and so does Fly's API token.
+    proc = run_supervisor(tmp_path, PRINT_RELAY_NAMES, {"GATEWAY_RELAY_SLEEP_URL": "placeholder", "GATEWAY_RELAY_URL": "placeholder",
+                                                        "FLY_API_TOKEN": "placeholder"})
     out, err = proc.communicate(timeout=20)
     assert proc.returncode == 0, err
     assert names_in(out) == {"GATEWAY_RELAY_URL"}
@@ -150,7 +154,7 @@ def test_child_environ_is_names_only(tmp_path):
 
 
 def test_an_unset_name_is_not_invented(tmp_path):
-    proc = run_supervisor(tmp_path, PRINT_ENV, {"TZ": "x", "FLY_API_TOKEN": "x"})
+    proc = run_supervisor(tmp_path, PRINT_ENV, {"TZ": "x", "FLY_API_TOKEN": "x", "FLY_REGION": "x"})
     out, err = proc.communicate(timeout=20)
     assert proc.returncode == 0, err
     assert names_in(out) - OS_NOISE == {"PATH", "TZ"}
