@@ -13,6 +13,8 @@ the overlay install, and no build job or installer reads this folder.
 | `image_check.sh` | The check of a built image, run by CI after the build and by a person the same way ("CI", below). Not in the image. |
 | `check_approval_help.py` | The build's check that approval-md offers every flag the launcher passes, and a unix socket. |
 | `write_approval_wrapper.py` | Writes `/usr/local/bin/approval`, the wrapper that runs approval-md on the image's own Node by absolute path. |
+| `approval-md/` | `package-lock.json`, the lockfile for approval-md's whole dependency tree that the build installs from with `npm ci` (its sha256 pinned): the tree the release was tested with, from approval-md's own lock at its tag. `README.md` is the record of how it was made and how to make it again. |
+| `check_approval_md_lock.py` | The build's check of that lock before `npm ci` reads it, and of the tree `npm ci` installed from it. |
 | `vendor/` | Byte copies of two control plane scripts, each pinned by sha256: `approvald-launcher.sh` (approvald's launcher) and `hermes-shell-hooks-fail-closed.py` (the shell_hooks patch). |
 | `supervisor.py` | The root first process. Checks the box is ready to run (else HOLD), starts approvald, waits for its endpoint, then starts `hermes gateway run --external-supervisor` as the user `hermes` with only the named variables; stops both, gateway first, on SIGINT and SIGTERM. Standard library only. |
 | `hermes-env.names` | The named list: the only variables Hermes may see (box agent design 2.1). |
@@ -74,7 +76,7 @@ whatever the image put there):
 | Bun | `/opt/av-box/bin/bun` | `BUN_VERSION`, `BUN_SHA256` (the x64 zip) |
 | The overlay | `/opt/av-box/overlay`, read-only for `hermes`, with its `node_modules` from `bun.lock` | the commit being built, recorded in `/opt/av-box/OVERLAY_REF`; an image is built from a release tag |
 | Node | `/opt/node`; linked as `/usr/local/bin/node`, `npm`, `npx` only for a name the base does not have (a Node the base ships is never replaced or repointed) | `NODE_VERSION`, `NODE_SHA256` (the x64 tarball) |
-| approval-md | `/opt/node/lib/node_modules/approval-md` (installed with `--prefix /opt/node`); CLI `/usr/local/bin/approval`, a root-owned wrapper that runs `/opt/node/bin/node` on the package's bin script by absolute path, whatever PATH says | `APPROVAL_MD_VERSION`, `APPROVAL_MD_INTEGRITY` (the tarball's sha512) |
+| approval-md | `/opt/node/lib/node_modules/approval-md` (where `npm install -g --prefix /opt/node` put it), its dependencies in its own `node_modules` from the lock, by `npm ci` with no install script; better-sqlite3 built by the build's own node-gyp call; CLI `/usr/local/bin/approval`, a root-owned wrapper that runs `/opt/node/bin/node` on the package's bin script by absolute path, whatever PATH says (and npm's link `/opt/node/bin/approval`, as before) | `APPROVAL_MD_VERSION`, `APPROVAL_MD_INTEGRITY` (the tarball's sha512), `APPROVAL_MD_LOCK_SHA256` (the lock's sha256; every package in the lock has a sha512) |
 | approvald | user `approvald`, uid 10001, its own group, no home, nologin; launcher `/opt/approvald/bin/approvald` | the control plane's launcher, `vendor/approvald-launcher.sh`, sha256 pinned (`APPROVALD_LAUNCHER_SHA256`, from `CP_COMMIT`) |
 | Build tools | the distribution's `build-essential`, `curl`, `ca-certificates`, `xz-utils` | the base's package sources; `curl` is needed at run time (the approval hook's shim calls it) |
 | Hygiene check | the last build step | no store, no token, no new setuid, setgid or capability, installed trees root's |
@@ -90,7 +92,11 @@ any step reads the file, the build runs `check_pins.py`, which refuses a missing
 literal `PENDING` (a pin someone has yet to fill), an unknown name, and any line that is not a plain
 assignment, so the file can be sourced in `sh` safely. The tests run the same script on the real file (which
 must pass) and on bad copies. The vendored files' sha256s are pinned beside the control plane commit they were
-copied from; a test recomputes each and the build checks each before it is used.
+copied from; a test recomputes each and the build checks each before it is used. The same holds for approval-md's
+lock, `approval-md/package-lock.json` (`APPROVAL_MD_LOCK_SHA256`). The lock is seeded from approval-md's own lock at
+the release's tag, so the image installs the tree that release was tested with. A test also holds the lock's root
+to `APPROVAL_MD_VERSION`, and its record (`approval-md/README.md`) to `APPROVAL_MD_INTEGRITY` and to the tag
+`v<APPROVAL_MD_VERSION>`. A new approval-md version therefore needs a new lock, made as that record says.
 
 The Hermes base is pinned in the same file: `HERMES_IMAGE_REPO` (`nousresearch/hermes-agent`, pulled from Docker
 Hub with no login) and `HERMES_IMAGE_DIGEST`, the digest of the image index the release tag named on the day it
@@ -127,9 +133,24 @@ build on anything unexpected. In order:
    kept` on stderr), but only if it is safe: the entry and its fully resolved target (`readlink -f`) root's, the
    target a regular file not writable by group or other and not setuid or setgid, and every folder on the way to it
    root's and not writable by group or other. Otherwise the build fails, `node_install=base-node-unsafe <name>`. The
-   hygiene step judges the three names again, whoever put them there (present: judged; absent: fine). approval-md is installed with `/opt/node/bin/npm --prefix /opt/node` (with `/opt/node/bin`
-   first on PATH for that step, and `npm_config_nodedir=/opt/node`, so node-gyp builds against the same Node and the
-   headers its checked tarball carries, with no header download), and `/usr/local/bin/approval` is
+   hygiene step judges the three names again, whoever put them there (present: judged; absent: fine).
+   approval-md is installed from its lock, never by `npm install`.
+   - **Lock check:** the lock's sha256 must equal its pin, and `check_approval_md_lock.py lock` judges it: the root
+     is approval-md at the pinned version, every other entry is a registry tarball of its version with a sha512,
+     and no entry has an install script except better-sqlite3.
+   - **Unpack:** the checked tarball is unpacked at `/opt/node/lib/node_modules/approval-md`, and the lock is put
+     beside its `package.json`.
+   - **Install:** `/opt/node/bin/npm ci --omit=dev --ignore-scripts` runs there, with `npm_config_ignore_scripts=true`
+     for every npm call in the step. npm installs only what the lock names, checks each tarball's sha512 against
+     it, and refuses a lock that disagrees with the package.
+   - **Tree check:** `check_approval_md_lock.py tree` holds the installed tree to the lock, with the same packages at
+     the same versions. It reads each installed `package.json` and finds no install script or `binding.gyp`
+     except better-sqlite3's.
+   - **Native build:** better-sqlite3 is built by the step itself. It runs node-gyp from the checked Node tarball
+     with `--nodedir=/opt/node` (no header download), `--python=/usr/bin/python3` and `/opt/node/bin` first on
+     PATH, then loads the module once. better-sqlite3's own install script never runs, so prebuild-install
+     downloads no binary.
+   - **Wrapper:** `/usr/local/bin/approval` is
    written as a wrapper (`#!/bin/sh`, then `exec /opt/node/bin/node <the bin script> "$@"`): no PATH lookup, no
    `env node`. The build refuses an `approval` command the base already has.
 8. `approvald_user`: uid 10001 exactly; refused if that uid is someone else's, if `hermes` holds it, or if an
@@ -403,13 +424,19 @@ then only re-includes, then exclusions inside them), its let-in top-level names 
 tracked top-level name classified, a new untracked file at the root kept out, every path the Dockerfile copies
 and every file the overlay step needs let in, and caches, `.env*` and session files kept out inside the folders let
 in (a small matcher of Docker's rules: a line matches a path or a folder above it, the last match wins); and nothing
-the allowlist admits token-shaped (the hygiene step would refuse it). `test_build_scripts.py` runs `check_pins.py` (the real file passes; `PENDING`, empty, missing,
+the allowlist admits token-shaped (the hygiene step would refuse it). It also holds approval-md's install. The
+lock's root agrees with `APPROVAL_MD_VERSION`, and its bytes with `APPROVAL_MD_LOCK_SHA256`. Its record agrees with
+`APPROVAL_MD_INTEGRITY`. Every entry in the lock has a sha512 and a registry URL, and only better-sqlite3 has an install
+script. The step never runs `npm install` (or `npx`, `npm rebuild` or scripts turned back on). It runs one `npm ci`
+with `--ignore-scripts`, in order: lock pin, lock check, tarball check, unpack, `npm ci`, tree check, then node-gyp
+with `--nodedir=/opt/node`. `test_build_scripts.py` runs `check_pins.py` (the real file passes; `PENDING`, empty, missing,
 misshapen, unknown, duplicate and unquoted-shell lines fail, each with its word; `--image` passes only the two
 base pins joined by `@`: a tag alone, another digest, another repository or a tag beside the digest fail), `write_approval_wrapper.py` on a
 fake Node and package (bin as a string and as an object; a bin that is missing, not a file, or escapes the
 package, a link included, refused; an existing command, a missing node or an unsafe path refused; the wrapper
 runs the bin script on the given node with no PATH), `check_approval_help.py` on help
-texts, and `image_hygiene.py` on a fake image in the test's folder (this uid standing in for root): a clean tree
+texts, `check_approval_md_lock.py` on the repo's lock and bad copies, and on a fake installed tree (each refusal
+word, including an install script that only the installed `package.json` names), and `image_hygiene.py` on a fake image in the test's folder (this uid standing in for root): a clean tree
 passes; whatever is at `/usr/local/bin/node`, `npm` and `npx` is judged with its link resolved (a kept name that is
 group-writable, a link whose target sits in an other-writable folder, a dangling link are found; a link to a
 root-owned target, and all three absent, pass); a setuid file the build added, one inside an installed tree, a group- or other-writable file or folder (a
@@ -544,8 +571,11 @@ it lists are shown for linux/amd64; what it does not prove still needs Fly.
 - The strict bytecode pass: that `agent`, `gateway` and `hermes_cli` compile cleanly under the venv's Python.
 - The distribution packages installing on the base (`apt-get` as root, the base's sources), and whether the
   compilers can be removed after approval-md's build without breaking it (they are kept for now).
-- better-sqlite3 compiling from source under `npm install -g` with the pinned Node, and `approval --version`
-  answering the pinned version.
+- better-sqlite3 compiling from source by the build's own node-gyp call with the pinned Node, against the real
+  base's compilers and `/usr/bin/python3`, and `approval --version` answering the pinned version. The pull request
+  that added the lock reports one stand-in run. It ran this step's text, with the package, Node, user, launcher and
+  capability steps, in a container of an earlier upstream Hermes image under amd64 emulation. That run is not a
+  build of this Dockerfile.
 - Whether the base ships its own Node (at `/usr/local/bin` or elsewhere): the build keeps it and logs each kept
   name, and refuses a base with `/opt/node`. Hermes's tools still find the Node they did before (the image adds
   `node`, `npm` and `npx` to `/usr/local/bin` only where the base had none).
@@ -565,10 +595,10 @@ it lists are shown for linux/amd64; what it does not prove still needs Fly.
 - The allowlist as the real builder reads it: that `!box-image/<file>` lets a file back in under a folder `*` left
   out (BuildKit walks into a folder when a later line may let something under it back in). If it did not, the
   `COPY` of that file fails the build; nothing is let in silently.
-- approval-md's dependencies (known, and not fixed here): its own direct dependencies are pinned exactly in its
-  `package.json`, but their transitive dependencies are resolved by npm at build time (the package publishes no
-  shrinkwrap), and npm runs their install scripts as root during the build. This is how the boxes are built today
-  too. Closing it needs the package to publish a shrinkwrap or the image to carry a lockfile for it.
+- approval-md's dependencies are pinned by `approval-md/package-lock.json`, installed with `npm ci` and no install
+  script (review finding S1 of overlay #659). What needs the real image is that the tree runs there:
+  `approval --version`, both helps, and approvald's start. The Railway checkpoint build still uses
+  `npm install -g` and is not changed here.
 - The uid drop: as root in the container, Hermes's uid, gid and groups are those of `hermes`, and approvald's
   those of `approvald` (uid 10001).
 - approvald on the real image: the launcher binds `/run/av-approvald/serve.sock` as uid 10001 within the

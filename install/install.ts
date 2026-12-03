@@ -57,6 +57,9 @@
  *   bun install/install.ts --index-api-key <KEY> --dev
  *   bun install/install.ts --index-api-key <KEY> --wipe-user
  *   bun install/install.ts --index-api-key <KEY> --no-restart   # containers (gateway starts after)
+ *   bun install/install.ts ... --no-restart --attempt <id>       # v3 image boxes: one flight, a lock,
+ *                                                                # an attempt record and the image's ref
+ *                                                                # on success (install_attempt.ts)
  */
 
 import {
@@ -128,6 +131,7 @@ import { cronFailedLine, recordSlashAccessStatus, slashAccessFailedLine, writeIn
 import { modelAllowFailedLine, recordModelAllowStatus } from "./install_status";
 import { recordTelegramConflictPatchStatus } from "./install_status";
 import { patchHermesTelegramConflict, TELEGRAM_CONFLICT_PATCH_OK, telegramConflictPatchLine, type TelegramConflictPatchStatus } from "./hermes_runtime_patches";
+import { beginInstallAttempt } from "./install_attempt";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const SOURCE_WORKSPACE = join(SCRIPT_DIR, "../workspace");
@@ -528,4 +532,9 @@ function main(): void {
   if (receipt) process.stdout.write(`${receipt}\n`);
 }
 
+// v3 image boxes only (docs/sleep-mode.md, "The install attempt"): with `--attempt <id>`, the lock and
+// the attempt record before anything changes, and the end step on the process's exit (install_attempt.ts).
+// Without the flag nothing is read, written or checked. Nothing runs after main(): the end step is armed
+// on the process's events.
+beginInstallAttempt();
 main();
