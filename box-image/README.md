@@ -7,13 +7,95 @@ the overlay install, and no build job or installer reads this folder.
 | File | What it is |
 |---|---|
 | `Dockerfile` | A pinned Hermes image, the user `hermes` with its home at `/home/hermes`, and the supervisor as the entrypoint, run by `/usr/bin/python3 -I` (an absolute path, isolated: no PATH lookup, no PYTHON* variable, nothing imported from the script's folder; the build checks that interpreter is root's). No `EXPOSE`. |
-| `supervisor.py` | The root first process. Starts `hermes gateway run` as the user `hermes` with only the named variables; exits on SIGINT and SIGTERM. Standard library only. |
+| `supervisor.py` | The root first process. Checks the box is ready to run (else HOLD), starts approvald, waits for its endpoint, then starts `hermes gateway run --external-supervisor` as the user `hermes` with only the named variables; stops both, gateway first, on SIGINT and SIGTERM. Standard library only. |
 | `hermes-env.names` | The named list: the only variables Hermes may see (box agent design 2.1). |
 | `patch_telegram_conflict.py` | The Telegram conflict patch (upstream's v0.23.1 fix, carried early), applied to the base's Hermes by the build, as root (below). |
 
 ## What the supervisor does
 
-- **Environment.** Hermes gets a fresh environment holding the names in `hermes-env.names` that the host
+**Not runnable yet (staged).** The supervisor below needs the `approvald` user (uid 10001), which the image
+gets in the next change to the Dockerfile. Until that lands, an image built from this Dockerfile with this
+supervisor builds, but exits 78 at every start, before anything starts, with one line on stderr naming the
+missing user (`refused to start: no such user: approvald (approvald-user)`). That is on purpose: the B2 checks
+are never skipped to make such an image run. Nothing uses the image yet; Railway boxes never run it.
+
+It owns two children, started in this order: **approvald** (the approval daemon, through the control plane's
+launcher) and the **Hermes gateway**. In order, at each start:
+
+1. **One-time checks** (exit 78 on any refusal, nothing started): the named list, the user, the stop settings,
+   the community record, the home. They run once; a SIGUSR1 never runs them again.
+2. **Is the box ready to run?** As root, through open descriptors (each path below the agent's home opened
+   from the directory above it without following a link, and judged by `fstat`, so the agent cannot swap a link
+   in). In this order, the first that fails gives the HOLD word:
+   - `approvald` user missing, or its uid is not 10001: **exit 78**, not a hold (see "Not runnable yet").
+   - `store-missing`, `store-not-dir` (a link counts), `store-owner`, `store-mode`: the store
+     `/home/hermes/.approvald` must be a real directory owned by uid 10001, mode exactly 0700.
+   - `env-missing`, `env-owner`, `env-mode`: its env file `/home/hermes/.approvald/env` must be a regular
+     file owned by uid 10001, mode exactly 0600. The supervisor looks at it and never reads it.
+   - The image's overlay ref `/opt/av-box/OVERLAY_REF` unreadable or empty: **exit 78**, a fault of the image.
+   - `install-ref-missing`, `install-ref-mismatch`: `~/.hermes/av-events/installed-overlay-ref` (one line,
+     written by the overlay install on success) must equal the image's ref. A new image on an old volume lands
+     here until the install has run again. The agent can write this file; faking it skips only an install of
+     files it can already edit.
+3. **HOLD** (not ready): nothing starts. One line `av-box: hold reason=<word>` on stderr, again only when the
+   word changes. The supervisor stays up and reaps orphans. It checks again **only on SIGUSR1** (no timer): the
+   control plane provisions by host exec (approvald's root step, then the install as `hermes`), then sends
+   SIGUSR1 as root. SIGINT or SIGTERM in HOLD exits at once (128 + the signal). Nothing in HOLD ever creates,
+   chowns or initialises the store: a store the agent moved aside or replaced with its own folder stays HOLD
+   (`store-owner`), and only the control plane repairs it.
+4. **The store's pin.** The store sits in the agent's home, and the agent owns the home: once the store has
+   been checked, the agent could rename `/home/hermes/.approvald` aside and put a folder of its own (with an env
+   file of its own) at that path, and approvald, running as uid 10001, would then source the agent's file. So no
+   path through the home is trusted after the check. The supervisor keeps the descriptor it checked the store
+   on, and, as root, bind-mounts that directory (by `/proc/self/fd/<fd>`, not by path) onto
+   `/run/av-approvald-store`, a folder it makes root's, 0755, under the root-owned `/run`. It then checks through
+   the pin, by descriptor, that it is the same directory (device and inode), still approvald's and 0700, with
+   its env file approvald's, regular and 0600. Any failure: `av-box: refuse reason=store-pin` (with the errno
+   name when the mount itself failed), anything mounted is detached, **exit 78**. This is not a HOLD: the control
+   plane cannot repair it. A pin left from an earlier start is detached first. The pin is made once, after the
+   last ready check that passes and before approvald's first start; a gateway restart never makes it again; it
+   is detached (best effort, a failure only logged) on every way out. From then on approvald sees only the pin.
+   The mount is libc's `mount(2)` through `ctypes`, run by nothing on PATH.
+5. **Ready:** `/run/av-approvald` is made fresh, as root: made if missing, owned by uid 10001, mode 0755, and
+   any `serve.sock` left in it removed. It refuses (78) a link, a non-directory, or a folder that neither root
+   nor approvald owns. Because it is emptied first, an endpoint there can only come from the approvald
+   started next; a leftover never counts as ready.
+6. **approvald** starts as uid 10001 (its passwd groups), in its own session, stdin `/dev/null`, its working
+   directory the pin, with exactly three variables: `HOME` (the pin), `TMPDIR` (the pin's `run`) and
+   `PATH=/usr/local/bin:/usr/bin:/bin`. Nothing from the host env. The command is the control plane's own loop
+   form: `/bin/sh -c 'set -a; . "$1"; set +a; exec "$2"' av-approvald /run/av-approvald-store/env
+   /opt/approvald/bin/approvald`. The paths in the env file itself (`APPROVAL_STORE`, `APPROVAL_RUN_DIR`) must
+   name the pin too, not the home's path (the control plane writes them).
+   The env file's values reach approvald only through that shell; the supervisor never parses, logs or passes
+   them, and they never reach the gateway.
+7. **Wait for ready:** every 0.2 s, for at most `AV_BOX_APPROVALD_READY_S` (default 30 s, at most 120),
+   until `/run/av-approvald/serve.sock` exists, is a unix-domain endpoint (by `lstat`) and uid 10001 owns it
+   (the env file's `APPROVAL_SERVE_LISTEN` must name it). A look at the file only: the supervisor makes no
+   connection, and an approvald that has bound but not yet begun to accept is covered by the hook, which fails
+   closed. approvald exits first, or the bound passes: its process group is stopped, `av-box: approvald not
+   ready`, **exit 69**, and the gateway never starts.
+8. **The gateway** starts as before (named list, `HOME`, working directory, user), with the command
+   `hermes gateway run --external-supervisor`: Hermes's own restart (an in-chat `/restart` or an update) then
+   exits back to the supervisor with status 75 instead of spawning a gateway the supervisor did not start.
+   approvald must still be alive at that moment (a reap just before); if it has exited, the gateway is not
+   started: `av-box: approvald exited`, **exit 69**.
+
+**While both run** (one wait loop reaps every child, orphans included):
+- approvald exits, with any status, 0 included: `av-box: approvald exited`, the gateway is stopped (SIGTERM,
+  its grace, then SIGKILL of its group), **exit 69**. approvald is never restarted: with the host's restart
+  policy "no" the box stays down until the control plane wakes it, and the hook fails closed meanwhile.
+- The gateway exits with 75: it is started again (same environment); approvald stays up with the same pid. A
+  restart is a start after an exit 75 (the first start is not one). The supervisor keeps the restarts' times on
+  a monotonic clock and drops those more than 600 s old; if 5 remain, it does not restart: `av-box: gateway
+  restart limit`, approvald is stopped, **exit 69**. So the sixth restart inside any 600 s is refused.
+- The gateway exits with anything else: approvald is stopped, and the supervisor exits with the gateway's code.
+- approvald's rule wins: if both are found exited in one pass, or approvald exits between an exit 75 and the
+  restart, the gateway is not started again and the exit is 69. A stop signal beats a restart.
+- After any gateway exit, its process group is killed: nothing it started outlives it.
+- SIGUSR1 outside HOLD is ignored. Any number of SIGUSR1 start at most one pair of children; one that arrives
+  after a stop signal starts nothing.
+
+ Hermes gets a fresh environment holding the names in `hermes-env.names` that the host
   env sets, and nothing else. It is `env -i` plus the list, done through exec's own environment, so no
   value is written into a command line. `PATH` gets a default when the host sets none. `HOME` is not on
   the list (see Home). `AV_COMMUNITY_TIMEZONE` and `AV_SLEEP_MODE` are on the list beside 25 of the design note's 26 names (all
@@ -47,10 +129,27 @@ the overlay install, and no build job or installer reads this folder.
     open descriptor, so the agent cannot point root's chown at anything else.
 - **User.** `AV_BOX_USER` (default `hermes`). It refuses to start (exit 78) when that user is missing, is
   root, or when `AV_BOX_USER` is empty while the supervisor is root.
-- **Stop.** On SIGINT or SIGTERM it passes the same signal to Hermes and exits when Hermes does. After
-  the grace period it kills Hermes's process group (its children too). The grace is 4 s by default, so it is
-  gone inside the 5 s Fly leaves between its two signals (hosting spec 4.1); a host that raises
-  `kill_timeout` sets `AV_BOX_STOP_GRACE_S` to match (seconds, at most 300; it is not passed to Hermes).
+- **Stop.** On SIGINT or SIGTERM, in any state after the start: the same signal to the gateway only. When the
+  gateway has exited, or its grace has passed, its whole process group is killed (its children too). Then
+  SIGTERM to approvald, its own grace, and its whole process group is killed. So approvald outlives the gateway
+  and its ledger flushes last. Then the supervisor exits 128 + the signal. A second stop signal during the stop
+  changes nothing. A stop during the wait for ready stops approvald the same way; a stop in HOLD, during the
+  wait for ready, or between an exit 75 and the restart leaves no child alive. Each step has its own monotonic
+  deadline (no timer signal). Four settings, from the host env, none passed to either child:
+
+  | Setting | Default | Most | What |
+  |---|---|---|---|
+  | `AV_BOX_STOP_GRACE_S` | 15 s (B1 had 4 s) | 300 | the gateway's grace |
+  | `AV_BOX_APPROVALD_STOP_GRACE_S` | 12 s | 60 | approvald's grace, after the gateway's |
+  | `AV_BOX_APPROVALD_READY_S` | 30 s | 120 | the bound on approvald's readiness |
+  | `AV_BOX_STOP_TIMEOUT_S` | 30 s | 300 | the host's stop timeout, as the control plane sets it at create |
+
+  A value that is not a number of seconds in (0, most] is a refusal (exit 78; the line names the setting, never
+  its value). The two graces run one after the other, and the supervisor cannot see the host's timeout, so it
+  refuses (78) unless gateway grace + approvald grace + 2 s (the kills and the reaping) is at most
+  `AV_BOX_STOP_TIMEOUT_S`. The defaults give 15 + 12 + 2 = 29 s, under the control plane's 30 s. A host that
+  raises its stop timeout raises `AV_BOX_STOP_TIMEOUT_S` with it. The graces are proposals until the flush time
+  is measured (B3 of the plan).
 - **Community record** (v3 O2a). The control plane sets `AV_COMMUNITY_AUDIENCE_ID` (for example
   `agentvillage/mox2026`) and `AV_COMMUNITY_SHARE_LABEL` (the words it tags a shared profile line with) in
   the host env. Before Hermes starts, the supervisor writes the pair to `/opt/av-box/community.json`
@@ -64,9 +163,24 @@ the overlay install, and no build job or installer reads this folder.
     reads as India).
   - Half set, the Private id or label, or a misshapen value: the supervisor refuses to start (exit 78), and
     writes nothing.
-- **Exit.** When Hermes exits by itself the supervisor exits with the same code and the host's restart
-  policy takes over. It does not restart Hermes itself.
-- **No listener.** It opens no port.
+- **Exit codes.** The host's restart policy decides what happens after any of them.
+
+  | What happened | Exit |
+  |---|---|
+  | A refusal: the named list, the user, a malformed setting or graces over the stop timeout, the community record, the home, no `approvald` user or the wrong uid, no image ref, a bad run folder, the store's pin (`av-box: refuse reason=store-pin`) | 78 |
+  | approvald not ready in time, or it exits before ready | 69 |
+  | approvald exits while running, with any status, 0 included (or just before the gateway's start) | 69 |
+  | The gateway's restart limit | 69 |
+  | approvald cannot be started | 127 (the gateway is never started) |
+  | The gateway cannot be started | approvald is stopped, then 127 |
+  | A stop signal, in any state | 128 + the signal |
+  | The gateway exits by itself, not 75 | its own code, after approvald is stopped |
+
+  Hermes's own codes pass through as they are (its 78 is a fatal configuration of the gateway, not a refusal
+  of the supervisor's; the stderr lines tell them apart).
+- **No listener.** It opens no port and imports no network code. approvald listens on a unix-domain endpoint
+  under `/run/av-approvald`, not a port, so nothing listens on the network.
+- **No PATH lookup as root.** What the supervisor itself runs as root it names by absolute path (`/bin/sh`).
 
 ## The Telegram conflict patch (build step)
 
@@ -96,9 +210,15 @@ reads it at run time; off or unset, the restart passes `True`, as before.
 python3 -m pytest box-image/tests -q
 ```
 
-They run the supervisor directly, without Docker and without root: the names-only environment, the exit
-code, the exit on each signal (with a child that flushes and with one that ignores the signal), the
-refusals, the home (`test_home.py`, with the user faked as this uid and a home in the test's folder; the
+They run the supervisor directly, without Docker and without root, in a stand-in box (`tests/box_world.py`:
+a stub approvald script as the launcher, a stub gateway, the store, env file and refs in the test's folder, the
+test's own uid standing in for both users; where approvald's uid must differ, the test sets another). `test_b2.py`
+holds B2: each HOLD word and that the check only looks, the swapped store, the store's pin (the mount replaced
+by a rename of the store's folder to the pin, recorded call by call), HOLD and SIGUSR1, the start order,
+approvald's exact argv and environment, readiness and a stale endpoint, each failure and restart rule (the restart
+window with a clock the test steps), the stop order with deaf children, and the settings. The B1 tests hold the
+names-only environment, the exit code, the exit on each signal (with a child that flushes and with one that
+ignores the signal), the refusals, the home (`test_home.py`, with the user faked as this uid and a home in the test's folder; the
 hand-over of a root-owned home is called directly with `os.fchown` recorded), and that the source has no
 listener. `test_telegram_patch.py` holds the build step (it exists, root's, before anything drops to `hermes`, its failure fails the build) and runs the script on the Hermes excerpts in `install/tests/fixtures/` for each word, `upstream-fixed` (v0.23.1) included. `test_entrypoint.py` holds the ENTRYPOINT to an absolute interpreter with `-I`, and runs the supervisor with `-I` beside a planted module that it must not import. The home tests point the supervisor's `WALK_ROOT` (where the check of the directories above the home
 starts; the literal `"/"` in the image, set by no env variable) at their own folder, so they pass wherever pytest's
@@ -107,12 +227,25 @@ temp folder lives: CI's `/tmp` is 1777, which the walk from `/` refuses, and one
 ## What needs a built image to check
 
 - The build itself, on a real pinned Hermes image (`HERMES_IMAGE`).
-- The uid drop: as root in the container, Hermes's uid, gid and groups are those of `hermes`.
+- The uid drop: as root in the container, Hermes's uid, gid and groups are those of `hermes`, and approvald's
+  those of `approvald` (uid 10001).
+- approvald on the real image: the launcher binds `/run/av-approvald/serve.sock` as uid 10001 within the
+  readiness bound, and the hook's owner check accepts it; `/run` survives as root's, not writable by others.
+- `--external-supervisor` on the pinned Hermes: the flag is read from the v2026.9.24 source, not run here. A
+  `/restart` in chat exits the gateway with 75, and the supervisor starts it again with approvald's pid unchanged.
+- HOLD, then the control plane's exec and SIGUSR1 on Fly, and the time to the first start.
+- The store's pin: the bind mount by descriptor as root on Fly (it needs root with `CAP_SYS_ADMIN`, which a
+  Fly machine's root has and a default `docker run` does not), `ctypes` in the base's `/usr/bin/python3`, and the
+  detach on the way out. The tests replace the mount with a rename of the store to the pin, so only a real root
+  run proves the bind itself. The control plane must write approvald's env values that name paths
+  (`APPROVAL_STORE`, `APPROVAL_RUN_DIR`, any other) under `/run/av-approvald-store`, not under
+  `/home/hermes/.approvald`.
 - The home on the real base: `getent passwd hermes` gives `/home/hermes` with uid 10000, and a fresh volume
   mounted there is `hermes`'s after the first start, its contents untouched. A stand-in for both (a
   `python:3.11-slim` user given the home `/opt/data`, then the Dockerfile's step) was run for ov#647; the
   real image was not.
 - `/proc/<hermes pid>/environ` in the container holds only the named variables.
-- `docker stop` (and Fly's SIGINT, then SIGTERM) ends the container inside the limit, and Hermes has
-  flushed its files. The flush time is measured in B3 of the plan.
+- `docker stop` (and Fly's SIGINT, then SIGTERM) ends the container inside the limit, gateway first, then
+  approvald, and both have flushed their files. The flush time is measured in B3 of the plan; the graces are
+  set from it.
 - Nothing listens: `ss -ltn` in the container is empty.
