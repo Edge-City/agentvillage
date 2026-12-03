@@ -1,0 +1,204 @@
+"""The box image's supervisor, run directly (no Docker).
+
+Covers the two acceptance checks of plan 2.7 B1: the child sees only the named variables (names only: no test
+here prints or compares a value from the host env), and the supervisor exits within 5 s of SIGINT and of SIGTERM,
+also when the child ignores the signal. Not root here, so the uid drop is tested as a refusal only; the drop
+itself needs the built image (see box-image/README.md).
+"""
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+#: Off root only: as root an empty AV_BOX_USER is refused (the uid drop needs the built image).
+pytestmark = pytest.mark.skipif(os.geteuid() == 0, reason="the supervisor refuses an empty AV_BOX_USER as root")
+
+BOX = Path(__file__).resolve().parents[1]
+SUPERVISOR = BOX / "supervisor.py"
+NAMES_FILE = BOX / "hermes-env.names"
+
+#: Host-side names that must never reach Hermes (BA:137).
+HOST_ONLY = ["MARITIME_INTERNAL_TOKEN", "FLY_API_TOKEN", "FLY_MACHINE_ID", "AV_RATE_CARDS", "BOX_AGENT_KEY", "PYTHONPATH"]
+
+#: macOS adds this to every process; nothing else may be outside the list.
+OS_NOISE = {"__CF_USER_TEXT_ENCODING"}
+
+#: `env` prints the environment exactly as it was handed over (a Python child adds LC_CTYPE to its own).
+PRINT_ENV = ["/usr/bin/env"]
+
+
+def names_in(env_output):
+    return {line.split("=", 1)[0] for line in env_output.splitlines() if line}
+
+
+def names():
+    lines = NAMES_FILE.read_text().splitlines()
+    return [line.strip() for line in lines if line.strip() and not line.startswith("#")]
+
+
+def run_supervisor(tmp_path, child, env_extra=None):
+    """Start the supervisor over a command (a list) or a Python child (its source); stdout is the child's."""
+    if isinstance(child, str):
+        (tmp_path / "child.py").write_text(child)
+        child = [sys.executable, str(tmp_path / "child.py")]
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "AV_BOX_USER": ""}
+    env.update(env_extra or {})
+    return subprocess.Popen(
+        [sys.executable, str(SUPERVISOR), *child],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+
+
+def wait_for(path, seconds=10.0):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if path.exists() and path.read_text():
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"{path.name} never appeared")
+
+
+#: The box agent design's list (2.1, N4; tenantEnv's keys), 26 names, plus the community's zone.
+DESIGN_NAMES = {
+    "HERMES_HOME", "HOME", "TZ", "OPENROUTER_API_KEY", "INDEX_API_KEY", "INDEX_MCP_URL", "HERMES_MODEL",
+    "HERMES_MAX_TOKENS", "TELEGRAM_BOT_TOKEN", "GROQ_API_KEY", "EDGEOS_API_KEY", "EDGEOS_BEARER_TOKEN", "TENANT_ID",
+    "TENANT_EMAIL", "CONTROL_PLANE_URL", "LANDING_URL", "EDGEOS_API_BASE", "AV_POPUP_ID", "AV_PORTAL_URL",
+    "AV_WELCOME_REASON", "HERMES_TIMEZONE", "AV_EVENTS_URL", "AV_BACKUP_URL", "AV_MINI_APPS_OFFERED", "PATH", "LANG",
+}
+
+
+def test_the_named_list_is_the_design_notes_list_and_the_community_zone():
+    listed = names()
+    assert len(DESIGN_NAMES) == 26
+    assert len(listed) == len(set(listed))
+    assert set(listed) == DESIGN_NAMES | {"AV_COMMUNITY_TIMEZONE"}
+    assert not set(listed) & set(HOST_ONLY)
+    assert "AV_BOX_STOP_GRACE_S" not in listed
+
+
+def test_child_environ_is_names_only(tmp_path):
+    host = {name: "x" for name in names() + HOST_ONLY}
+    host["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
+    proc = run_supervisor(tmp_path, PRINT_ENV, host)
+    out, err = proc.communicate(timeout=20)
+    assert proc.returncode == 0, err
+    assert names_in(out) - OS_NOISE == set(names())
+
+
+def test_an_unset_name_is_not_invented(tmp_path):
+    proc = run_supervisor(tmp_path, PRINT_ENV, {"TZ": "x", "FLY_API_TOKEN": "x"})
+    out, err = proc.communicate(timeout=20)
+    assert proc.returncode == 0, err
+    assert names_in(out) - OS_NOISE == {"PATH", "TZ"}
+
+
+def test_child_exit_code_is_the_supervisors(tmp_path):
+    proc = run_supervisor(tmp_path, "import sys\nsys.exit(7)\n")
+    proc.communicate(timeout=20)
+    assert proc.returncode == 7
+
+
+POLITE = """
+import pathlib, signal, sys, time
+here = pathlib.Path(__file__).parent
+def stop(signum, _frame):
+    (here / "flushed").write_text(signal.Signals(signum).name)
+    sys.exit(0)
+signal.signal(signal.SIGINT, stop)
+signal.signal(signal.SIGTERM, stop)
+(here / "ready").write_text("up")
+while True:
+    time.sleep(0.05)
+"""
+
+DEAF = """
+import os, pathlib, signal, subprocess, sys, time
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+here = pathlib.Path(__file__).parent
+# A grandchild in the same process group, deaf too: the group kill must take it as well.
+grand = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(600)"])
+(here / "grandchild").write_text(str(grand.pid))
+(here / "ready").write_text(str(os.getpid()))
+while True:
+    time.sleep(0.05)
+"""
+
+
+def gone(pid, seconds=2.0):
+    """True when `pid` no longer runs (or is a zombie no one will reap: not ours to wait for)."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        if not state or state.startswith("Z"):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_exits_on_signal_and_the_child_gets_it(tmp_path, sig):
+    proc = run_supervisor(tmp_path, POLITE)
+    wait_for(tmp_path / "ready")
+    t0 = time.monotonic()
+    proc.send_signal(sig)
+    proc.communicate(timeout=10)
+    assert time.monotonic() - t0 < 5.0
+    assert proc.returncode == 0
+    assert (tmp_path / "flushed").read_text() == sig.name  # the child had its chance to flush
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_a_child_that_ignores_the_signal_is_killed_with_its_group_at_the_grace(tmp_path, sig):
+    proc = run_supervisor(tmp_path, DEAF, {"AV_BOX_STOP_GRACE_S": "0.5"})
+    wait_for(tmp_path / "ready")
+    wait_for(tmp_path / "grandchild")
+    child_pid = int((tmp_path / "ready").read_text())
+    grand_pid = int((tmp_path / "grandchild").read_text())
+    try:
+        t0 = time.monotonic()
+        proc.send_signal(sig)
+        proc.communicate(timeout=10)
+        took = time.monotonic() - t0
+        assert 0.4 < took < 3.0
+        assert proc.returncode == 128 + signal.SIGKILL
+        assert gone(child_pid) and gone(grand_pid)  # no orphan left behind, the grandchild included
+    finally:
+        for pid in (child_pid, grand_pid):  # a failing run leaves nothing behind either
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_the_default_grace_is_4s_and_a_bad_value_keeps_it(tmp_path):
+    sys.path.insert(0, str(BOX))
+    try:
+        import supervisor
+    finally:
+        sys.path.remove(str(BOX))
+    assert supervisor.grace_seconds({}) == 4.0
+    assert supervisor.grace_seconds({"AV_BOX_STOP_GRACE_S": "9"}) == 9.0
+    for bad in ["0", "-1", "nan", "inf", "301", "soon"]:
+        assert supervisor.grace_seconds({"AV_BOX_STOP_GRACE_S": bad}) == 4.0
+
+
+def test_refuses_to_start_hermes_as_root_or_as_an_unknown_user(tmp_path):
+    for user in ["root", "no-such-user-av"]:
+        proc = run_supervisor(tmp_path, "print('ran')\n", {"AV_BOX_USER": user})
+        out, err = proc.communicate(timeout=20)
+        assert proc.returncode == 78 and "ran" not in out, (user, err)
+
+
+def test_no_listener():
+    src = SUPERVISOR.read_text()
+    for word in ["socket", "http", "asyncio", "bind(", "listen("]:
+        assert word not in src
