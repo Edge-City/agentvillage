@@ -37,6 +37,11 @@
  * as a hung CLI would, until it is killed. FAKE_HERMES_HANG_NTH=<sub>:<n>
  * hangs before acting on the nth `cron <sub>` call this home has seen (the
  * calls log counts), and FAKE_HERMES_FAIL_AFTER=<sub> saves and then exits 1.
+ * - `cron run <id>` (install/sleep.ts fire) refuses a paused job with Hermes's
+ *   line and exit 0, else appends `{id}` to `$HERMES_HOME/hermes-runs.jsonl`,
+ *   stamps `last_run_at` (now, at the end) and `last_status` (`ok`, or `error`)
+ *   as mark_job_run does (cron/jobs.py:2342-2380), and prints `Ran now:
+ *   succeeded.` (`failed.` with FAKE_HERMES_RUN_OUTCOME=failed).
  * What it does not do: fire anything (there is no ticker), or apply the
  * late / catch-up policy. Tests read `next_run_at` to see what a tick would do.
  *
@@ -196,6 +201,24 @@ if (sub === "edit") {
   const due = Number.isFinite(stored) && stored <= Date.now();
   const expr = (job.schedule as { expr?: string } | undefined)?.expr ?? "";
   Object.assign(job, { enabled: true, state: "scheduled", paused_at: null, paused_reason: null, next_run_at: due ? job.next_run_at : parseSchedule(expr).next });
+} else if (sub === "run") {
+  // hermes_cli/cron.py _job_action("run"): a paused job is refused (tools/cronjob_tools.py:196), exit 0;
+  // a run is recorded in hermes-runs.jsonl, and its claim moves next_run_at to the next slot.
+  process.stdout.write(`Triggered job: ${job.name} (${job.id})\n`);
+  if (job.enabled === false || job.state === "paused" || job.paused_at) {
+    process.stdout.write("  Job is paused/disabled; resume it before running.\n");
+    process.exit(0);
+  }
+  appendFileSync(join(home, "hermes-runs.jsonl"), `${JSON.stringify({ id: job.id })}\n`);
+  const runFailed = process.env.FAKE_HERMES_RUN_OUTCOME === "failed";
+  Object.assign(job, {
+    next_run_at: parseSchedule((job.schedule as { expr?: string } | undefined)?.expr ?? "").next,
+    last_run_at: new Date().toISOString(),
+    last_status: runFailed ? "error" : "ok",
+  });
+  save(jobs);
+  process.stdout.write(`  ${runFailed ? "Ran now: failed." : "Ran now: succeeded."}\n`);
+  process.exit(0);
 } else if (sub === "remove") {
   jobs.splice(jobs.indexOf(job), 1);
 } else {

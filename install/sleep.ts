@@ -5,23 +5,55 @@
  * the overlay checkout with HERMES_HOME set to the tenant's home, as
  * install/jobs.ts is:
  *
- *   bun install/sleep.ts wake               at box start or resume: the knowledge sync, when stale
+ *   bun install/sleep.ts jobs               the jobs the control plane fires, read now
+ *   bun install/sleep.ts fire --job <name> [--slot <ISO>]
+ *                                           run one paused job once, now (`daily-digest`, or its key `brief`);
+ *                                           with the slot's instant, at most once for that slot
+ *   bun install/sleep.ts wake               at box start or resume: jobs found running paused; the knowledge sync, when stale
  *   bun install/sleep.ts quiesce            before suspend or stop: the last backup and events, bounded
  *
  * Every command prints exactly one line of JSON on stdout; everything else
  * goes to stderr. Exit codes: 0 done; 1 a step failed; 2 refused before
- * anything changed; 4 `busy` (another job command holds the jobs lock).
+ * anything changed (for `fire`, also `run-paused`); 4 `busy` (another job
+ * command holds the jobs lock). `fire`'s codes per run outcome: RUN_EXIT and
+ * docs/sleep-mode.md.
  * `wake` and `quiesce` always exit 0: neither may hold up a wake or a sleep.
+ *
+ * Under sleep mode the installer leaves every Edge job paused (install_index.ts)
+ * and Hermes refuses `cron run` on a paused job ("Job is paused/disabled; resume
+ * it before running.", tools/cronjob_tools.py:196 at v2026.9.24). So `fire` is
+ * resume, run, pause, and it applies the gates a resume must: the post-village
+ * policy, a resident's or an admin's hold, and the pending alert's switch.
  */
 
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { spawnSync, execFileSync } from "node:child_process";
+import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { sleepModeOn } from "./config";
+import { hermesBin, hermesExecEnv } from "./hermes_cli";
 import { resolveHermesPython } from "./install_approval";
-import { hermesHome } from "./paths";
-import { type SyncResult, runKnowledgeSync } from "../skills/edge-india/scripts/knowledge-sync";
+import {
+  DIGEST_CRON_SPECS,
+  KNOWLEDGE_SYNC_JOB,
+  TEMPLATE_JOB_PREFIX,
+  cronEditArgs,
+  pendingAlertSwitch,
+  storedJobEnabled,
+} from "./install_index";
+import { hermesZone } from "./jobs";
+import { postVillageRunnableGatesVerified } from "./post_village_audit";
+import { CRON_NAME_PREFIX, hermesHome } from "./paths";
+import { HERMES_TIMEOUT_MS, HermesTimeout, hermesRunner } from "../skills/index-network/scripts/hermes-cli";
+import { communityTimeZone } from "../skills/index-network/scripts/community";
+import { readHolds } from "../skills/index-network/scripts/job-holds";
+import { TEMPLATE_NAMES, isTemplateName, parseStoredCron } from "../skills/index-network/scripts/job-settings";
+import { HERMES_JOB_ID_RE, jobsLockPath, missedSlot, rawSchedule, readJobsStore } from "../skills/index-network/scripts/message-labels";
+import { postVillageKeyForAction, postVillageRuntimeAllowed } from "../skills/index-network/scripts/post-village-policy";
+import { type HeldLock, LOCK_STALE_MS, holdsLock, tryAcquireLock } from "../skills/index-network/scripts/state-lock";
+import { RUN_BUDGET_MS as SYNC_RUN_BUDGET_MS, type SyncResult, runKnowledgeSync } from "../skills/edge-india/scripts/knowledge-sync";
 
 /** Exit codes, as install/jobs.ts. */
 export const EXIT = { done: 0, failed: 1, refused: 2, busy: 4 } as const;
@@ -34,6 +66,552 @@ export interface Result {
 const ok = (out: Record<string, unknown>): Result => ({ code: EXIT.done, out: { ok: true, ...out } });
 const refused = (error: string, extra: Record<string, unknown> = {}): Result => ({ code: EXIT.refused, out: { ok: false, error, ...extra } });
 const failed = (error: string, extra: Record<string, unknown> = {}): Result => ({ code: EXIT.failed, out: { ok: false, error, ...extra } });
+
+// ── Which jobs, by key ──────────────────────────────────────────────────────
+
+/** The two default jobs with no proactive shim, by name. */
+const OTHER_KEYS: Record<string, string> = {
+  "Edge — memory signal sync": "memory-signals",
+  "Edge — token usage audit": "token-audit",
+};
+
+/**
+ * The key `fire` takes for an Edge job, or null for a job it never fires (the
+ * knowledge sync, which `wake` runs; anything not the installer's): a
+ * proactive job's shim key (`brief`, `prefetch`, `pending`, ...), a
+ * template's `tpl-<name>`, or `memory-signals` / `token-audit`.
+ */
+export function sleepJobKey(name: string): string | null {
+  if (name.startsWith(TEMPLATE_JOB_PREFIX)) {
+    const template = name.slice(TEMPLATE_JOB_PREFIX.length);
+    return isTemplateName(template) ? `tpl-${template}` : null;
+  }
+  const spec = DIGEST_CRON_SPECS.find((entry) => entry.name === name);
+  if (!spec || spec.name === KNOWLEDGE_SYNC_JOB) return null;
+  const proactive = /^agentvillage_proactive_(.+)\.sh$/.exec(spec.scriptInstallName ?? "");
+  return proactive ? proactive[1]! : OTHER_KEYS[name] ?? null;
+}
+
+/**
+ * A job's overlay name as a shell-safe word: the name after `Edge — `,
+ * lowercased, each run of other characters one `-` (`daily-digest`,
+ * `opportunity-drop-midday`, `template-brief`). It matches the control
+ * plane's slot job names (`^[a-z0-9][a-z0-9-]{0,63}$`).
+ */
+export function sleepJobSlug(name: string): string {
+  return name.slice(CRON_NAME_PREFIX.length).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+/** Every job name `fire` can run: the installer's but the knowledge sync, then the templates. */
+const FIREABLE_NAMES: readonly string[] = [
+  ...DIGEST_CRON_SPECS.map((spec) => spec.name).filter((name) => sleepJobKey(name) !== null),
+  ...TEMPLATE_NAMES.map((template) => `${TEMPLATE_JOB_PREFIX}${template}`),
+];
+
+/**
+ * The overlay job name `job` names, or null: the name itself, its slug
+ * (`daily-digest`) or its key (`brief`). The name returned is this file's,
+ * never one read from jobs.json.
+ */
+export function sleepJobName(job: string): string | null {
+  return FIREABLE_NAMES.find((name) => name === job || sleepJobSlug(name) === job || sleepJobKey(name) === job) ?? null;
+}
+
+type StoredJob = {
+  id: string; name: string; enabled?: unknown; state?: unknown; paused_at?: unknown; no_agent?: unknown; schedule?: unknown;
+  next_run_at?: unknown; last_run_at?: unknown; last_status?: unknown; fire_claim?: unknown; pending_slot?: unknown;
+};
+
+function storedJobs(home: string): StoredJob[] | null {
+  const store = readJobsStore(home);
+  if ("unreadable" in store) return null;
+  return store.jobs.filter((job): job is StoredJob =>
+    Boolean(job) && typeof job === "object" && typeof (job as StoredJob).name === "string" && typeof (job as StoredJob).id === "string");
+}
+
+/**
+ * Why a job may not be fired now, or null: the post-village policy keeps it
+ * off (which also counts a hold on its covered names), or a covered job's
+ * runnable shape (prompt, script and reader digests,
+ * post-village-runnable-pins.json) is not proven; a hold pauses it (or the
+ * holds file cannot be read); or it is the pending alert and its switch is not
+ * on. The same gates a resume of the job meets (install/jobs.ts set,
+ * pause-job.ts). `job` is the job as jobs.json holds it now.
+ */
+export function fireRefusal(home: string, key: string, job: Record<string, unknown>, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): string | null {
+  const policyKey = postVillageKeyForAction(key);
+  if (policyKey && !postVillageRuntimeAllowed(home, policyKey)) return "post-village-disabled";
+  if (policyKey && !postVillageRunnableGatesVerified(home, policyKey, job, now)) return "post-village-gates-unverified";
+  const holds = readHolds(home);
+  if (holds.status !== "ok") return "holds-unreadable";
+  if (typeof job.id === "string" && holds.holds.get(job.id)?.state === "paused") return "held";
+  if (key === "pending" && pendingAlertSwitch(["bun"], env) !== "on") return "pending-alert-off";
+  return null;
+}
+
+/** "HH:MM" for each firing of a schedule that fires every day, in Hermes's zone; null for any other shape. */
+export function dailyTimes(expr: string): string[] | null {
+  const cron = parseStoredCron(expr);
+  if (!cron || expr.split(" ").slice(2).some((field) => field !== "*")) return null;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return cron.hours.flatMap((h) => cron.minutes.map((m) => `${pad(h)}:${pad(m)}`)).sort();
+}
+
+/**
+ * Every job `fire` can run on this box, read from `cron/jobs.json` now: key,
+ * id, schedule (canonical, or null), its daily wall-clock times in `timezone`
+ * (Hermes's zone; null when it cannot be determined; `communityTimezone` beside it),
+ * whether a model may take part (`needsModel`: false only for a no_agent
+ * job; for the others the job's script decides each run), and whether `fire`
+ * would refuse it now (`refused`). Names are this file's, never jobs.json's.
+ */
+export function sleepJobs(home: string, env: NodeJS.ProcessEnv = process.env): Record<string, unknown> {
+  const all = storedJobs(home);
+  const jobs = (all ?? []).flatMap((job) => {
+    const key = sleepJobKey(job.name);
+    if (!key || !HERMES_JOB_ID_RE.test(job.id)) return [];
+    const cron = parseStoredCron(rawSchedule(job));
+    const name = sleepJobName(key)!;
+    return [{
+      key,
+      name,
+      slug: sleepJobSlug(name),
+      id: job.id,
+      schedule: cron ? cron.expr : null,
+      times: cron ? dailyTimes(cron.expr) : null,
+      needsModel: job.no_agent !== true,
+      paused: !storedJobEnabled(job),
+      refused: fireRefusal(home, key, job, env),
+      fire: `bun install/sleep.ts fire --job ${sleepJobSlug(name)}`,
+    }];
+  });
+  return {
+    v: 1,
+    store: all === null ? "unreadable" : "ok",
+    sleepMode: sleepModeOn(env),
+    // The zone the stored schedules (and `times`) are in, and the community's (AV_COMMUNITY_TIMEZONE),
+    // which the delivery windows are read in; a box whose two differ says so here.
+    timezone: hermesZone(home),
+    communityTimezone: communityTimeZone(env),
+    knowledgeSync: "bun install/sleep.ts wake",
+    jobs,
+  };
+}
+
+// ── fire ────────────────────────────────────────────────────────────────────
+
+/**
+ * `fire`'s time bound, one deadline for the whole command: every Hermes step (each at most
+ * HERMES_TIMEOUT_MS) and the run (at most FIRE_RUN_TIMEOUT_MS) get only what is left of
+ * FIRE_WORST_CASE_MS after FIRE_CLEANUP_RESERVE_MS, which is kept for the pause at the end (two
+ * attempts). So a fire answers within FIRE_WORST_CASE_MS plus its own start, under the control
+ * plane's 600 s exec limit (wake-slots WAKE_SLOTS_JOB_TIMEOUT_S), and the exec is never cut between
+ * the resume and the pause. A step with under FIRE_MIN_STEP_MS left is not started (`fire-deadline`).
+ */
+export const FIRE_RUN_TIMEOUT_MS = 360_000;
+export const FIRE_WORST_CASE_MS = 540_000;
+export const FIRE_CLEANUP_RESERVE_MS = 2 * HERMES_TIMEOUT_MS;
+export const FIRE_MIN_STEP_MS = 5_000;
+
+/**
+ * At the check before the run the job's next run must be at least this far off. Hermes's ticker takes
+ * a recurring job only once its next run is due (cron/jobs.py _evaluate_due_job, claim_job_for_fire at
+ * v2026.9.24), so from the check to the run's own claim (`hermes cron run` starting) no tick can take
+ * this occurrence, finish it and let the run take it again.
+ */
+export const FIRE_SLOT_GUARD_MS = 60_000;
+
+/** Hermes's fire-claim lease (cron/constants.py FIRE_CLAIM_TTL_SECONDS at v2026.9.24). */
+export const FIRE_CLAIM_TTL_MS = 300_000;
+
+/** The verdict line `hermes cron run` prints last (hermes_cli/cron.py _run_outcome), as a code. */
+const RUN_OUTCOMES: Record<string, string> = {
+  "Ran now: succeeded.": "succeeded",
+  "Ran now: failed.": "failed",
+  "Running in background.": "background",
+  "It will run on the next scheduler tick.": "queued",
+  "Job is paused/disabled; resume it before running.": "paused",
+  "Job is already being fired by the scheduler; not run again.": "skipped",
+  "Already being fired by the scheduler; not run again.": "skipped",
+  "Job is already running (a scheduler tick or another manual run is executing it); not started again.": "skipped",
+  "Job no longer exists; nothing to run.": "missing",
+};
+
+export function runOutcome(stdout: string): string {
+  const lines = stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+  const last = lines.at(-1) ?? "";
+  if (/^Running in background \(delegation [A-Za-z0-9_-]{1,64}\)\.$/.test(last)) return "background";
+  return RUN_OUTCOMES[last] ?? "unknown";
+}
+
+/**
+ * `fire`'s exit code and error word for each run outcome. 0 for a run that happened or is under
+ * way: here (`succeeded`, `background`), or under Hermes's scheduler, which took this occurrence
+ * (`skipped`: it finished it, `last_status` ok; `in-progress`: it holds the job's claim now, its
+ * result unknown; one run per occurrence either way, so the control plane must not fire it again,
+ * nor sleep the box under it). 2 for `paused`: Hermes found the job paused at the run (a hold
+ * landed between the resume and the run). 1 for the rest: `failed` (here, or the scheduler's run of
+ * this occurrence, `ranBy: "scheduler"`); `queued` (the job is paused again, so the queued run never
+ * happens); `missing` (removed meanwhile); `slot-due` (its next run is due within
+ * FIRE_SLOT_GUARD_MS, so Hermes's ticker may take it: nothing ran; fire after the slot); `unknown`
+ * (a line this table does not know, or a scheduler run with no known status).
+ */
+export const RUN_EXIT: Record<string, { code: number; error?: string }> = {
+  succeeded: { code: EXIT.done },
+  background: { code: EXIT.done },
+  skipped: { code: EXIT.done },
+  "in-progress": { code: EXIT.done },
+  paused: { code: EXIT.refused, error: "run-paused" },
+  failed: { code: EXIT.failed, error: "run-failed" },
+  queued: { code: EXIT.failed, error: "run-queued" },
+  missing: { code: EXIT.failed, error: "run-missing" },
+  "slot-due": { code: EXIT.failed, error: "slot-due" },
+  unknown: { code: EXIT.failed, error: "run-unknown" },
+};
+
+export interface FireContext {
+  home: string;
+  /** One short Hermes command (resume, edit, pause), killed after `timeoutMs` (HERMES_TIMEOUT_MS when absent); throws on a non-zero exit, HermesTimeout at its timeout. */
+  hermes: (args: string[], timeoutMs?: number) => void;
+  /** `hermes cron run <id>`, killed after `timeoutMs`: its stdout; throws as `hermes` does. */
+  run: (id: string, timeoutMs?: number) => string;
+  env: NodeJS.ProcessEnv;
+  /** Epoch ms, for the deadlines (Date.now when absent). */
+  clock?: () => number;
+}
+
+/** A job as `cron/jobs.json` holds it now: the record, `missing` (no such id), or `unreadable` (the store). */
+type JobRead = StoredJob | "missing" | "unreadable";
+
+function jobNow(home: string, id: string): JobRead {
+  const all = storedJobs(home);
+  if (all === null) return "unreadable";
+  return all.find((job) => job.id === id) ?? "missing";
+}
+
+/**
+ * Whether a claim stamp (`fire_claim`, `pending_slot`) is live as Hermes reads it
+ * (cron/jobs.py _claim_is_live): stamped within FIRE_CLAIM_TTL_MS, not in the future, and its
+ * owner not provably dead (a pid on this host that no longer exists).
+ */
+export function claimLive(stamp: unknown, nowMs: number): boolean {
+  if (!stamp || typeof stamp !== "object") return false;
+  const at = Date.parse(String((stamp as { at?: unknown }).at ?? ""));
+  const age = nowMs - at;
+  if (!Number.isFinite(age) || age < 0 || age >= FIRE_CLAIM_TTL_MS) return false;
+  return ownerLive((stamp as { by?: unknown }).by);
+}
+
+/** A stamp's owner (`host:pid[:token]`) as Hermes reads it: live unless it is a pid on this host that no longer exists. */
+function ownerLive(by: unknown): boolean {
+  const [host, pid] = String(by ?? "").split(":");
+  if (!host || !pid || !/^\d+$/.test(pid) || host !== hostname()) return true;
+  try {
+    process.kill(Number(pid), 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+// ── one run per slot, across fires (review S1 on #645) ──
+
+/** `--slot`: an ISO 8601 instant with its zone (`Z` or `±HH:MM`), as the control plane names an occurrence. */
+const SLOT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/** The slot's instant as epoch ms, or null when `text` is not one. */
+export function parseSlot(text: string): number | null {
+  if (!SLOT_RE.test(text)) return null;
+  const ms = Date.parse(text);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * `$HERMES_HOME/av-events/sleep-fire-slots.json`, `{"version":1,"jobs":{"<id>":{slot, at, by}}}`: per job, the
+ * newest slot a `fire` went on to run, when and by which process (`host:pid`). Written under the jobs lock just
+ * before the lock is released for the run, so a second fire of that slot sees it while the first is still alive,
+ * however long its run takes (Hermes's claim lease is 300 s, the run's cap 360 s, and `last_run_at` is written
+ * only when the run ends). Once the run ends, `last_run_at` speaks for it.
+ */
+export function fireSlotsPath(home: string): string {
+  return join(home, "av-events", "sleep-fire-slots.json");
+}
+
+type FireSlot = { slot?: unknown; at?: unknown; by?: unknown };
+
+function readFireSlots(home: string): Record<string, FireSlot> {
+  try {
+    const value = JSON.parse(readFileSync(fireSlotsPath(home), "utf8")) as { version?: unknown; jobs?: unknown };
+    return value.version === 1 && value.jobs && typeof value.jobs === "object" && !Array.isArray(value.jobs) ? value.jobs as Record<string, FireSlot> : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeFireSlot(home: string, id: string, entry: FireSlot): void {
+  const path = fireSlotsPath(home);
+  mkdirSync(join(home, "av-events"), { recursive: true, mode: 0o700 });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify({ version: 1, jobs: { ...readFireSlots(home), [id]: entry } })}\n`, { mode: 0o600 });
+  renameSync(tmp, path);
+}
+
+/**
+ * Whether this slot (or a later one) of the job was already taken, and by whom, or null: `skipped` when its
+ * `last_run_at` is at or after the slot with `last_status` ok (a run that failed may be fired again); `in-progress`
+ * while a live fire took a slot at or after it (its process alive, within FIRE_WORST_CASE_MS and a minute).
+ */
+function slotTaken(home: string, job: StoredJob, slotMs: number, nowMs: number): Record<string, unknown> | null {
+  const lastRun = typeof job.last_run_at === "string" ? Date.parse(job.last_run_at) : NaN;
+  if (job.last_status === "ok" && Number.isFinite(lastRun) && lastRun >= slotMs) {
+    return { outcome: "skipped", ranBy: "earlier-run", lastRunAt: job.last_run_at, lastStatus: job.last_status };
+  }
+  const taken = readFireSlots(home)[job.id];
+  const takenSlot = typeof taken?.slot === "string" ? parseSlot(taken.slot) : null;
+  const age = nowMs - Date.parse(String(taken?.at ?? ""));
+  if (takenSlot !== null && takenSlot >= slotMs && Number.isFinite(age) && age >= 0 && age < FIRE_WORST_CASE_MS + 60_000 && ownerLive(taken?.by)) {
+    return { outcome: "in-progress", ranBy: "fire" };
+  }
+  return null;
+}
+
+/**
+ * Who has this occurrence, read from the job now, or null when nobody does: `in-progress` while
+ * Hermes's scheduler holds the job (its fire claim, or a slot it dispatched and has not yet
+ * claimed); once `last_run_at` moved since `lastRunBefore`, that run's result (`skipped` for
+ * `last_status` ok, `failed`, or `unknown`). `ranBy` names the scheduler then.
+ */
+function otherOwner(job: StoredJob, lastRunBefore: unknown, nowMs: number): { outcome: string; ranBy: string; lastStatus?: unknown } | null {
+  if (claimLive(job.fire_claim, nowMs) || claimLive(job.pending_slot, nowMs)) return { outcome: "in-progress", ranBy: "scheduler" };
+  if (job.last_run_at === lastRunBefore) return null;
+  const status = job.last_status;
+  const outcome = status === "ok" ? "skipped" : status === "error" || status === "delivery_failed" ? "failed" : "unknown";
+  return { outcome, ranBy: "scheduler", lastStatus: status ?? null };
+}
+
+/** How a pause back ended: read back paused (or the job gone), still running, or not known (the store unreadable). */
+type PauseState = "paused" | "running" | "unconfirmed";
+
+/**
+ * Pause a job and read it back, twice at most, each attempt within what is left before `deadline`
+ * (and while `lock`, when given, is still ours). Only a readable store that shows the job paused or
+ * gone confirms it.
+ */
+function pauseBack(ctx: FireContext, id: string, deadline: number, lock?: HeldLock): PauseState {
+  const clock = ctx.clock ?? Date.now;
+  let state: PauseState = "running";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const left = deadline - clock();
+    if (left < FIRE_MIN_STEP_MS || (lock && !holdsLock(lock))) break;
+    try {
+      ctx.hermes(["cron", "pause", id], Math.min(HERMES_TIMEOUT_MS, left));
+    } catch {
+      // a pause saved and then failed still reads back paused
+    }
+    const now = jobNow(ctx.home, id);
+    if (now === "missing" || (now !== "unreadable" && !storedJobEnabled(now))) return "paused";
+    state = now === "unreadable" ? "unconfirmed" : "running";
+  }
+  return state;
+}
+
+/** The answer for a job that could not be paused back: `left-running`, or `pause-unconfirmed` when the store could not be read. */
+function notPaused(state: PauseState, extra: Record<string, unknown>): Result {
+  return failed(state === "unconfirmed" ? "pause-unconfirmed" : "left-running", { ...extra, paused: false });
+}
+
+/**
+ * Run one job once. A paused job is resumed (under the jobs lock, after the gates, read back), run,
+ * and paused again (read back; once more if not). Under sleep mode a job found running (a
+ * resident's resume, a fire killed mid-run) is run and paused too: the job always ends paused, also
+ * when the run throws. A fire killed outright (SIGKILL) is caught up by `wake`, which pauses every
+ * fireable job it finds running. One deadline bounds it all (FIRE_WORST_CASE_MS).
+ *
+ * One run per occurrence. After the resume a slot that passed is re-anchored, and the job is read
+ * once more, still under the lock: when Hermes's scheduler took the occurrence meanwhile (it holds
+ * the claim, or `last_run_at` moved) `fire` does not run it and reports that run (otherOwner); when
+ * its next run is still due within FIRE_SLOT_GUARD_MS (a re-anchor that failed, a fire just before
+ * its slot) nothing runs (`slot-due`), since a tick could take it before the run's claim. Otherwise
+ * no tick can take this occurrence before the run claims it, and Hermes's claim keeps the rest. A
+ * run Hermes answers `skipped` (another owner had the claim) is read back the same way.
+ *
+ * One run per slot, across fires (review S1 on #645): given `slot` (the occurrence's instant, `--slot`), a fire of
+ * a slot that already ran (`skipped`) or that a live fire is running (`in-progress`) answers so, exit 0, before any
+ * change (slotTaken); one that goes on to run records the slot first (sleep-fire-slots.json). So the control plane
+ * may retry a slot whose reply it lost. Without `slot` nothing here changes: every fire runs.
+ */
+export function fireCommand(ctx: FireContext, job: string, slot?: string): Result {
+  const name = sleepJobName(job);
+  if (!name) return refused("invalid-job");
+  const slotMs = slot === undefined ? null : parseSlot(slot);
+  if (slot !== undefined && slotMs === null) return refused("invalid-slot");
+  const key = sleepJobKey(name)!;
+  const clock = ctx.clock ?? Date.now;
+  const deadline = clock() + FIRE_WORST_CASE_MS;
+  // What a step before the final pause may take: its own cap, never the cleanup's reserve.
+  const stepMs = (cap: number) => Math.min(cap, deadline - FIRE_CLEANUP_RESERVE_MS - clock());
+  const lock = tryAcquireLock(jobsLockPath(ctx.home));
+  if (!lock) return { code: EXIT.busy, out: { ok: false, error: "busy" } };
+  let endPaused: boolean;
+  let id: string;
+  let lastRunBefore: unknown;
+  let settled: ReturnType<typeof otherOwner> | { outcome: "slot-due" | "missing" | "unreadable" } = null;
+  try {
+    const all = storedJobs(ctx.home);
+    if (all === null) return failed("jobs-store-unreadable");
+    const named = all.filter((job) => job.name === name);
+    if (named.length === 0) return refused("job-not-installed", { job: key });
+    if (named.length > 1) return refused("job-ambiguous", { job: key });
+    if (!HERMES_JOB_ID_RE.test(named[0]!.id)) return refused("job-unreadable", { job: key });
+    id = named[0]!.id;
+    const why = fireRefusal(ctx.home, key, named[0]! as Record<string, unknown>, ctx.env);
+    if (why) return refused(why, { job: key });
+    const taken = slotMs === null ? null : slotTaken(ctx.home, named[0]!, slotMs, clock());
+    if (taken) return ok({ job: key, id, ...taken, paused: !storedJobEnabled(named[0]!) });
+    const wasPaused = !storedJobEnabled(named[0]!);
+    lastRunBefore = named[0]!.last_run_at;
+    // A job left running fires on the ticker and catches up at each wake: under sleep mode it always ends paused.
+    endPaused = wasPaused || sleepModeOn(ctx.env);
+    if (wasPaused) {
+      try {
+        ctx.hermes(["cron", "resume", id], stepMs(HERMES_TIMEOUT_MS));
+      } catch (err) {
+        // A Hermes that saved the resume and then failed: back to paused.
+        const state = pauseBack(ctx, id, deadline, lock);
+        if (state !== "paused") return notPaused(state, { job: key, id, step: "resume" });
+        return failed(err instanceof HermesTimeout ? "hermes-timeout" : "hermes-failed", { job: key, step: "resume" });
+      }
+      const now = jobNow(ctx.home, id);
+      if (now === "unreadable" || now === "missing" || !storedJobEnabled(now)) {
+        const state = pauseBack(ctx, id, deadline, lock);
+        if (state !== "paused") return notPaused(state, { job: key, id, step: "resume" });
+        return failed(now === "unreadable" ? "jobs-store-unreadable" : "resume-readback", { job: key });
+      }
+    }
+    // Hermes keeps a slot that passed while the job was paused as due (cron/jobs.py:2080-2105), and the
+    // next tick would fire it besides this run. Re-applying the schedule re-anchors it from now (an edit
+    // of a paused job does not, :1994-2004), as install/jobs.ts set does after a resume.
+    let ready = jobNow(ctx.home, id);
+    if (endPaused && typeof ready === "object" && missedSlot(ready, new Date(clock()))) {
+      const cron = parseStoredCron(rawSchedule(ready));
+      const editMs = stepMs(HERMES_TIMEOUT_MS);
+      if (cron && editMs >= FIRE_MIN_STEP_MS && holdsLock(lock)) {
+        try {
+          ctx.hermes(cronEditArgs(id, { schedule: cron.expr }), editMs);
+        } catch {
+          // read below: a slot still due is `slot-due`
+        }
+        ready = jobNow(ctx.home, id);
+      }
+    }
+    if (ready === "unreadable" || ready === "missing") settled = { outcome: ready };
+    else settled = otherOwner(ready, lastRunBefore, clock()) ?? (missedSlot(ready, new Date(clock() + FIRE_SLOT_GUARD_MS)) ? { outcome: "slot-due" } : null);
+    // This fire goes on to run the slot: recorded while the lock is still ours, for a second fire to see.
+    if (!settled && slotMs !== null && holdsLock(lock)) {
+      try {
+        writeFireSlot(ctx.home, id, { slot: new Date(slotMs).toISOString(), at: new Date(clock()).toISOString(), by: `${hostname()}:${process.pid}` });
+      } catch {
+        // best effort: once the run ends, its last_run_at keeps the slot
+      }
+    }
+  } finally {
+    lock.release();
+  }
+  let outcome = "error";
+  let runError: string | undefined;
+  let extra: Record<string, unknown> = {};
+  let state: PauseState = "running";
+  try {
+    if (settled) {
+      ({ outcome, ...extra } = settled);
+    } else {
+      const runMs = stepMs(FIRE_RUN_TIMEOUT_MS);
+      if (runMs < FIRE_MIN_STEP_MS) runError = "fire-deadline";
+      else {
+        outcome = runOutcome(ctx.run(id, runMs));
+        if (outcome === "skipped") {
+          // Hermes's claim went to another owner: what it did with this occurrence.
+          const latest = jobNow(ctx.home, id);
+          const other = typeof latest === "object" ? otherOwner(latest, lastRunBefore, clock()) : null;
+          ({ outcome, ...extra } = other ?? { outcome: typeof latest === "object" ? "in-progress" : "unknown", ranBy: "scheduler" });
+        }
+      }
+    }
+  } catch (err) {
+    runError = err instanceof HermesTimeout ? "hermes-timeout" : "hermes-failed";
+  } finally {
+    state = endPaused ? pauseBack(ctx, id, deadline) : "running";
+  }
+  const paused = state === "paused";
+  if (endPaused && !paused) return notPaused(state, { job: key, id, outcome, ...extra });
+  if (runError) return failed(runError, { job: key, id, step: "run", paused });
+  if (outcome === "unreadable") return failed("jobs-store-unreadable", { job: key, id, paused });
+  const verdict = RUN_EXIT[outcome] ?? RUN_EXIT.unknown!;
+  const out = { job: key, id, outcome, ...extra, paused };
+  return verdict.code === EXIT.done ? ok(out) : { code: verdict.code, out: { ok: false, error: verdict.error, ...out } };
+}
+
+/** The wake's pause sweep and the knowledge sync together end within this (plus process start). */
+export const WAKE_BUDGET_MS = 120_000;
+/** The share of WAKE_BUDGET_MS the pause sweep may use; the sync gets the rest (at most its own RUN_BUDGET_MS). */
+export const WAKE_SWEEP_BUDGET_MS = 45_000;
+
+/** pauseRunningJobs's answer. `notReached`: running jobs the budget left no time for (or the lock was lost before). */
+export type SweepResult =
+  | { repaused: number; leftRunning: number; unconfirmed: number; notReached: number }
+  | "busy"
+  | "store-unreadable";
+
+/**
+ * Under sleep mode, at a wake: every job `fire` can run that is found running on Hermes's ticker
+ * (a fire killed between its resume and its pause, a resume from outside the overlay) is paused and
+ * read back, all within `budgetMs` (under the jobs lock's 150 s stale time, and each pause only while
+ * the lock is still ours). Skipped when another job command holds the lock; an unreadable store is
+ * said so, never counted as no job running.
+ */
+export function pauseRunningJobs(ctx: FireContext, budgetMs: number = WAKE_SWEEP_BUDGET_MS): SweepResult {
+  const clock = ctx.clock ?? Date.now;
+  const deadline = clock() + Math.min(budgetMs, LOCK_STALE_MS - HERMES_TIMEOUT_MS);
+  const lock = tryAcquireLock(jobsLockPath(ctx.home));
+  if (!lock) return "busy";
+  try {
+    const all = storedJobs(ctx.home);
+    if (all === null) return "store-unreadable";
+    const counts = { repaused: 0, leftRunning: 0, unconfirmed: 0, notReached: 0 };
+    for (const job of all) {
+      if (!sleepJobKey(job.name) || !HERMES_JOB_ID_RE.test(job.id) || !storedJobEnabled(job)) continue;
+      if (deadline - clock() < FIRE_MIN_STEP_MS || !holdsLock(lock)) {
+        counts.notReached++;
+        continue;
+      }
+      const state = pauseBack(ctx, job.id, deadline, lock);
+      if (state === "paused") counts.repaused++;
+      else if (state === "unconfirmed") counts.unconfirmed++;
+      else counts.leftRunning++;
+    }
+    return counts;
+  } finally {
+    lock.release();
+  }
+}
+
+export function defaultFireContext(home: string): FireContext {
+  const bin = hermesBin();
+  const env = hermesExecEnv();
+  return {
+    home,
+    hermes: (args, timeoutMs = HERMES_TIMEOUT_MS) => hermesRunner(bin, env, timeoutMs)(args),
+    run: (id, timeoutMs = FIRE_RUN_TIMEOUT_MS) => {
+      try {
+        return execFileSync(bin, ["cron", "run", id], { stdio: ["ignore", "pipe", "inherit"], env, timeout: timeoutMs, killSignal: "SIGKILL", encoding: "utf8", maxBuffer: 1024 * 1024 });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ETIMEDOUT") throw new HermesTimeout();
+        throw err;
+      }
+    },
+    env,
+  };
+}
 
 // ── wake ────────────────────────────────────────────────────────────────────
 
@@ -64,21 +642,41 @@ export function knowledgeLastSync(home: string): number | null {
   return times.length ? Math.max(...times) : null;
 }
 
-/** At a wake: run the knowledge sync once when its last run is over KNOWLEDGE_STALE_MS old (or never ran, or is over a minute in the future). */
+/**
+ * At a wake, within WAKE_BUDGET_MS: under sleep mode first the pause sweep (pauseRunningJobs, at most
+ * WAKE_SWEEP_BUDGET_MS), then the knowledge sync once when its last run is over KNOWLEDGE_STALE_MS old
+ * (or never ran, or is over a minute in the future), with what is left of the budget (at most the
+ * sync's own RUN_BUDGET_MS).
+ */
 export async function wakeCommand(
   home: string,
   now: Date = new Date(),
-  sync: (home: string) => Promise<SyncResult> = (h) => runKnowledgeSync({ home: h }),
+  sync: (home: string, budgetMs: number) => Promise<SyncResult> = (h, budgetMs) => runKnowledgeSync({ home: h, runBudgetMs: budgetMs }),
+  pauseRunning: (budgetMs: number) => SweepResult | null = (budgetMs) => (sleepModeOn() ? pauseRunningJobs(defaultFireContext(home), budgetMs) : null),
+  clock: () => number = Date.now,
 ): Promise<Result> {
+  const deadline = clock() + WAKE_BUDGET_MS;
+  // Under sleep mode no fireable job may stay on Hermes's ticker (fireCommand): pause any found running first.
+  let swept: Record<string, unknown> = {};
+  try {
+    const result = pauseRunning(WAKE_SWEEP_BUDGET_MS);
+    if (result === "busy" || result === "store-unreadable") swept = { pauseRunning: result };
+    else if (result && (result.repaused || result.leftRunning || result.unconfirmed || result.notReached)) swept = { ...result };
+  } catch {
+    swept = { pauseRunning: "fault" };
+  }
+  const done = (out: Record<string, unknown>): Result => ok({ ...out, ...swept });
   const last = knowledgeLastSync(home);
   const age = last === null ? null : now.getTime() - last;
   // A file time a hair ahead of Date.now() (sub-millisecond mtimes) is fresh; an hour ahead (a clock set back) is not.
-  if (age !== null && age > -60_000 && age < KNOWLEDGE_STALE_MS) return ok({ knowledgeSync: "fresh", ageS: Math.floor(age / 1000) });
+  if (age !== null && age > -60_000 && age < KNOWLEDGE_STALE_MS) return done({ knowledgeSync: "fresh", ageS: Math.floor(age / 1000) });
+  const left = Math.min(SYNC_RUN_BUDGET_MS, deadline - clock());
+  if (left < FIRE_MIN_STEP_MS) return done({ knowledgeSync: "skipped", reason: "wake-budget" });
   try {
-    const result = await sync(home);
-    return ok({ knowledgeSync: result.status, reason: result.reason });
+    const result = await sync(home, left);
+    return done({ knowledgeSync: result.status, reason: result.reason });
   } catch {
-    return ok({ knowledgeSync: "failed", reason: "error" });
+    return done({ knowledgeSync: "failed", reason: "error" });
   }
 }
 
@@ -134,8 +732,20 @@ const NEVER_FAIL = new Set(["wake", "quiesce"]);
 export async function runSleepCommand(argv: string[], home: string = hermesHome()): Promise<Result> {
   const [command, ...rest] = argv;
   try {
+    if (command === "jobs" && rest.length === 0) return ok(sleepJobs(home));
     if (command === "wake" && rest.length === 0) return await wakeCommand(home);
     if (command === "quiesce" && rest.length === 0) return quiesceCommand(home);
+    if (command === "fire") {
+      // `--job <name>` and an optional `--slot <ISO>`, in either order, each once.
+      const flags = new Map<string, string>();
+      for (let i = 0; i < rest.length; i += 2) {
+        const [flag, value] = [rest[i]!, rest[i + 1]];
+        if ((flag !== "--job" && flag !== "--slot") || flags.has(flag) || !value || value.length > 64) return refused("usage");
+        flags.set(flag, value);
+      }
+      if (!flags.has("--job")) return refused("usage");
+      return fireCommand(defaultFireContext(home), flags.get("--job")!, flags.get("--slot"));
+    }
     return refused("unknown-command");
   } catch {
     return NEVER_FAIL.has(command ?? "") ? ok({ [command!]: "fault" }) : failed("fault");
