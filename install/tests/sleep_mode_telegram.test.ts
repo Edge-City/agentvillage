@@ -118,3 +118,59 @@ test("sleep mode read from .env: the default call forces the key", () => {
   keepTelegramBacklogOnColdBoot();
   expect((telegram(path).extra as Record<string, unknown>).drop_pending_on_cold_boot).toBe(false);
 });
+
+// Codex integ-overlay S4: a YAML merge key (`<<`) on the telegram path left the effective value
+// true, since the yaml package reads `<<` as a plain key while Hermes (PyYAML) merges it. Under
+// sleep mode the merge is folded into plain keys first. `effective` reads the written file as
+// Hermes does: merges applied, the top-level `telegram:` block first, its promoted key over `extra`.
+function effective(text: string): unknown {
+  const doc = YAML.parse(text, { merge: true }) as Record<string, any>;
+  const section = doc.telegram && typeof doc.telegram === "object" ? doc.telegram : doc.platforms?.telegram ?? {};
+  if ("drop_pending_on_cold_boot" in section) return section.drop_pending_on_cold_boot;
+  return section.extra?.drop_pending_on_cold_boot ?? true;
+}
+
+const ANCHOR = "defaults: &defaults\n  enabled: true\n  extra:\n    drop_pending_on_cold_boot: true\n    other: 1\n";
+for (const [name, text] of [
+  ["a true beside a top-level merge (review S4)", "defaults: &defaults\n  enabled: true\ntelegram:\n  <<: *defaults\n  extra:\n    drop_pending_on_cold_boot: true\n"],
+  ["a true merged into the top-level block", `${ANCHOR}telegram:\n  <<: *defaults\n`],
+  ["a true merged into the top-level extra", "x: &x\n  drop_pending_on_cold_boot: true\n  other: 1\ntelegram:\n  extra:\n    <<: *x\n"],
+  ["a true merged into platforms.telegram", `${ANCHOR}platforms:\n  telegram:\n    <<: *defaults\n`],
+  ["a merge list, the first wins", "a: &a\n  drop_pending_on_cold_boot: true\nb: &b\n  drop_pending_on_cold_boot: false\ntelegram:\n  <<: [*a, *b]\n"],
+  ["a merge at the top of the file", "base: &base\n  telegram:\n    drop_pending_on_cold_boot: true\n<<: *base\n"],
+] as const) {
+  test(`sleep mode on: ${name} ends false, as Hermes reads it`, () => {
+    const path = join(home, "config.yaml");
+    writeFileSync(path, text);
+    expect(effective(text)).toBe(true);
+    keepTelegramBacklogOnColdBoot(true);
+    const after = readFileSync(path, "utf8");
+    expect(effective(after)).toBe(false);
+    expect(after).not.toContain("<<");
+    // Nothing else Hermes reads changed: the merged keys are kept, the anchor's own mapping is untouched.
+    const before = YAML.parse(text, { merge: true }) as Record<string, any>;
+    const now = YAML.parse(after, { merge: true }) as Record<string, any>;
+    if (before.defaults) expect(now.defaults).toEqual(before.defaults);
+    if (before.defaults?.extra?.other) expect((now.telegram ?? now.platforms.telegram).extra.other).toBe(1);
+    // A second run changes nothing.
+    keepTelegramBacklogOnColdBoot(true);
+    expect(readFileSync(path, "utf8")).toBe(after);
+  });
+}
+
+test("sleep mode on: a `<<` PyYAML could not merge (a scalar) is left as it is, with the warning", () => {
+  const path = join(home, "config.yaml");
+  const text = "telegram:\n  <<: 3\n  drop_pending_on_cold_boot: true\n";
+  writeFileSync(path, text);
+  keepTelegramBacklogOnColdBoot(true);
+  expect(YAML.parse(readFileSync(path, "utf8")).telegram).toEqual({ "<<": 3, drop_pending_on_cold_boot: true });
+  expect(logged()).toContain("telegram.drop_pending_on_cold_boot is true beside a YAML merge key");
+});
+
+test("sleep mode off: merge keys are never folded (today's behaviour)", () => {
+  const path = join(home, "config.yaml");
+  const text = `${ANCHOR}telegram:\n  <<: *defaults\nplatforms:\n  telegram:\n    <<: *defaults\n`;
+  writeFileSync(path, text);
+  keepTelegramBacklogOnColdBoot(false);
+  expect(readFileSync(path, "utf8")).toBe(text);
+});
