@@ -7,7 +7,7 @@
  *   - the real install entry point: adapter.py untouched with sleep mode off, patched with it on.
  */
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -190,6 +190,22 @@ describe("patchHermesTelegramConflict (the install step)", () => {
       expect(run.out.split("\n")).toContain(`agentvillage-install: telegram_conflict_patch=${word}`);
       expect(run.err).toContain("WARNING: Hermes Telegram conflict patch not in place");
       expect(readFileSync(path, "utf8")).toBe(text);
+    }
+  });
+
+  test("a folder the installer cannot write (the Hermes image's read-only /opt/hermes): write-failed, untouched, loud", () => {
+    const path = setup(upstream);
+    const dir = join(path, "..");
+    chmodSync(dir, 0o555);
+    try {
+      const run = quiet(() => patchHermesTelegramConflict(() => path));
+      expect(run.value).toBe("write-failed");
+      expect(run.out.split("\n")).toContain("agentvillage-install: telegram_conflict_patch=write-failed");
+      expect(run.err).toContain("WARNING: Hermes Telegram conflict patch not in place (write-failed");
+      expect(readFileSync(path, "utf8")).toBe(upstream);
+      expect(readdirSync(dir)).toEqual(["adapter.py"]);
+    } finally {
+      chmodSync(dir, 0o755);
     }
   });
 
