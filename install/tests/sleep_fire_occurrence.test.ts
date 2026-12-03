@@ -283,3 +283,68 @@ test.skipIf(!REF)("S5 with Hermes's claim functions: a live ticker claim taken i
   expect(JSON.parse(py("manual_claim", id))).toBe(false);
   expect(existsSync(join(home, "cron/jobs.json"))).toBe(true);
 }, 60_000);
+
+// ── review S1 (#645): one run per slot, also across fires (`--slot`) ──
+// `fire` had no occurrence key: the control plane retrying a slot whose reply it lost (the run done
+// on the box) ran the job again, and a run past Hermes's 300 s claim lease was not seen as in
+// progress by a second fire. With the slot's instant, a fire of a slot already run (last_run_at at
+// or after it, last_status ok) or still being run by a live fire runs nothing.
+
+const SLOT = () => iso(Date.now() - 60_000);
+
+test("review S1: a fire repeated for the same slot after the first ran runs nothing: `skipped`, exit 0, no Hermes call", () => {
+  pausedEvening();
+  const slot = SLOT();
+  const s = stand();
+  expect(fireCommand(s.ctx, "evening", slot)).toMatchObject({ code: EXIT.done, out: { ok: true, outcome: "succeeded", paused: true } });
+  const n = s.calls.length;
+  const again = fireCommand(s.ctx, "evening", slot);
+  expect(again).toEqual({ code: EXIT.done, out: { ok: true, job: "evening", id: ID, outcome: "skipped", ranBy: "earlier-run", lastRunAt: job().last_run_at, lastStatus: "ok", paused: true } });
+  expect(s.runs).toBe(1);
+  expect(s.calls.slice(n)).toEqual([]);
+  // An older slot after a later run: not caught up either.
+  expect(fireCommand(s.ctx, "evening", iso(Date.parse(slot) - 86_400_000)).out).toMatchObject({ outcome: "skipped" });
+  expect(s.runs).toBe(1);
+});
+
+test("review S1: a second fire of the slot while the first's run is still under way (past Hermes's claim lease) runs nothing: `in-progress`", () => {
+  pausedEvening();
+  const slot = SLOT();
+  let inner: ReturnType<typeof fireCommand> | undefined;
+  const s = stand({
+    run: (n) => {
+      // The first fire's run, 330 s in: Hermes's claim (300 s) no longer counts, last_run_at not yet written.
+      if (n === 1) inner = fireCommand(s.ctx, "evening", slot);
+    },
+  });
+  expect(fireCommand(s.ctx, "evening", slot)).toMatchObject({ code: EXIT.done, out: { outcome: "succeeded", paused: true } });
+  expect(inner).toMatchObject({ code: EXIT.done, out: { ok: true, job: "evening", id: ID, outcome: "in-progress", ranBy: "fire" } });
+  expect(s.runs).toBe(1);
+});
+
+test("review S1: a slot whose run failed (last_status error) is fired again: a retry, one more run", () => {
+  pausedEvening({ last_run_at: iso(Date.now() - 1000), last_status: "error" });
+  const s = stand();
+  expect(fireCommand(s.ctx, "evening", SLOT())).toMatchObject({ code: EXIT.done, out: { outcome: "succeeded" } });
+  expect(s.runs).toBe(1);
+});
+
+test("review S1: a fire of the next slot after the last one ran runs, as before", () => {
+  pausedEvening({ last_run_at: iso(Date.now() - 86_400_000), last_status: "ok" });
+  const s = stand();
+  expect(fireCommand(s.ctx, "evening", SLOT())).toMatchObject({ code: EXIT.done, out: { outcome: "succeeded" } });
+  expect(s.runs).toBe(1);
+});
+
+test("review S1: a slot that is not an ISO instant with its zone is refused before anything changes", () => {
+  for (const bad of ["", "yesterday", "2026-12-03", "2026-12-03T19:00:00", "2026-13-03T19:00:00Z", "1764788400000", `${SLOT()} `]) {
+    pausedEvening();
+    const s = stand();
+    expect(fireCommand(s.ctx, "evening", bad)).toEqual({ code: EXIT.refused, out: { ok: false, error: "invalid-slot" } });
+    expect(s.calls).toEqual([]);
+  }
+  for (const good of ["2026-12-03T19:00:00Z", "2026-12-03T19:00:00.123+05:30", "2026-12-03T19:00-08:00"]) {
+    pausedEvening();
+    expect(fireCommand(stand().ctx, "evening", good).out.error).not.toBe("invalid-slot");
+  }
+});

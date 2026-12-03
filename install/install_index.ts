@@ -239,6 +239,8 @@ export interface StoredCronJob {
   enabled?: boolean;
   state?: string;
   paused_at?: string | null;
+  /** The reason Hermes stores with a pause: `--paused-reason` on a create; a later CLI pause stores none, a resume clears it. */
+  paused_reason?: string | null;
 }
 
 // storedJobEnabled (Hermes's pause state) lives in message-labels.ts and is re-exported above.
@@ -804,6 +806,8 @@ export const SLEEP_PAUSED_REASON = "Sleep mode: the control plane fires this job
  * that would run without it (created paused, or paused in place while running). Jobs the post-village
  * policy covers and the pending alert are never listed: their own gates decide. When sleep mode is
  * off again, the reconcile resumes each listed job that is still paused and not held, and empties the list.
+ * A job is listed before its pause (review S1), so an install killed part-way leaves a listed job running
+ * (harmless: switch-off finds it running), never a paused job unlisted.
  */
 export function sleepPausedPath(home: string): string {
   return join(home, "av-events", "sleep-paused.json");
@@ -848,9 +852,17 @@ export function recordSleepPaused(home: string, ids: Iterable<string>): void {
  * listed for the next roll and is named; a job the list names that is found running (a pause back
  * that failed, a resume from elsewhere) has a passed slot re-anchored before it leaves the list.
  * Unreadable jobs or holds keep the whole list.
+ *
+ * A job still paused with sleep mode's own reason counts as listed (review S1): sleep mode created it
+ * paused, and nothing has resumed or paused it since (Hermes clears the reason on a resume, and a CLI
+ * pause stores none), but the install that created it was killed before it could list it. On a box
+ * that never ran sleep mode no job carries that reason, so nothing changes there.
  */
 export function resumeSleepPaused(home: string, runHermes: (args: string[]) => void, readJobs: () => StoredCronJob[], failed: string[], now: Date = new Date()): void {
-  const listed = readSleepPaused(home);
+  const adopted = readJobs()
+    .filter((job) => job.paused_reason === SLEEP_PAUSED_REASON && !storedJobEnabled(job) && HERMES_JOB_ID_RE.test(job.id))
+    .map((job) => job.id);
+  const listed = [...new Set([...readSleepPaused(home), ...adopted])];
   if (listed.length === 0) return;
   const holds = readHolds(home);
   if (holds.status !== "ok" || "unreadable" in readJobsStore(home)) {
@@ -1099,8 +1111,6 @@ export function reconcileDigestCronJobs(
   // not installed (an existing one is removed as retired; `install/sleep.ts wake` runs it when
   // stale), and every other job is created, and kept, paused for the control plane to fire.
   const sleep = sleepModeOn(env);
-  // The jobs this run pauses that would run without sleep mode (sleep-paused.json).
-  const sleepPaused: string[] = [];
   const activeSpecs = DIGEST_CRON_SPECS.filter(
     (spec) => (spec.name !== "Edge — token usage audit" || !tokenUsageAuditCronDisabled(argv, env))
       && !(sleep && spec.name === KNOWLEDGE_SYNC_JOB),
@@ -1123,6 +1133,19 @@ export function reconcileDigestCronJobs(
     } catch {
       failed.push(job.name);
       console.warn(`  warning: ${why} pause could not be confirmed; existing job preserved`);
+      return false;
+    }
+  };
+  // Review S1: a job sleep mode pauses that would run without it is listed before its pause, so an
+  // install killed in between leaves it listed (switch-off resumes it), never paused and unlisted.
+  // A list that cannot be written leaves the job as it is, named failed, for the next roll.
+  const listSleepPaused = (job: { id: string; name: string }): boolean => {
+    try {
+      recordSleepPaused(home, [job.id]);
+      return true;
+    } catch {
+      failed.push(job.name);
+      console.warn(`  warning: sleep mode could not list cron ${printableJobName(job.name)} before pausing it; left as it is until the next roll`);
       return false;
     }
   };
@@ -1195,9 +1218,8 @@ export function reconcileDigestCronJobs(
     installed.push(job.id);
     if (policyOff(spec.name) && !settlePolicyOff(job)) continue;
     if (sleep && !policyOff(spec.name)) {
-      const wasRunning = storedJobEnabled(job);
+      if (storedJobEnabled(job) && !postVillageKeyForJob(spec.name) && !listSleepPaused(job)) continue;
       if (!settlePolicyOff(job, "sleep mode")) continue;
-      if (wasRunning && !postVillageKeyForJob(spec.name)) sleepPaused.push(job.id);
     }
     ensureCronScriptInstalled(spec, home, promptsDir);
     const stale = staleShapeFields(job, spec, readCronPromptBody(spec, promptsDir).trimEnd());
@@ -1229,9 +1251,8 @@ export function reconcileDigestCronJobs(
       if (policyOff(spec.name) || (spec.name === PENDING_ALERT_JOB && pendingSwitch === "off")) {
         if (!settlePolicyOff(job)) continue;
       } else if (sleep) {
-        const wasRunning = storedJobEnabled(job);
+        if (storedJobEnabled(job) && !postVillageKeyForJob(spec.name) && spec.name !== PENDING_ALERT_JOB && !listSleepPaused(job)) continue;
         if (!settlePolicyOff(job, "sleep mode")) continue;
-        if (wasRunning && !postVillageKeyForJob(spec.name) && spec.name !== PENDING_ALERT_JOB) sleepPaused.push(job.id);
       }
       // Migrate only jobs still sitting on the old synchronized default
       // (e.g. "0 8 * * *") to their staggered slot. Anything else is a
@@ -1316,19 +1337,18 @@ export function reconcileDigestCronJobs(
         console.warn(`  warning: could not read back cron "${spec.name}" — it may be running`);
         failed.push(spec.name);
       }
-    } else if (sleep && !createFailed) {
-      // A Hermes that took the create and not `--paused`: pause it now, read back.
+    } else if (sleep) {
+      // Listed as soon as it is read back, a create that Hermes saved and then failed on too (review S1);
+      // a Hermes that took the create and not `--paused`: pause it now, read back.
       const fresh = created === undefined ? undefined : readCronJobs().find((entry) => entry.id === created);
-      if (!fresh) {
+      if (fresh) {
+        if (listSleepPaused(fresh)) settlePolicyOff(fresh, "sleep mode");
+      } else if (!createFailed) {
         console.warn(`  warning: could not read back cron "${spec.name}" — it may be running`);
         failed.push(spec.name);
-      } else {
-        settlePolicyOff(fresh, "sleep mode");
-        sleepPaused.push(fresh.id);
       }
     }
   }
-  if (sleep) recordSleepPaused(home, sleepPaused);
   writeInstalledJobIds(home, installed);
   // A job can fail twice (its pause and its shape edit): named once.
   const failedNames = [...new Set(failed)];

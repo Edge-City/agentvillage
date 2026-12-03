@@ -6,7 +6,9 @@
  * install/jobs.ts is:
  *
  *   bun install/sleep.ts jobs               the jobs the control plane fires, read now
- *   bun install/sleep.ts fire --job <name>  run one paused job once, now (`daily-digest`, or its key `brief`)
+ *   bun install/sleep.ts fire --job <name> [--slot <ISO>]
+ *                                           run one paused job once, now (`daily-digest`, or its key `brief`);
+ *                                           with the slot's instant, at most once for that slot
  *   bun install/sleep.ts wake               at box start or resume: jobs found running paused; the knowledge sync, when stale
  *   bun install/sleep.ts quiesce            before suspend or stop: the last backup and events, bounded
  *
@@ -24,7 +26,7 @@
  * policy, a resident's or an admin's hold, and the pending alert's switch.
  */
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync, execFileSync } from "node:child_process";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
@@ -297,7 +299,12 @@ export function claimLive(stamp: unknown, nowMs: number): boolean {
   const at = Date.parse(String((stamp as { at?: unknown }).at ?? ""));
   const age = nowMs - at;
   if (!Number.isFinite(age) || age < 0 || age >= FIRE_CLAIM_TTL_MS) return false;
-  const [host, pid] = String((stamp as { by?: unknown }).by ?? "").split(":");
+  return ownerLive((stamp as { by?: unknown }).by);
+}
+
+/** A stamp's owner (`host:pid[:token]`) as Hermes reads it: live unless it is a pid on this host that no longer exists. */
+function ownerLive(by: unknown): boolean {
+  const [host, pid] = String(by ?? "").split(":");
   if (!host || !pid || !/^\d+$/.test(pid) || host !== hostname()) return true;
   try {
     process.kill(Number(pid), 0);
@@ -305,6 +312,67 @@ export function claimLive(stamp: unknown, nowMs: number): boolean {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code !== "ESRCH";
   }
+}
+
+// ── one run per slot, across fires (review S1 on #645) ──
+
+/** `--slot`: an ISO 8601 instant with its zone (`Z` or `±HH:MM`), as the control plane names an occurrence. */
+const SLOT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/** The slot's instant as epoch ms, or null when `text` is not one. */
+export function parseSlot(text: string): number | null {
+  if (!SLOT_RE.test(text)) return null;
+  const ms = Date.parse(text);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * `$HERMES_HOME/av-events/sleep-fire-slots.json`, `{"version":1,"jobs":{"<id>":{slot, at, by}}}`: per job, the
+ * newest slot a `fire` went on to run, when and by which process (`host:pid`). Written under the jobs lock just
+ * before the lock is released for the run, so a second fire of that slot sees it while the first is still alive,
+ * however long its run takes (Hermes's claim lease is 300 s, the run's cap 360 s, and `last_run_at` is written
+ * only when the run ends). Once the run ends, `last_run_at` speaks for it.
+ */
+export function fireSlotsPath(home: string): string {
+  return join(home, "av-events", "sleep-fire-slots.json");
+}
+
+type FireSlot = { slot?: unknown; at?: unknown; by?: unknown };
+
+function readFireSlots(home: string): Record<string, FireSlot> {
+  try {
+    const value = JSON.parse(readFileSync(fireSlotsPath(home), "utf8")) as { version?: unknown; jobs?: unknown };
+    return value.version === 1 && value.jobs && typeof value.jobs === "object" && !Array.isArray(value.jobs) ? value.jobs as Record<string, FireSlot> : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeFireSlot(home: string, id: string, entry: FireSlot): void {
+  const path = fireSlotsPath(home);
+  mkdirSync(join(home, "av-events"), { recursive: true, mode: 0o700 });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify({ version: 1, jobs: { ...readFireSlots(home), [id]: entry } })}\n`, { mode: 0o600 });
+  renameSync(tmp, path);
+}
+
+/**
+ * Whether this slot (or a later one) of the job was already taken, and by whom, or null: `skipped` when its
+ * `last_run_at` is at or after the slot with `last_status` ok (a run that failed may be fired again); `in-progress`
+ * while a live fire took a slot at or after it (its process alive, within FIRE_WORST_CASE_MS and a minute).
+ */
+function slotTaken(home: string, job: StoredJob, slotMs: number, nowMs: number): Record<string, unknown> | null {
+  const lastRun = typeof job.last_run_at === "string" ? Date.parse(job.last_run_at) : NaN;
+  if (job.last_status === "ok" && Number.isFinite(lastRun) && lastRun >= slotMs) {
+    return { outcome: "skipped", ranBy: "earlier-run", lastRunAt: job.last_run_at, lastStatus: job.last_status };
+  }
+  const taken = readFireSlots(home)[job.id];
+  const takenSlot = typeof taken?.slot === "string" ? parseSlot(taken.slot) : null;
+  const age = nowMs - Date.parse(String(taken?.at ?? ""));
+  if (takenSlot !== null && takenSlot >= slotMs && Number.isFinite(age) && age >= 0 && age < FIRE_WORST_CASE_MS + 60_000 && ownerLive(taken?.by)) {
+    return { outcome: "in-progress", ranBy: "fire" };
+  }
+  return null;
 }
 
 /**
@@ -366,10 +434,17 @@ function notPaused(state: PauseState, extra: Record<string, unknown>): Result {
  * its slot) nothing runs (`slot-due`), since a tick could take it before the run's claim. Otherwise
  * no tick can take this occurrence before the run claims it, and Hermes's claim keeps the rest. A
  * run Hermes answers `skipped` (another owner had the claim) is read back the same way.
+ *
+ * One run per slot, across fires (review S1 on #645): given `slot` (the occurrence's instant, `--slot`), a fire of
+ * a slot that already ran (`skipped`) or that a live fire is running (`in-progress`) answers so, exit 0, before any
+ * change (slotTaken); one that goes on to run records the slot first (sleep-fire-slots.json). So the control plane
+ * may retry a slot whose reply it lost. Without `slot` nothing here changes: every fire runs.
  */
-export function fireCommand(ctx: FireContext, job: string): Result {
+export function fireCommand(ctx: FireContext, job: string, slot?: string): Result {
   const name = sleepJobName(job);
   if (!name) return refused("invalid-job");
+  const slotMs = slot === undefined ? null : parseSlot(slot);
+  if (slot !== undefined && slotMs === null) return refused("invalid-slot");
   const key = sleepJobKey(name)!;
   const clock = ctx.clock ?? Date.now;
   const deadline = clock() + FIRE_WORST_CASE_MS;
@@ -391,6 +466,8 @@ export function fireCommand(ctx: FireContext, job: string): Result {
     id = named[0]!.id;
     const why = fireRefusal(ctx.home, key, named[0]! as Record<string, unknown>, ctx.env);
     if (why) return refused(why, { job: key });
+    const taken = slotMs === null ? null : slotTaken(ctx.home, named[0]!, slotMs, clock());
+    if (taken) return ok({ job: key, id, ...taken, paused: !storedJobEnabled(named[0]!) });
     const wasPaused = !storedJobEnabled(named[0]!);
     lastRunBefore = named[0]!.last_run_at;
     // A job left running fires on the ticker and catches up at each wake: under sleep mode it always ends paused.
@@ -429,6 +506,14 @@ export function fireCommand(ctx: FireContext, job: string): Result {
     }
     if (ready === "unreadable" || ready === "missing") settled = { outcome: ready };
     else settled = otherOwner(ready, lastRunBefore, clock()) ?? (missedSlot(ready, new Date(clock() + FIRE_SLOT_GUARD_MS)) ? { outcome: "slot-due" } : null);
+    // This fire goes on to run the slot: recorded while the lock is still ours, for a second fire to see.
+    if (!settled && slotMs !== null && holdsLock(lock)) {
+      try {
+        writeFireSlot(ctx.home, id, { slot: new Date(slotMs).toISOString(), at: new Date(clock()).toISOString(), by: `${hostname()}:${process.pid}` });
+      } catch {
+        // best effort: once the run ends, its last_run_at keeps the slot
+      }
+    }
   } finally {
     lock.release();
   }
@@ -651,8 +736,15 @@ export async function runSleepCommand(argv: string[], home: string = hermesHome(
     if (command === "wake" && rest.length === 0) return await wakeCommand(home);
     if (command === "quiesce" && rest.length === 0) return quiesceCommand(home);
     if (command === "fire") {
-      if (rest.length !== 2 || rest[0] !== "--job" || !rest[1] || rest[1].length > 64) return refused("usage");
-      return fireCommand(defaultFireContext(home), rest[1]);
+      // `--job <name>` and an optional `--slot <ISO>`, in either order, each once.
+      const flags = new Map<string, string>();
+      for (let i = 0; i < rest.length; i += 2) {
+        const [flag, value] = [rest[i]!, rest[i + 1]];
+        if ((flag !== "--job" && flag !== "--slot") || flags.has(flag) || !value || value.length > 64) return refused("usage");
+        flags.set(flag, value);
+      }
+      if (!flags.has("--job")) return refused("usage");
+      return fireCommand(defaultFireContext(home), flags.get("--job")!, flags.get("--slot"));
     }
     return refused("unknown-command");
   } catch {
