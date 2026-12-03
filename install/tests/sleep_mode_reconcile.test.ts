@@ -10,7 +10,7 @@ import { SLEEP_PAUSED_REASON, readSleepPaused, recordSleepPaused, resumeSleepPau
 // installed at all (`bun install/sleep.ts wake` runs it when stale); every other job is installed,
 // and kept, paused, for the control plane to fire (`bun install/sleep.ts fire`). Off, nothing changes.
 
-const keys = ["HERMES_HOME", "HERMES_BIN", "INDEX_API_KEY", "TOKEN_USAGE_AUDIT_CRON", "FAKE_HERMES_FAIL", "FAKE_HERMES_NOOP", "FAKE_HERMES_PAUSED", "PENDING_ALERT_ENABLED", "AV_SLEEP_MODE"];
+const keys = ["HERMES_HOME", "HERMES_BIN", "INDEX_API_KEY", "TOKEN_USAGE_AUDIT_CRON", "FAKE_HERMES_FAIL", "FAKE_HERMES_NOOP", "FAKE_HERMES_PAUSED", "FAKE_HERMES_FAIL_AFTER", "FAKE_HERMES_HANG", "FAKE_HERMES_HANG_AFTER", "FAKE_HERMES_HANG_NTH", "PENDING_ALERT_ENABLED", "AV_SLEEP_MODE"];
 let saved: Record<string, string | undefined>;
 let home: string;
 const repo = join(import.meta.dir, "../..");
@@ -253,4 +253,99 @@ test("off again: unreadable jobs keep the whole list, with no Hermes call", () =
   expect(result.calls).toEqual([]);
   expect(result.failed).toEqual(["sleep-paused jobs"]);
   expect(readSleepPaused(home)).toEqual([job.id as string]);
+});
+
+// ── review S1 (#644): the list must survive an install killed part-way ──
+// The list was written once, after every pause and create: an install the control plane's exec limit
+// killed in between left jobs paused and unlisted, and switching sleep mode off never resumed them.
+// Here the reconcile runs in a child process, as the installer does, so it can be killed while a
+// Hermes call hangs; the hung fake Hermes is then killed by the pid it wrote.
+const CHILD = `import { reconcileDigestCronJobs } from ${JSON.stringify(join(repo, "install/install_index.ts"))};
+console.log = console.warn = () => {};
+reconcileDigestCronJobs({ ...process.env }, ["bun", "install.ts"]);`;
+async function killedRoll(extra: Record<string, string>): Promise<void> {
+  const pidFile = join(home, "hermes-hang.pid");
+  const child = Bun.spawn([process.execPath, "-e", CHILD], { env: { ...process.env, ...extra }, stdout: "ignore", stderr: "ignore" });
+  const start = Date.now();
+  while (!existsSync(pidFile) && child.exitCode === null && Date.now() - start < 60_000) await Bun.sleep(50);
+  child.kill("SIGKILL");
+  await child.exited;
+  const hung = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8").trim()) : NaN;
+  if (Number.isInteger(hung) && hung > 0) {
+    try {
+      process.kill(hung, "SIGKILL");
+    } catch {
+      // already gone
+    }
+  }
+  rmSync(pidFile, { force: true });
+  expect(Number.isInteger(hung)).toBe(true); // it hung where it was asked to, and was killed there
+}
+const running = () => jobs().filter((job) => storedJobEnabled(job)).map((job) => job.name).sort();
+
+// [what hangs, how many of the three the killed run paused, another sleep-on install before the switch-off]
+test.each([
+  ["pause 2 of 3, before it saves", { FAKE_HERMES_HANG_NTH: "pause:2" }, 1, false],
+  ["pause 3 of 3, before it saves", { FAKE_HERMES_HANG_NTH: "pause:3" }, 2, false],
+  ["pause 3 of 3, before it saves", { FAKE_HERMES_HANG_NTH: "pause:3" }, 2, true],
+  // Hermes saved the pause, and the install died before its next step: the job must already be listed.
+  ["pause 1 of 3, after it saved", { FAKE_HERMES_HANG_AFTER: "pause" }, 1, false],
+] as const)("review S1: an install killed at %s (%o), %i of 3 paused, another sleep-on install after it: %p; then switched off: every job that ran awake runs again", async (_what, hang, paused, between) => {
+  expect(reconcile()).toEqual([]);
+  const ranAwake = running();
+  await killedRoll({ AV_SLEEP_MODE: "1", ...hang });
+  expect(jobs().filter((job) => ranAwake.includes(job.name) && !storedJobEnabled(job))).toHaveLength(paused);
+  if (between) {
+    process.env.AV_SLEEP_MODE = "1";
+    expect(reconcile()).toEqual([]);
+    delete process.env.AV_SLEEP_MODE;
+  }
+  expect(reconcile()).toEqual([]);
+  expect(running()).toEqual(ranAwake);
+  expect(existsSync(join(home, "av-events/sleep-paused.json"))).toBe(false);
+}, 120_000);
+
+test("review S1: a sleep-mode create Hermes saved, the install killed before it read it back, then switched off: the job runs", async () => {
+  expect(reconcile()).toEqual([]);
+  const ranAwake = running();
+  save(jobs().filter((job) => job.name !== "Edge — evening questions"));
+  await killedRoll({ AV_SLEEP_MODE: "1", FAKE_HERMES_HANG_AFTER: "create" });
+  const created = jobs().find((job) => job.name === "Edge — evening questions");
+  expect(storedJobEnabled(created)).toBe(false);
+  expect(created.paused_reason).toBe(SLEEP_PAUSED_REASON);
+  expect(readSleepPaused(home)).not.toContain(created.id); // killed before its read-back: only its reason says sleep mode paused it
+  expect(reconcile()).toEqual([]);
+  expect(running()).toEqual(ranAwake);
+}, 120_000);
+
+test("review S1: a sleep-mode create that Hermes saved and then failed is listed (and named failed); switched off, it runs", () => {
+  process.env.AV_SLEEP_MODE = "1";
+  process.env.FAKE_HERMES_FAIL_AFTER = "create";
+  expect(reconcile()).toContain("Edge — evening questions");
+  const listed = readSleepPaused(home).map((id) => jobs().find((job) => job.id === id)?.name).sort();
+  expect(listed).toEqual(["Edge — evening questions", "Edge — memory signal sync", "Edge — token usage audit"]);
+  delete process.env.FAKE_HERMES_FAIL_AFTER;
+  delete process.env.AV_SLEEP_MODE;
+  expect(reconcile()).toEqual([]);
+  for (const name of listed) expect(storedJobEnabled(jobs().find((job) => job.name === name))).toBe(true);
+});
+
+test("review S1: switched off with no list, only a job still carrying sleep mode's reason is resumed: not one paused since (reason cleared), not a held one", () => {
+  process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]);
+  rmSync(join(home, "av-events/sleep-paused.json"));
+  const all = jobs();
+  // A CLI pause stores no reason (Hermes pause_job), so a job paused since is not sleep mode's to resume.
+  all.find((job) => job.name === "Edge — memory signal sync").paused_reason = null;
+  save(all);
+  const audit = all.find((job) => job.name === "Edge — token usage audit");
+  writeFileSync(join(home, "av-events/job-holds.json"), JSON.stringify({ version: 1, holds: { [audit.id]: "paused" } }));
+  delete process.env.AV_SLEEP_MODE;
+  expect(reconcile()).toEqual([]);
+  const enabled = (name: string) => storedJobEnabled(jobs().find((job) => job.name === name));
+  expect(enabled("Edge — evening questions")).toBe(true);
+  expect(enabled("Edge — memory signal sync")).toBe(false);
+  expect(enabled("Edge — token usage audit")).toBe(false);
+  expect(enabled("Edge — daily digest")).toBe(false);
+  expect(enabled("Edge — pending opportunity")).toBe(false);
 });

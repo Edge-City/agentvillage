@@ -19,7 +19,8 @@
  * - `next_run_at` is computed from now in Asia/Kolkata on create, and on a
  *   schedule edit unless the job is paused (:1994-2004); `cron edit` keeps
  *   the id and the pause state;
- * - `pause` clears `enabled`, sets `state: paused` and `paused_at`, and keeps
+ * - `pause` clears `enabled`, sets `state: paused` and `paused_at`, stores the
+ *   CLI's reason (none: `paused_reason: null`, pause_job :2038-2048), and keeps
  *   `next_run_at`; `resume` keeps a `next_run_at` already due (so the next
  *   tick fires it, :2080-2105) and recomputes a future one;
  * - a script must exist under `$HERMES_HOME/scripts/`;
@@ -33,7 +34,9 @@
  * FAKE_HERMES_PAUSED=ignore creates the job running despite it;
  * FAKE_HERMES_HANG=<sub> hangs before acting, and FAKE_HERMES_HANG_AFTER=<sub>
  * hangs after saving (each writes its pid to `$HERMES_HOME/hermes-hang.pid`),
- * as a hung CLI would, until it is killed.
+ * as a hung CLI would, until it is killed. FAKE_HERMES_HANG_NTH=<sub>:<n>
+ * hangs before acting on the nth `cron <sub>` call this home has seen (the
+ * calls log counts), and FAKE_HERMES_FAIL_AFTER=<sub> saves and then exits 1.
  * - `cron run <id>` (install/sleep.ts fire) refuses a paused job with Hermes's
  *   line and exit 0, else appends `{id}` to `$HERMES_HOME/hermes-runs.jsonl` and
  *   prints `Ran now: succeeded.` (`failed.` with FAKE_HERMES_RUN_OUTCOME=failed).
@@ -126,7 +129,14 @@ const [, sub, ...rest] = argv;
 const jobs = load();
 if (process.env.FAKE_HERMES_FAIL && process.env.FAKE_HERMES_FAIL === sub) fail(`forced failure of ${sub}`);
 if (process.env.FAKE_HERMES_HANG && process.env.FAKE_HERMES_HANG === sub) await hang();
+const hangNth = /^([a-z]+):(\d+)$/.exec(process.env.FAKE_HERMES_HANG_NTH ?? "");
+if (hangNth && hangNth[1] === sub) {
+  const seen = readFileSync(join(home, "hermes-calls.jsonl"), "utf8").trim().split("\n")
+    .filter((line) => { const args = JSON.parse(line) as string[]; return args[0] === "cron" && args[1] === sub; }).length;
+  if (seen === Number(hangNth[2])) await hang();
+}
 const hangAfter = process.env.FAKE_HERMES_HANG_AFTER === sub;
+const failAfter = process.env.FAKE_HERMES_FAIL_AFTER === sub;
 if (process.env.FAKE_HERMES_NOOP && process.env.FAKE_HERMES_NOOP === sub) process.exit(0);
 
 if (sub === "create") {
@@ -159,6 +169,7 @@ if (sub === "create") {
   jobs.push(job);
   save(jobs);
   if (hangAfter) await hang();
+  if (failAfter) fail(`forced failure of ${sub} after saving`);
   process.stdout.write(`Created job: ${job.id}\n`);
   process.exit(0);
 }
@@ -182,7 +193,7 @@ if (sub === "edit") {
   if (flags.includes("--agent")) job.no_agent = false;
   if (flags.includes("--failure-deliver")) job.failure_deliver = flag(flags, "--failure-deliver");
 } else if (sub === "pause") {
-  Object.assign(job, { enabled: false, state: "paused", paused_at: new Date().toISOString() });
+  Object.assign(job, { enabled: false, state: "paused", paused_at: new Date().toISOString(), paused_reason: null });
 } else if (sub === "resume") {
   const stored = typeof job.next_run_at === "string" ? Date.parse(job.next_run_at) : NaN;
   const due = Number.isFinite(stored) && stored <= Date.now();
@@ -208,6 +219,7 @@ if (sub === "edit") {
 }
 save(jobs);
 if (hangAfter) await hang();
+if (failAfter) fail(`forced failure of ${sub} after saving`);
 process.exit(0);
 
 /** The `plugins` subcommands the Index plugin step could run (see the header); always exits. */
