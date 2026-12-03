@@ -1,0 +1,130 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+
+import { DIGEST_CRON_SPECS, SLEEP_PAUSED_REASON, readSleepPaused, reconcileDigestCronJobs, storedJobEnabled, templateJobName } from "../install_index";
+import { EXIT, type JobsContext, runJobsCommand } from "../jobs";
+import { runPauseJob } from "../../skills/index-network/scripts/pause-job";
+
+// v3 sleep mode (docs/sleep-mode.md): no path the overlay offers may put an Edge job back on Hermes's
+// ticker. `jobs.ts set --enabled true` is refused (`sleep-mode`); `jobs.ts add` creates the template
+// job paused and lists it for the switch back; a resident's resume (pause-job.ts) clears the hold only.
+// Off, each behaves as before.
+
+const keys = ["HERMES_HOME", "HERMES_BIN", "INDEX_API_KEY", "TOKEN_USAGE_AUDIT_CRON", "FAKE_HERMES_PAUSED", "AV_SLEEP_MODE"];
+let saved: Record<string, string | undefined>;
+let home: string;
+let bin: string;
+const repo = join(import.meta.dir, "../..");
+
+beforeEach(() => {
+  saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  for (const key of keys) delete process.env[key];
+  home = mkdtempSync(join(tmpdir(), "av-test-sleep-jobs-"));
+  process.env.HERMES_HOME = home;
+  process.env.INDEX_API_KEY = "synthetic-not-an-api-key";
+  bin = join(home, "hermes");
+  writeFileSync(bin, `#!/usr/bin/env bash\nexec "${process.execPath}" "${join(repo, "install/tests/fake_hermes.ts")}" "$@"\n`);
+  chmodSync(bin, 0o755);
+  process.env.HERMES_BIN = bin;
+  writeFileSync(join(home, "config.yaml"), "timezone: Asia/Kolkata\n");
+  const files = DIGEST_CRON_SPECS.flatMap((spec) => [spec.promptFile, spec.scriptFile]).filter((file): file is string => Boolean(file));
+  for (const file of [...files, "index-network/prompts/ask-questions.md"]) {
+    const target = join(home, "skills", file);
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(join(repo, "skills", file), target);
+  }
+});
+afterEach(() => {
+  rmSync(home, { recursive: true, force: true });
+  for (const key of keys) if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
+});
+
+function quiet<T>(fn: () => T): T {
+  const log = console.log, warn = console.warn;
+  console.log = console.warn = () => {};
+  try {
+    return fn();
+  } finally {
+    console.log = log;
+    console.warn = warn;
+  }
+}
+const reconcile = () => quiet(() => reconcileDigestCronJobs({ ...process.env }, ["bun", "install.ts"]));
+const jobs = (): any[] => JSON.parse(readFileSync(join(home, "cron/jobs.json"), "utf8")).jobs;
+const byName = (name: string) => jobs().find((job) => job.name === name);
+const calls = (): string[][] => readFileSync(join(home, "hermes-calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+const ctx = (): JobsContext => ({
+  home,
+  hermes: (args) => { execFileSync(bin, args, { stdio: ["ignore", "ignore", "ignore"], env: process.env }); },
+  hermesReady: () => true,
+  now: new Date(),
+});
+const jobsCmd = (...argv: string[]) => quiet(() => runJobsCommand(argv, ctx()));
+const pauseJob = (...argv: string[]) => quiet(() => runPauseJob([...argv, "--home", home]));
+
+test("set --enabled true: refused under sleep mode before anything changes; off, it resumes as before", () => {
+  process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]);
+  const n = calls().length;
+  expect(jobsCmd("set", "--job", "evening", "--enabled", "true")).toEqual({ code: EXIT.refused, out: { ok: false, error: "sleep-mode" } });
+  expect(calls()).toHaveLength(n);
+  expect(storedJobEnabled(byName("Edge — evening questions"))).toBe(false);
+  // Pausing is still allowed.
+  expect(jobsCmd("set", "--job", "evening", "--enabled", "false").code).toBe(EXIT.done);
+  delete process.env.AV_SLEEP_MODE;
+  expect(jobsCmd("set", "--job", "evening", "--enabled", "true")).toMatchObject({ code: EXIT.done, out: { ok: true, enabled: true } });
+  expect(storedJobEnabled(byName("Edge — evening questions"))).toBe(true);
+});
+
+test("add: under sleep mode the template job is created paused, with sleep mode's reason, and listed; off, created running", () => {
+  process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]);
+  expect(jobsCmd("add", "--template", "evening-ask", "--schedule", "0 19 * * *")).toMatchObject({ code: EXIT.done, out: { ok: true, result: "created" } });
+  const job = byName(templateJobName("evening-ask"));
+  expect(storedJobEnabled(job)).toBe(false);
+  expect(job.paused_reason).toBe(SLEEP_PAUSED_REASON);
+  expect(readSleepPaused(home)).toContain(job.id);
+
+  delete process.env.AV_SLEEP_MODE;
+  rmSync(join(home, "cron/jobs.json"));
+  rmSync(join(home, "av-events/sleep-paused.json"), { force: true });
+  expect(reconcile()).toEqual([]);
+  expect(jobsCmd("add", "--template", "evening-ask", "--schedule", "0 19 * * *")).toMatchObject({ code: EXIT.done });
+  expect(storedJobEnabled(byName(templateJobName("evening-ask")))).toBe(true);
+  expect(existsSync(join(home, "av-events/sleep-paused.json"))).toBe(false);
+});
+
+test("add: a Hermes that ignores --paused under sleep mode is a named failure", () => {
+  process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]);
+  process.env.FAKE_HERMES_PAUSED = "ignore";
+  expect(jobsCmd("add", "--template", "evening-ask", "--schedule", "0 19 * * *")).toMatchObject({ code: EXIT.failed, out: { ok: false, error: "sleep-paused-readback-mismatch" } });
+});
+
+test("a resident's resume under sleep mode clears the hold only: the job stays paused for the control plane to fire", () => {
+  process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]);
+  const id = byName("Edge — evening questions").id;
+  expect(pauseJob("pause", "--label", "Evening questions").out.ok).toBe(true);
+  const holds = () => JSON.parse(readFileSync(join(home, "av-events/job-holds.json"), "utf8")).holds;
+  expect(holds()[id]).toBe("paused");
+  const n = calls().length;
+  const resumed = pauseJob("resume", "--label", "Evening questions");
+  expect(resumed.out).toMatchObject({ ok: true, action: "resume", sleepMode: true });
+  expect(holds()[id]).toBe("active"); // a contact-style job holds `active` (pause-job.ts targetWord); fire honours it
+  expect(storedJobEnabled(byName("Edge — evening questions"))).toBe(false);
+  expect(calls().slice(n).some((a) => a[1] === "resume")).toBe(false);
+});
+
+test("a resident's resume with sleep mode off resumes the job on Hermes, as before", () => {
+  expect(reconcile()).toEqual([]);
+  expect(pauseJob("pause", "--label", "Evening questions").out.ok).toBe(true);
+  expect(storedJobEnabled(byName("Edge — evening questions"))).toBe(false);
+  const resumed = pauseJob("resume", "--label", "Evening questions");
+  expect(resumed.out.ok).toBe(true);
+  expect(resumed.out.sleepMode).toBeUndefined();
+  expect(storedJobEnabled(byName("Edge — evening questions"))).toBe(true);
+});

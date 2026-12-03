@@ -40,11 +40,12 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import YAML from "yaml";
 
-import { dotenvValue } from "./config";
+import { dotenvValue, sleepModeOn } from "./config";
 import { hermesBin, hermesExecEnv } from "./hermes_cli";
 import {
   DIGEST_CRON_SPECS,
   PROACTIVE_SHIM,
+  SLEEP_PAUSED_REASON,
   type DigestCronSpec,
   type StoredCronJob,
   cronCreateArgs,
@@ -55,6 +56,7 @@ import {
   installedJobsPath,
   persistedEnvVar,
   readCronPromptBody,
+  recordSleepPaused,
   staleShapeFields,
   storedJobEnabled,
   templateCronSpec,
@@ -694,6 +696,8 @@ function fleetDefaultCron(home: string, key: JobKey): ParsedCron {
 function setCommand(ctx: GuardedContext, req: SetRequest, applied: string[]): CommandResult {
   const { key, window, tz } = req;
   const policyKey = postVillageKeyForAction(key);
+  // v3 sleep mode (docs/sleep-mode.md): a running job would fire on Hermes's ticker; the control plane fires it.
+  if (req.enabled === true && sleepModeOn()) return refused("sleep-mode");
   if (req.enabled === true && policyKey && !postVillageAllowed(ctx.home, policyKey)) return refused("post-village-disabled");
   const job = theJob(ctx.home, key);
   if (isResult(job)) return job;
@@ -885,8 +889,12 @@ function addCommand(ctx: GuardedContext, req: AddRequest, applied: string[]): Co
     const promptBody = readCronPromptBody(spec, join(ctx.home, "skills")).trimEnd();
     if (found.jobs.length === 0) {
       const before = usableIds(ctx.home);
+      // v3 sleep mode (docs/sleep-mode.md): created paused, for the control plane to fire.
+      const sleep = sleepModeOn();
+      const createArgs = cronCreateArgs(spec, promptBody, ctx.home);
+      if (sleep && !createArgs.includes("--paused")) createArgs.push("--paused", "--paused-reason", SLEEP_PAUSED_REASON);
       try {
-        ctx.hermes(cronCreateArgs(spec, promptBody, ctx.home));
+        ctx.hermes(createArgs);
       } catch (err) {
         passUp(err);
         // A Hermes that created the job and then failed (or was killed) keeps its entry; otherwise none is left.
@@ -901,6 +909,9 @@ function addCommand(ctx: GuardedContext, req: AddRequest, applied: string[]): Co
       applied.push("create");
       id = created.id;
       if (postVillageKeyForAction(key) && storedJobEnabled(created)) return failed("post-village-paused-readback-mismatch", { applied: [...applied] });
+      if (sleep && storedJobEnabled(created)) return failed("sleep-paused-readback-mismatch", { applied: [...applied] });
+      // Listed so that switching sleep mode off runs it (install_index.ts resumeSleepPaused); a covered job keeps its own gate.
+      if (sleep && !postVillageKeyForAction(key)) recordSleepPaused(ctx.home, [created.id]);
       if (rawSchedule(created) !== cron.expr) return failed("schedule-readback-mismatch", { applied: [...applied] });
       writeIds(ctx, [...readInstalledIds(ctx.home), id]);
       result = "created";
