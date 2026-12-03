@@ -6,7 +6,7 @@ Run directly, not as root. The user the supervisor drops to is faked: `pwd.getpw
 process's own uid and gid (so no uid switch happens, as when the supervisor runs as the user) and a home in the test's
 folder. The hand-over of a root-owned home cannot happen unprivileged, so that one is called directly with another
 uid and with `os.fchown` recorded (its `os.fchmod` to 0700 is real); this process stands in for root (in the image the supervisor is root, and a fresh
-volume's top is root's). The real chown is shown in a container (box-image/README.md).
+volume's top is root's). The real chown and chmod are shown by CI's image check, start_home (box-image/README.md, "CI").
 
 The walk that checks the directories above the home starts at the supervisor's WALK_ROOT, "/" in the image. These
 tests point it at their own tmp_path (in the launcher, and by load_supervisor), so they pass wherever pytest's temp

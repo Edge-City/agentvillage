@@ -446,6 +446,23 @@ def test_the_readme_says_when_it_runs_what_it_proves_what_it_does_not_and_that_i
         assert words in ci, words
     for name in CHECKS:
         assert f"`{name}`" in ci, name
+    for words in ("(no check is ever skipped)", "`--mount type=volume,dst=/home/hermes,volume-nocopy=true`",
+                  "`/proc/net/tcp`, `tcp6` and\n  `unix`", "home /home/hermes: handed over", "allowlist",
+                  "`version`, `build` and `image inspect`", "its scope step has an arm for `box-image.yml`"):
+        assert words in ci, words
+    assert "=skipped" not in ci and "skipped when" not in ci
+
+
+def test_the_readme_says_what_ci_shows_and_what_still_needs_a_real_host():
+    readme = (BOX / "README.md").read_text()
+    built = readme.split("\n## What needs a built image to check\n", 1)[1].split("\n## ", 1)[0]
+    opening = built.split("\nEach item below", 1)[0]
+    assert "Nothing below has been seen yet" not in built and "No image has been built" not in built
+    for name in CHECKS:
+        assert f"`{name}`" in opening, name
+    for words in ("**the store's pin**", "**approvald's bind**", "**the uid\ndrop under a real gateway start**",
+                  "**a stop inside the host's limit with\nboth children's flushes**"):
+        assert words in opening, words
 
 
 # ---- the check script, run against a fake docker --------------------------------------------------------------------
