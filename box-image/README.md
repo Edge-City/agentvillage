@@ -18,7 +18,9 @@ the overlay install, and no build job or installer reads this folder.
   value is written into a command line. `PATH` gets a default when the host sets none. `HOME` is not on
   the list (see Home). `AV_COMMUNITY_TIMEZONE` and `AV_SLEEP_MODE` are on the list beside 25 of the design note's 26 names (all
   but `HOME`): the community's zone is harmless and is read from the environment or `$HERMES_HOME/.env`, and the
-  sleep-mode switch must be in Hermes's own environment for the Telegram conflict patch (below) to act.
+  sleep-mode switch must be in Hermes's own environment for the Telegram conflict patch (below) to act. The relay
+  connector's names (`GATEWAY_RELAY_URL`, `_ID`, `_SECRET`, `_PLATFORMS`, `_BOT_IDS`, `_WAKE_URL`) and
+  `HERMES_SCALE_TO_ZERO` are on it too (spec v8 3.1): Hermes reads each from its own environment.
   `HERMES_HOME` is passed on as the host sets it; the supervisor does not invent it.
 - **Home** (lead ruling on ov#647 review N1). The agent's home is `/home/hermes` on every host, as on
   Railway. The Dockerfile makes it `hermes`'s passwd home: the pinned Hermes base has the user (uid 10000)

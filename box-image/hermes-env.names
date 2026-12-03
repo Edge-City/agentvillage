@@ -36,3 +36,16 @@ AV_COMMUNITY_TIMEZONE
 # v3 sleep mode (docs/sleep-mode.md). Hermes's own environment must carry it: the image's Telegram conflict patch
 # reads it at run time to keep the backlog on a doorbell 409. Not a secret: a switch the control plane sets.
 AV_SLEEP_MODE
+# The relay connector (spec v8 3.1; each read by Hermes v2026.9.24 from its own environment, gateway/relay/__init__.py):
+# where the box dials, its id and credential there, the platforms the relay fronts and their bot ids, and the URL
+# that wakes the box. Hermes itself keeps GATEWAY_RELAY_ID and GATEWAY_RELAY_SECRET out of its tools' subprocesses
+# (tools/environments/local_env_policy.py).
+GATEWAY_RELAY_URL
+GATEWAY_RELAY_ID
+GATEWAY_RELAY_SECRET
+GATEWAY_RELAY_PLATFORMS
+GATEWAY_RELAY_BOT_IDS
+GATEWAY_RELAY_WAKE_URL
+# Hermes suspends its own machine when idle (gateway/scale_to_zero.py; Carter, 3 Dec: the agent sleeps itself, the
+# control plane is the backstop). Not a secret: a switch the control plane sets.
+HERMES_SCALE_TO_ZERO
