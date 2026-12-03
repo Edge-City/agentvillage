@@ -278,14 +278,59 @@ def test_a_setgid_folder_above_the_trees_passes_and_one_inside_a_tree_is_found(i
     assert ("writable", "/usr/local") in hygiene.check(before, EXTRA)
 
 
-def test_the_images_node_is_judged_and_a_node_the_base_kept_is_not(image):
-    """The build never touches a /usr/local/bin/node the base has, so it is not the build's to judge; the image's
-    own Node tree is."""
+def test_the_images_node_tree_is_judged_through_the_link_the_build_made(image):
     before = hygiene.baseline()
-    (image / "usr/local/bin/node").chmod(0o777)
-    assert hygiene.check(before, EXTRA) == []
     (image / "opt/node/bin/npx").chmod(0o757)
     assert hygiene.check(before, EXTRA) == [("writable", "/opt/node/bin/npx")]
+
+
+def base_node(image, target="usr/lib/nodejs/node"):
+    """/usr/local/bin/node as a base might ship it: a link to a root-owned file elsewhere."""
+    (image / "usr/local/bin/node").unlink()
+    put(image, "/" + target, mode=0o755)
+    for current in [image / "usr/lib", image / "usr/lib/nodejs"]:
+        current.chmod(0o755)
+    os.symlink("../../../" + target, image / "usr/local/bin/node")
+
+
+def test_a_kept_name_that_is_group_writable_is_found(image):
+    before = hygiene.baseline()
+    (image / "usr/local/bin/node").chmod(0o775)
+    assert hygiene.check(before, EXTRA) == [("writable", "/usr/local/bin/node")]
+
+
+def test_a_kept_link_to_a_root_owned_target_passes(image):
+    base_node(image)
+    assert hygiene.check(hygiene.baseline(), EXTRA) == []
+
+
+def test_a_kept_link_whose_target_sits_in_an_other_writable_folder_is_found(image):
+    base_node(image)
+    before = hygiene.baseline()
+    (image / "usr/lib/nodejs").chmod(0o757)
+    assert hygiene.check(before, EXTRA) == [("writable", "/usr/lib/nodejs")]
+    (image / "usr/lib/nodejs").chmod(0o755)
+    (image / "usr/lib/nodejs/node").chmod(0o4755)
+    if (image / "usr/lib/nodejs/node").stat().st_mode & stat.S_ISUID:
+        assert ("setid-installed", "/usr/lib/nodejs/node") in hygiene.check(before, EXTRA)
+
+
+def test_a_kept_dangling_link_or_one_not_roots_is_found(image, monkeypatch):
+    before = hygiene.baseline()
+    (image / "usr/local/bin/node").unlink()
+    os.symlink("../lib/nowhere/node", image / "usr/local/bin/node")
+    assert hygiene.check(before, EXTRA) == [("dangling-link", "/usr/local/bin/node")]
+    (image / "usr/local/bin/node").unlink()
+    put(image, "/usr/local/bin/node", mode=0o755)
+    monkeypatch.setattr(hygiene, "OWNER_UID", os.getuid() + 1)
+    assert ("owner", "/usr/local/bin/node") in hygiene.check(before, EXTRA)
+
+
+def test_all_three_names_absent_passes(image):
+    before = hygiene.baseline()
+    for name in ("node", "npm", "npx"):
+        (image / "usr/local/bin" / name).unlink()
+    assert hygiene.check(before, EXTRA) == []
 
 
 def test_a_file_not_roots_is_found(image, monkeypatch):

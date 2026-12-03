@@ -178,7 +178,10 @@ RUN set -eu; \
 # folder above it root's and not group- or other-writable; a base that already has /opt/node is refused), no
 # setuid or setgid bit. The image's Node never replaces or repoints a Node the base already has: node, npm and npx
 # are linked into /usr/local/bin (where the hook's shim looks for node) only for a name that is not there yet; a
-# name the base has is kept untouched and logged. approval-md runs on /opt/node/bin/node by absolute path whatever
+# name the base has is kept untouched and logged, but only if it is safe: the entry and its fully resolved target
+# root's, the target a regular file not writable by group or other and not setuid or setgid, every folder on the
+# way to it root's and not writable by group or other (the walk the runuser and bash check does); else the build
+# fails, `node_install=base-node-unsafe <name>`. approval-md runs on /opt/node/bin/node by absolute path whatever
 # PATH says (next step). x86_64 only.
 RUN set -eu; \
     umask 022; \
@@ -202,6 +205,17 @@ RUN set -eu; \
     for b in node npm npx; do \
       if [ -e "/usr/local/bin/$b" ] || [ -L "/usr/local/bin/$b" ]; then \
         echo "node_install: the base's /usr/local/bin/$b is kept" >&2; \
+        real="$(readlink -f "/usr/local/bin/$b")" && [ -f "$real" ] \
+          && [ "$(stat -c %u "/usr/local/bin/$b")" = 0 ] && [ "$(stat -c %u "$real")" = 0 ] \
+          && [ -z "$(find "$real" -maxdepth 0 -perm /6022)" ] \
+          || { echo "node_install=base-node-unsafe $b"; exit 1; }; \
+        path="$(dirname "$real")"; \
+        while :; do \
+          [ "$(stat -c %u "$path")" = 0 ] && [ -z "$(find "$path" -maxdepth 0 -perm /022)" ] \
+            || { echo "node_install=base-node-unsafe $b"; exit 1; }; \
+          [ "$path" = / ] && break; \
+          path="$(dirname "$path")"; \
+        done; \
       else \
         ln -s "/opt/node/bin/$b" "/usr/local/bin/$b"; \
       fi; \

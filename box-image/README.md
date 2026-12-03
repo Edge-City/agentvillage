@@ -91,7 +91,10 @@ build on anything unexpected. In order:
    use, root-owned trees, versions read back. x86_64 only (`arch-unsupported` otherwise). Unlike the checkpoint
    build, the image's Node never replaces the base's: a base with `/opt/node` is refused, and a
    `/usr/local/bin/node`, `npm` or `npx` the base has is kept (`node_install: the base's /usr/local/bin/<name> is
-   kept` on stderr). approval-md is installed with `/opt/node/bin/npm --prefix /opt/node` (with `/opt/node/bin`
+   kept` on stderr), but only if it is safe: the entry and its fully resolved target (`readlink -f`) root's, the
+   target a regular file not writable by group or other and not setuid or setgid, and every folder on the way to it
+   root's and not writable by group or other. Otherwise the build fails, `node_install=base-node-unsafe <name>`. The
+   hygiene step judges the three names again, whoever put them there (present: judged; absent: fine). approval-md is installed with `/opt/node/bin/npm --prefix /opt/node` (with `/opt/node/bin`
    first on PATH for that step, so node-gyp builds against the same Node), and `/usr/local/bin/approval` is
    written as a wrapper (`#!/bin/sh`, then `exec /opt/node/bin/node <the bin script> "$@"`): no PATH lookup, no
    `env node`. The build refuses an `approval` command the base already has.
@@ -332,7 +335,9 @@ fake Node and package (bin as a string and as an object; a bin that is missing, 
 package, a link included, refused; an existing command, a missing node or an unsafe path refused; the wrapper
 runs the bin script on the given node with no PATH), `check_approval_help.py` on help
 texts, and `image_hygiene.py` on a fake image in the test's folder (this uid standing in for root): a clean tree
-passes; a setuid file the build added, one inside an installed tree, a group- or other-writable file or folder (a
+passes; whatever is at `/usr/local/bin/node`, `npm` and `npx` is judged with its link resolved (a kept name that is
+group-writable, a link whose target sits in an other-writable folder, a dangling link are found; a link to a
+root-owned target, and all three absent, pass); a setuid file the build added, one inside an installed tree, a group- or other-writable file or folder (a
 link judged by its target), a file not root's, a dangling link, a missing tree, token-shaped content or names, an
 approvald store or token anywhere, a new file capability, a sudo rule and a privileged group are each found; and
 the image's own build files are not token-shaped.
@@ -353,6 +358,9 @@ the image's own build files are not token-shaped.
 - Whether the base ships its own Node (at `/usr/local/bin` or elsewhere): the build keeps it and logs each kept
   name, and refuses a base with `/opt/node`. Hermes's tools still find the Node they did before (the image adds
   `node`, `npm` and `npx` to `/usr/local/bin` only where the base had none).
+- Whether anything in the box reaches a Node by a PATH lookup (the approval hook's shim looks up `node` in
+  `/usr/bin`, `/bin` and `/usr/local/bin`; Hermes's tools use their own PATH), and which Node each one finds: the
+  base's, or the image's `/opt/node` where the base had none.
 - approval-md running on `/opt/node`'s Node through the wrapper: `approval --version` and both helps, as root and
   as `approvald`, and the hook's shim (which looks up `node` itself) working with whichever Node `/usr/local/bin`
   then holds.

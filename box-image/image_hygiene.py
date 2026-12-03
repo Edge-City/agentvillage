@@ -22,9 +22,11 @@ filesystem, before this build changes anything, and prints `image_hygiene_baseli
   missing       an installed tree or file that is not there.
   owner, writable, setid-installed, dangling-link
                 in every tree this build installs (/opt/av-box, /opt/approvald, /opt/node with approval-md in
-                it, the /usr/local/bin/approval wrapper, the patched Hermes files): not root's, writable by group
-                or other, setuid or setgid, or a link that leads nowhere; and in every folder above each one: not
-                root's or writable by group or other. A link is judged by what it points at.
+                it, the /usr/local/bin/approval wrapper, the patched Hermes files) and in whatever is at
+                /usr/local/bin/node, npm and npx (the build's link or the base's own; absent is fine): not root's,
+                writable by group or other, setuid or setgid, or a link that leads nowhere; and in every folder
+                above each one, and above each fully resolved target: not root's or writable by group or other.
+                A link is judged by what it points at, and its own owner too.
   sudoers       a sudo rule naming hermes or approvald, or one for ALL users.
   group         hermes or approvald in a group that hands out root, the disk, logs or the shadow file.
 
@@ -46,10 +48,13 @@ STORE_ABSENT = ["/home/hermes/.approvald", "/home/hermes/.hermes/approval"]
 STORE_NAMES_DIR = {".approvald"}
 STORE_NAMES_FILE = {"agent-token"}
 TOKEN_TREES = ["/opt/av-box", "/opt/approvald"]
-#: approval-md is installed under /opt/node; /usr/local/bin/approval is the wrapper the build writes. The node, npm
-#: and npx links the build makes point into /opt/node; a name the base already had is the base's and kept as it is.
+#: approval-md is installed under /opt/node; /usr/local/bin/approval is the wrapper the build writes (required).
 INSTALLED_TREES = ["/opt/av-box", "/opt/approvald", "/opt/node"]
 INSTALLED_PATHS = ["/usr/local/bin/approval"]
+#: Whatever is at these names, linked by this build into /opt/node or kept from the base: present, judged with every
+#: link resolved (the entry, its fully resolved target and every folder on the way to it); absent, fine. A Node any
+#: user's PATH can reach is held to the installed trees' rule whoever put it there.
+RESOLVED_PATHS = ["/usr/local/bin/node", "/usr/local/bin/npm", "/usr/local/bin/npx"]
 SUDOERS = ["/etc/sudoers", "/etc/sudoers.d"]
 USERS = ("hermes", "approvald")
 PRIVILEGED_GROUPS = {"root", "sudo", "wheel", "adm", "disk", "shadow", "staff", "docker", "lxd", "kvm"}
@@ -245,6 +250,27 @@ def installed_findings(extra=()):
             out.append(("missing", path))
             continue
         once(path)
+    for path in RESOLVED_PATHS:
+        real = at(path)
+        try:
+            entry = os.lstat(real)
+        except OSError:
+            continue  # absent: fine
+        for folder in chain(path):
+            ancestor(folder)
+        if entry.st_uid != OWNER_UID:
+            out.append(("owner", path))
+        if not stat.S_ISLNK(entry.st_mode):
+            once(path)
+            continue
+        target = os.path.realpath(real)
+        if not os.path.exists(target):
+            out.append(("dangling-link", path))
+            continue
+        resolved = shown(target)
+        for folder in chain(resolved):
+            ancestor(folder)
+        once(resolved)
     return out
 
 

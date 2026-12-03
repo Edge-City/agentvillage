@@ -151,9 +151,20 @@ def test_approval_md_is_checked_against_the_written_integrity_before_install():
 def test_the_node_step_links_only_a_name_the_base_does_not_have():
     _, args = the_run("https://nodejs.org/dist/")
     guard = ('for b in node npm npx; do if [ -e "/usr/local/bin/$b" ] || [ -L "/usr/local/bin/$b" ]; then '
-             'echo "node_install: the base\'s /usr/local/bin/$b is kept" >&2; else '
-             'ln -s "/opt/node/bin/$b" "/usr/local/bin/$b"; fi; done;')
-    assert guard in args
+             'echo "node_install: the base\'s /usr/local/bin/$b is kept" >&2; ')
+    link = 'else ln -s "/opt/node/bin/$b" "/usr/local/bin/$b"; fi; done;'
+    assert guard in args and link in args
+    kept = args[args.index(guard) + len(guard):args.index(link)]
+    # A kept name is judged before it is kept: the entry and its resolved target root's, the target a regular file
+    # with no group or other write and no setid bit, every folder on the way root's and not writable; else a word.
+    for check in ('real="$(readlink -f "/usr/local/bin/$b")" && [ -f "$real" ]',
+                  '[ "$(stat -c %u "/usr/local/bin/$b")" = 0 ] && [ "$(stat -c %u "$real")" = 0 ]',
+                  '[ -z "$(find "$real" -maxdepth 0 -perm /6022)" ]',
+                  'path="$(dirname "$real")"; while :; do [ "$(stat -c %u "$path")" = 0 ] && '
+                  '[ -z "$(find "$path" -maxdepth 0 -perm /022)" ]',
+                  '[ "$path" = / ] && break; path="$(dirname "$path")"; done;'):
+        assert check in kept, check
+    assert kept.count('|| { echo "node_install=base-node-unsafe $b"; exit 1; }') == 2
     assert args.count("ln -s") == 1 and args.endswith("echo node_install=installed")
     assert '[ ! -e /opt/node ] && [ ! -L /opt/node ] || { echo node_install=opt-node-exists; exit 1; }' in args
     assert 'got="$(/opt/node/bin/node --version)"' in args
