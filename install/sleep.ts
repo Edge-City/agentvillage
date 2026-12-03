@@ -275,7 +275,9 @@ export function runOutcome(stdout: string): string {
  * this occurrence, `ranBy: "scheduler"`); `queued` (the job is paused again, so the queued run never
  * happens); `missing` (removed meanwhile); `slot-due` (its next run is due within
  * FIRE_SLOT_GUARD_MS, so Hermes's ticker may take it: nothing ran; fire after the slot); `unknown`
- * (a line this table does not know, or a scheduler run with no known status).
+ * (a line this table does not know, or a scheduler run with no known status). 2 for `changed-under-fire`: the row
+ * read last before the run, under the lock, failed a gate the first read passed, or is no longer the one row with
+ * the job's name and id (finalRead; `reason` names the rule); nothing ran, the job is paused again.
  */
 export const RUN_EXIT: Record<string, { code: number; error?: string }> = {
   succeeded: { code: EXIT.done },
@@ -287,6 +289,7 @@ export const RUN_EXIT: Record<string, { code: number; error?: string }> = {
   queued: { code: EXIT.failed, error: "run-queued" },
   missing: { code: EXIT.failed, error: "run-missing" },
   "slot-due": { code: EXIT.failed, error: "slot-due" },
+  "changed-under-fire": { code: EXIT.refused, error: "changed-under-fire" },
   unknown: { code: EXIT.failed, error: "run-unknown" },
 };
 
@@ -308,6 +311,59 @@ function jobNow(home: string, id: string): JobRead {
   const all = storedJobs(home);
   if (all === null) return "unreadable";
   return all.find((job) => job.id === id) ?? "missing";
+}
+
+/** Every object row of `cron/jobs.json` now, whatever its fields hold (as Hermes loads them), or null when the store is unreadable. */
+function storeRows(home: string): Record<string, unknown>[] | null {
+  const store = readJobsStore(home);
+  if ("unreadable" in store) return null;
+  return store.jobs.filter((job): job is Record<string, unknown> => Boolean(job) && typeof job === "object" && !Array.isArray(job));
+}
+
+/**
+ * The one row `fire` may run for `name`, or why not: the only row with that name, its id one Hermes makes, and the
+ * only row `hermes cron run <id>` could take. Hermes runs the first row with the id, else a row whose name is the id
+ * in any case (cron/jobs.py get_job :1860, resolve_job_ref :1878-1893 at v2026.9.24), so a second such row is
+ * `job-ambiguous` (push security review on main d8c57c4b: a row the agent plants with the job's id).
+ */
+function oneRow(rows: Record<string, unknown>[], name: string): StoredJob | "job-not-installed" | "job-ambiguous" | "job-unreadable" {
+  const named = rows.filter((row) => row.name === name);
+  if (named.length === 0) return "job-not-installed";
+  if (named.length > 1) return "job-ambiguous";
+  const job = named[0]!;
+  if (typeof job.id !== "string" || !HERMES_JOB_ID_RE.test(job.id)) return "job-unreadable";
+  const id = job.id;
+  if (rows.some((row) => row !== job && (row.id === id || (typeof row.name === "string" && row.name.toLowerCase() === id)))) return "job-ambiguous";
+  return job as StoredJob;
+}
+
+/**
+ * The row the run will take, read last, just before the run and still under the jobs lock, with every gate the first
+ * read met applied again (push security review on main d8c57c4b): the agent may write its own `cron/jobs.json`, holds
+ * and `.env` between that read and the run, and Hermes runs whatever row holds the id when the run starts. The row
+ * (the run may go on), `unreadable` / `missing` (as before), the scheduler's (otherOwner), `slot-due`, `paused` (a
+ * pause landed meanwhile: what Hermes would answer, `run-paused`), or `changed-under-fire` with the rule that refused:
+ * `lock-lost`, the identity (`job-not-installed`, `job-ambiguous`, `job-unreadable`), a gate (fireRefusal's word), or
+ * `slot-taken`.
+ */
+function finalRead(ctx: FireContext, lock: HeldLock, key: string, name: string, id: string, lastRunBefore: unknown, slotMs: number | null, nowMs: number):
+  { outcome: string; reason?: string; ranBy?: string; lastStatus?: unknown } | null {
+  const changed = (reason: string) => ({ outcome: "changed-under-fire", reason });
+  if (!holdsLock(lock)) return changed("lock-lost");
+  const rows = storeRows(ctx.home);
+  if (rows === null) return { outcome: "unreadable" };
+  if (!rows.some((row) => row.id === id)) return { outcome: "missing" };
+  const row = oneRow(rows, name);
+  if (typeof row === "string") return changed(row);
+  if (row.id !== id) return changed("job-ambiguous");
+  const scheduler = otherOwner(row, lastRunBefore, nowMs);
+  if (scheduler) return scheduler;
+  if (missedSlot(row, new Date(nowMs + FIRE_SLOT_GUARD_MS))) return { outcome: "slot-due" };
+  if (!storedJobEnabled(row)) return { outcome: "paused" };
+  const why = fireRefusal(ctx.home, key, row as Record<string, unknown>, ctx.env, new Date(nowMs));
+  if (why) return changed(why);
+  if (slotMs !== null && slotTaken(ctx.home, row, slotMs, nowMs)) return changed("slot-taken");
+  return null;
 }
 
 /**
@@ -429,9 +485,10 @@ function pauseBack(ctx: FireContext, id: string, deadline: number, lock?: HeldLo
     } catch {
       // a pause saved and then failed still reads back paused
     }
-    const now = jobNow(ctx.home, id);
-    if (now === "missing" || (now !== "unreadable" && !storedJobEnabled(now))) return "paused";
-    state = now === "unreadable" ? "unconfirmed" : "running";
+    // Every row with the id (a planted second one too: Hermes's ticker would fire any of them).
+    const rows = storeRows(ctx.home);
+    if (rows !== null && rows.every((row) => row.id !== id || !storedJobEnabled(row))) return "paused";
+    state = rows === null ? "unconfirmed" : "running";
   }
   return state;
 }
@@ -460,6 +517,11 @@ function notPaused(state: PauseState, extra: Record<string, unknown>): Result {
  * a slot that already ran (`skipped`) or that a live fire is running (`in-progress`) answers so, exit 0, before any
  * change (slotTaken); one that goes on to run records the slot first (sleep-fire-slots.json). So the control plane
  * may retry a slot whose reply it lost. Without `slot` nothing here changes: every fire runs.
+ *
+ * Nothing runs that the gates did not see (push security review on main d8c57c4b): the row the run will take is read
+ * last, just before the lock is released for the run, and every gate is applied to it again (finalRead). The run
+ * itself holds no lock, and Hermes reads the row by id when `hermes cron run` starts: an edit in that last gap (the
+ * release, the CLI's start) is not seen here.
  */
 export function fireCommand(ctx: FireContext, job: string, slot?: string): Result {
   const name = sleepJobName(job);
@@ -476,21 +538,19 @@ export function fireCommand(ctx: FireContext, job: string, slot?: string): Resul
   let endPaused: boolean;
   let id: string;
   let lastRunBefore: unknown;
-  let settled: ReturnType<typeof otherOwner> | { outcome: "slot-due" | "missing" | "unreadable" } = null;
+  let settled: ReturnType<typeof finalRead> = null;
   try {
-    const all = storedJobs(ctx.home);
+    const all = storeRows(ctx.home);
     if (all === null) return failed("jobs-store-unreadable");
-    const named = all.filter((job) => job.name === name);
-    if (named.length === 0) return refused("job-not-installed", { job: key });
-    if (named.length > 1) return refused("job-ambiguous", { job: key });
-    if (!HERMES_JOB_ID_RE.test(named[0]!.id)) return refused("job-unreadable", { job: key });
-    id = named[0]!.id;
-    const why = fireRefusal(ctx.home, key, named[0]! as Record<string, unknown>, ctx.env);
+    const found = oneRow(all, name);
+    if (typeof found === "string") return refused(found, { job: key });
+    id = found.id;
+    const why = fireRefusal(ctx.home, key, found as Record<string, unknown>, ctx.env);
     if (why) return refused(why, { job: key });
-    const taken = slotMs === null ? null : slotTaken(ctx.home, named[0]!, slotMs, clock());
-    if (taken) return ok({ job: key, id, ...taken, paused: !storedJobEnabled(named[0]!) });
-    const wasPaused = !storedJobEnabled(named[0]!);
-    lastRunBefore = named[0]!.last_run_at;
+    const taken = slotMs === null ? null : slotTaken(ctx.home, found, slotMs, clock());
+    if (taken) return ok({ job: key, id, ...taken, paused: !storedJobEnabled(found) });
+    const wasPaused = !storedJobEnabled(found);
+    lastRunBefore = found.last_run_at;
     // A job left running fires on the ticker and catches up at each wake: under sleep mode it always ends paused.
     endPaused = wasPaused || sleepModeOn(ctx.env);
     if (wasPaused) {
@@ -512,7 +572,7 @@ export function fireCommand(ctx: FireContext, job: string, slot?: string): Resul
     // Hermes keeps a slot that passed while the job was paused as due (cron/jobs.py:2080-2105), and the
     // next tick would fire it besides this run. Re-applying the schedule re-anchors it from now (an edit
     // of a paused job does not, :1994-2004), as install/jobs.ts set does after a resume.
-    let ready = jobNow(ctx.home, id);
+    const ready = jobNow(ctx.home, id);
     if (endPaused && typeof ready === "object" && missedSlot(ready, new Date(clock()))) {
       const cron = parseStoredCron(rawSchedule(ready));
       const editMs = stepMs(HERMES_TIMEOUT_MS);
@@ -522,11 +582,10 @@ export function fireCommand(ctx: FireContext, job: string, slot?: string): Resul
         } catch {
           // read below: a slot still due is `slot-due`
         }
-        ready = jobNow(ctx.home, id);
       }
     }
-    if (ready === "unreadable" || ready === "missing") settled = { outcome: ready };
-    else settled = otherOwner(ready, lastRunBefore, clock()) ?? (missedSlot(ready, new Date(clock() + FIRE_SLOT_GUARD_MS)) ? { outcome: "slot-due" } : null);
+    // The last read before the run, every gate again (finalRead): nothing runs that the gates did not see.
+    settled = finalRead(ctx, lock, key, name, id, lastRunBefore, slotMs, clock());
     // This fire goes on to run the slot: recorded while the lock is still ours, for a second fire to see.
     if (!settled && slotMs !== null && holdsLock(lock)) {
       try {
