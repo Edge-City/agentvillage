@@ -437,9 +437,11 @@ registry credential for this repository's CI and none is used; it logs in nowher
 Docker Hub anonymously by its pinned digest, and the image it builds stays on the runner and goes with it. The job
 summary gets the image's id and size, the base, `OVERLAY_REF` and the check's output.
 
-**When it runs.** By hand (Actions, "box-image", Run workflow, on any branch), and on a pull request or a push to
-`main` only when a file the build reads as the image's own changes: `box-image/`, `.dockerignore`, `package.json`,
-`bun.lock`, or the workflow itself. A change to `install/`, `skills/`, `plugins/` or `workspace/` does not run it,
+**When it runs.** By hand (Actions, "box-image", Run workflow, on any branch), and on a pull request that is not a
+draft, only when a file the build reads as the image's own changes: `box-image/` (this README and
+`box-image/tests/` aside), `.dockerignore`, `package.json`, `bun.lock`, or the workflow itself. A draft's pushes
+are skipped and leaving draft starts a run. It does not run again when the pull request lands on `main`: the pull
+request's own run is the check. A change to `install/`, `skills/`, `plugins/` or `workspace/` does not run it,
 though those trees go into the image: they change daily, the build is long, and Actions minutes are scarce. **A
 release image is built by dispatch** on the release's commit, so that commit's whole tree is the one checked.
 One job on `ubuntu-latest` (x86_64), `contents: read` only, a newer run of the same branch or pull request

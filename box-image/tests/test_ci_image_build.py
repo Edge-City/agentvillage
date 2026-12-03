@@ -40,7 +40,8 @@ telegram = _load("box_telegram_patch_ci", BOX / "patch_telegram_conflict.py")
 shell_hooks = _load("box_shell_hooks_patch_ci", BOX / "vendor" / "hermes-shell-hooks-fail-closed.py")
 image_build = _load("box_image_build_ci", Path(__file__).with_name("test_image_build.py"))
 
-PATHS = ["box-image/**", ".dockerignore", "package.json", "bun.lock", ".github/workflows/box-image.yml"]
+PATHS = ["box-image/**", "!box-image/README.md", "!box-image/tests/**", ".dockerignore", "package.json", "bun.lock",
+         ".github/workflows/box-image.yml"]
 
 
 def workflow():
@@ -67,13 +68,16 @@ def step_running(fragment):
 
 def test_it_runs_by_hand_and_only_on_the_files_the_image_is_built_from():
     on = triggers()
-    assert set(on) == {"workflow_dispatch", "pull_request", "push"}
+    # No push trigger: the pull request's own run is the check, and it is not repeated when it lands on main.
+    assert set(on) == {"workflow_dispatch", "pull_request"}
     assert on["workflow_dispatch"] in (None, {})
-    assert on["pull_request"] == {"paths": PATHS}
-    assert on["push"] == {"branches": ["main"], "paths": PATHS}
+    assert on["pull_request"] == {"types": ["opened", "synchronize", "reopened", "ready_for_review"], "paths": PATHS}
+    # A draft's pushes are skipped, and leaving draft is one of the types above; a run by hand is never skipped.
+    (job,) = workflow()["jobs"].values()
+    assert job["if"] == "${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}"
     # Not install/, skills/, plugins/ or workspace/: they change daily, and minutes are scarce.
     for path in PATHS:
-        assert not path.startswith(("install", "skills", "plugins", "workspace")), path
+        assert not path.lstrip("!").startswith(("install", "skills", "plugins", "workspace")), path
 
 
 def test_it_reads_the_repo_and_nothing_more_and_a_newer_run_cancels_the_older():

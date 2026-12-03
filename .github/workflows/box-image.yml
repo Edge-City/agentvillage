@@ -6,10 +6,12 @@
 # stays on the runner and is gone with it; its id and size go to the job summary. No layer cache is kept or
 # exported (no other workflow here caches Docker layers), so every run builds from nothing.
 #
-# When it runs: by hand (Run workflow, on any branch), and on a pull request or a push to main only when a file the
-# image is built from changes: box-image/, .dockerignore, package.json, bun.lock, or this file. Changes to install/,
-# skills/, plugins/ or workspace/ do NOT run it, though they go into the image: they change daily and the build
-# is long, and Actions minutes are scarce. A release image is built by dispatch on the release's commit.
+# When it runs: by hand (Run workflow, on any branch), and on a pull request that is not a draft, only when a file
+# the image is built from changes: box-image/ (its README and its tests aside), .dockerignore, package.json,
+# bun.lock, or this file. It does NOT run again when the pull request lands on main: the pull request's own run is
+# the check. Changes to install/, skills/, plugins/ or workspace/ do NOT run it, though they go into the image:
+# they change daily and the build is long, and Actions minutes are scarce. A release image is built by dispatch on
+# the release's commit.
 #
 # The suites in box-image/tests (no Docker) run in test.yml's pytest job; they are not repeated here.
 name: box-image
@@ -17,16 +19,12 @@ name: box-image
 on:
   workflow_dispatch:
   pull_request:
+    # ready_for_review: a draft's pushes are skipped (the job's `if`), so leaving draft must start a run.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "box-image/**"
-      - ".dockerignore"
-      - "package.json"
-      - "bun.lock"
-      - ".github/workflows/box-image.yml"
-  push:
-    branches: [main]
-    paths:
-      - "box-image/**"
+      - "!box-image/README.md"
+      - "!box-image/tests/**"
       - ".dockerignore"
       - "package.json"
       - "bun.lock"
@@ -44,6 +42,7 @@ jobs:
   build-and-check:
     name: box image (build on the pinned base, check; pushes nothing)
     runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     # Unmeasured until the first run. The build pulls a base of about 3 GB, installs the distribution's compilers,
     # downloads Bun and Node, compiles approval-md's native module from source, byte-compiles the Hermes checkout,
     # and walks the whole root filesystem twice for the hygiene check (the image check walks it once more). 45
