@@ -1,0 +1,649 @@
+"""The CI job that builds the box image and checks it (.github/workflows/box-image.yml, box-image/image_check.sh).
+
+No Docker here. The workflow is read as YAML and as text; the check script is read as text, syntax-checked by bash,
+and run end to end against a fake `docker` on PATH that answers as the built image would (and wrong where a test
+says), so its control flow, its exit codes and its clean-up by recorded id run here before they ever run in CI.
+What only a real build and run can show is listed in box-image/README.md, "CI".
+"""
+import importlib.util
+import json
+import os
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+import yaml
+
+BOX = Path(__file__).resolve().parents[1]
+REPO = BOX.parent
+WORKFLOW = REPO / ".github" / "workflows" / "box-image.yml"
+CHECK = BOX / "image_check.sh"
+DOCKERFILE = BOX / "Dockerfile"
+PINS = BOX / "pins.env"
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+check_pins = _load("box_check_pins_ci", BOX / "check_pins.py")
+supervisor = _load("box_supervisor_ci", BOX / "supervisor.py")
+telegram = _load("box_telegram_patch_ci", BOX / "patch_telegram_conflict.py")
+shell_hooks = _load("box_shell_hooks_patch_ci", BOX / "vendor" / "hermes-shell-hooks-fail-closed.py")
+image_build = _load("box_image_build_ci", Path(__file__).with_name("test_image_build.py"))
+
+PATHS = ["box-image/**", ".dockerignore", "package.json", "bun.lock", ".github/workflows/box-image.yml"]
+
+
+def workflow():
+    return yaml.safe_load(WORKFLOW.read_text())
+
+
+def triggers():
+    data = workflow()
+    return data.get("on", data.get(True))  # YAML 1.1 reads a bare `on` as true
+
+
+def steps():
+    (job,) = workflow()["jobs"].values()
+    return job["steps"]
+
+
+def step_running(fragment):
+    found = [s for s in steps() if fragment in s.get("run", "")]
+    assert len(found) == 1, fragment
+    return found[0]
+
+
+# ---- the workflow ---------------------------------------------------------------------------------------------------
+
+def test_it_runs_by_hand_and_only_on_the_files_the_image_is_built_from():
+    on = triggers()
+    assert set(on) == {"workflow_dispatch", "pull_request", "push"}
+    assert on["workflow_dispatch"] in (None, {})
+    assert on["pull_request"] == {"paths": PATHS}
+    assert on["push"] == {"branches": ["main"], "paths": PATHS}
+    # Not install/, skills/, plugins/ or workspace/: they change daily, and minutes are scarce.
+    for path in PATHS:
+        assert not path.startswith(("install", "skills", "plugins", "workspace")), path
+
+
+def test_it_reads_the_repo_and_nothing_more_and_a_newer_run_cancels_the_older():
+    data = workflow()
+    assert data["permissions"] == {"contents": "read"}
+    assert data["concurrency"] == {"group": "box-image-${{ github.ref }}", "cancel-in-progress": True}
+    (name, job), = data["jobs"].items()
+    assert job["runs-on"] == "ubuntu-latest"
+    assert job["timeout-minutes"] == 45
+    assert "permissions" not in job and "services" not in job and "container" not in job and "strategy" not in job
+
+
+def test_it_pushes_nothing_logs_in_nowhere_and_reads_no_secret():
+    text = WORKFLOW.read_text()
+    for never in ("docker push", "docker login", "secrets.", "--privileged", "pull_request_target", "--push",
+                  "cache-to", "cache-from", "buildx", "type=gha", "GITHUB_TOKEN", "id-token", "packages:"):
+        assert never not in text, never
+
+
+def test_every_action_is_pinned_as_the_repo_pins_them():
+    """By full commit with its version in a comment, and the very pin another workflow here already uses."""
+    others = "\n".join(p.read_text() for p in WORKFLOW.parent.glob("*.yml") if p != WORKFLOW)
+    uses = re.findall(r"^\s*- uses: (\S+)( # v[0-9.]+)?$", WORKFLOW.read_text(), re.M)
+    assert uses
+    for ref, comment in uses:
+        assert re.fullmatch(r"[a-z-]+/[a-z-]+@[0-9a-f]{40}", ref) and comment, ref
+        assert f"uses: {ref}{comment}" in others, ref
+    assert len(uses) == len(re.findall(r"uses:", WORKFLOW.read_text()))
+
+
+def test_it_checks_out_the_exact_commit_and_keeps_no_credential():
+    checkout = steps()[0]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"] == {"ref": "${{ github.event.pull_request.head.sha || github.sha }}",
+                                "persist-credentials": False}
+    commit = next(s for s in steps() if s.get("id") == "commit")
+    assert commit["env"] == {"WANT": "${{ github.event.pull_request.head.sha || github.sha }}"}
+    assert "commit=$(git rev-parse HEAD)" in commit["run"]
+    assert 'if [ "$commit" != "$WANT" ]' in commit["run"] and 'git status --porcelain' in commit["run"]
+
+
+def test_the_build_takes_the_base_from_the_two_pins_and_overlay_ref_from_the_commit():
+    pins = next(s for s in steps() if s.get("id") == "pins")
+    assert "python3 -I box-image/check_pins.py box-image/pins.env\n" in pins["run"]
+    assert "repo=$(sed -n 's/^HERMES_IMAGE_REPO=//p' box-image/pins.env)" in pins["run"]
+    assert "digest=$(sed -n 's/^HERMES_IMAGE_DIGEST=//p' box-image/pins.env)" in pins["run"]
+    assert 'check_pins.py box-image/pins.env --image "$repo@$digest" --overlay-ref "$COMMIT"' in pins["run"]
+    build = step_running("docker build ")
+    builds = [line.strip() for line in build["run"].splitlines() if "docker build" in line]
+    assert builds == ['docker build -f box-image/Dockerfile --progress=plain '
+                      '--build-arg HERMES_IMAGE="$HERMES_IMAGE_REPO@$HERMES_IMAGE_DIGEST" '
+                      '--build-arg OVERLAY_REF="$COMMIT" -t av-box:ci .']
+    assert build["env"] == {"DOCKER_BUILDKIT": "1", "HERMES_IMAGE_REPO": "${{ steps.pins.outputs.repo }}",
+                            "HERMES_IMAGE_DIGEST": "${{ steps.pins.outputs.digest }}",
+                            "COMMIT": "${{ steps.commit.outputs.commit }}"}
+    # The base's two values are pins the checker knows; the Dockerfile's first step refuses any other.
+    assert {"HERMES_IMAGE_REPO", "HERMES_IMAGE_DIGEST"} <= set(check_pins.SHAPES)
+
+
+def test_it_checks_the_image_it_built_and_reports_id_and_size():
+    names = [s.get("name", s.get("uses", "")) for s in steps()]
+    check = step_running("bash box-image/image_check.sh av-box:ci")
+    assert 'bash box-image/image_check.sh av-box:ci "$COMMIT"' in check["run"]
+    assert check["env"] == {"COMMIT": "${{ steps.commit.outputs.commit }}"}
+    assert "exit $status" in check["run"] and "GITHUB_STEP_SUMMARY" in check["run"]
+    summary = step_running("docker image inspect -f '{{.Id}}' av-box:ci")
+    assert "docker image inspect -f '{{.Size}}' av-box:ci" in summary["run"]
+    assert '>> "$GITHUB_STEP_SUMMARY"' in summary["run"]
+    order = [steps().index(s) for s in (step_running("docker build "), summary, check)]
+    assert order == sorted(order), names
+
+
+def test_it_does_not_repeat_the_suites_test_yml_runs():
+    for s in steps():
+        assert "pytest" not in s.get("run", "") and "bun test" not in s.get("run", "")
+
+
+def test_no_event_value_is_written_into_a_shell_line():
+    for s in steps():
+        assert "${{" not in s.get("run", ""), s.get("name")
+
+
+# ---- the check script, read as text -----------------------------------------------------------------------------------
+
+CHECKS = ["pins", "overlay_ref", "overlay_installer", "overlay_read_only", "user_hermes", "user_approvald",
+          "users_differ", "bun_version", "node_version", "approval_version", "launcher", "shell_hooks_patch",
+          "telegram_patch", "hermes_cannot_write", "bun_as_hermes", "installer_import_as_hermes", "hygiene",
+          "start_hold", "start_running", "start_community_file", "start_policy_file", "start_home",
+          "start_no_listener", "start_stop", "start_without_community"]
+
+
+def code_lines():
+    return [line for line in CHECK.read_text().splitlines() if not line.lstrip().startswith("#")]
+
+
+def script_value(name):
+    """A NAME='value' assignment's value from the script (single-quoted, one line)."""
+    found = re.findall(rf"^{name}='([^']*)'$", CHECK.read_text(), re.M)
+    assert len(found) == 1, name
+    return found[0]
+
+
+def test_the_script_is_bash_clean_and_runnable():
+    assert CHECK.read_text().startswith("#!/usr/bin/env bash\n")
+    proc = subprocess.run(["bash", "-n", str(CHECK)], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert CHECK.stat().st_mode & stat.S_IXUSR
+    assert "set -euo pipefail" in code_lines()
+
+
+def test_the_script_names_every_check():
+    """Each check by name in the script (the runs below show each one printing its line)."""
+    code = "\n".join(code_lines())
+    for name in CHECKS:
+        assert re.search(rf"(?<![\w-]){name}(?![\w-])", code), name
+
+
+def test_every_container_runs_with_no_network_and_a_recorded_id():
+    runs = [line for line in code_lines() if re.search(r"\bdocker run -", line)]
+    assert len(runs) == 3  # in_image, THE START, the start without the pair
+    for line in runs:
+        assert "--network none" in line and "--cidfile" in line, line
+    in_image = CHECK.read_text().split("in_image() {\n", 1)[1].split("}\n", 1)[0]
+    assert 'docker run --rm --network none --cidfile "$(cid_file)" "$@"' in in_image
+    # Every other run in the script goes through in_image, as_root or as_user.
+    calls = re.findall(r"\b(in_image|as_root|as_user) ", "\n".join(code_lines()))
+    assert len(calls) >= 18
+
+
+def test_containers_are_removed_by_their_recorded_ids_in_a_trap_and_nothing_else_is_removed():
+    text = CHECK.read_text()
+    cleanup = text.split("cleanup() {\n", 1)[1].split("\n}\n", 1)[0]
+    assert 'for file in "$work"/c.*/cid; do' in cleanup and 'id=$(cat "$file")' in cleanup
+    assert 'docker rm -f -v "$id"' in cleanup
+    assert "trap cleanup EXIT" in text and "trap 'exit 130' INT" in text and "trap 'exit 143' TERM" in text
+    code = "\n".join(code_lines())
+    assert code.count("docker rm ") == 1
+    for never in ("prune", "--privileged", "--cap-add", "--security-opt", "docker push", "docker login", "docker rmi",
+                  "docker volume", "docker system", "docker image rm", "docker kill", "--network host", "--pid",
+                  "-v /var/run/docker.sock", "--device"):
+        assert never not in text, never
+
+
+def test_the_hygiene_line_is_the_dockerfiles_last_step():
+    _, last = image_build.the_run("image_hygiene.py check")
+    line = last.split("set -eu; ", 1)[1]
+    assert line == ("/usr/bin/python3 -I /opt/av-box/build/image_hygiene.py check /opt/av-box/build/baseline.json "
+                    "--hermes-patched")
+    assert f"as_root {line} 2>" in CHECK.read_text()
+
+
+def test_the_patch_markers_are_the_patch_scripts_own():
+    assert script_value("SHELL_HOOKS_MARKER") == shell_hooks.MARKER
+    assert shell_hooks.INSERT.count(shell_hooks.MARKER) == 1
+    assert script_value("TELEGRAM_MARKER") == telegram.PATCH_MARKER
+    assert telegram.PATCHED_RESTART.count(telegram.PATCH_MARKER) == 1
+    assert script_value("TELEGRAM_UPSTREAM_FIXED") == telegram.UPSTREAM_FIXED_RESTART.strip()
+
+
+def test_the_start_values_and_the_bytes_expected_are_the_supervisors(tmp_path):
+    env = {"AV_COMMUNITY_AUDIENCE_ID": script_value("START_AUDIENCE"),
+           "AV_COMMUNITY_SHARE_LABEL": script_value("START_LABEL"),
+           "AV_SLEEP_MODE": "1", "AV_COMMUNITY_JOBS": script_value("START_JOBS")}
+    assert supervisor.write_community(env, tmp_path / "community.json") == script_value("COMMUNITY_JSON") + "\n"
+    assert (tmp_path / "community.json").read_text() == script_value("COMMUNITY_JSON") + "\n"
+    # This branch has the job policy writer, so the start must write the policy file too.
+    assert callable(supervisor.write_policy) and supervisor.POLICY_FILE == Path("/opt/av-box/post-village-policy.json")
+    assert supervisor.write_policy(env, tmp_path / "policy.json") == script_value("POLICY_JSON") + "\n"
+    assert supervisor.COMMUNITY_FILE == Path("/opt/av-box/community.json")
+    text = CHECK.read_text()
+    assert '-e AV_SLEEP_MODE=1 -e "AV_COMMUNITY_JOBS=$START_JOBS"' in text
+    assert "start_community_file /opt/av-box/community.json COMMUNITY_JSON" in text
+    assert "start_policy_file /opt/av-box/post-village-policy.json POLICY_JSON" in text
+
+
+def test_the_hold_the_stop_and_the_refusal_are_the_supervisors():
+    assert script_value("HOLD_LINE") == "av-box: hold reason=store-missing"
+    assert 'return "store-missing", None' in (BOX / "supervisor.py").read_text()
+    assert 'say(f"av-box: hold reason={word}")' in (BOX / "supervisor.py").read_text()
+    # docker stop sends the image's STOPSIGNAL; the supervisor exits 128 + that signal in HOLD.
+    assert ("STOPSIGNAL", "SIGINT") in image_build.steps()
+    assert re.search(r"^STOP_EXIT=(\d+)$", CHECK.read_text(), re.M)[1] == str(128 + signal.SIGINT)
+    assert re.search(r"^REFUSE_EXIT=(\d+)$", CHECK.read_text(), re.M)[1] == str(supervisor.EX_CONFIG)
+    assert script_value("APPROVALD_PATH") == supervisor.APPROVALD_PATH
+
+
+def test_the_first_start_adds_no_capability_and_the_second_has_no_community():
+    text = CHECK.read_text()
+    first = text.split('if docker run -d --network none --cidfile "$start"', 1)[1].split("; then", 1)[0]
+    assert "-v /home/hermes" in first and "--cap-add" not in first and "--user" not in first
+    second = text.split('if docker run -d --network none --cidfile "$second"', 1)[1].split("; then", 1)[0]
+    assert "AV_COMMUNITY" not in second and second.strip().startswith('"$image"')
+
+
+def test_the_pins_the_script_reads_are_pins():
+    for name in re.findall(r"\$\(pin ([A-Z_]+)\)", CHECK.read_text()):
+        assert name in check_pins.SHAPES, name
+
+
+ROOT_FILE_PY = re.search(r"^ROOT_FILE_PY='(.*?)'$", CHECK.read_text(), re.M | re.S)[1]
+
+
+def test_the_root_file_judge_runs(tmp_path):
+    """The script's in-image judge of a root-owned 0644 file, run here (this user is not root)."""
+    def judge(path, want):
+        proc = subprocess.run([sys.executable, "-I", "-c", ROOT_FILE_PY, str(path), want], capture_output=True,
+                              text=True, timeout=30)
+        assert proc.returncode == 0, proc.stderr
+        return proc.stdout.strip()
+
+    assert judge(tmp_path / "none", "x") == "missing"
+    assert judge(tmp_path, "x") == "not a regular file"
+    (tmp_path / "f").write_text("x\n")
+    if os.getuid() != 0:
+        assert judge(tmp_path / "f", "x").startswith("owner ")
+
+
+# ---- .dockerignore, CODEOWNERS --------------------------------------------------------------------------------------
+
+def test_the_script_and_the_workflow_stay_out_of_the_image():
+    for path in ("box-image/image_check.sh", ".github/workflows/box-image.yml", "box-image/tests/test_ci_image_build.py"):
+        assert image_build.ignored(path), path
+    copied = " ".join(args for keyword, args in image_build.steps() if keyword == "COPY")
+    assert "image_check.sh" not in copied and "box-image.yml" not in copied
+
+
+def test_the_readme_says_when_it_runs_what_it_proves_what_it_does_not_and_that_it_pushes_nothing():
+    readme = (BOX / "README.md").read_text()
+    ci = readme.split("\n## CI\n", 1)[1].split("\n## ", 1)[0]
+    for words in ("**It pushes nothing**", "**When it runs.**", "**A\nrelease image is built by dispatch**",
+                  "**What a green run proves**", "**What it does not prove** (these need Fly)", "store's pin",
+                  "`CAP_SYS_ADMIN`", "approvald's bind", "the uid drop under a real\ngateway start",
+                  "a stop inside the host's limit with both children's flushes", "**The same check locally**",
+                  'box-image/image_check.sh av-box:local "$(git rev-parse HEAD)"', "45-minute limit"):
+        assert words in ci, words
+    for name in CHECKS:
+        assert f"`{name}`" in ci, name
+
+
+# ---- the check script, run against a fake docker --------------------------------------------------------------------
+
+FAKE_DOCKER = r'''
+import json, os, sys, time
+
+state = os.environ["FAKE_DOCKER_STATE"]
+faults = set(filter(None, os.environ.get("FAKE_DOCKER_FAULTS", "").split(",")))
+pins_text = open(os.environ["FAKE_PINS"]).read()
+pins = dict(l.split("=", 1) for l in pins_text.splitlines() if l and not l.startswith("#"))
+commit = os.environ["FAKE_COMMIT"]
+args = sys.argv[1:]
+with open(os.path.join(state, "calls.jsonl"), "a") as log:
+    log.write(json.dumps(args) + "\n")
+
+SHELL_HOOKS = "/opt/hermes/agent/shell_hooks.py"
+ADAPTER = "/opt/hermes/plugins/platforms/telegram/adapter.py"
+VALUE_OPTS = {"--cidfile", "--user", "--workdir", "--entrypoint", "--network", "-v", "-e"}
+
+
+def box_file(cid):
+    return os.path.join(state, "box-" + cid + ".json")
+
+
+def load(cid):
+    try:
+        with open(box_file(cid)) as handle:
+            return json.load(handle)
+    except OSError:
+        return None
+
+
+def save(cid, box):
+    with open(box_file(cid), "w") as handle:
+        json.dump(box, handle)
+
+
+def out(text="", code=0):
+    sys.stdout.write(text)
+    sys.exit(code)
+
+
+def fail(code, text):
+    sys.stderr.write(text + "\n")
+    sys.exit(code)
+
+
+def inside(user, workdir, rest):
+    entry, rest = rest[0], rest[1:]
+    if entry == "/bin/cat" and rest == ["/opt/av-box/pins.env"]:
+        out(pins_text + ("EXTRA=1\n" if "pins" in faults else ""))
+    if entry == "/usr/bin/python3" and rest[:2] == ["-I", "-c"] and rest[3] == "/opt/av-box/OVERLAY_REF":
+        good = rest[4] == commit and user == "0:0" and "overlay_ref" not in faults
+        out("ok\n" if good else "its bytes are not the expected ones: b'0'\n")
+    if entry == "/usr/bin/test" and rest == ["-f", "/opt/av-box/overlay/install/install.ts"]:
+        sys.exit(0)
+    if entry == "/usr/bin/find" and rest[0] == "/opt/av-box/overlay" and user == "0:0":
+        out("/opt/av-box/overlay/install\n" if "overlay_rw" in faults else "")
+    if entry == "/usr/bin/getent" and rest == ["passwd", "hermes", "approvald"]:
+        out("hermes:x:10000:10000::/home/hermes:/bin/sh\napprovald:x:10001:999::/nonexistent:/usr/sbin/nologin\n")
+    if entry == "/usr/bin/getent" and rest == ["group", "approvald"]:
+        out("approvald:x:999:%s\n" % ("hermes" if "group_member" in faults else ""))
+    if entry == "/opt/av-box/bin/bun" and rest == ["--version"]:
+        out(pins["BUN_VERSION"] + "\n")
+    if entry == "/opt/av-box/bin/bun" and rest == ["--no-env-file", "install/config.ts"]:
+        if user == "hermes" and workdir == "/opt/av-box/overlay":
+            sys.exit(0)
+        fail(1, "error: wrong user or folder")
+    if entry == "/opt/node/bin/node" and rest == ["--version"]:
+        out("v" + pins["NODE_VERSION"] + "\n")
+    if (entry == "/usr/bin/env" and user == "approvald"
+            and rest == ["-i", "PATH=/usr/local/bin:/usr/bin:/bin", "/usr/local/bin/approval", "--version"]):
+        out(pins["APPROVAL_MD_VERSION"] + "\n")
+    if entry == "/usr/bin/stat" and rest == ["-c", "%U:%G %a %F", "/opt/approvald/bin/approvald"]:
+        out("root:root 755 regular file\n")
+    if entry == "/usr/bin/sha256sum" and rest == ["/opt/approvald/bin/approvald"]:
+        out(pins["APPROVALD_LAUNCHER_SHA256"] + "  /opt/approvald/bin/approvald\n")
+    if entry == "/bin/bash" and rest == ["-n", "/opt/approvald/bin/approvald"]:
+        sys.exit(0)
+    if entry == "/usr/bin/python3" and rest == ["-I", "/opt/av-box/build/image_hygiene.py", "hermes-patched"]:
+        out(SHELL_HOOKS + "\n" + ADAPTER + "\n")
+    if entry == "/bin/grep" and rest[:3] == ["-c", "-F", "--"]:
+        marker, path = rest[3], rest[4]
+        want = {SHELL_HOOKS: os.environ["FAKE_SHELL_HOOKS_MARKER"], ADAPTER: os.environ["FAKE_TELEGRAM_MARKER"]}
+        if want.get(path) == marker and not (path == ADAPTER and "telegram" in faults):
+            out("1\n")
+        out("0\n", 1)
+    if entry == "/bin/sh" and rest[0] == "-c" and user == "hermes":
+        need = {"/opt/av-box", "/opt/approvald", "/opt/node", "/opt/hermes", "/opt/hermes/agent",
+                "/opt/hermes/plugins/platforms/telegram"}
+        if not need <= set(rest[3:]):
+            out("missing folders\ncontrol hermes\n")
+        out(("writable /opt/node\n" if "writable" in faults else "") + "control hermes\n")
+    if (entry == "/usr/bin/python3" and user == "0:0" and rest == ["-I", "/opt/av-box/build/image_hygiene.py",
+            "check", "/opt/av-box/build/baseline.json", "--hermes-patched"]):
+        out("image_hygiene=dirty\n" if "hygiene" in faults else "image_hygiene=clean\n", 1 if "hygiene" in faults else 0)
+    fail(127, "fake docker: no such command in the image: %r" % ([entry] + rest))
+
+
+def run(argv):
+    opts, env, flags, i = {}, {}, set(), 0
+    while argv[i].startswith("-"):
+        option = argv[i]
+        if option in ("--rm", "-d"):
+            flags.add(option)
+            i += 1
+            continue
+        if option not in VALUE_OPTS:
+            fail(125, "fake docker: an option this check never uses: " + option)
+        value = argv[i + 1]
+        i += 2
+        if option == "-e":
+            key, _, val = value.partition("=")
+            env[key] = val
+        elif option == "-v":
+            opts.setdefault("-v", []).append(value)
+        else:
+            opts[option] = value
+    image, rest = argv[i], argv[i + 1:]
+    if opts.get("--network") != "none":
+        fail(125, "fake docker: a container with a network")
+    cidfile = opts.get("--cidfile")
+    if not cidfile or os.path.exists(cidfile):
+        fail(125, "fake docker: no cidfile, or one that exists")
+    cid = "%064x" % (len([f for f in os.listdir(state) if f.startswith("box-")]) + 1)
+    with open(cidfile, "w") as handle:
+        handle.write(cid)
+    box = {"rm": "--rm" in flags, "env": env, "volumes": opts.get("-v", []), "running": False, "exit": 0,
+           "stderr": "", "image": image}
+    if "-d" in flags:
+        if "AV_COMMUNITY_AUDIENCE_ID" not in env:
+            box.update(exit=78, stderr="[supervisor] refused to start: neither pair is set\n")
+        elif "hold" in faults:
+            box.update(exit=1, stderr="Traceback (most recent call last): boom\n")
+        else:
+            box.update(running=True, stderr="av-box: hold reason=store-missing\n")
+        save(cid, box)
+        out(cid + "\n")
+    box["removed"] = True  # --rm: gone once it ends
+    save(cid, box)
+    if "--entrypoint" not in opts:
+        fail(125, "fake docker: a short run without an entrypoint")
+    inside(opts.get("--user"), opts.get("--workdir"), [opts["--entrypoint"]] + rest)
+
+
+def main():
+    if args[:2] == ["image", "inspect"]:
+        sys.exit(0)
+    if args[0] == "run":
+        run(args[1:])
+    if args[0] == "logs":
+        box = load(args[1])
+        if box is None:
+            fail(1, "Error: No such container")
+        if "slow" in faults:
+            time.sleep(2)
+        sys.stderr.write(box["stderr"])
+        sys.exit(0)
+    if args[:2] == ["inspect", "-f"]:
+        box = load(args[3])
+        if box is None or box.get("removed"):
+            fail(1, "Error: No such object")
+        assert args[2] == "{{.State.Running}} {{.State.ExitCode}}", args
+        out("%s %d\n" % ("true" if box["running"] else "false", box["exit"]))
+    if args[0] == "exec":
+        assert args[1:3] == ["-u", "0"], args
+        box = load(args[3])
+        if box is None or not box["running"]:
+            fail(1, "Error: container is not running")
+        rest = args[4:]
+        if rest[:3] == ["/usr/bin/python3", "-I", "-c"]:
+            want = {"/opt/av-box/community.json": os.environ["FAKE_COMMUNITY_JSON"],
+                    "/opt/av-box/post-village-policy.json": os.environ["FAKE_POLICY_JSON"]}
+            out("ok\n" if want.get(rest[4]) == rest[5] else "its bytes are not the expected ones\n")
+        if rest == ["/usr/bin/stat", "-c", "%U", "/home/hermes"]:
+            out("hermes\n")
+        if rest[:2] == ["/bin/sh", "-c"]:
+            out("" if "no_ss" in faults else "/usr/bin/ss\n")
+        if rest == ["/usr/bin/ss", "-H", "-ltnx"]:
+            out("tcp LISTEN 0 4096 0.0.0.0:8080\n" if "listener" in faults else "")
+        fail(127, "fake docker exec: %r" % rest)
+    if args[:3] == ["stop", "-t", "20"]:
+        box = load(args[3])
+        if box["running"]:  # a container that has already exited keeps its code
+            box.update(running=False, exit=137 if "stop" in faults else 130)
+            save(args[3], box)
+        sys.exit(0)
+    if args[:3] == ["rm", "-f", "-v"]:
+        box = load(args[3])
+        with open(os.path.join(state, "removed.txt"), "a") as handle:
+            handle.write(args[3] + "\n")
+        if box is None or box.get("removed"):
+            fail(1, "Error: No such container: " + args[3])
+        box.update(removed=True, running=False)
+        save(args[3], box)
+        sys.exit(0)
+    fail(125, "fake docker: a command this check never uses: %r" % args)
+
+
+main()
+'''
+
+COMMIT = "4c490e588437d496b72e62fe6a8318b021df2f91"
+
+
+@pytest.fixture
+def fake(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "fake_docker.py").write_text(FAKE_DOCKER)
+    docker = bin_dir / "docker"
+    docker.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{bin_dir / "fake_docker.py"}" "$@"\n')
+    docker.chmod(0o755)
+    state = tmp_path / "state"
+    state.mkdir()
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    env = {
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "TMPDIR": str(temp),
+        "FAKE_DOCKER_STATE": str(state),
+        "FAKE_PINS": str(PINS),
+        "FAKE_COMMIT": COMMIT,
+        "FAKE_SHELL_HOOKS_MARKER": shell_hooks.MARKER,
+        "FAKE_TELEGRAM_MARKER": telegram.PATCH_MARKER,
+        "FAKE_COMMUNITY_JSON": supervisor.write_community(
+            {"AV_COMMUNITY_AUDIENCE_ID": "agentvillage/imagecheck", "AV_COMMUNITY_SHARE_LABEL": "Image check"},
+            tmp_path / "community.json").rstrip("\n"),
+        "FAKE_POLICY_JSON": supervisor.write_policy({"AV_SLEEP_MODE": "1", "AV_COMMUNITY_JOBS": "daily_digest"},
+                                                    tmp_path / "policy.json").rstrip("\n"),
+    }
+
+    class Fake:
+        def __init__(self):
+            self.env, self.state, self.temp = env, state, temp
+
+        def run(self, *faults, args=("av-box:ci", COMMIT)):
+            run_env = dict(self.env, FAKE_DOCKER_FAULTS=",".join(faults))
+            proc = subprocess.run(["bash", str(CHECK), *args], env=run_env, capture_output=True, text=True,
+                                  timeout=120)
+            return proc.returncode, proc.stdout, proc.stderr
+
+        def calls(self):
+            path = self.state / "calls.jsonl"
+            return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+        def created(self):
+            return {p.name[4:-5] for p in self.state.glob("box-*.json")}
+
+        def removed(self):
+            path = self.state / "removed.txt"
+            return set(path.read_text().split()) if path.exists() else set()
+
+        def lines(self, stdout):
+            return dict(re.findall(r"^image_check (\w+)=(\S+)", stdout, re.M))
+
+    return Fake()
+
+
+def assert_all_removed_and_nothing_else_touched(fake):
+    created = fake.created()
+    assert created and fake.removed() == created  # every recorded id, --rm runs included
+    for box in fake.state.glob("box-*.json"):
+        assert json.loads(box.read_text())["removed"] is True, box.name
+    for call in fake.calls():
+        assert call[0] in ("image", "run", "logs", "inspect", "exec", "stop", "rm"), call
+    assert not list(fake.temp.iterdir())  # its own work folder is gone too
+
+
+def test_a_good_image_passes_every_check(fake):
+    code, out, err = fake.run()
+    assert code == 0, out + err
+    lines = fake.lines(out)
+    assert {name: lines.get(name) for name in CHECKS} == {name: "ok" for name in CHECKS}
+    assert out.rstrip().endswith(f"image_check result=ok ({len(CHECKS)} checks)")
+    assert_all_removed_and_nothing_else_touched(fake)
+    starts = [c for c in fake.calls() if c[:2] == ["run", "-d"]]
+    assert len(starts) == 2
+    assert all("--cap-add" not in " ".join(c) for c in fake.calls())
+
+
+@pytest.mark.parametrize("fault, failing", [
+    ("overlay_ref", {"overlay_ref"}),
+    ("pins", {"pins"}),
+    ("overlay_rw", {"overlay_read_only"}),
+    ("group_member", {"user_approvald"}),
+    ("telegram", {"telegram_patch"}),
+    ("writable", {"hermes_cannot_write"}),
+    ("hygiene", {"hygiene"}),
+    ("listener", {"start_no_listener"}),
+    ("stop", {"start_stop"}),
+    ("hold", {"start_hold", "start_running", "start_community_file", "start_policy_file", "start_home",
+              "start_no_listener", "start_stop"}),
+])
+def test_a_fault_fails_its_check_and_only_it_and_every_container_is_still_removed(fake, fault, failing):
+    code, out, err = fake.run(fault)
+    assert code == 1, out + err
+    lines = fake.lines(out)
+    assert {name for name, word in lines.items() if word == "FAILED"} - {"result"} == failing, out
+    assert {name for name, word in lines.items() if word == "ok"} == set(CHECKS) - failing - {"result"}
+    assert f"image_check result=FAILED {len(failing)} failed" in out
+    assert_all_removed_and_nothing_else_touched(fake)
+
+
+def test_an_image_without_ss_skips_that_check_only(fake):
+    code, out, _ = fake.run("no_ss")
+    assert code == 0
+    assert "image_check start_no_listener=skipped the image has no ss" in out
+    assert_all_removed_and_nothing_else_touched(fake)
+
+
+@pytest.mark.parametrize("args", [(), ("av-box:ci",), ("av-box:ci", "main"), ("av-box:ci", COMMIT[:39]),
+                                  ("av-box:ci", COMMIT.upper()), ("av-box:ci", COMMIT, "x")])
+def test_a_bad_call_exits_2_and_starts_nothing(fake, args):
+    code, _, err = fake.run(args=args)
+    assert code == 2 and "usage:" in err
+    assert not fake.created()
+
+
+def test_a_stop_signal_mid_run_still_removes_every_container(fake):
+    """SIGTERM while the supervisor's log is being read (the fake makes each read take 2 s): the script exits 143
+    once that read returns, and its trap removes every container it started by id, the running one included."""
+    run_env = dict(fake.env, FAKE_DOCKER_FAULTS="slow")
+    proc = subprocess.Popen(["bash", str(CHECK), "av-box:ci", COMMIT], env=run_env, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+    deadline = time.monotonic() + 60
+    while not any(c[0] == "logs" for c in fake.calls()):
+        assert time.monotonic() < deadline and proc.poll() is None
+        time.sleep(0.05)
+    proc.send_signal(signal.SIGTERM)
+    out, _ = proc.communicate(timeout=60)
+    assert proc.returncode == 143, out
+    running = [json.loads(p.read_text()) for p in fake.state.glob("box-*.json")]
+    assert any(box["env"].get("AV_COMMUNITY_AUDIENCE_ID") for box in running)
+    assert_all_removed_and_nothing_else_touched(fake)

@@ -1,0 +1,129 @@
+# The box image (box-image/Dockerfile): build it from this commit on the pinned Hermes base, then check the result
+# with box-image/image_check.sh. Read box-image/README.md, "CI", for what it proves and what it does not.
+#
+# It PUSHES NOTHING and logs in nowhere: no registry credential exists for this repository's CI and none is used.
+# The Hermes base is pulled from Docker Hub anonymously, by the digest box-image/pins.env pins. The built image
+# stays on the runner and is gone with it; its id and size go to the job summary. No layer cache is kept or
+# exported (no other workflow here caches Docker layers), so every run builds from nothing.
+#
+# When it runs: by hand (Run workflow, on any branch), and on a pull request or a push to main only when a file the
+# image is built from changes: box-image/, .dockerignore, package.json, bun.lock, or this file. Changes to install/,
+# skills/, plugins/ or workspace/ do NOT run it, though they go into the image: they change daily and the build
+# is long, and Actions minutes are scarce. A release image is built by dispatch on the release's commit.
+#
+# The suites in box-image/tests (no Docker) run in test.yml's pytest job; they are not repeated here.
+name: box-image
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "box-image/**"
+      - ".dockerignore"
+      - "package.json"
+      - "bun.lock"
+      - ".github/workflows/box-image.yml"
+  push:
+    branches: [main]
+    paths:
+      - "box-image/**"
+      - ".dockerignore"
+      - "package.json"
+      - "bun.lock"
+      - ".github/workflows/box-image.yml"
+
+permissions:
+  contents: read
+
+# A newer run for the same branch or pull request cancels the one it supersedes.
+concurrency:
+  group: box-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-check:
+    name: box image (build on the pinned base, check; pushes nothing)
+    runs-on: ubuntu-latest
+    # Unmeasured until the first run. The build pulls a base of about 3 GB, installs the distribution's compilers,
+    # downloads Bun and Node, compiles approval-md's native module from source, byte-compiles the Hermes checkout,
+    # and walks the whole root filesystem twice for the hygiene check (the image check walks it once more). 45
+    # minutes bounds a hung step without cutting a slow first build short; lower it once a run has been timed.
+    timeout-minutes: 45
+    steps:
+      # The exact commit: a pull request's head (not GitHub's merge commit, which no one can check out later), else
+      # the pushed or dispatched commit. The image records it as OVERLAY_REF.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: The commit
+        id: commit
+        env:
+          WANT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          if [ "$commit" != "$WANT" ]; then echo "::error::checked out $commit, not $WANT"; exit 1; fi
+          if [ -n "$(git status --porcelain)" ]; then echo "::error::the checkout is not clean"; exit 1; fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      # The base is two pins of box-image/pins.env; the Dockerfile's first step refuses any other.
+      - name: Read the pins
+        id: pins
+        env:
+          COMMIT: ${{ steps.commit.outputs.commit }}
+        run: |
+          set -euo pipefail
+          python3 -I box-image/check_pins.py box-image/pins.env
+          repo=$(sed -n 's/^HERMES_IMAGE_REPO=//p' box-image/pins.env)
+          digest=$(sed -n 's/^HERMES_IMAGE_DIGEST=//p' box-image/pins.env)
+          python3 -I box-image/check_pins.py box-image/pins.env --image "$repo@$digest" --overlay-ref "$COMMIT"
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Build (BuildKit, plain progress; tagged locally, never pushed)
+        env:
+          DOCKER_BUILDKIT: "1"
+          HERMES_IMAGE_REPO: ${{ steps.pins.outputs.repo }}
+          HERMES_IMAGE_DIGEST: ${{ steps.pins.outputs.digest }}
+          COMMIT: ${{ steps.commit.outputs.commit }}
+        run: |
+          set -euo pipefail
+          docker version
+          df -h /
+          docker build -f box-image/Dockerfile --progress=plain --build-arg HERMES_IMAGE="$HERMES_IMAGE_REPO@$HERMES_IMAGE_DIGEST" --build-arg OVERLAY_REF="$COMMIT" -t av-box:ci .
+      - name: The image's id and size (job summary)
+        env:
+          HERMES_IMAGE_REPO: ${{ steps.pins.outputs.repo }}
+          HERMES_IMAGE_DIGEST: ${{ steps.pins.outputs.digest }}
+          COMMIT: ${{ steps.commit.outputs.commit }}
+        run: |
+          set -euo pipefail
+          id=$(docker image inspect -f '{{.Id}}' av-box:ci)
+          size=$(docker image inspect -f '{{.Size}}' av-box:ci)
+          labels=$(docker image inspect -f '{{json .Config.Labels}}' av-box:ci)
+          {
+            echo "### The box image (built here, pushed nowhere)"
+            echo ""
+            echo "- image id: \`$id\`"
+            echo "- size: $size bytes ($((size / 1048576)) MiB)"
+            echo "- base: \`$HERMES_IMAGE_REPO@$HERMES_IMAGE_DIGEST\`"
+            echo "- OVERLAY_REF: \`$COMMIT\`"
+            echo "- labels (the base's, inherited): \`$labels\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          df -h /
+      - name: Check the image
+        env:
+          COMMIT: ${{ steps.commit.outputs.commit }}
+        run: |
+          set +e
+          bash box-image/image_check.sh av-box:ci "$COMMIT" > "$RUNNER_TEMP/image_check.out" 2>&1
+          status=$?
+          cat "$RUNNER_TEMP/image_check.out"
+          {
+            echo ""
+            echo "### The image check (exit $status)"
+            echo ""
+            echo '```'
+            cat "$RUNNER_TEMP/image_check.out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $status

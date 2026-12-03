@@ -10,6 +10,7 @@ the overlay install, and no build job or installer reads this folder.
 | `pins.env` | Every version and checksum the build downloads or copies, one reviewed line each (below). |
 | `check_pins.py` | The pins check the build runs before each step that reads the pins, and the tests run on the same file. |
 | `image_hygiene.py` | The build's first step (a record of the base's setuid, setgid and capability files) and its last (the hygiene check). |
+| `image_check.sh` | The check of a built image, run by CI after the build and by a person the same way ("CI", below). Not in the image. |
 | `check_approval_help.py` | The build's check that approval-md offers every flag the launcher passes, and a unix socket. |
 | `write_approval_wrapper.py` | Writes `/usr/local/bin/approval`, the wrapper that runs approval-md on the image's own Node by absolute path. |
 | `vendor/` | Byte copies of two control plane scripts, each pinned by sha256: `approvald-launcher.sh` (approvald's launcher) and `hermes-shell-hooks-fail-closed.py` (the shell_hooks patch). |
@@ -396,7 +397,8 @@ tracked top-level name classified, a new untracked file at the root kept out, ev
 and every file the overlay step needs let in, and caches, `.env*` and session files kept out inside the folders let
 in (a small matcher of Docker's rules: a line matches a path or a folder above it, the last match wins); and nothing
 the allowlist admits token-shaped (the hygiene step would refuse it). `test_build_scripts.py` runs `check_pins.py` (the real file passes; `PENDING`, empty, missing,
-misshapen, unknown, duplicate and unquoted-shell lines fail, each with its word), `write_approval_wrapper.py` on a
+misshapen, unknown, duplicate and unquoted-shell lines fail, each with its word; `--image` passes only the two
+base pins joined by `@`: a tag alone, another digest, another repository or a tag beside the digest fail), `write_approval_wrapper.py` on a
 fake Node and package (bin as a string and as an object; a bin that is missing, not a file, or escapes the
 package, a link included, refused; an existing command, a missing node or an unsafe path refused; the wrapper
 runs the bin script on the given node with no PATH), `check_approval_help.py` on help
@@ -405,8 +407,22 @@ passes; whatever is at `/usr/local/bin/node`, `npm` and `npx` is judged with its
 group-writable, a link whose target sits in an other-writable folder, a dangling link are found; a link to a
 root-owned target, and all three absent, pass); a setuid file the build added, one inside an installed tree, a group- or other-writable file or folder (a
 link judged by its target), a file not root's, a dangling link, a missing tree, token-shaped content or names, an
-approvald store or token anywhere, a new file capability, a sudo rule and a privileged group are each found; and
-the image's own build files are not token-shaped.
+approvald store or token anywhere, a new file capability, a sudo rule and a privileged group are each found; the
+image's own build files are not token-shaped; and `--hermes-patched` judges the two files a fake Hermes interpreter
+names, and refuses (`no-hermes`) when it names fewer, more or relative ones, fails, or is missing. A Dockerfile test
+runs `image_hygiene.PATCHED_FILES_CODE` beside every snippet the patch and bytecode steps use, on a fake
+`hermes_cli`, with and without `HERMES_BUNDLED_PLUGINS`, and holds the answers equal.
+
+`test_ci_image_build.py` holds the CI job without Docker: the workflow, read as YAML, has exactly its triggers,
+paths, permissions, concurrency, runner and limit, pins every action by the commit another workflow here already
+uses, never pushes, logs in, reads a secret or runs privileged, takes the base from the two pins and `OVERLAY_REF`
+from the checked-out commit, and does not rerun these suites; the check script is `bash -n` clean, runs every
+container with `--network none` and a recorded id, removes them by id in a trap and nothing else, runs the
+Dockerfile's own hygiene line, and its markers, start values, expected bytes, PATH and exit codes are read from the
+patch scripts and the supervisor; and the script and the workflow stay out of the image's context. Then the script
+runs end to end against a fake `docker` on PATH that answers as the built image would: every check passes; each of
+ten faults fails its own check and no other; a base without `ss` skips that check only; a bad call exits 2 and
+starts nothing; and a SIGTERM mid-run still removes every container it started, by id.
 
 `test_policy.py` holds the job policy: each row of its table, called directly and end to end through the supervisor
 in the stand-in box (the file's exact bytes, or no file; 78 with nothing started; the box starting with one line), the
@@ -414,7 +430,98 @@ malformed lists, a refusal that leaves an earlier file as it was, the list's val
 environment, and the keys and the sleep switch held equal to the overlay's own (`post-village-policy.ts`,
 `install/sleep_switch.ts`).
 
+## CI
+
+The workflow `.github/workflows/box-image.yml` builds the image and checks it. **It pushes nothing**: there is no
+registry credential for this repository's CI and none is used; it logs in nowhere, pulls the Hermes base from
+Docker Hub anonymously by its pinned digest, and the image it builds stays on the runner and goes with it. The job
+summary gets the image's id and size, the base, `OVERLAY_REF` and the check's output.
+
+**When it runs.** By hand (Actions, "box-image", Run workflow, on any branch), and on a pull request or a push to
+`main` only when a file the build reads as the image's own changes: `box-image/`, `.dockerignore`, `package.json`,
+`bun.lock`, or the workflow itself. A change to `install/`, `skills/`, `plugins/` or `workspace/` does not run it,
+though those trees go into the image: they change daily, the build is long, and Actions minutes are scarce. **A
+release image is built by dispatch** on the release's commit, so that commit's whole tree is the one checked.
+One job on `ubuntu-latest` (x86_64), `contents: read` only, a newer run of the same branch or pull request
+cancelling the older one, and a 45-minute limit (unmeasured: the first run gives the real time and the limit
+comes down to fit it). The suites in `box-image/tests` are not run here: `test.yml`'s pytest job runs them.
+
+**What it does.** It checks out the exact commit (a pull request's head, not GitHub's merge commit), checks the
+tree is clean, runs `check_pins.py` (and `--image` and `--overlay-ref` on the values it is about to pass), builds
+with BuildKit and plain progress:
+
+```
+docker build -f box-image/Dockerfile --progress=plain \
+  --build-arg HERMES_IMAGE="$HERMES_IMAGE_REPO@$HERMES_IMAGE_DIGEST" --build-arg OVERLAY_REF="$COMMIT" -t av-box:ci .
+```
+
+with no layer cache kept or exported anywhere (so every run builds from nothing), and then runs
+`box-image/image_check.sh av-box:ci "$COMMIT"`.
+
+**What a green run proves**, beyond "the Dockerfile builds on the real base" (every build step's own checks, both
+patches fitting and the shell_hooks patch's probe, better-sqlite3 compiling, approval-md's help, the hygiene step):
+`image_check.sh` runs each of these in a throwaway container with no network, and prints one line per check,
+`image_check <name>=ok`, `=FAILED <why>` or `=skipped <why>`:
+
+- `pins`: the image's `/opt/av-box/pins.env` is this checkout's, byte for byte.
+- `overlay_ref`: `/opt/av-box/OVERLAY_REF` is the commit, one line, root's, 0644. `overlay_installer`:
+  `install/install.ts` is in the overlay. `overlay_read_only`: nothing in the overlay tree (links aside, judged
+  by the hygiene check) is someone other than root's, or writable by group or other.
+- `user_hermes`: home `/home/hermes`, not root. `user_approvald`: uid 10001, its own group with no members,
+  `nologin`. `users_differ`: no shared uid or group.
+- `bun_version`, `node_version`: the pinned versions, run as root. `approval_version`: the pinned approval-md,
+  run as `approvald` from an empty environment with the supervisor's PATH for it.
+- `launcher`: `/opt/approvald/bin/approvald` root:root 0755, its pinned sha256, and `bash -n` clean.
+- `shell_hooks_patch`, `telegram_patch`: each patched file (found by Hermes's own interpreter, as the build found
+  it) holds its patch's marker exactly once: `approval.md patch (DATA-228): a non-zero exit without a block
+  directive fails closed` (the shell_hooks patch's comment line) and `agentvillage overlay patch` (the Telegram
+  patch's); a base with upstream's Telegram fix passes on the fixed restart line instead.
+- `hermes_cannot_write`: as `hermes`, a new file fails in `/opt/av-box` (and its `bin`, `overlay` and
+  `overlay/install`), `/opt/approvald` (and `bin`), `/opt/node` (and `bin`), `/opt/hermes` and the two patched
+  files' folders, while one in its own home works (so the failures are the folders', not a broken `touch`).
+- `bun_as_hermes`: Bun runs as `hermes`. `installer_import_as_hermes`: the installer has no help and no dry run
+  (every run installs), so the cheapest run that changes nothing stands in: as `hermes`, from
+  `/opt/av-box/overlay`, with no network, `bun --no-env-file install/config.ts`, a module of constants and imports
+  only, which loads `yaml` from the build's `node_modules` and the overlay's own modules: the tree the control
+  plane runs resolves offline.
+- `hygiene`: the build's last step again in the finished image, the same line
+  (`image_hygiene.py check /opt/av-box/build/baseline.json --hermes-patched`; a test holds the two equal).
+- **The start**, the supervisor's first real run, as the control plane would start a fresh box, with no capability
+  added: the community pair set to test values of the right shape, `AV_SLEEP_MODE=1`,
+  `AV_COMMUNITY_JOBS=daily_digest`, and a fresh anonymous volume at `/home/hermes`. Nothing is provisioned, so
+  HOLD is the right answer, and HOLD comes before the store's pin, so no capability is needed: `start_hold`
+  (stderr has `av-box: hold reason=store-missing` within 30 s), `start_running` (it stays up), `start_community_file`
+  and `start_policy_file` (`/opt/av-box/community.json` and `/opt/av-box/post-village-policy.json` root's, 0644,
+  exactly the bytes the supervisor writes for those values), `start_home` (`/home/hermes` is `hermes`'s),
+  `start_no_listener` (`ss -H -ltnx` empty, or skipped when the base has no `ss`), `start_stop` (`docker stop`
+  sends the image's STOPSIGNAL, SIGINT, and the supervisor exits 130, not a kill at the deadline's 137).
+- `start_without_community`: a second start with the community pair unset exits 78 at once, with its
+  `refused to start` line.
+
+Every container the script starts runs with `--network none`, never privileged and with no added capability, and
+is removed on the way out by the id docker recorded for it (`--cidfile`, then a trap, with its anonymous volume).
+It removes nothing else.
+
+**What it does not prove** (these need Fly): the store's pin (a bind mount, which needs `CAP_SYS_ADMIN` and a
+provisioned store), approvald's bind of its socket and the approval hook against it, the uid drop under a real
+gateway start (`--external-supervisor` included), and a stop inside the host's limit with both children's flushes.
+It also does not prove that an image built from a pull request's head equals the release's: install/, skills/,
+plugins/ and workspace/ changes do not run it (above).
+
+**The same check locally**, from a clean checkout of the commit, with Docker for linux/amd64: build with the
+command under "The image" (tagged `av-box:local`), then
+
+```
+box-image/image_check.sh av-box:local "$(git rev-parse HEAD)"
+```
+
+It exits 0 when every check passed, 1 when any failed (every check still runs, so one run shows them all), and 2
+on a bad call.
+
 ## What needs a built image to check
+
+Nothing below has been seen yet. Once the CI job above has run green, the build on the real base and every check
+it lists are shown for linux/amd64; what it does not prove still needs Fly.
 
 - The build itself, on a real pinned Hermes image (`HERMES_IMAGE` for v2026.9.24, its digest read and pinned),
   for linux/amd64. No image has been built from this Dockerfile.
