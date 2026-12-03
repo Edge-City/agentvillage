@@ -134,13 +134,27 @@
  *     and this sha256, the stored manifest hashes to it and lists exactly the
  *     stored files, and the set holds exactly those files, the manifest,
  *     SNAPSHOT.json and `_sync.json`, each a regular file (no symlink, nothing
- *     extra or missing) matching the stored SNAPSHOT.json: `unchanged`, reason
+ *     extra or missing) hashing to the stored manifest's entry (see below), and
+ *     the stored SNAPSHOT.json agreeing: `unchanged`, reason
  *     `pinned`, and NO request is made; only `checked_at` is rewritten.
  *     Otherwise the set is fetched in full (no ETag, no same-sha256 shortcut,
  *     no stale-document heuristic: a commit-pinned URL serves one commit), and
  *     the run is accepted only when the fetched manifest's sha256 equals the
  *     pin: else `failed`, reason `pin-mismatch`, before any other file is
  *     fetched, the current set untouched.
+ *     Integrity under a pin: the pin covers the manifest's bytes, and the
+ *     manifest covers every file through its `documents[].hash`. A pinned
+ *     manifest must list every file it names, `index.md` included, each with
+ *     a `hash` of 64 lowercase hex (the file's sha256): else `failed`,
+ *     `pin-unhashed`, nothing fetched past the manifest. Every fetched body
+ *     must hash to it, and a SNAPSHOT.json served beside it must agree with
+ *     it: else `failed`, `pin-mismatch` with the path, the current set
+ *     untouched. The stored copy counts as intact only when every file hashes
+ *     to the stored (pinned) manifest's hash; the stored SNAPSHOT.json and
+ *     `_sync.json` are never trusted for that. A pinned URL on
+ *     raw.githubusercontent.com must name a commit (its ref segment, after
+ *     owner and repo, is 40 lowercase hex): else `failed`, `pin-not-commit`,
+ *     no request. A URL on a caller-given extra host is not held to that rule.
  *   `retireKnowledgeSet` (the wake's `--pack none`): the set moves to
  *     `knowledge-prev/<set>/`, marked `.retired` so that a later run's crash
  *     recovery never brings it back, and `knowledge/index.md` is regenerated.
@@ -160,6 +174,8 @@ export const SET_NAME_RE = /^[a-z0-9][a-z0-9-]{1,40}$/;
 export const PIN_SHA256_RE = /^[0-9a-f]{64}$/;
 /** In `knowledge-prev/<set>/`: the set was switched off (retireKnowledgeSet), not left by a killed swap. */
 export const RETIRED_MARKER = ".retired";
+/** A commit id: the ref a pinned raw.githubusercontent.com URL must name. */
+export const COMMIT_RE = /^[0-9a-f]{40}$/;
 export const FILE_CAP_BYTES = 2 * 1024 * 1024;
 export const TOTAL_CAP_BYTES = 20 * 1024 * 1024;
 export const FETCH_TIMEOUT_MS = 20_000;
@@ -321,6 +337,35 @@ export function snapshotSource(raw: string, extraHosts: Set<string>): { ok: true
   if (!url.pathname.endsWith(".json") || url.pathname.includes("%")) return { ok: false, reason: "bad-url" };
   if (!urlAllowed(url, extraHosts)) return { ok: false, reason: "host-not-allowed" };
   return { ok: true, manifest: url, base: new URL("./", url) };
+}
+
+/**
+ * A pinned URL names one version: on raw.githubusercontent.com
+ * (`/<owner>/<repo>/<ref>/...`) the ref is a 40-hex commit. A host the caller
+ * added is not held to this (it has no such path shape).
+ */
+export function pinUrlNamesCommit(url: URL): boolean {
+  if (url.hostname.toLowerCase() !== RAW_HOST) return true;
+  return COMMIT_RE.test(url.pathname.split("/")[3] ?? "");
+}
+
+/**
+ * Under a pin: every path a set holds (index.md and each document) mapped to
+ * its manifest `hash`, which must be 64 lowercase hex, listed (index.md too)
+ * and the same wherever a path repeats; throws `pin-unhashed` otherwise.
+ */
+export function pinnedManifestHashes(text: string): Map<string, string> {
+  const { paths } = manifestFiles(text);
+  const documents = (JSON.parse(text) as { documents: unknown[] }).documents;
+  const out = new Map<string, string>();
+  for (const doc of documents) {
+    const { path, hash } = doc as { path: string; hash?: unknown };
+    if (typeof hash !== "string" || !PIN_SHA256_RE.test(hash)) throw new SyncFailure("pin-unhashed");
+    if (out.has(path) && out.get(path) !== hash) throw new SyncFailure("pin-unhashed");
+    out.set(path, hash);
+  }
+  if (!paths.every((path) => out.has(path))) throw new SyncFailure("pin-unhashed");
+  return out;
 }
 
 /** Under the base directory: same origin, path below the base's path. */
@@ -645,8 +690,10 @@ function treeEntries(dir: string): { files: Set<string>; dirs: Set<string> } | n
 /**
  * A pinned set needs no request: `_sync.json` names this source and this
  * sha256, the stored manifest hashes to it and lists exactly the stored
- * files, every file matches the stored SNAPSHOT.json (setIntact), and the set
- * holds nothing else (no extra file or directory, no symlink).
+ * files, every file hashes to that manifest's `hash` for it (the pin's own
+ * chain, not the stored SNAPSHOT.json or `_sync.json`), the stored
+ * SNAPSHOT.json agrees with those hashes, and the set holds nothing else (no
+ * extra file or directory, no symlink).
  */
 function pinnedIntact(home: string, set: string, state: SyncState, source: string, pinSha256: string): boolean {
   if (state.source !== source || state.manifest_sha256 !== pinSha256) return false;
@@ -654,13 +701,29 @@ function pinnedIntact(home: string, set: string, state: SyncState, source: strin
   const manifest = readRegularUnder(dir, MANIFEST_FILE);
   if (manifest === null || createHash("sha256").update(manifest).digest("hex") !== pinSha256) return false;
   let paths: string[];
+  let pinned: Map<string, string>;
   try {
-    paths = manifestFiles(textOk(manifest, false)).paths;
+    const text = textOk(manifest, false);
+    paths = manifestFiles(text).paths;
+    pinned = pinnedManifestHashes(text);
   } catch {
     return false;
   }
   if (paths.length !== state.files.length || paths.some((path, at) => path !== state.files[at])) return false;
-  if (!setIntact(home, set, state)) return false;
+  // Every file against the pinned manifest's hash (never the stored SNAPSHOT.json or _sync.json alone) ...
+  for (const path of paths) {
+    const bytes = readRegularUnder(dir, path);
+    if (bytes === null || createHash("sha256").update(bytes).digest("hex") !== pinned.get(path)) return false;
+  }
+  // ... and the stored SNAPSHOT.json (refs.ts's record) must agree with it, never outvote it.
+  try {
+    const recordBytes = readRegularUnder(dir, SNAPSHOT_RECORD_FILE);
+    if (recordBytes === null) return false;
+    const record = snapshotRecord(Buffer.from(recordBytes).toString("utf8"));
+    if (record.get(MANIFEST_FILE) !== pinSha256 || paths.some((path) => record.get(path) !== pinned.get(path))) return false;
+  } catch {
+    return false;
+  }
   const entries = treeEntries(dir);
   if (entries === null) return false;
   const files = new Set([MANIFEST_FILE, SNAPSHOT_RECORD_FILE, STATE_FILE, ...paths]);
@@ -813,6 +876,7 @@ async function sync(options: SyncOptions, fetchedAt: string): Promise<SyncResult
   }
   const source = snapshotSource(raw, extraHosts);
   if (!source.ok) return result("failed", source.reason);
+  if (pin && !pinUrlNamesCommit(source.manifest)) return result("failed", "pin-not-commit");
 
   mkdirSync(knowledgeDir(home), { recursive: true, mode: 0o700 });
   const lock = acquireLock(home, set, Date.now());
@@ -852,6 +916,8 @@ async function sync(options: SyncOptions, fetchedAt: string): Promise<SyncResult
     }
 
     const { paths, hashes } = manifestFiles(manifestText);
+    // Under a pin, the manifest must hash every file: the pin reaches each body only through it.
+    const pinned = pin ? pinnedManifestHashes(manifestText) : null;
 
     // The mirror's SNAPSHOT.json beside the manifest, when there is one (404: none).
     let record: Map<string, string> | null = null;
@@ -873,6 +939,16 @@ async function sync(options: SyncOptions, fetchedAt: string): Promise<SyncResult
       return fetched.bytes;
     });
 
+    if (pinned !== null) {
+      // Under a pin: every body hashes to the pinned manifest's hash, and a
+      // SNAPSHOT.json served beside it agrees with that hash (never a tiebreak).
+      for (const [at, path] of paths.entries()) {
+        const expected = pinned.get(path);
+        if (createHash("sha256").update(bodies[at]).digest("hex") !== expected) return { ...result("failed", "pin-mismatch"), path };
+        if (record !== null && record.get(path) !== expected) return { ...result("failed", "pin-mismatch"), path };
+      }
+      if (record !== null && record.get(MANIFEST_FILE) !== sha256) return { ...result("failed", "pin-mismatch"), path: MANIFEST_FILE };
+    }
     if (record !== null) {
       // Every file this run fetched must be the one the mirror recorded: a
       // mismatch is one URL served from an older (or newer) commit than another.

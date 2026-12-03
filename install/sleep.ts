@@ -34,6 +34,7 @@ import {
   type SyncOptions,
   type SyncResult,
   currentSetDir,
+  pinUrlNamesCommit,
   retireKnowledgeSet,
   runKnowledgeSync,
   snapshotSource,
@@ -118,8 +119,8 @@ const PACK_FLAGS = new Set(["--pack-set", "--pack-url", "--pack-sha", "--pack"])
  *   --pack-set <set> --pack-url <url> --pack-sha <64 lowercase hex>
  *   --pack-set <set> --pack none
  * in any order. The set follows the provider id rule; the URL must pass the
- * sync's own fetch allowlist (no extra hosts); anything else is `invalid` with
- * a code, and nothing is synced.
+ * sync's own fetch allowlist (no extra hosts) and name a commit (its ref is 40
+ * hex); anything else is `invalid` with a code, and nothing is synced.
  */
 export function parsePackArgs(args: string[]): PackArgs {
   const invalid = (code: string): PackArgs => ({ kind: "invalid", code });
@@ -148,7 +149,9 @@ export function parsePackArgs(args: string[]): PackArgs {
   if (url === undefined) return invalid("sha-without-url");
   if (sha === undefined) return invalid("url-without-sha");
   if (!PIN_SHA256_RE.test(sha)) return invalid("bad-pack-sha");
-  if (!snapshotSource(url, new Set()).ok) return invalid("bad-pack-url");
+  const source = snapshotSource(url, new Set());
+  if (!source.ok) return invalid("bad-pack-url");
+  if (!pinUrlNamesCommit(source.manifest)) return invalid("pack-url-not-commit");
   return { kind: "pin", set, url, sha };
 }
 

@@ -36,8 +36,10 @@ const fakeFetch = async (url: string): Promise<Response> => {
   if (body === undefined) return new Response("nope", { status: 404, headers: { "content-type": "text/plain" } });
   return new Response(body, { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } });
 };
+/** A pack whose manifest hashes every file, index.md included, as a pinned manifest must. */
 function servePack(base: string, docs: Record<string, string>): string {
-  const manifest = JSON.stringify({ version: 1, event: "mox", community: "mox", label: "Mox", documents: Object.keys(docs).map((path) => ({ path, title: path, hash: sha(docs[path]!) })) });
+  const listed: Record<string, string> = { "index.md": "# Mox\n", ...docs };
+  const manifest = JSON.stringify({ version: 1, event: "mox", community: "mox", label: "Mox", documents: Object.keys(listed).map((path) => ({ path, title: path, hash: sha(listed[path]!) })) });
   served.set(`${base}manifest.json`, manifest);
   served.set(`${base}index.md`, "# Mox\n");
   for (const [path, body] of Object.entries(docs)) served.set(`${base}${path}`, body);
@@ -136,6 +138,8 @@ describe("strict parsing: a malformed pack syncs nothing, reports a code, exits 
     ["a url off the allowlist", packArgs("https://raw.githubusercontent.com/evil/x/main/manifest.json", SHA), "bad-pack-url"],
     ["a url with a query", packArgs(`${URL_V1}?x=1`, SHA), "bad-pack-url"],
     ["a url that is not a manifest", packArgs(`${BASE}index.md`, SHA), "bad-pack-url"],
+    ["a url on a branch, not a commit", packArgs("https://raw.githubusercontent.com/Edge-City/agentvillage/main/packs/mox/manifest.json", SHA), "pack-url-not-commit"],
+    ["a url on a short sha", packArgs("https://raw.githubusercontent.com/Edge-City/agentvillage/0123456/packs/mox/manifest.json", SHA), "pack-url-not-commit"],
   ];
   for (const [label, args, code] of cases) {
     test(`${label}: ${code}`, async () => {
@@ -213,6 +217,19 @@ describe("under sleep mode, a wake with a pack runs the pinned sync for that set
     servePack(BASE_V2, V2);
     const result = await wakeCommand(home, packArgs(URL_V2, SHA), real);
     expect(result).toEqual({ code: 0, out: { ok: true, knowledgeSync: "failed", reason: "pin-mismatch", pack: { set: "community", status: "failed", code: "pin-mismatch", sha: pin1 } } });
+    expect(tree(join(home, "knowledge"))).toEqual(before);
+  });
+
+  test("a pinned pack whose body was swapped (SNAPSHOT.json rewritten to match) fails and keeps the copy", async () => {
+    const pin1 = servePack(BASE, V1);
+    await wakeCommand(home, packArgs(URL_V1, pin1), real);
+    const before = tree(join(home, "knowledge"));
+    const pin2 = servePack(BASE_V2, V2);
+    served.set(`${BASE_V2}events.md`, "# swapped\n");
+    const files = ["manifest.json", "index.md", ...Object.keys(V2)].map((path) => ({ path, sha256: sha(served.get(`${BASE_V2}${path}`)!), bytes: 0 }));
+    served.set(`${BASE_V2}SNAPSHOT.json`, JSON.stringify({ schema: 1, source: {}, synced_at: "2026-12-01T00:00:00.000Z", files }));
+    const result = await wakeCommand(home, packArgs(URL_V2, pin2), real);
+    expect(result.out).toEqual({ ok: true, knowledgeSync: "failed", reason: "pin-mismatch", pack: { set: "community", status: "failed", code: "pin-mismatch", sha: pin1 } });
     expect(tree(join(home, "knowledge"))).toEqual(before);
   });
 
