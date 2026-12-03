@@ -5,7 +5,7 @@ It is the image's first process, as root, on Fly and Maritime. Railway boxes hav
 It owns two children, started in this order: approvald (the approval daemon's launcher) and the Hermes gateway.
 
   - One-time checks, as root, before anything else: the named list, the user, the stop settings, the community
-    record and the home (below). Any refusal: exit 78, nothing started.
+    record, the job policy and the home (below). Any refusal: exit 78, nothing started.
   - The ready check (ready_check): approvald's user and uid, its store and env file under the agent's home (owned
     by approvald, modes 0700 and 0600, opened through descriptors with no link followed), the image's overlay ref
     and the ref the last overlay install recorded on the volume. Not ready: HOLD. The supervisor starts nothing,
@@ -42,6 +42,8 @@ It owns two children, started in this order: approvald (the approval daemon's la
     volume directly on it, so a fresh one is root's. A link, not a directory or someone else's: exit 78.
   - The community record (AV_COMMUNITY_AUDIENCE_ID and AV_COMMUNITY_SHARE_LABEL from the host env, never passed on)
     goes to a root-owned file the plugins read and the agent cannot write (write_community). Without both: 78.
+  - The community's job list (AV_COMMUNITY_JOBS from the host env, never passed on) goes to a root-owned policy
+    file beside it, as AV_SLEEP_MODE says (write_policy). Sleep mode on and a malformed list: 78.
   - It opens no port and reads no input. Everything it runs as root it names by absolute path (/bin/sh).
 
 Standard library only: it runs before anything is installed for it.
@@ -107,6 +109,23 @@ AUDIENCE_VAR = "AV_COMMUNITY_AUDIENCE_ID"
 LABEL_VAR = "AV_COMMUNITY_SHARE_LABEL"
 AUDIENCE_ID_SHAPE = re.compile(r"agentvillage/[a-z0-9]{1,63}")
 SHARE_LABEL_SHAPE = re.compile(r"[A-Z0-9](?:[A-Za-z0-9 .-]{0,62}[A-Za-z0-9])?")
+#: THE COMMUNITY'S JOB LIST (v3 O4; Fly path spec v2.1, 2.8): the control plane's list of the post-village jobs that
+#: are on for this box, as one host env value, a comma list of policy keys (no spaces), written for the overlay to a
+#: root-owned file beside the community record, so the agent cannot open its own gate. The body is the overlay's own
+#: policy shape, `{"version": 1, "enabled": [...]}` (post-village-policy.ts parsePostVillagePolicy), the keys in
+#: POLICY_KEYS order (POST_VILLAGE_KEYS's: a test holds the two equal). Not in hermes-env.names. What a value does
+#: depends on sleep mode (write_policy; README: the table).
+POLICY_FILE = Path("/opt/av-box/post-village-policy.json")
+JOBS_VAR = "AV_COMMUNITY_JOBS"
+POLICY_KEYS = ("daily_digest", "opportunity_midday", "opportunity_evening", "negotiation_summary", "pending_alert",
+               "zzz_pairs", "zzz_event_autonomy", "zzz_owner_repeating", "welcome_seed")
+#: The overlay's sleep switch, read here as it reads it (install/sleep_switch.ts TRUTHY and sleepModeOn: the value
+#: trimmed as JavaScript's trim() trims, lowercased, one of these words; a test holds both equal). Only the host env
+#: is read: never $HERMES_HOME/.env, the agent's own file.
+SLEEP_MODE_VAR = "AV_SLEEP_MODE"
+TRUTHY = ("1", "true", "yes", "on")
+JS_TRIM = ("\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+           "\u2028\u2029\u202f\u205f\u3000\ufeff")  # ECMAScript WhiteSpace and LineTerminator; str.strip() differs
 #: THE AGENT'S HOME (lead ruling on ov#647 review N1; F-37 run 1c item 5): /home/hermes on every host, as on Railway.
 #: The Dockerfile makes it the user's passwd home (the pinned base had /opt/data). The child's HOME is that passwd
 #: home whatever the host env says (HOME is not on hermes-env.names), and so is its cwd. The control plane mounts the
@@ -241,6 +260,13 @@ def write_community(host_env, path=COMMUNITY_FILE):
             and SHARE_LABEL_SHAPE.fullmatch(label) and label.lower() != "private"):
         raise ValueError(f"{AUDIENCE_VAR} and {LABEL_VAR} must both be set, an agentvillage/ id and a label")
     body = json.dumps({"version": 1, "audience_id": audience, "share_label": label}) + "\n"
+    _replace_file(path, body)
+    return body
+
+
+def _replace_file(path, body):
+    """`body` to `path`, root's file in a root-owned folder, 0644 whatever the umask, replaced whole: written to a
+    fresh temp file beside it (O_EXCL, O_NOFOLLOW), synced, then renamed over it."""
     temp = path.with_name(f".{path.name}.tmp")
     try:
         temp.unlink()
@@ -254,6 +280,50 @@ def write_community(host_env, path=COMMUNITY_FILE):
     finally:
         os.close(fd)
     os.replace(temp, path)
+
+
+def sleep_mode_on(host_env):
+    """AV_SLEEP_MODE as the overlay's sleepModeOn reads it from an environment: on only for a TRUTHY word."""
+    return host_env.get(SLEEP_MODE_VAR, "").strip(JS_TRIM).lower() in TRUTHY
+
+
+def job_keys(raw):
+    """The keys of the comma list `raw`, in POLICY_KEYS order; None when it is malformed: an item that is not one of
+    the keys (an empty item, so a leading, trailing or doubled comma; a space; a capital; any other character) or a
+    key named twice."""
+    items = raw.split(",")
+    if any(item not in POLICY_KEYS for item in items) or len(set(items)) != len(items):
+        return None
+    return [key for key in POLICY_KEYS if key in items]
+
+
+def write_policy(host_env, path=POLICY_FILE):
+    """Write the community's job list for the overlay (0644, replaced whole) when the table says to, and return its
+    body (None when no file is written). AV_COMMUNITY_JOBS against sleep mode:
+      - on, a valid list: written, those keys enabled;
+      - on, unset or empty: written with no key enabled (every covered job is refused);
+      - on, malformed: ValueError (exit 78), nothing written;
+      - off, unset or empty: nothing written, nothing touched (the box before this change);
+      - off, malformed: ignored, nothing written, one line naming the variable;
+      - off, a valid list: written (the list is the control plane's word either way).
+    A refusal leaves the disk as it was, as write_community's does. No message ever holds the value."""
+    raw = host_env.get(JOBS_VAR, "")
+    on = sleep_mode_on(host_env)
+    if not raw:
+        if not on:
+            return None
+        enabled = []
+    else:
+        enabled = job_keys(raw)
+        if enabled is None and on:
+            raise ValueError(f"{JOBS_VAR} is not a comma list of known job keys, each named once, and "
+                             f"{SLEEP_MODE_VAR} is on")
+        if enabled is None:
+            log(f"{JOBS_VAR} is not a comma list of known job keys: ignored ({SLEEP_MODE_VAR} is off), "
+                f"no policy file written")
+            return None
+    body = json.dumps({"version": 1, "enabled": enabled}) + "\n"
+    _replace_file(path, body)
     return body
 
 
@@ -869,6 +939,7 @@ def main(argv):
         ids, user = drop_to(os.environ.get("AV_BOX_USER", "hermes"))
         grace, approvald_grace, ready_bound = stop_settings(os.environ)
         write_community(os.environ, COMMUNITY_FILE)
+        write_policy(os.environ, POLICY_FILE)
         if user is not None:  # after the community: a refusal of the pair changes nothing on disk
             home_state = ensure_home(user.pw_dir, user.pw_uid, user.pw_gid)
             if home_state != "kept":
