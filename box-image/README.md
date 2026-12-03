@@ -6,7 +6,7 @@ the overlay install, and no build job or installer reads this folder.
 
 | File | What it is |
 |---|---|
-| `Dockerfile` | A pinned Hermes image, the user `hermes` with its home at `/home/hermes`, and the supervisor as the entrypoint. No `EXPOSE`. |
+| `Dockerfile` | A pinned Hermes image, the user `hermes` with its home at `/home/hermes`, and the supervisor as the entrypoint, run by `/usr/bin/python3 -I` (an absolute path, isolated: no PATH lookup, no PYTHON* variable, nothing imported from the script's folder; the build checks that interpreter is root's). No `EXPOSE`. |
 | `supervisor.py` | The root first process. Starts `hermes gateway run` as the user `hermes` with only the named variables; exits on SIGINT and SIGTERM. Standard library only. |
 | `hermes-env.names` | The named list: the only variables Hermes may see (box agent design 2.1). |
 
@@ -67,7 +67,7 @@ They run the supervisor directly, without Docker and without root: the names-onl
 code, the exit on each signal (with a child that flushes and with one that ignores the signal), the
 refusals, the home (`test_home.py`, with the user faked as this uid and a home in the test's folder; the
 hand-over of a root-owned home is called directly with `os.fchown` recorded), and that the source has no
-listener. The home tests point the supervisor's `WALK_ROOT` (where the check of the directories above the home
+listener. `test_entrypoint.py` holds the ENTRYPOINT to an absolute interpreter with `-I`, and runs the supervisor with `-I` beside a planted module that it must not import. The home tests point the supervisor's `WALK_ROOT` (where the check of the directories above the home
 starts; the literal `"/"` in the image, set by no env variable) at their own folder, so they pass wherever pytest's
 temp folder lives: CI's `/tmp` is 1777, which the walk from `/` refuses, and one test holds exactly that.
 
