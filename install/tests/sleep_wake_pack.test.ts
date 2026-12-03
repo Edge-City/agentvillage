@@ -423,6 +423,9 @@ describe("a wake that names a pack never runs the unpinned sync, whatever the sl
     const pin = servePack(BASE, V1);
     await wake(home, packArgs(URL_V1, pin), real);
     requests = [];
+    // The pinned wake above logged a sync run: without this the unpinned sync would answer "fresh" and
+    // never be called, so the spy could not see it run.
+    rmSync(join(home, "av-events"), { recursive: true, force: true });
     const { deps, calls } = spies();
     const result = await wake(home, ["--pack-set", "community", "--pack", "none"], { sleep: false, sync: deps.sync, retire: real.retire });
     expect(result).toEqual({ code: 0, out: { ok: true, knowledgeSync: "off", reason: "moved", pack: { set: "community", status: "off", sha: null } } });
