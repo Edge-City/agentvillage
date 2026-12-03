@@ -451,7 +451,11 @@ runs `image_hygiene.PATCHED_FILES_CODE` beside every snippet the patch and bytec
 `test_ci_image_build.py` holds the CI job without Docker: the workflow, read as YAML, has exactly its triggers,
 paths, permissions, concurrency, runner and limit, pins every action by the commit another workflow here already
 uses, never pushes, logs in, reads a secret or runs privileged, takes the base from the two pins and `OVERLAY_REF`
-from the checked-out commit, and does not rerun these suites; the check script is `bash -n` clean, runs every
+from the checked-out commit, and does not rerun these suites. Beyond words it must not hold, it is held to an
+allowlist: exactly its steps, each with the first word of every command it runs (a command chained onto a line
+counts), and `docker` only for `version`, `build` and `image inspect`; the check script's own `docker` calls are
+exactly `run`, `exec`, `inspect`, `logs`, `stop`, `rm` and `image inspect`. So `docker image push`, `docker save |
+curl -T`, a new step or any new command fails a test. The check script is `bash -n` clean, runs every
 container with `--network none` and a recorded id, removes them by id in a trap and nothing else, runs the
 Dockerfile's own hygiene line, and its markers, start values, expected bytes, PATH and exit codes are read from the
 patch scripts and the supervisor; and the script and the workflow stay out of the image's context. Then the script

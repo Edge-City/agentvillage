@@ -97,6 +97,129 @@ def test_it_pushes_nothing_logs_in_nowhere_and_reads_no_secret():
         assert never not in text, never
 
 
+def shell_code(text):
+    """The shell's own code in `text`: comments dropped and the literal text inside quotes blanked, while a `$(...)`
+    inside double quotes is kept (it runs). So a word found in what is left is a word the shell runs, not a message
+    that names one. A reader for the two files below, in their own style, not a parser for every shell."""
+    out, n = [], len(text)
+
+    def scan(i, closer):
+        depth = 0
+        while i < n:
+            c = text[i]
+            if closer and c == ")" and depth == 0:
+                out.append(")")
+                return i + 1
+            depth += {"(": 1, ")": -1}.get(c, 0)
+            if c == "\\":  # an escaped character, or a line continued (one command, not two)
+                out.append("  " if text[i + 1:i + 2] == "\n" else text[i:i + 2])
+                i += 2
+            elif c == "#" and (i == 0 or text[i - 1] in " \t\n;"):
+                end = text.find("\n", i)
+                i = n if end < 0 else end
+            elif c == "'":
+                end = text.index("'", i + 1)
+                out.append("'" + re.sub(r"[^\n]", " ", text[i + 1:end]) + "'")
+                i = end + 1
+            elif c == '"':
+                out.append('"')
+                i += 1
+                while text[i] != '"':
+                    if text[i] == "\\":
+                        out.append("  ")
+                        i += 2
+                    elif text.startswith("$(", i) and not text.startswith("$((", i):
+                        out.append("$(")
+                        i = scan(i + 2, True)
+                    else:
+                        out.append("\n" if text[i] == "\n" else " ")
+                        i += 1
+                out.append('"')
+                i += 1
+            elif text.startswith("$(", i) and not text.startswith("$((", i):
+                out.append("$(")
+                i = scan(i + 2, True)
+            else:
+                out.append(c)
+                i += 1
+        return i
+
+    scan(0, False)
+    return "".join(out)
+
+
+#: Where a new command can start: a substitution, a list or pipe operator, a group, a new line, a backquote, `!`,
+#: or a keyword.
+COMMAND_START = re.compile(r"\$\(|&&|\|\||(?<![>&])&(?![&>\d])|[;|(){}\n`]|(?<!\S)!(?=\s)"
+                           r"|\b(?:then|else|elif|do|if|while|until|fi|done|esac)\b")
+
+
+def command_words(text):
+    """The first word of every command in `text`, in order (an assignment as `NAME=`)."""
+    words = []
+    for segment in COMMAND_START.split(shell_code(text)):
+        tokens = [t for t in segment.split() if t.strip("\"']")]
+        if not tokens or re.match(r"\d*[<>]", tokens[0]):
+            continue
+        assignment = re.match(r"(\w+)=", tokens[0])
+        words.append(assignment[1] + "=" if assignment else tokens[0])
+    return words
+
+
+#: docker's management commands: `docker image inspect` is the subcommand `image inspect`.
+DOCKER_GROUPS = {"image", "container", "volume", "network", "system", "buildx", "builder", "compose", "manifest",
+                 "trust", "context", "plugin", "swarm", "node", "service", "stack", "secret", "config"}
+
+
+def docker_subcommands(text):
+    found = set()
+    for match in re.finditer(r"\bdocker\s+([a-z-]+)(?:\s+([a-z-]+))?", shell_code(text)):
+        found.add(f"{match[1]} {match[2]}" if match[1] in DOCKER_GROUPS and match[2] else match[1])
+    return found
+
+
+#: The job, step by step: its name (or the action it uses) and the first word of every command its run line runs.
+#: A new step, a new command in a step (a new line, or one chained onto a line), or another action fails here.
+JOB = [
+    ("actions/checkout@11d5960a326750d5838078e36cf38b85af677262", []),
+    ("The commit", ["set", "commit=", "git", "[", "echo", "exit", "[", "git", "echo", "exit", "echo"]),
+    ("Read the pins", ["set", "python3", "repo=", "sed", "digest=", "sed", "python3", "echo", "echo"]),
+    ("Build (BuildKit, plain progress; tagged locally, never pushed)", ["set", "docker", "df", "docker"]),
+    ("The image's id and size (job summary)", ["set", "id=", "docker", "size=", "docker", "labels=", "docker"]
+     + ["echo"] * 7 + ["df"]),
+    ("Check the image", ["set", "bash", "status=", "cat"] + ["echo"] * 4 + ["cat", "echo", "exit"]),
+]
+
+
+def test_the_job_runs_exactly_its_steps_and_commands_and_docker_only_builds_and_reads():
+    """An allowlist, not a list of what must not appear: `docker image push`, `docker save | curl -T`, a new step
+    or any other new command fails here, whatever it is called."""
+    assert [(s.get("name", s.get("uses")), command_words(s.get("run", ""))) for s in steps()] == JOB
+    assert [s["uses"] for s in steps() if "uses" in s] == [JOB[0][0]]
+    runs = "\n".join(s.get("run", "") for s in steps())
+    assert docker_subcommands(runs) == {"version", "build", "image inspect"}
+    assert "`" not in shell_code(runs).replace("\\`", "")  # no backquoted command hides in a message
+
+
+def test_the_check_script_asks_docker_only_to_run_read_and_remove_its_own_containers():
+    """The script's docker subcommands, exactly: no push, save, login, pull, cp, commit, tag, volume or prune."""
+    text = CHECK.read_text()
+    assert docker_subcommands(text) == {"image inspect", "run", "exec", "inspect", "logs", "stop", "rm"}
+    words = set(command_words(text))
+    for never in ("curl", "wget", "nc", "ncat", "socat", "ssh", "scp", "sftp", "rsync", "ftp", "telnet", "git", "gh",
+                  "eval", "source", "."):
+        assert never not in words, never
+
+
+def test_the_command_reader_sees_through_quotes_and_chains():
+    code = 'echo "docker push is a word here"; x=$(docker image push a) && docker save a | curl -T - u # docker login'
+    assert docker_subcommands(code) == {"image push", "save"}
+    assert command_words(code) == ["echo", "x=", "docker", "docker", "curl"]
+    assert command_words('if [ -n "$(git status)" ]; then echo "it\'s $((1 + 2))"; fi') == ["[", "git", "echo"]
+    assert command_words("a=1\n{\n  echo x\n} >> out\nb 2>&1 &\nc") == ["a=", "echo", "b", "c"]
+    assert command_words("docker run \\\n  -e X=1 image\nnext") == ["docker", "next"]
+
+
 def test_every_action_is_pinned_as_the_repo_pins_them():
     """By full commit with its version in a comment, and the very pin another workflow here already uses."""
     others = "\n".join(p.read_text() for p in WORKFLOW.parent.glob("*.yml") if p != WORKFLOW)
