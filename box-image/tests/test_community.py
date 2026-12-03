@@ -59,11 +59,19 @@ def test_a_mox_record_is_written_whole_and_the_readers_take_it(sup, reader, tmp_
     assert reader.community_audience() == ("agentvillage/mox2026", "Mox 2026")
 
 
-def test_no_community_named_removes_a_file_left_from_before(sup, tmp_path):
+@pytest.mark.parametrize("env", [{}, {"AV_COMMUNITY_AUDIENCE_ID": "", "AV_COMMUNITY_SHARE_LABEL": ""}])
+def test_no_community_named_is_refused_and_a_file_left_from_before_stays(sup, tmp_path, env):
+    """Review S2 on ov#647: an image box with no community named never runs as India (what no file reads as). The
+    refusal changes nothing on disk: removing the old file would make it read as India too."""
     path = tmp_path / "community.json"
-    sup.write_community(MOX, path)
-    assert sup.write_community({}, path) is None and not path.exists()
-    assert sup.write_community({"AV_COMMUNITY_AUDIENCE_ID": "", "AV_COMMUNITY_SHARE_LABEL": ""}, path) is None
+    body = sup.write_community(MOX, path)
+    with pytest.raises(ValueError) as err:
+        sup.write_community(env, path)
+    assert path.read_text() == body
+    assert "AV_COMMUNITY_AUDIENCE_ID" in str(err.value) and "mox" not in str(err.value).lower()
+    with pytest.raises(ValueError):
+        sup.write_community(env, tmp_path / "none.json")
+    assert not (tmp_path / "none.json").exists()
 
 
 def test_a_rewrite_replaces_the_file(sup, tmp_path):
@@ -98,6 +106,20 @@ def test_every_label_and_id_the_readers_take_the_writer_takes(sup, tmp_path):
             continue
         audience, label = case["want"]
         assert sup.write_community({sup.AUDIENCE_VAR: audience, sup.LABEL_VAR: label}, tmp_path / "c.json")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="the supervisor refuses an empty AV_BOX_USER as root")
+@pytest.mark.parametrize("named", [{}, {"AV_COMMUNITY_AUDIENCE_ID": "", "AV_COMMUNITY_SHARE_LABEL": ""}])
+def test_no_community_named_stops_the_box_with_exit_78_and_starts_nothing(tmp_path, named):
+    """Run as the image runs it (the script itself): neither name set, exit 78 before any command starts."""
+    child = tmp_path / "child.py"
+    child.write_text("import pathlib\npathlib.Path(__file__).with_name('ran').write_text('up')\n")
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "AV_BOX_USER": "", **named}
+    done = subprocess.run([sys.executable, str(BOX / "supervisor.py"), sys.executable, str(child)], env=env,
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 78, done.stderr
+    assert "refused to start" in done.stderr and "AV_COMMUNITY_AUDIENCE_ID" in done.stderr
+    assert "started" not in done.stderr and not (tmp_path / "ran").exists()
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="the supervisor refuses an empty AV_BOX_USER as root")

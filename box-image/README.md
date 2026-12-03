@@ -29,8 +29,13 @@ the overlay install, and no build job or installer reads this folder.
   (root's, mode 0644, in the root-owned `/opt/av-box`). village-memory, av-events' USER.md gate and the
   Index readers read the file, never `.env`, so the agent cannot relabel its resident's shared lines. The
   two names are not on the named list, so Hermes never sees them.
-  - Neither set: any old file is removed, and the readers use Edge City India 2026.
-  - Half set, the Private id or label, or a misshapen value: the supervisor refuses to start (exit 78).
+  - Neither set: the supervisor refuses to start (exit 78), and Hermes never starts. The readers take a
+    missing file for Edge City India 2026 (the Railway path, which never runs this image), so a machine
+    whose env lost the pair must not run as India. The control plane sets India's pair explicitly for an
+    India box on Fly or Maritime. A file left from an earlier start stays as it was (not removed: no file
+    reads as India).
+  - Half set, the Private id or label, or a misshapen value: the supervisor refuses to start (exit 78), and
+    writes nothing.
 - **Exit.** When Hermes exits by itself the supervisor exits with the same code and the host's restart
   policy takes over. It does not restart Hermes itself.
 - **No listener.** It opens no port.

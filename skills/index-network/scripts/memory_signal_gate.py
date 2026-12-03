@@ -233,7 +233,7 @@ ITEM_LINE = re.compile(
 #: control plane's community record names it: an audience id (agentvillage.visibility/1) and its sharing label, the
 #: words the control plane tags a shared `_profile.md` line with. A v3 box image's root supervisor writes the file
 #: from the host env before Hermes starts (box-image/supervisor.py write_community), root-owned, so the agent cannot
-#: change it the way it can change `.env`. No file (every Railway box, and a v3 box with no community named): Edge
+#: change it the way it can change `.env`. No file (every Railway box; a v3 box image never starts without one): Edge
 #: City India 2026, as before. A file that is there but is not root's regular file, is writable by anyone else, or
 #: is not exactly the record: None, and no line counts as shared (fail closed). Read on every call (a stat when
 #: there is no file). One code in three places: here and the USER.md gate block of village-memory and av-events
