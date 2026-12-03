@@ -6,7 +6,7 @@ the overlay install, and no build job or installer reads this folder.
 
 | File | What it is |
 |---|---|
-| `Dockerfile` | A pinned Hermes image plus the supervisor as the entrypoint. No `EXPOSE`. |
+| `Dockerfile` | A pinned Hermes image, the user `hermes` with its home at `/home/hermes`, and the supervisor as the entrypoint. No `EXPOSE`. |
 | `supervisor.py` | The root first process. Starts `hermes gateway run` as the user `hermes` with only the named variables; exits on SIGINT and SIGTERM. Standard library only. |
 | `hermes-env.names` | The named list: the only variables Hermes may see (box agent design 2.1). |
 
@@ -14,9 +14,26 @@ the overlay install, and no build job or installer reads this folder.
 
 - **Environment.** Hermes gets a fresh environment holding the names in `hermes-env.names` that the host
   env sets, and nothing else. It is `env -i` plus the list, done through exec's own environment, so no
-  value is written into a command line. `PATH` gets a default when the host sets none, and `HOME` the
-  user's own home directory. `AV_COMMUNITY_TIMEZONE` is on the list beside the design note's 26 names: the
-  community's zone is harmless and is read from the environment or `$HERMES_HOME/.env`.
+  value is written into a command line. `PATH` gets a default when the host sets none. `HOME` is not on
+  the list (see Home). `AV_COMMUNITY_TIMEZONE` is on the list beside 25 of the design note's 26 names (all
+  but `HOME`): the community's zone is harmless and is read from the environment or `$HERMES_HOME/.env`.
+  `HERMES_HOME` is passed on as the host sets it; the supervisor does not invent it.
+- **Home** (lead ruling on ov#647 review N1). The agent's home is `/home/hermes` on every host, as on
+  Railway. The Dockerfile makes it `hermes`'s passwd home: the pinned Hermes base has the user (uid 10000)
+  with the home `/opt/data`, and that is replaced with `usermod -d` (nothing is moved; `/opt/data` stays as
+  the base left it, holding only the skeleton dotfiles, and is no one's home). Hermes's `HOME` is always that
+  passwd home, whatever the host env says (a container runtime gives root's `/root`), and its working
+  directory is that home. With `AV_BOX_USER` empty (a run outside the image, not as root) Hermes gets no
+  `HOME`.
+  - The control plane mounts the box's volume directly at `/home/hermes`, so at start it may be a fresh,
+    root-owned mount hiding the image's directory. Before Hermes starts, as root, the supervisor makes sure
+    the home is a real directory `hermes` owns: missing, it is made (0700); owned by root, its top directory
+    is given to `hermes` (its mode is kept; nothing inside is touched, no recursion); owned by `hermes`, it is
+    left as it is.
+  - It refuses to start (exit 78) when the home is a link, is not a directory, is owned by anyone else, or is
+    reached through a directory that someone other than root could change. Every directory from `/` down is
+    opened from the one above without following a link, and the home is checked and changed through one
+    open descriptor, so the agent cannot point root's chown at anything else.
 - **User.** `AV_BOX_USER` (default `hermes`). It refuses to start (exit 78) when that user is missing, is
   root, or when `AV_BOX_USER` is empty while the supervisor is root.
 - **Stop.** On SIGINT or SIGTERM it passes the same signal to Hermes and exits when Hermes does. After
@@ -48,12 +65,18 @@ python3 -m pytest box-image/tests -q
 
 They run the supervisor directly, without Docker and without root: the names-only environment, the exit
 code, the exit on each signal (with a child that flushes and with one that ignores the signal), the
-refusals, and that the source has no listener.
+refusals, the home (`test_home.py`, with the user faked as this uid and a home in the test's folder; the
+hand-over of a root-owned home is called directly with `os.fchown` recorded), and that the source has no
+listener.
 
 ## What needs a built image to check
 
 - The build itself, on a real pinned Hermes image (`HERMES_IMAGE`).
 - The uid drop: as root in the container, Hermes's uid, gid and groups are those of `hermes`.
+- The home on the real base: `getent passwd hermes` gives `/home/hermes` with uid 10000, and a fresh volume
+  mounted there is `hermes`'s after the first start, its contents untouched. A stand-in for both (a
+  `python:3.11-slim` user given the home `/opt/data`, then the Dockerfile's step) was run for ov#647; the
+  real image was not.
 - `/proc/<hermes pid>/environ` in the container holds only the named variables.
 - `docker stop` (and Fly's SIGINT, then SIGTERM) ends the container inside the limit, and Hermes has
   flushed its files. The flush time is measured in B3 of the plan.

@@ -3,7 +3,8 @@
 # tenantEnv sets today. The supervisor passes a name on only when the host env sets it; every other
 # host variable stops at the supervisor. A new name is a reviewed change to this file.
 HERMES_HOME
-HOME
+# HOME is not here, though tenantEnv sets it: the supervisor gives Hermes its user's passwd home
+# (/home/hermes in the image) whatever the host env says (a container runtime sets root's /root).
 TZ
 OPENROUTER_API_KEY
 INDEX_API_KEY

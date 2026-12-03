@@ -7,6 +7,10 @@ It is the image's first process, as root, on Fly and Maritime. Railway boxes hav
     `hermes`), with a fresh environment that holds only the names in `hermes-env.names` that the host env
     sets. This is `env -i` plus the named list, done with exec's own env so no value appears in an argv.
     Anything else in the host env (host tokens, machine ids) never reaches Hermes.
+  - The command's HOME, and its working directory, is the user's passwd home (/home/hermes in the image), never the
+    host env's HOME (a container runtime gives root's /root). Before the start, as root, it makes sure that home is a
+    real directory the user owns (ensure_home): the control plane mounts the box's volume directly on it, so a fresh
+    one is root's. A home that is a link, not a directory or someone else's: it refuses to start (exit 78).
   - On SIGINT or SIGTERM it passes the same signal to the command so it can flush, and exits when the command
     does. A command still running the grace period later (AV_BOX_STOP_GRACE_S from the host env, default
     4 s) is killed with its whole process group, so with the default the supervisor is gone inside the 5 s
@@ -20,11 +24,13 @@ It is the image's first process, as root, on Fly and Maritime. Railway boxes hav
 
 Standard library only: it runs before anything is installed for it.
 """
+import errno
 import json
 import os
 import pwd
 import re
 import signal
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -50,6 +56,13 @@ AUDIENCE_VAR = "AV_COMMUNITY_AUDIENCE_ID"
 LABEL_VAR = "AV_COMMUNITY_SHARE_LABEL"
 AUDIENCE_ID_SHAPE = re.compile(r"agentvillage/[a-z0-9]{1,63}")
 SHARE_LABEL_SHAPE = re.compile(r"[A-Z0-9](?:[A-Za-z0-9 .-]{0,62}[A-Za-z0-9])?")
+#: THE AGENT'S HOME (lead ruling on ov#647 review N1; F-37 run 1c item 5): /home/hermes on every host, as on Railway.
+#: The Dockerfile makes it the user's passwd home (the pinned base had /opt/data). The child's HOME is that passwd
+#: home whatever the host env says (HOME is not on hermes-env.names), and so is its cwd. The control plane mounts the
+#: box's volume directly at /home/hermes, so at start it may be a fresh, root-owned mount hiding the image's
+#: directory: ensure_home hands its top to the user, as root, before the drop.
+HOME_MODE = 0o700  # a home made here: useradd -m's on Debian trixie, the base's distribution (Railway's, by cp notes)
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
 def log(message):
@@ -111,8 +124,72 @@ def write_community(host_env, path=COMMUNITY_FILE):
     return body
 
 
+def _open_dir(name, dir_fd, home):
+    """`name` in the directory `dir_fd`, opened as a directory without following a link (FileNotFoundError when
+    there is nothing there; ValueError for a link or anything not a directory)."""
+    try:
+        return os.open(name, DIR_FLAGS, dir_fd=dir_fd)
+    except OSError as err:
+        if err.errno in (errno.ELOOP, errno.ENOTDIR, errno.EMLINK):  # a link (EMLINK: BSD's word for it), a file
+            raise ValueError(f"the home {home} is reached through a link or something not a directory") from None
+        raise
+
+
+def ensure_home(home, uid, gid):
+    """Make sure `home` is a real directory that the user (uid, gid) owns. It runs as root before the drop (the
+    volume is mounted directly on the home, so a fresh one is root's):
+      - missing: made, HOME_MODE, and given to the user;
+      - owned by root (or by this process, which is root in the image): its top directory given to the user;
+      - owned by the user: left as it is;
+      - a link, not a directory, or anyone else's: ValueError, and the box does not start.
+    Nothing inside the home is ever read, followed, chowned or chmodded: no recursion.
+
+    Why the agent cannot point this at something else: every directory from / down to the home's parent must be a
+    real directory owned by root (or this process) and writable by no group or other, so only root can rename,
+    replace or plant the entries the home is reached through (/ and /home in the image; /home/hermes is a mount point
+    or an image directory under them). Each is opened from the one above with O_NOFOLLOW, never by path, so a link
+    is refused, not followed; the home itself is opened the same way, and checked and changed through that one
+    descriptor (fstat, fchown), so what is checked is what is changed. No agent process runs yet at this point."""
+    parts = home.split("/")
+    if not home.startswith("/") or len(parts) < 2 or any(part in ("", ".", "..") for part in parts[1:]):
+        raise ValueError(f"the home {home!r} is not a plain absolute path below /")
+    trusted = {0, os.geteuid()}
+    fd = os.open("/", DIR_FLAGS)
+    try:
+        for name in [None, *parts[1:-1]]:
+            if name is not None:
+                parent, fd = fd, _open_dir(name, fd, home)
+                os.close(parent)
+            st = os.fstat(fd)
+            if st.st_uid not in trusted or st.st_mode & 0o022:
+                raise ValueError(f"the home {home} is below a directory that someone other than root can change")
+        made = False
+        try:
+            top = _open_dir(parts[-1], fd, home)
+        except FileNotFoundError:
+            os.mkdir(parts[-1], HOME_MODE, dir_fd=fd)
+            made = True
+            top = _open_dir(parts[-1], fd, home)
+        try:
+            st = os.fstat(top)
+            if not stat.S_ISDIR(st.st_mode):
+                raise ValueError(f"the home {home} is not a directory")
+            if made:
+                os.fchmod(top, HOME_MODE)  # whatever the umask
+            if st.st_uid == uid:
+                return "made" if made else "kept"
+            if st.st_uid not in trusted:
+                raise ValueError(f"the home {home} is owned by uid {st.st_uid}, neither root nor the user's {uid}")
+            os.fchown(top, uid, gid)  # the top only: a fresh volume (or the directory just made) becomes the user's
+            return "made" if made else "handed over"
+        finally:
+            os.close(top)
+    finally:
+        os.close(fd)
+
+
 def drop_to(user):
-    """Popen's uid arguments for `user`, and its home directory (None for no user). An empty name means "stay as
+    """Popen's uid arguments for `user`, and its passwd entry (None for no user). An empty name means "stay as
     I am", for a run outside the image only."""
     if not user:
         if os.geteuid() == 0:
@@ -125,10 +202,10 @@ def drop_to(user):
     if entry.pw_uid == 0:
         raise ValueError(f"{user} is root: Hermes never runs as root")
     if os.geteuid() == entry.pw_uid:
-        return {}, entry.pw_dir
+        return {}, entry
     if os.geteuid() != 0:
         raise ValueError(f"not root, cannot become {user}")
-    return {"user": entry.pw_uid, "group": entry.pw_gid, "extra_groups": os.getgrouplist(user, entry.pw_gid)}, entry.pw_dir
+    return {"user": entry.pw_uid, "group": entry.pw_gid, "extra_groups": os.getgrouplist(user, entry.pw_gid)}, entry
 
 
 def exit_code(status):
@@ -139,15 +216,19 @@ def main(argv):
     command = argv[1:] or DEFAULT_COMMAND
     try:
         env = child_env(os.environ, named_list())
-        ids, user_home = drop_to(os.environ.get("AV_BOX_USER", "hermes"))
+        ids, user = drop_to(os.environ.get("AV_BOX_USER", "hermes"))
         write_community(os.environ, COMMUNITY_FILE)
+        if user is not None:  # after the community: a refusal of the pair changes nothing on disk
+            home_state = ensure_home(user.pw_dir, user.pw_uid, user.pw_gid)
+            if home_state != "kept":
+                log(f"home {user.pw_dir}: {home_state}")
     except (OSError, ValueError) as err:
         log(f"refused to start: {err}")
         return EX_CONFIG
 
     grace = grace_seconds(os.environ)
-    if user_home:  # a host that sets no HOME: the user's own, never root's
-        env.setdefault("HOME", user_home)
+    if user is not None:  # the user's passwd home, always: never the host env's (HOME is not on the list), never root's
+        env["HOME"] = user.pw_dir
     state = {"pid": None, "stopping": False, "signum": signal.SIGTERM}
 
     def on_stop(signum, _frame):
@@ -175,7 +256,7 @@ def main(argv):
     signal.signal(signal.SIGINT, on_stop)
     signal.signal(signal.SIGTERM, on_stop)
 
-    home = env.get("HOME", "")
+    home = user.pw_dir if user is not None else ""  # ensure_home has just made it a real directory
     try:
         child = subprocess.Popen(
             command, env=env, cwd=home if os.path.isdir(home) else "/",

@@ -89,11 +89,13 @@ DESIGN_NAMES = {
 }
 
 
-def test_the_named_list_is_the_design_notes_list_and_the_community_zone():
+def test_the_named_list_is_the_design_notes_list_and_the_community_zone_less_home():
+    """HOME is the design note's but not the list's: the supervisor gives the child its user's passwd home whatever
+    the host env says (test_home.py)."""
     listed = names()
     assert len(DESIGN_NAMES) == 26
     assert len(listed) == len(set(listed))
-    assert set(listed) == DESIGN_NAMES | {"AV_COMMUNITY_TIMEZONE"}
+    assert set(listed) == (DESIGN_NAMES - {"HOME"}) | {"AV_COMMUNITY_TIMEZONE"}
     assert not set(listed) & set(HOST_ONLY)
     assert "AV_BOX_STOP_GRACE_S" not in listed
 
