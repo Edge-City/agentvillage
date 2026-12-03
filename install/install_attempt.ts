@@ -43,7 +43,9 @@
  * The lock: a complete lock file is put in place by link(2) from a private temp file, which fails with
  * EEXIST when a lock exists (an O_EXCL create that is never seen half written). A lock whose holder is
  * dead is removed only by the one installer that wins an O_EXCL marker named after that dead lock's
- * bytes, and only while the lock still holds those bytes; so a takeover never removes a live lock.
+ * bytes, and only while the lock still holds those bytes; so a takeover never removes a live lock. A
+ * marker left by an installer killed while clearing is passed over (the next in a short chain), never
+ * removed while another installer could be racing for it (`clearDeadLock`).
  * (skills/index-network/scripts/state-lock.ts is not used: its staleness is the lock's age, and an
  * install runs up to the exec's 600 s; here a holder is dead or alive by its pid.)
  */
@@ -288,36 +290,58 @@ function sleepMs(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+/** How many takeover markers one dead lock may gather from installers killed while clearing it. */
+const MARKER_CHAIN = 8;
+
 /**
- * Remove the lock at `path` only while it still holds `deadRaw`, and only as the one installer that made
+ * Remove the lock at `path` only while it still holds `deadRaw`, and only as the one installer that holds
  * the marker for those bytes. Returns having done it, or having found someone else at it.
+ *
+ * The markers are a chain, `<lock>.takeover-<hash>` then `.1`, `.2` and on. While the lock may still hold
+ * the dead bytes no marker is removed by anyone but its maker: a clearer that finds a marker whose maker is
+ * dead (killed while clearing) passes on to the next one. Removing it instead would let two racers that both
+ * read it dead each remove the other's fresh marker, and both would clear (OV658 N1). So at most one live
+ * installer is ever past the chain for these bytes, and nothing else removes the lock while it holds them:
+ * the compare and the unlink below act as one step. The clearer that removes the dead lock (whose bytes,
+ * random token and all, never come back) then removes the dead makers' markers before its own.
  */
 export function clearDeadLock(dir: string, path: string, deadRaw: Buffer): void {
-  const marker = `${path}.takeover-${createHash("sha256").update(deadRaw).digest("hex").slice(0, 32)}`;
+  const chain = `${path}.takeover-${createHash("sha256").update(deadRaw).digest("hex").slice(0, 32)}`;
+  const markerAt = (i: number) => (i === 0 ? chain : `${chain}.${i}`);
   const temp = join(dir, `.${LOCK_NAME}.takeover.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
   writeFileFresh(temp, `${JSON.stringify({ pid: process.pid })}\n`, 0o600);
   try {
-    try {
-      linkSync(temp, marker);
-    } catch (err) {
-      if (errCode(err) !== "EEXIST") throw err;
-      // Another installer is clearing this same dead lock; or one was killed doing it, whose marker goes.
-      const seen = readSmallFile(marker, 4096);
-      let owner: unknown = null;
+    let held = -1;
+    for (let i = 0; i < MARKER_CHAIN && held < 0; i++) {
       try {
-        owner = seen === null ? null : JSON.parse(seen.toString("utf8"))?.pid;
-      } catch {
-        owner = null;
+        linkSync(temp, markerAt(i));
+        held = i;
+      } catch (err) {
+        if (errCode(err) !== "EEXIST") throw err;
+        const seen = readSmallFile(markerAt(i), 4096);
+        let owner: unknown = null;
+        try {
+          owner = seen === null ? null : JSON.parse(seen.toString("utf8"))?.pid;
+        } catch {
+          owner = null;
+        }
+        // Gone meanwhile (its maker finished), or its maker is alive and at it: back off, read the lock again.
+        if (seen === null || installerAlive(owner)) {
+          sleepMs(LOCK_BACKOFF_MS);
+          return;
+        }
+        // Its maker was killed at it: that marker stays, and the next one is tried.
       }
-      if (seen !== null && !installerAlive(owner)) unlinkQuietly(marker);
-      else sleepMs(LOCK_BACKOFF_MS);
-      return;
     }
+    if (held < 0) throw new AttemptRefusal("attempt-setup-failed", `${LOCK_NAME} has ${MARKER_CHAIN} takeover markers left by killed installers`);
     try {
       const now = readSmallFile(path, 1 << 16);
-      if (now !== null && now.equals(deadRaw)) unlinkSync(path);
+      if (now !== null && now.equals(deadRaw)) {
+        unlinkSync(path);
+        for (let i = 0; i < held; i++) unlinkQuietly(markerAt(i));
+      }
     } finally {
-      unlinkQuietly(marker);
+      unlinkQuietly(markerAt(held));
     }
   } finally {
     unlinkQuietly(temp);

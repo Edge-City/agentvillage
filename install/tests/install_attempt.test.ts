@@ -684,6 +684,58 @@ test("a clearer whose dead lock was replaced by a live one before its turn remov
   expect(leftovers()).toEqual([]);
 });
 
+test("a dead clearer's marker is passed over, never removed while the dead lock may still be contended; the clearer that removes the lock removes it after", () => {
+  // OV658 N1: removing a dead clearer's marker let two racers that both read it dead remove each other's fresh one.
+  mkdirSync(events, { mode: 0o700 });
+  const lock = join(events, "install.lock");
+  const dead = Buffer.from(`${JSON.stringify({ attempt: "old-2", pid: deadPid(), token: "t2" })}\n`);
+  const chain = `${lock}.takeover-${createHash("sha256").update(dead).digest("hex").slice(0, 32)}`;
+  const killed = `${JSON.stringify({ pid: deadPid() })}\n`;
+  writeFileSync(chain, killed);
+  writeFileSync(`${chain}.1`, killed);
+  // A racer with a stale view (the lock already another's) leaves both dead markers in place.
+  const live = `${JSON.stringify({ attempt: "live-2", pid: process.pid, token: "u" })}\n`;
+  writeFileSync(lock, live);
+  clearDeadLock(events, lock, dead);
+  expect(readFileSync(lock, "utf8")).toBe(live);
+  expect([existsSync(chain), existsSync(`${chain}.1`), existsSync(`${chain}.2`)]).toEqual([true, true, false]);
+  // While the lock holds the dead bytes: the clearer takes the third marker, removes the lock, then all three.
+  writeFileSync(lock, dead);
+  clearDeadLock(events, lock, dead);
+  expect(existsSync(lock)).toBe(false);
+  expect(leftovers()).toEqual([]);
+});
+
+// In this process /proc is the real one where it exists (Linux), and a shell's cmdline is no installer's.
+test.skipIf(process.platform === "linux")("a marker whose maker is alive is left alone: the clearer backs off and removes nothing", () => {
+  mkdirSync(events, { mode: 0o700 });
+  const lock = join(events, "install.lock");
+  const dead = Buffer.from(`${JSON.stringify({ attempt: "old-3", pid: deadPid(), token: "t3" })}\n`);
+  const chain = `${lock}.takeover-${createHash("sha256").update(dead).digest("hex").slice(0, 32)}`;
+  const other = Bun.spawn(["/bin/sh", "-c", "sleep 30"]);
+  children.push({ pid: other.pid, exited: other.exited });
+  try {
+    writeFileSync(lock, dead);
+    writeFileSync(chain, `${JSON.stringify({ pid: other.pid })}\n`);
+    clearDeadLock(events, lock, dead);
+    expect([readFileSync(lock, "utf8"), readFileSync(chain, "utf8"), existsSync(`${chain}.1`)]).toEqual([dead.toString(), `${JSON.stringify({ pid: other.pid })}\n`, false]);
+  } finally {
+    process.kill(other.pid, "SIGKILL");
+  }
+});
+
+test("eight dead clearers' markers on one dead lock: attempt-setup-failed, the lock left in place", () => {
+  mkdirSync(events, { mode: 0o700 });
+  const lock = join(events, "install.lock");
+  const dead = Buffer.from(`${JSON.stringify({ attempt: "old-4", pid: deadPid(), token: "t4" })}\n`);
+  const chain = `${lock}.takeover-${createHash("sha256").update(dead).digest("hex").slice(0, 32)}`;
+  writeFileSync(lock, dead);
+  for (let i = 0; i < 8; i++) writeFileSync(i === 0 ? chain : `${chain}.${i}`, `${JSON.stringify({ pid: deadPid() })}\n`);
+  expect(() => clearDeadLock(events, lock, dead)).toThrow("attempt-setup-failed");
+  expect(readFileSync(lock, "utf8")).toBe(dead.toString());
+  expect(existsSync(`${chain}.8`)).toBe(false);
+});
+
 test("racers: 4 processes over 240 folders (a dead lock, an unreadable lock, a dead lock with a dead clearer's marker, no lock): every folder has exactly one holder", async () => {
   const ROUNDS = 240;
   const RACERS = 4;
