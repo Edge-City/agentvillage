@@ -131,6 +131,8 @@ APPROVALD_PATH='/usr/local/bin:/usr/bin:/bin'
 # The supervisor's HOLD line for an unprovisioned volume, its exit on the image's STOPSIGNAL (SIGINT: 128 + 2) and
 # its refusal (78).
 HOLD_LINE='av-box: hold reason=store-missing'
+# The supervisor's line when it has closed a root-owned home and given it to hermes (supervisor.py ensure_home).
+HOME_LINE='[supervisor] home /home/hermes: handed over'
 STOP_EXIT=130
 REFUSE_EXIT=78
 START_WAIT_S=30
@@ -359,11 +361,13 @@ wait_stopped() {
 START_CHECKS='start_hold start_running start_community_file start_policy_file start_home start_agent_env_on_volume start_no_listener start_stop'
 
 # As the control plane starts a box on a fresh volume, with no capability added: the community pair, sleep mode on,
-# one job, an empty anonymous volume at /home/hermes. Nothing is provisioned, so HOLD (store-missing) is the right
-# answer, and the supervisor must stay up in it. The store's pin comes after HOLD, so no capability is needed here.
+# one job, and an empty anonymous volume at /home/hermes that Docker does not fill from the image (volume-nocopy),
+# so its top is root's 0755, the shape of a fresh host volume, and the supervisor's hand-over is what makes it
+# hermes's. Nothing is provisioned, so HOLD (store-missing) is the right answer, and the supervisor must stay up in
+# it. The store's pin comes after HOLD, so no capability is needed here. The trap's `docker rm -v` removes the volume.
 start=$(cid_file)
 cid=""
-if docker run -d --network none --cidfile "$start" -v /home/hermes \
+if docker run -d --network none --cidfile "$start" --mount type=volume,dst=/home/hermes,volume-nocopy=true \
   -e "AV_COMMUNITY_AUDIENCE_ID=$START_AUDIENCE" -e "AV_COMMUNITY_SHARE_LABEL=$START_LABEL" \
   -e AV_SLEEP_MODE=1 -e "AV_COMMUNITY_JOBS=$START_JOBS" "$image" >/dev/null 2>"$work/err"; then
   cid=$(cat "$start")
@@ -407,11 +411,20 @@ else
     fi
   done
 
-  # The fresh volume's top is hermes's after the start (ensure_home).
-  if got=$(docker exec -u 0 "$cid" /usr/bin/stat -c '%U' /home/hermes 2>"$work/err") && [ "$got" = hermes ]; then
-    ok start_home
+  # The fresh volume's top, root's 0755 when mounted, is hermes's and 0700 after the start, owner and mode in one
+  # read, and the supervisor says it handed it over (ensure_home): so the check passes on the hand-over itself, not
+  # on a directory the image already had.
+  if got=$(docker exec -u 0 "$cid" /usr/bin/stat -c '%U %a' /home/hermes 2>"$work/err"); then
+    if [ "$got" != "hermes 700" ]; then
+      failed start_home "/home/hermes is '$got' (owner and mode; want 'hermes 700')"
+    else
+      case "$(stderr_of "$cid")" in
+        *"$HOME_LINE"*) ok start_home ;;
+        *) failed start_home "/home/hermes is 'hermes 700' but the supervisor's stderr has no '$HOME_LINE'" ;;
+      esac
+    fi
   else
-    failed start_home "/home/hermes's owner is '${got:-}' (want hermes): $(err_tail)"
+    failed start_home "docker exec failed: $(err_tail)"
   fi
 
   # One home, on the volume (the pinned base's config has HERMES_HOME=/opt/data, off it). As the control plane's host

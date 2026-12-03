@@ -280,12 +280,13 @@ launcher) and the **Hermes gateway**. In order, at each start:
   - The control plane mounts the box's volume directly at `/home/hermes`, so at start it may be a fresh,
     root-owned mount hiding the image's directory. Before Hermes starts, as root, the supervisor makes sure
     the home is a real directory `hermes` owns: missing, it is made (0700); owned by root, its top directory
-    is given to `hermes` (its mode is kept; nothing inside is touched, no recursion); owned by `hermes`, it is
-    left as it is.
+    is set to 0700 and given to `hermes` (a fresh volume's top is root's 0755, which would leave the home open
+    to every user; nothing inside is touched, no recursion); owned by `hermes`, it is left as it is, its mode
+    too.
   - It refuses to start (exit 78) when the home is a link, is not a directory, is owned by anyone else, or is
     reached through a directory that someone other than root could change. Every directory from `/` down is
     opened from the one above without following a link, and the home is checked and changed through one
-    open descriptor, so the agent cannot point root's chown at anything else.
+    open descriptor, so the agent cannot point root's chmod or chown at anything else.
 - **User.** `AV_BOX_USER` (default `hermes`). It refuses to start (exit 78) when that user is missing, is
   root, or when `AV_BOX_USER` is empty while the supervisor is root.
 - **Stop.** On SIGINT or SIGTERM, in any state after the start: the same signal to the gateway only. When the
@@ -406,7 +407,7 @@ approvald's exact argv and environment, readiness and a stale endpoint, each fai
 window with a clock the test steps), the stop order with deaf children, and the settings. The B1 tests hold the
 names-only environment, the exit code, the exit on each signal (with a child that flushes and with one that
 ignores the signal), the refusals, the home (`test_home.py`, with the user faked as this uid and a home in the test's folder; the
-hand-over of a root-owned home is called directly with `os.fchown` recorded), and that the source has no
+hand-over of a root-owned home is called directly with `os.fchown` recorded and its `os.fchmod` to 0700 real), and that the source has no
 listener. `test_telegram_patch.py` holds the build step (it exists, root's, before anything drops to `hermes`, its failure fails the build) and runs the script on the Hermes excerpts in `install/tests/fixtures/` for each word, `upstream-fixed` (v0.23.1) included. `test_entrypoint.py` holds the ENTRYPOINT to an absolute interpreter with `-I`, and runs the supervisor with `-I` beside a planted module that it must not import. The home tests point the supervisor's `WALK_ROOT` (where the check of the directories above the home
 starts; the literal `"/"` in the image, set by no env variable) at their own folder, so they pass wherever pytest's
 temp folder lives: CI's `/tmp` is 1777, which the walk from `/` refuses, and one test holds exactly that.
@@ -524,11 +525,15 @@ patches fitting and the shell_hooks patch's probe, better-sqlite3 compiling, app
   (`image_hygiene.py check /opt/av-box/build/baseline.json --hermes-patched`; a test holds the two equal).
 - **The start**, the supervisor's first real run, as the control plane would start a fresh box, with no capability
   added: the community pair set to test values of the right shape, `AV_SLEEP_MODE=1`,
-  `AV_COMMUNITY_JOBS=daily_digest`, and a fresh anonymous volume at `/home/hermes`. Nothing is provisioned, so
+  `AV_COMMUNITY_JOBS=daily_digest`, and an empty anonymous volume at `/home/hermes` that Docker does not fill
+  from the image (`--mount type=volume,dst=/home/hermes,volume-nocopy=true`: its top is root's 0755, the shape
+  of a fresh host volume). Nothing is provisioned, so
   HOLD is the right answer, and HOLD comes before the store's pin, so no capability is needed: `start_hold`
   (stderr has `av-box: hold reason=store-missing` within 30 s), `start_running` (it stays up), `start_community_file`
   and `start_policy_file` (`/opt/av-box/community.json` and `/opt/av-box/post-village-policy.json` root's, 0644,
-  exactly the bytes the supervisor writes for those values), `start_home` (`/home/hermes` is `hermes`'s),
+  exactly the bytes the supervisor writes for those values), `start_home` (`/home/hermes` is `hermes`'s and
+  0700, owner and mode in one read, and the supervisor's stderr has `home /home/hermes: handed over`: the
+  hand-over itself, not a directory the image already had),
   `start_agent_env_on_volume` (as the control plane's host exec becomes the agent, `HOME` is `/home/hermes`,
   `HERMES_HOME` is `/home/hermes/.hermes` and the home's mount point is `/home/hermes`, the volume: the pinned
   base's own `HERMES_HOME=/opt/data` would fail it),

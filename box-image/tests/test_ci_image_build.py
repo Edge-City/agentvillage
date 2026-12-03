@@ -271,7 +271,10 @@ def test_the_hold_the_stop_and_the_refusal_are_the_supervisors():
 def test_the_first_start_adds_no_capability_and_the_second_has_no_community():
     text = CHECK.read_text()
     first = text.split('if docker run -d --network none --cidfile "$start"', 1)[1].split("; then", 1)[0]
-    assert "-v /home/hermes" in first and "--cap-add" not in first and "--user" not in first
+    # The home: an empty anonymous volume (no source: the trap's `docker rm -v` removes it), not filled from the image.
+    assert first.split()[:2] == ["--mount", "type=volume,dst=/home/hermes,volume-nocopy=true"]
+    assert "-v " not in first and "--volume" not in first and "src=" not in first and "source=" not in first
+    assert "--cap-add" not in first and "--user" not in first
     second = text.split('if docker run -d --network none --cidfile "$second"', 1)[1].split("; then", 1)[0]
     assert "AV_COMMUNITY" not in second and second.strip().startswith('"$image"')
 
@@ -337,7 +340,12 @@ with open(os.path.join(state, "calls.jsonl"), "a") as log:
 
 SHELL_HOOKS = "/opt/hermes/agent/shell_hooks.py"
 ADAPTER = "/opt/hermes/plugins/platforms/telegram/adapter.py"
-VALUE_OPTS = {"--cidfile", "--user", "--workdir", "--entrypoint", "--network", "-v", "-e"}
+VALUE_OPTS = {"--cidfile", "--user", "--workdir", "--entrypoint", "--network", "--mount", "-e"}
+#: THE START's home: an empty anonymous volume Docker does not fill from the image. Mounted so, its top is root's
+#: 0755 and the supervisor hands it over (and logs it); with no volume, or one Docker fills from the image's own
+#: hermes:hermes 0700 directory, the supervisor finds the home already the user's and keeps it, saying nothing.
+EMPTY_HOME = "type=volume,dst=/home/hermes,volume-nocopy=true"
+HOME_LINE = "[supervisor] home /home/hermes: handed over\n"
 
 
 def box_file(cid):
@@ -434,8 +442,8 @@ def run(argv):
         if option == "-e":
             key, _, val = value.partition("=")
             env[key] = val
-        elif option == "-v":
-            opts.setdefault("-v", []).append(value)
+        elif option == "--mount":
+            opts.setdefault("--mount", []).append(value)
         else:
             opts[option] = value
     image, rest = argv[i], argv[i + 1:]
@@ -445,8 +453,9 @@ def run(argv):
     if not cidfile or os.path.exists(cidfile):
         fail(125, "fake docker: no cidfile, or one that exists")
     cid = "%064x" % (len([f for f in os.listdir(state) if f.startswith("box-")]) + 1)
-    box = {"rm": "--rm" in flags, "env": env, "volumes": opts.get("-v", []), "running": False, "exit": 0,
+    box = {"rm": "--rm" in flags, "env": env, "mounts": opts.get("--mount", []), "running": False, "exit": 0,
            "stderr": "", "image": image}
+    box["handed_over"] = box["mounts"] == [EMPTY_HOME]
     if "-d" in flags and "start_run" in faults and "AV_COMMUNITY_AUDIENCE_ID" in env:
         fail(125, "docker: Error response from daemon: no space left on device")  # no container, no cidfile
     with open(cidfile, "w") as handle:
@@ -457,7 +466,8 @@ def run(argv):
         elif "hold" in faults:
             box.update(exit=1, stderr="Traceback (most recent call last): boom\n")
         else:
-            box.update(running=True, stderr="av-box: hold reason=store-missing\n")
+            said = HOME_LINE if box["handed_over"] and "home_kept" not in faults else ""
+            box.update(running=True, stderr=said + "av-box: hold reason=store-missing\n")
         save(cid, box)
         out(cid + "\n")
     box["removed"] = True  # --rm: gone once it ends
@@ -496,8 +506,8 @@ def main():
             want = {"/opt/av-box/community.json": os.environ["FAKE_COMMUNITY_JSON"],
                     "/opt/av-box/post-village-policy.json": os.environ["FAKE_POLICY_JSON"]}
             out("ok\n" if want.get(rest[4]) == rest[5] else "its bytes are not the expected ones\n")
-        if rest == ["/usr/bin/stat", "-c", "%U", "/home/hermes"]:
-            out("hermes\n")
+        if rest == ["/usr/bin/stat", "-c", "%U %a", "/home/hermes"]:
+            out("%s %s\n" % ("root" if "home_owner" in faults else "hermes", "755" if "home_mode" in faults else "700"))
         if rest[:8] == ["runuser", "-u", "hermes", "--", "bash", "--noprofile", "--norc", "-c"] and len(rest) == 9:
             assert rest[8] == 'printf "%s\\n%s\\n%s\\n" "$HOME" "$HERMES_HOME" "$(stat -c %m "$HOME")"', rest
             home = "/opt/data" if "passwd_home" in faults else "/home/hermes"
@@ -530,6 +540,7 @@ main()
 '''
 
 COMMIT = "4c490e588437d496b72e62fe6a8318b021df2f91"
+EMPTY_HOME = re.search(r'^EMPTY_HOME = "(.*)"$', FAKE_DOCKER, re.M)[1]  # the fake's, which the script must use
 
 
 @pytest.fixture
@@ -621,6 +632,9 @@ def test_a_good_image_passes_every_check(fake):
     ("passwd_home", {"start_agent_env_on_volume"}),
     ("no_volume", {"start_agent_env_on_volume"}),
     ("stop", {"start_stop"}),
+    ("home_owner", {"start_home"}),  # the hand-over did not happen: root's
+    ("home_mode", {"start_home"}),  # handed over with its mode kept: 0755
+    ("home_kept", {"start_home"}),  # right owner and mode, but no hand-over said: not the path this check names
     ("hold", {"start_hold", "start_running", "start_community_file", "start_policy_file", "start_home",
               "start_agent_env_on_volume", "start_no_listener", "start_stop"}),
     ("start_run", set(START_CHECKS)),  # THE START's docker run itself fails: no container, every start check FAILED
@@ -633,6 +647,28 @@ def test_a_fault_fails_its_check_and_only_it_and_every_container_is_still_remove
     assert {name for name, word in lines.items() if word == "ok"} == set(CHECKS) - failing - {"result"}
     assert f"image_check result=FAILED {len(failing)} failed" in out
     assert_all_removed_and_nothing_else_touched(fake)
+
+
+def test_the_start_mounts_an_empty_home_volume_and_the_trap_removes_it_with_the_container(fake):
+    code, out, err = fake.run()
+    assert code == 0, out + err
+    starts = [c for c in fake.calls() if c[:2] == ["run", "-d"] and any("AV_COMMUNITY" in a for a in c)]
+    assert len(starts) == 1 and starts[0].count("--mount") == 1
+    assert starts[0][starts[0].index("--mount") + 1] == EMPTY_HOME
+    boxes = [json.loads(p.read_text()) for p in fake.state.glob("box-*.json")]
+    mounted = [b for b in boxes if b["mounts"]]
+    assert len(mounted) == 1 and mounted[0]["mounts"] == [EMPTY_HOME] and mounted[0]["removed"] is True
+    # Removed only by `docker rm -f -v <id>` (the fake answers no other remove), so its anonymous volume goes with it.
+    removes = [c for c in fake.calls() if c[0] == "rm"]
+    assert removes and all(c[:3] == ["rm", "-f", "-v"] and len(c) == 4 for c in removes)
+
+
+def test_the_home_line_is_the_supervisors():
+    assert script_value("HOME_LINE") == "[supervisor] home /home/hermes: handed over"
+    text = (BOX / "supervisor.py").read_text()
+    assert 'print(f"[supervisor] {message}", file=sys.stderr, flush=True)' in text
+    assert 'log(f"home {user.pw_dir}: {home_state}")' in text and 'return "made" if made else "handed over"' in text
+    assert supervisor.HOME_MODE == 0o700 and oct(supervisor.HOME_MODE)[2:] == "700"
 
 
 def test_every_check_prints_exactly_one_line_even_when_the_start_cannot_run(fake):
