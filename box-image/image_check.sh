@@ -355,6 +355,9 @@ wait_stopped() {
   done
 }
 
+# THE START's checks, in the order they print: when its `docker run` fails, each prints one FAILED line.
+START_CHECKS='start_hold start_running start_community_file start_policy_file start_home start_agent_env_on_volume start_no_listener start_stop'
+
 # As the control plane starts a box on a fresh volume, with no capability added: the community pair, sleep mode on,
 # one job, an empty anonymous volume at /home/hermes. Nothing is provisioned, so HOLD (store-missing) is the right
 # answer, and the supervisor must stay up in it. The store's pin comes after HOLD, so no capability is needed here.
@@ -367,7 +370,8 @@ if docker run -d --network none --cidfile "$start" -v /home/hermes \
 fi
 if [ -z "$cid" ]; then
   why="docker run failed: $(err_tail)"
-  for name in start_hold start_running start_community_file start_policy_file start_home start_no_listener start_stop; do
+  # shellcheck disable=SC2086 # a list of plain names, split on purpose
+  for name in $START_CHECKS; do
     failed "$name" "$why"
   done
 else

@@ -169,6 +169,10 @@ CHECKS = ["pins", "overlay_ref", "overlay_installer", "overlay_read_only", "user
           "start_agent_env_on_volume", "start_no_listener", "start_stop", "start_without_community"]
 
 
+#: THE START's checks: all but the second start's, in the order they print.
+START_CHECKS = [name for name in CHECKS if name.startswith("start_") and name != "start_without_community"]
+
+
 def code_lines():
     return [line for line in CHECK.read_text().splitlines() if not line.lstrip().startswith("#")]
 
@@ -441,10 +445,12 @@ def run(argv):
     if not cidfile or os.path.exists(cidfile):
         fail(125, "fake docker: no cidfile, or one that exists")
     cid = "%064x" % (len([f for f in os.listdir(state) if f.startswith("box-")]) + 1)
-    with open(cidfile, "w") as handle:
-        handle.write(cid)
     box = {"rm": "--rm" in flags, "env": env, "volumes": opts.get("-v", []), "running": False, "exit": 0,
            "stderr": "", "image": image}
+    if "-d" in flags and "start_run" in faults and "AV_COMMUNITY_AUDIENCE_ID" in env:
+        fail(125, "docker: Error response from daemon: no space left on device")  # no container, no cidfile
+    with open(cidfile, "w") as handle:
+        handle.write(cid)
     if "-d" in flags:
         if "AV_COMMUNITY_AUDIENCE_ID" not in env:
             box.update(exit=78, stderr="[supervisor] refused to start: neither pair is set\n")
@@ -617,6 +623,7 @@ def test_a_good_image_passes_every_check(fake):
     ("stop", {"start_stop"}),
     ("hold", {"start_hold", "start_running", "start_community_file", "start_policy_file", "start_home",
               "start_agent_env_on_volume", "start_no_listener", "start_stop"}),
+    ("start_run", set(START_CHECKS)),  # THE START's docker run itself fails: no container, every start check FAILED
 ])
 def test_a_fault_fails_its_check_and_only_it_and_every_container_is_still_removed(fake, fault, failing):
     code, out, err = fake.run(fault)
@@ -626,6 +633,16 @@ def test_a_fault_fails_its_check_and_only_it_and_every_container_is_still_remove
     assert {name for name, word in lines.items() if word == "ok"} == set(CHECKS) - failing - {"result"}
     assert f"image_check result=FAILED {len(failing)} failed" in out
     assert_all_removed_and_nothing_else_touched(fake)
+
+
+def test_every_check_prints_exactly_one_line_even_when_the_start_cannot_run(fake):
+    """The header's promise: each check prints one line. When THE START's docker run fails, each of its checks
+    prints its own FAILED line, start_agent_env_on_volume included."""
+    assert script_value("START_CHECKS").split() == START_CHECKS
+    for faults in ((), ("start_run",), ("hold",)):
+        code, out, err = fake.run(*faults)
+        named = re.findall(r"^image_check (\w+)=", out, re.M)
+        assert sorted(named) == sorted(CHECKS + ["result"]), (faults, out)
 
 
 def test_an_image_without_ss_skips_that_check_only(fake):
