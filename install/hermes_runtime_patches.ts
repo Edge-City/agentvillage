@@ -123,6 +123,8 @@ export function patchHermesCronFailureDelivery(): void {
 // the message that rang the doorbell. The patch asks first, under AV_SLEEP_MODE only: a webhook set means the 409 was
 // ours, so the webhook is deleted with the backlog kept (the adapter's own `_delete_webhook_best_effort`) and polling
 // restarts with False. No webhook, sleep mode off at run time, or any error: True, as upstream.
+// box-image/patch_telegram_conflict.py is this patch's Python port, which the image build runs as root; the two must
+// give the same bytes and words (install/tests/telegram_conflict_patch.test.ts checks them on every case it holds).
 
 /** The method the conflict restart calls; its name doubles as the "already patched" marker. */
 const CONFLICT_HELPER_NAME = "_av_conflict_drop_pending";
@@ -139,7 +141,7 @@ const PATCHED_CONFLICT_RESTART =
   + `                await self._start_polling_once(app, drop_pending_updates=await self.${CONFLICT_HELPER_NAME}(), error_callback=self._polling_error_callback_ref)\n`;
 
 const CONFLICT_HELPER = `    async def ${CONFLICT_HELPER_NAME}(self) -> bool:
-        """agentvillage overlay patch (install/hermes_runtime_patches.ts, docs/sleep-mode.md), not upstream Hermes.
+        """agentvillage overlay patch (box-image/patch_telegram_conflict.py, install/hermes_runtime_patches.ts), not upstream.
 
         drop_pending_updates for the conflict restart. Upstream passes True: it ends a competing getUpdates session
         (#75017) and discards every update Telegram holds. On a sleeping box (AV_SLEEP_MODE) the 409 can be the

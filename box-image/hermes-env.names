@@ -33,3 +33,6 @@ PATH
 LANG
 # The community's zone (skills/index-network/scripts/community.ts), when the host sets it rather than .env
 AV_COMMUNITY_TIMEZONE
+# v3 sleep mode (docs/sleep-mode.md). Hermes's own environment must carry it: the image's Telegram conflict patch
+# reads it at run time to keep the backlog on a doorbell 409. Not a secret: a switch the control plane sets.
+AV_SLEEP_MODE
