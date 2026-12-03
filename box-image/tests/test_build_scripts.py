@@ -1,5 +1,5 @@
-"""The box image's build scripts, run here on test values and fake trees: check_pins.py, image_hygiene.py and
-check_approval_help.py. The Dockerfile runs each as root under /usr/bin/python3 -I; here they run as this user,
+"""The box image's build scripts, run here on test values and fake trees: check_pins.py, image_hygiene.py,
+check_approval_help.py, write_approval_wrapper.py and check_approval_md_lock.py. The Dockerfile runs each as root under /usr/bin/python3 -I; here they run as this user,
 with image_hygiene's ROOT and OWNER_UID pointed at a folder and a uid of the test's own.
 
 Token-shaped strings below are built from pieces at run time: this file is in the overlay tree the image carries,
@@ -30,6 +30,8 @@ def _load(name, path):
 check_pins = _load("box_check_pins_scripts", BOX / "check_pins.py")
 hygiene = _load("box_image_hygiene_scripts", BOX / "image_hygiene.py")
 helpcheck = _load("box_check_approval_help", BOX / "check_approval_help.py")
+lockcheck = _load("box_check_approval_md_lock_scripts", BOX / "check_approval_md_lock.py")
+APPROVAL_LOCK = BOX / "approval-md" / "package-lock.json"
 
 
 # ---- check_pins.py --------------------------------------------------------------------------------------------------
@@ -70,6 +72,7 @@ def test_an_empty_or_missing_pin_stops_the_build(tmp_path, name):
     ("APPROVAL_MD_VERSION", "0.4"), ("APPROVAL_MD_VERSION", "latest"),
     ("APPROVAL_MD_INTEGRITY", "sha256-abc="), ("APPROVAL_MD_INTEGRITY", "sha512-" + "A" * 85 + "=="),
     ("CP_COMMIT", "78bcebec"), ("APPROVALD_LAUNCHER_SHA256", "0" * 65), ("SHELL_HOOKS_PATCH_SHA256", "x"),
+    ("APPROVAL_MD_LOCK_SHA256", "0" * 63), ("APPROVAL_MD_LOCK_SHA256", "sha256-" + "0" * 64),
     ("HERMES_VERSION", "v2026.9.20"), ("HERMES_VERSION", "2026.9.24"), ("HERMES_VERSION", "latest"),
 ])
 def test_a_misshapen_pin_stops_the_build(tmp_path, name, value):
@@ -93,11 +96,77 @@ def test_a_crlf_file_stops_the_build(tmp_path):
     assert run_check(tmp_path, PINS.read_text().replace("\n", "\r\n"))[:2] == (1, "pins=bad-line")
 
 
+def pinned_image():
+    values = check_pins.check_text(PINS.read_text())[2]
+    return values["HERMES_IMAGE_REPO"], values["HERMES_IMAGE_DIGEST"]
+
+
 def test_the_image_must_be_named_by_digest(tmp_path):
-    good = "nousresearch/hermes-agent:v2026.9.24@sha256:" + "a" * 64
-    assert run_check(tmp_path, PINS.read_text(), "--image", good)[:2] == (0, "pins=ok")
-    for bad in ("", "nousresearch/hermes-agent:v2026.9.24", "x@sha256:" + "a" * 63, "x@sha256:" + "A" * 64):
+    for bad in ("", "nousresearch/hermes-agent:v2026.9.24", "nousresearch/hermes-agent", "x@sha256:" + "a" * 63,
+                "x@sha256:" + "A" * 64, "nousresearch/hermes-agent@" + "a" * 64):
         assert run_check(tmp_path, PINS.read_text(), "--image", bad)[:2] == (1, "pins=image-not-by-digest"), bad
+
+
+def test_the_image_matching_both_pins_passes():
+    repo, digest = pinned_image()
+    assert (repo, digest) == ("nousresearch/hermes-agent",
+                              "sha256:fca358f12efd65bfaaca05884166f15c0e2788375ca30d77061ac1ebc96452b7")
+    assert check_pins.check(PINS.read_text(), f"{repo}@{digest}")[:2] == ("ok", "")
+
+
+def test_a_tag_only_image_is_refused_even_the_pinned_release(tmp_path):
+    repo, _ = pinned_image()
+    for tag in (f"{repo}:v2026.9.24", f"{repo}:latest", repo):
+        assert run_check(tmp_path, PINS.read_text(), "--image", tag)[:2] == (1, "pins=image-not-by-digest"), tag
+
+
+def test_another_digest_is_refused(tmp_path):
+    repo, digest = pinned_image()
+    # The amd64 manifest's digest, read the same day, is not the pinned index digest: refused too.
+    for other in ("sha256:" + "a" * 64, "sha256:2fd023efbb8d3d2b0ce1a73d028b07370cff34f567cfe0e999553e8c327ea283"):
+        assert other != digest
+        code, word, err = run_check(tmp_path, PINS.read_text(), "--image", f"{repo}@{other}")
+        assert (code, word) == (1, "pins=image-digest-mismatch") and "HERMES_IMAGE_DIGEST" in err
+
+
+def test_another_repository_or_a_tag_beside_the_digest_is_refused(tmp_path):
+    repo, digest = pinned_image()
+    for other in ("nousresearch/hermes-agent-fork", "evil/hermes-agent", "docker.io/nousresearch/hermes-agent",
+                  "ghcr.io/nousresearch/hermes-agent", f"{repo}:v2026.9.24", "NousResearch/hermes-agent"):
+        code, word, err = run_check(tmp_path, PINS.read_text(), "--image", f"{other}@{digest}")
+        assert (code, word) == (1, "pins=image-repo-mismatch"), other
+        assert "HERMES_IMAGE_REPO" in err
+
+
+def test_the_image_check_uses_the_file_it_was_given(tmp_path):
+    """A pins file naming another base accepts that base and refuses the repo's: the check reads the file, nothing
+    else (so the Dockerfile's first step holds the argument to the pins file the image carries)."""
+    other = "sha256:" + "b" * 64
+    text = with_value("HERMES_IMAGE_DIGEST", other)
+    assert run_check(tmp_path, text, "--image", f"nousresearch/hermes-agent@{other}")[:2] == (0, "pins=ok")
+    repo, digest = pinned_image()
+    assert run_check(tmp_path, text, "--image", f"{repo}@{digest}")[:2] == (1, "pins=image-digest-mismatch")
+
+
+@pytest.mark.parametrize("name, value", [
+    ("HERMES_IMAGE_REPO", "NousResearch/hermes-agent"), ("HERMES_IMAGE_REPO", "nousresearch/hermes-agent:v2026.9.24"),
+    ("HERMES_IMAGE_REPO", "/hermes-agent"), ("HERMES_IMAGE_REPO", "hermes-agent/"), ("HERMES_IMAGE_REPO", "a//b"),
+    ("HERMES_IMAGE_REPO", "-a/b"),
+    ("HERMES_IMAGE_DIGEST", "fca358f12efd65bfaaca05884166f15c0e2788375ca30d77061ac1ebc96452b7"),
+    ("HERMES_IMAGE_DIGEST", "sha256:" + "a" * 63), ("HERMES_IMAGE_DIGEST", "sha256:" + "A" * 64),
+    ("HERMES_IMAGE_DIGEST", "sha512:" + "a" * 64), ("HERMES_IMAGE_DIGEST", "v2026.9.24"),
+])
+def test_a_misshapen_base_pin_stops_the_build(tmp_path, name, value):
+    assert run_check(tmp_path, with_value(name, value))[:2] == (1, "pins=misshapen"), value
+
+
+def test_a_colon_is_the_only_new_character_a_pin_line_may_hold(tmp_path):
+    """The digest needs `:`; it stays inert in sh (no `~` may follow it). Nothing else the shell reads is let in."""
+    assert check_pins.LINE.fullmatch("HERMES_IMAGE_DIGEST=sha256:" + "a" * 64)
+    for line in ("HERMES_IMAGE_DIGEST=sha256:~/x", "HERMES_IMAGE_REPO=a/b;id", "HERMES_IMAGE_REPO=a/b c",
+                 "HERMES_IMAGE_DIGEST=sha256:$x", "HERMES_IMAGE_REPO=a/b`id`", "HERMES_IMAGE_REPO=a/b*"):
+        assert not check_pins.LINE.fullmatch(line), line
+        assert run_check(tmp_path, PINS.read_text() + line + "\n")[:2] == (1, "pins=bad-line"), line
 
 
 def test_the_overlay_ref_must_be_a_full_commit(tmp_path):
@@ -444,6 +513,55 @@ def test_the_images_own_build_files_are_not_token_shaped(image):
     assert hygiene.check(before, EXTRA) == []
 
 
+def fake_hermes_python(image, lines, code=0):
+    """The image's Hermes interpreter, faked: a script that prints `lines` (as the real one prints the two patched
+    files' image paths) and exits `code`; it records that it was run with -I."""
+    put(image, hygiene.HERMES_PYTHON, "#!/bin/sh\n"
+        f"[ \"$1\" = -I ] && [ \"$2\" = -c ] || exit 9\nprintf '%s' '{''.join(l + chr(10) for l in lines)}'\nexit {code}\n",
+        mode=0o755)
+
+
+def test_hermes_patched_finds_the_two_files_by_hermes_own_interpreter(image, capsys, tmp_path):
+    """`check <baseline> --hermes-patched` (the build's last step and the image check) judges what Hermes's own
+    interpreter names: the same files as listing them by hand."""
+    fake_hermes_python(image, list(EXTRA))
+    base = tmp_path / "baseline.json"
+    assert hygiene.main(["image_hygiene.py", "baseline", str(base)]) == 0
+    capsys.readouterr()
+    assert hygiene.hermes_patched_files() == list(EXTRA)
+    assert hygiene.main(["image_hygiene.py", "hermes-patched"]) == 0
+    assert capsys.readouterr().out.splitlines() == list(EXTRA)
+    assert hygiene.main(["image_hygiene.py", "check", str(base), "--hermes-patched"]) == 0
+    assert capsys.readouterr().out.strip() == "image_hygiene=clean"
+    (image / "opt/hermes/plugins/platforms/telegram/adapter.py").chmod(0o666)
+    assert hygiene.main(["image_hygiene.py", "check", str(base), "--hermes-patched"]) == 1
+    out = capsys.readouterr()
+    assert out.out.strip() == "image_hygiene=dirty"
+    assert "dirty writable /opt/hermes/plugins/platforms/telegram/adapter.py" in out.err
+
+
+@pytest.mark.parametrize("lines, code", [
+    ([], 0), (list(EXTRA[:1]), 0), (list(EXTRA) + ["/a/third"], 0), (["agent/shell_hooks.py", EXTRA[1]], 0),
+    (list(EXTRA), 1),
+])
+def test_hermes_patched_refuses_an_interpreter_that_cannot_name_both(image, capsys, tmp_path, lines, code):
+    fake_hermes_python(image, lines, code)
+    base = tmp_path / "baseline.json"
+    assert hygiene.main(["image_hygiene.py", "baseline", str(base)]) == 0
+    capsys.readouterr()
+    assert hygiene.main(["image_hygiene.py", "check", str(base), "--hermes-patched"]) == 1
+    assert capsys.readouterr().out.strip() == "image_hygiene=no-hermes"
+    assert hygiene.main(["image_hygiene.py", "hermes-patched"]) == 1
+
+
+def test_hermes_patched_without_an_interpreter_is_no_hermes(image, capsys, tmp_path):
+    base = tmp_path / "baseline.json"
+    assert hygiene.main(["image_hygiene.py", "baseline", str(base)]) == 0
+    capsys.readouterr()
+    assert hygiene.main(["image_hygiene.py", "check", str(base), "--hermes-patched"]) == 1
+    assert capsys.readouterr().out.strip() == "image_hygiene=no-hermes"
+
+
 # ---- write_approval_wrapper.py --------------------------------------------------------------------------------------
 
 wrapper = _load("box_write_approval_wrapper", BOX / "write_approval_wrapper.py")
@@ -533,3 +651,146 @@ def test_the_wrapper_script_prints_one_word(node_tree):
     proc = subprocess.run([sys.executable, "-I", script, str(package), str(node), str(out)],
                           capture_output=True, text=True, timeout=30)
     assert (proc.returncode, proc.stdout.strip()) == (1, "approval_wrapper=exists")
+
+
+# ---- check_approval_md_lock.py --------------------------------------------------------------------------------------
+
+def a_lock():
+    """The repo's lock, parsed (a copy each call: a test changes its own)."""
+    return json.loads(APPROVAL_LOCK.read_text())
+
+
+def version_of(lock):
+    return lock["packages"][""]["version"]
+
+
+def run_lockcheck(*args):
+    proc = subprocess.run([sys.executable, "-I", str(BOX / "check_approval_md_lock.py"), *map(str, args)],
+                          capture_output=True, text=True, timeout=60)
+    return proc.returncode, proc.stdout.strip(), proc.stderr
+
+
+def test_the_repos_lock_passes_and_a_bad_call_is_refused(tmp_path):
+    lock = a_lock()
+    assert run_lockcheck("lock", APPROVAL_LOCK, version_of(lock))[:2] == (0, "approval_md_lock=ok")
+    assert run_lockcheck("lock", tmp_path / "none", version_of(lock))[:2] == (1, "approval_md_lock=unreadable")
+    (tmp_path / "list.json").write_text("[]")
+    assert run_lockcheck("lock", tmp_path / "list.json", version_of(lock))[:2] == (1, "approval_md_lock=unreadable")
+    assert run_lockcheck("lock", APPROVAL_LOCK)[0] == 64
+    assert run_lockcheck("other", APPROVAL_LOCK, "0.4.8")[0] == 64
+
+
+def bad_lock(change):
+    lock = a_lock()
+    version = version_of(lock)
+    change(lock["packages"], lock)
+    return lockcheck.check_lock(lock, version)[0]
+
+
+def an_installed(packages, name="node_modules/yaml"):
+    assert name in packages and not packages[name].get("dev")
+    return packages[name]
+
+
+@pytest.mark.parametrize("change, word", [
+    (lambda p, l: l.update(lockfileVersion=2), "lock-version"),
+    (lambda p, l: l.update(version="0.4.9"), "root-mismatch"),
+    (lambda p, l: p[""].update(version="0.4.9"), "root-mismatch"),
+    (lambda p, l: p[""].update(name="approval-mx"), "root-mismatch"),
+    (lambda p, l: p.pop(""), "root-mismatch"),
+    (lambda p, l: p.update({"lib/evil": {"version": "1.0.0"}}), "bad-path"),
+    (lambda p, l: p.update({"node_modules/approval-md": dict(p["node_modules/yaml"])}), "bad-path"),
+    (lambda p, l: an_installed(p).pop("integrity"), "unpinned"),
+    (lambda p, l: an_installed(p).update(integrity="sha1-" + "A" * 27 + "="), "unpinned"),
+    (lambda p, l: an_installed(p).update(integrity=an_installed(p)["integrity"][:-3] + "=="), "unpinned"),
+    (lambda p, l: an_installed(p).pop("resolved"), "unpinned"),
+    (lambda p, l: an_installed(p).update(resolved="https://registry.example.com/yaml/-/yaml-2.9.0.tgz"), "unpinned"),
+    (lambda p, l: an_installed(p).update(resolved="git+ssh://git@github.com/eemeli/yaml.git#abc"), "unpinned"),
+    (lambda p, l: an_installed(p).update(resolved="file:../yaml-2.9.0.tgz"), "unpinned"),
+    (lambda p, l: an_installed(p).update(version="2.9.1"), "unpinned"),
+    (lambda p, l: an_installed(p).update(link=True), "unpinned"),
+    (lambda p, l: an_installed(p).update(inBundle=True), "unpinned"),
+    (lambda p, l: an_installed(p).update(name="yaml-alias"), "unpinned"),
+    (lambda p, l: an_installed(p).update(hasInstallScript=True), "install-script"),
+    (lambda p, l: p["node_modules/better-sqlite3"].update(dev=True), "native-missing"),
+    (lambda p, l: p.pop("node_modules/better-sqlite3"), "native-missing"),
+])
+def test_a_lock_the_build_must_not_install_from_is_refused(change, word):
+    assert bad_lock(change) == word
+
+
+def test_a_development_tool_with_an_install_script_is_not_installed_so_passes():
+    def change(packages, _):
+        dev = next(path for path, entry in packages.items() if path and entry.get("dev"))
+        packages[dev]["hasInstallScript"] = True
+    assert bad_lock(change) == "ok"
+
+
+def fake_tree(root, lock):
+    """What `npm ci --omit=dev` makes from the lock, as far as the check reads it: each kept entry's package.json."""
+    for path, entry in lock["packages"].items():
+        if path and not entry.get("dev"):
+            folder = root / path
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "package.json").write_text(json.dumps({"name": path.rsplit("node_modules/", 1)[1],
+                                                             "version": entry["version"]}))
+    native = root / "node_modules" / "better-sqlite3"
+    (native / "package.json").write_text(json.dumps({
+        "name": "better-sqlite3", "version": lock["packages"]["node_modules/better-sqlite3"]["version"],
+        "scripts": {"install": "prebuild-install || node-gyp rebuild --release"}}))
+    (native / "binding.gyp").write_text("{}\n")
+    (root / "node_modules" / ".bin").mkdir(exist_ok=True)  # npm's own folders are not packages
+    (root / "node_modules" / ".package-lock.json").write_text("{}")
+    return root
+
+
+def test_the_tree_npm_ci_makes_from_the_lock_passes(tmp_path):
+    tree = fake_tree(tmp_path / "approval-md", a_lock())
+    assert lockcheck.check_tree(str(tree), a_lock()) == ("ok", "")
+    assert run_lockcheck("tree", tree, APPROVAL_LOCK)[:2] == (0, "approval_md_tree=ok")
+    assert run_lockcheck("tree", tree, tmp_path / "none")[:2] == (1, "approval_md_tree=unreadable")
+
+
+def test_a_tree_that_is_not_the_locks_is_refused(tmp_path):
+    lock = a_lock()
+    tree = fake_tree(tmp_path / "approval-md", lock)
+    extra = tree / "node_modules" / "@evil" / "pkg"
+    extra.mkdir(parents=True)
+    (extra / "package.json").write_text(json.dumps({"name": "@evil/pkg", "version": "1.0.0"}))
+    assert lockcheck.check_tree(str(tree), lock)[0] == "tree-mismatch"
+    shutil.rmtree(tree / "node_modules" / "@evil")
+    shutil.rmtree(tree / "node_modules" / "yaml")
+    assert lockcheck.check_tree(str(tree), lock)[0] == "tree-mismatch"
+    tree = fake_tree(tmp_path / "again", lock)
+    (tree / "node_modules" / "yaml" / "package.json").write_text(json.dumps({"name": "yaml", "version": "2.9.1"}))
+    assert lockcheck.check_tree(str(tree), lock)[0] == "tree-mismatch"
+    (tree / "node_modules" / "yaml" / "package.json").write_text("not json")
+    assert lockcheck.check_tree(str(tree), lock)[0] == "unreadable"
+
+
+@pytest.mark.parametrize("hook", ["preinstall", "install", "postinstall", "binding.gyp"])
+def test_an_installed_package_with_an_install_script_the_lock_did_not_admit_is_refused(tmp_path, hook):
+    """Read from the installed package.json, not the registry's word in the lock: a tarball whose manifest says more
+    than its registry entry is still found."""
+    lock = a_lock()
+    tree = fake_tree(tmp_path / "approval-md", lock)
+    folder = tree / "node_modules" / "yaml"
+    if hook == "binding.gyp":
+        (folder / "binding.gyp").write_text("{}\n")
+    else:
+        meta = json.loads((folder / "package.json").read_text())
+        meta["scripts"] = {hook: "node steal.js"}
+        (folder / "package.json").write_text(json.dumps(meta))
+    assert lockcheck.check_tree(str(tree), lock)[0] == "install-script"
+    assert run_lockcheck("tree", tree, APPROVAL_LOCK)[:2] == (1, "approval_md_tree=install-script")
+
+
+def test_a_prepare_script_is_not_an_install_script(tmp_path):
+    """npm never runs `prepare` for a registry tarball; several packages in the tree declare one."""
+    lock = a_lock()
+    tree = fake_tree(tmp_path / "approval-md", lock)
+    meta_path = tree / "node_modules" / "yaml" / "package.json"
+    meta = json.loads(meta_path.read_text())
+    meta["scripts"] = {"prepare": "npm run build", "prepublish": "npm run build"}
+    meta_path.write_text(json.dumps(meta))
+    assert lockcheck.check_tree(str(tree), lock) == ("ok", "")

@@ -7,14 +7,16 @@
 # volume mounts there and hides whatever the image put there). The box agent is not in B2.
 #
 # Build from the repo root (the overlay tree goes into the image), on the host's own builder (a push of the 3 GB
-# image from a laptop failed, spec 3.1), linux/amd64 only:
-#   docker build -f box-image/Dockerfile --build-arg HERMES_IMAGE=<image>@sha256:<digest> \
+# image from a laptop failed, spec 3.1), linux/amd64 only. HERMES_IMAGE is the pins file's HERMES_IMAGE_REPO and
+# HERMES_IMAGE_DIGEST joined by `@` (box-image/README.md gives the exact command; CI's box-image workflow runs it):
+#   docker build -f box-image/Dockerfile --build-arg HERMES_IMAGE=<HERMES_IMAGE_REPO>@<HERMES_IMAGE_DIGEST> \
 #     --build-arg OVERLAY_REF=<the 40-hex commit being built> .
 #
-# HERMES_IMAGE has no default on purpose: the base is a pinned Hermes image that has `hermes` and python3, and a
-# build without a digest fails at the first step rather than pull something unpinned. Every other version and
-# checksum is in box-image/pins.env, checked by check_pins.py before any step sources it; no pin's value is
-# repeated in this file. Each step prints one `<step>=<word>` line and fails the build on anything unexpected.
+# HERMES_IMAGE has no default on purpose (a FROM cannot read the pins file): the base is a pinned Hermes image that
+# has `hermes` and python3, and the first step fails the build unless the argument is exactly the pinned repository
+# and digest, so nothing unpinned or other than the reviewed base is built on. Every version and checksum is in
+# box-image/pins.env, checked by check_pins.py before any step sources it; no pin's value is repeated in this file.
+# Each step prints one `<step>=<word>` line and fails the build on anything unexpected.
 ARG HERMES_IMAGE
 FROM ${HERMES_IMAGE}
 
@@ -23,10 +25,11 @@ ARG HERMES_IMAGE
 
 # The build's own check scripts and the pins, root's (/opt/av-box/build is read by nothing at run time).
 COPY --chown=root:root --chmod=0644 box-image/pins.env /opt/av-box/pins.env
-COPY --chown=root:root --chmod=0644 box-image/check_pins.py box-image/image_hygiene.py box-image/check_approval_help.py box-image/write_approval_wrapper.py /opt/av-box/build/
+COPY --chown=root:root --chmod=0644 box-image/check_pins.py box-image/image_hygiene.py box-image/check_approval_help.py box-image/write_approval_wrapper.py box-image/check_approval_md_lock.py /opt/av-box/build/
 
 # The first step, before this build changes anything: /opt/av-box is root's and 0755; the supervisor's interpreter
-# is checked (below); the pins and HERMES_IMAGE's digest are checked; and the base's setuid, setgid and
+# is checked (below); the pins are checked, and HERMES_IMAGE against them (by digest, and exactly the pinned
+# repository and digest); and the base's setuid, setgid and
 # file-capability files are recorded, so the hygiene step can refuse any this build adds.
 #
 # The supervisor's interpreter, by absolute path (push security review on main d8c57c4b, item 2): never a PATH lookup.
@@ -62,6 +65,13 @@ RUN set -eu; \
     [ "$(getent passwd hermes | cut -d: -f6)" = /home/hermes ] || usermod -d /home/hermes hermes; \
     install -d -o hermes -g "$(id -g hermes)" -m 0700 /home/hermes; \
     test "$(getent passwd hermes | cut -d: -f6)" = /home/hermes
+
+# Hermes's data folder is under that home, so on the box's volume. The pinned base's config has
+# `ENV HERMES_HOME=/opt/data` (and `VOLUME /opt/data`), and every process in a container inherits an image's ENV:
+# left as it was, Hermes and the installer would read and write /opt/data, off the volume, and never see the
+# `$HOME/.hermes/.env` the control plane's setEnv writes. The supervisor gives its own child this value whatever the
+# host says; this line is for the processes it does not start (the control plane's host exec).
+ENV HERMES_HOME=/home/hermes/.hermes
 
 # The programs the control plane's host exec runs (`runuser -u hermes -- bash ...` as the agent, `bash` as root),
 # and /bin/sh, which the supervisor starts approvald's loop with: each must be on the base, and the file it
@@ -226,26 +236,43 @@ RUN set -eu; \
     [ "$got" = "v$NODE_VERSION" ] || { echo node_install=version-mismatch; exit 1; }; \
     echo node_install=installed
 
-# approval-md, as the control plane's checkpoint build installs it (approvalMdInstallCmd), but under the image's own
-# Node: `npm pack` fetches exactly APPROVAL_MD_VERSION's registry tarball, refused unless its sha512 equals the
-# written APPROVAL_MD_INTEGRITY; only that checked file is installed, `npm install -g --prefix /opt/node`, root's
-# (/opt/node/lib/node_modules/approval-md; nothing of it is written beside a Node the base may have). npm is
-# /opt/node/bin/npm with /opt/node/bin first on PATH for this step only, so node-gyp and npm's children use this
-# Node too. No user npmrc, and the native module (better-sqlite3) compiled here from its published source rather
-# than an unpinned prebuilt binary; node-gyp builds against the headers the checked Node tarball carries
-# (npm_config_nodedir=/opt/node: no header download), and npm's cache goes to a temp folder that is removed. Then
-# /usr/local/bin/approval (the approvald loop's PATH and the hook look there) is written by
-# write_approval_wrapper.py: a root-owned 0755 sh wrapper that execs /opt/node/bin/node on the package's own bin
-# script by absolute path, whatever PATH says (no `env`). The version check and the capability check below run
-# through it. Refused: a command the base already has at that path, a CLI of another version, and any installed
-# file that is not root's, is group- or other-writable, setuid or setgid, or a link that leads nowhere.
+# approval-md, fetched as the control plane's checkpoint build fetches it (approvalMdInstallCmd) but installed from a
+# lockfile, under the image's own Node (review finding S1 of overlay #659): `npm pack` fetches exactly
+# APPROVAL_MD_VERSION's registry tarball, refused unless its sha512 equals the written APPROVAL_MD_INTEGRITY. The
+# package publishes no shrinkwrap, so `npm install -g` would resolve its dependencies' dependencies by range at build
+# time and run their install scripts as root; it is not used. The image carries the lock instead:
+# box-image/approval-md/package-lock.json, made from that tarball (box-image/approval-md/README.md), its sha256 pinned
+# (APPROVAL_MD_LOCK_SHA256) and checked here, then judged by check_approval_md_lock.py (its root approval-md at
+# APPROVAL_MD_VERSION, every other package a registry tarball of its version with a sha512, no install script but
+# the native build below). The checked tarball is unpacked root's at /opt/node/lib/node_modules/approval-md (where
+# `npm install -g --prefix /opt/node` put it; a path already there is refused), the lock beside its package.json, and
+# `npm ci --omit=dev --ignore-scripts` there installs only what the lock names: it refuses a lock that disagrees with
+# the package.json and a tarball whose sha512 is not the lock's, and resolves nothing by range. No install script
+# runs: npm_config_ignore_scripts=true for every npm call in this step, and the flag on npm ci. The tree it made is
+# then held to the lock (the same packages at the same versions, none with an install script or binding.gyp but
+# better-sqlite3, read from the installed files). That one native module is built here, explicitly, from its
+# published source: node-gyp (the copy inside the checked Node tarball, on /opt/node/bin/node) against the headers
+# that tarball carries (--nodedir=/opt/node: no header download), with the base's /usr/bin/python3. Its own install
+# script (prebuild-install, then node-gyp) never runs, so no prebuilt binary is fetched; npm_config_build_from_source
+# stays set so it would fetch none if it ever did. The module must load once, in memory. npm is /opt/node/bin/npm
+# with /opt/node/bin first on PATH for this step only, so node-gyp and its build's `node` are this Node too. No user
+# npmrc, and npm's cache goes to a temp folder that is removed. npm's global bin link, /opt/node/bin/approval, is
+# made as `npm install -g` made it. Then /usr/local/bin/approval (the approvald loop's PATH and the hook look there)
+# is written by write_approval_wrapper.py: a root-owned 0755 sh wrapper that execs /opt/node/bin/node on the
+# package's own bin script by absolute path, whatever PATH says (no `env`). The version check and the capability
+# check below run through it. Refused: a command the base already has at that path, a CLI of another version, and
+# any installed file that is not root's, is group- or other-writable, setuid or setgid, or a link that leads nowhere.
+COPY --chown=root:root --chmod=0644 box-image/approval-md/package-lock.json /opt/av-box/build/approval-md-package-lock.json
 RUN set -eu; \
     umask 022; \
     /usr/bin/python3 -I /opt/av-box/build/check_pins.py /opt/av-box/pins.env >&2; \
     . /opt/av-box/pins.env; \
     export PATH="/opt/node/bin:$PATH"; \
     export npm_config_update_notifier=false npm_config_fund=false npm_config_audit=false; \
-    export npm_config_userconfig=/dev/null npm_config_build_from_source=true; \
+    export npm_config_userconfig=/dev/null npm_config_build_from_source=true npm_config_ignore_scripts=true; \
+    lock=/opt/av-box/build/approval-md-package-lock.json; \
+    [ "$(sha256sum "$lock" | cut -d' ' -f1)" = "$APPROVAL_MD_LOCK_SHA256" ] || { echo approval_md_install=lock-sha-mismatch; exit 1; }; \
+    /usr/bin/python3 -I /opt/av-box/build/check_approval_md_lock.py lock "$lock" "$APPROVAL_MD_VERSION" >&2; \
     d="$(mktemp -d)"; \
     [ -f /opt/node/include/node/node.h ] || { echo approval_md_install=no-headers; exit 1; }; \
     export npm_config_cache="$d/npm-cache" npm_config_nodedir=/opt/node; \
@@ -254,12 +281,26 @@ RUN set -eu; \
     [ -f "$f" ] || { echo approval_md_install=pack-failed; exit 1; }; \
     got="$(/opt/node/bin/node -e 'const c=require("crypto"),f=require("fs");process.stdout.write("sha512-"+c.createHash("sha512").update(f.readFileSync(process.argv[1])).digest("base64"))' "$f")"; \
     [ "$got" = "$APPROVAL_MD_INTEGRITY" ] || { echo approval_md_install=integrity-mismatch; exit 1; }; \
-    for dir in / /opt /opt/node /opt/node/lib; do \
+    for dir in / /opt /opt/node /opt/node/lib /opt/node/lib/node_modules /opt/node/bin; do \
       [ -n "$(find "$dir" -maxdepth 0 -user root ! -perm -0020 ! -perm -0002 -print)" ] || { echo "approval_md_install=unsafe-perms $dir"; exit 1; }; \
     done; \
-    /opt/node/bin/npm install -g --prefix /opt/node "$f"; \
-    chown -R root:root /opt/node/lib/node_modules/approval-md; \
-    chmod -R go-w,u-s,g-s /opt/node/lib/node_modules/approval-md; \
+    p=/opt/node/lib/node_modules/approval-md; \
+    for path in "$p" /opt/node/bin/approval; do \
+      [ ! -e "$path" ] && [ ! -L "$path" ] || { echo "approval_md_install=exists $path"; exit 1; }; \
+    done; \
+    mkdir "$p"; \
+    tar -xzf "$f" -C "$p" --strip-components=1 --no-same-owner --no-same-permissions; \
+    install -m 0644 "$lock" "$p/package-lock.json"; \
+    (cd "$p" && /opt/node/bin/npm ci --omit=dev --ignore-scripts) || { echo approval_md_install=ci-failed; exit 1; }; \
+    /usr/bin/python3 -I /opt/av-box/build/check_approval_md_lock.py tree "$p" "$lock" >&2; \
+    (cd "$p/node_modules/better-sqlite3" && /opt/node/bin/node /opt/node/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js rebuild --release --nodedir=/opt/node --python=/usr/bin/python3) \
+      || { echo approval_md_install=native-build-failed; exit 1; }; \
+    [ -f "$p/node_modules/better-sqlite3/build/Release/better_sqlite3.node" ] || { echo approval_md_install=native-not-built; exit 1; }; \
+    (cd "$p" && /opt/node/bin/node -e 'const D=require("better-sqlite3"),db=new D(":memory:");db.prepare("select 1").get();db.close()') || { echo approval_md_install=native-not-loaded; exit 1; }; \
+    bin="$(/opt/node/bin/node -p 'require(process.argv[1]).bin.approval' "$p/package.json")"; \
+    ln -s "../lib/node_modules/approval-md/${bin#./}" /opt/node/bin/approval; \
+    chown -R root:root "$p"; \
+    chmod -R go-w,u-s,g-s "$p"; \
     /usr/bin/python3 -I /opt/av-box/build/write_approval_wrapper.py /opt/node/lib/node_modules/approval-md /opt/node/bin/node /usr/local/bin/approval >&2; \
     [ -n "$(find /usr/local/bin/approval -maxdepth 0 -type f -user root -group root -perm 0755 -print)" ] || { echo approval_md_install=wrapper-unsafe; exit 1; }; \
     v="$(/usr/local/bin/approval --version)"; \
@@ -354,12 +395,11 @@ RUN set -eu; \
 # no approvald store, env file or token anywhere; no token-shaped file under /opt/av-box or /opt/approvald; no
 # setuid, setgid or file capability the base did not have (against the first step's record); and every tree this
 # build installs, the patched Hermes files with them, root's and not writable by group or other, with every folder
-# above each. No sudo rule and no privileged group for hermes or approvald.
+# above each. No sudo rule and no privileged group for hermes or approvald. --hermes-patched: the two patched Hermes
+# files, found by image_hygiene.py as the patch steps above find them. The image check (box-image/image_check.sh)
+# runs this same line again in the finished image, so the two cannot judge different files.
 RUN set -eu; \
-    py=/opt/hermes/.venv/bin/python; \
-    root="$($py -I -c 'import os, hermes_cli; print(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))))')"; \
-    adapter="$($py -I -c 'import os, hermes_cli; d = os.environ.get("HERMES_BUNDLED_PLUGINS") or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))), "plugins"); print(os.path.join(d, "platforms", "telegram", "adapter.py"))')"; \
-    /usr/bin/python3 -I /opt/av-box/build/image_hygiene.py check /opt/av-box/build/baseline.json "$root/agent/shell_hooks.py" "$adapter"
+    /usr/bin/python3 -I /opt/av-box/build/image_hygiene.py check /opt/av-box/build/baseline.json --hermes-patched
 
 # No EXPOSE: the box has no listener. It polls; nothing dials in. approvald listens on a unix socket.
 # Fly sends SIGINT first; the supervisor handles SIGINT and SIGTERM alike (spec 4.1).

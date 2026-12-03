@@ -24,12 +24,14 @@
 !box-image/image_hygiene.py
 !box-image/check_approval_help.py
 !box-image/write_approval_wrapper.py
+!box-image/check_approval_md_lock.py
 !box-image/supervisor.py
 !box-image/fly_proxy.py
 !box-image/hermes-env.names
 !box-image/patch_telegram_conflict.py
 !box-image/vendor/hermes-shell-hooks-fail-closed.py
 !box-image/vendor/approvald-launcher.sh
+!box-image/approval-md/package-lock.json
 
 # Never in the image, even inside a folder let in above (and what .gitignore ignores that could sit there).
 **/node_modules
