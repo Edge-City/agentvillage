@@ -183,6 +183,14 @@ test("a check that throws answers busy (check_failed), never done: the sweep, or
   expect(flushed()).toBe(false);
 });
 
+test("ov#652 N1: a process list that cannot be read after the flush is busy (check_failed), with the flush's word", () => {
+  expect(reconcile()).toEqual([]);
+  let calls = 0;
+  const secondThrows = (): string[][] => { if (++calls > 1) throw new Error("processes-unreadable"); return []; };
+  expect(q(flushScript(), defaultSweep, secondThrows)).toEqual(busy("check_failed", { flush: "done", backup: "unchanged", events: "drained", sent: 0, left: 0, timedOut: false }));
+  expect(flushed()).toBe(true);
+});
+
 test("a `hermes ... cron run` or `hermes ... chat` process is busy (process), and the gateway is not", () => {
   expect(reconcile()).toEqual([]);
   const run = [["/usr/bin/python3", "/opt/hermes/hermes_cli/main.py", "cron", "run", "abcdefabcdef"]];
@@ -216,6 +224,10 @@ test("the flush's outcomes: its timeout is exit 0, flush partial (busy false); i
   expect(q(exitWith(QUIESCE_STEP_TIMEOUT_EXIT))).toEqual({ code: EXIT.done, out: { ok: true, busy: false, quiesce: "partial", flush: "partial", backup: "unconfigured", events: "left", sent: 0, left: 2, timedOut: true } });
   const errLine = "{'backup': 'failed', 'events': 'drained', 'sent': 1, 'left': 0, 'timedOut': False}";
   expect(q(exitWith(1, errLine))).toEqual({ code: EXIT.failed, out: { ok: false, busy: false, error: "flush-failed", quiesce: "error", flush: "failed", reason: "step-failed", exit: 1, backup: "failed", events: "drained", sent: 1, left: 0, timedOut: false } });
+  // ov#652 S1: an error wins over a timeout. quiesce.py exits 1 for a failed send with events left and its time spent
+  // (its own outcome(); plugins/av-events/tests/test_quiesce.py), and that is flush-failed, exit 1, never partial.
+  const failedLeft = "{'backup': 'failed', 'events': 'failed', 'sendFailed': True, 'sent': 0, 'left': 2, 'timedOut': True}";
+  expect(q(exitWith(1, failedLeft))).toEqual({ code: EXIT.failed, out: { ok: false, busy: false, error: "flush-failed", quiesce: "error", flush: "failed", reason: "step-failed", exit: 1, backup: "failed", events: "failed", sendFailed: true, sent: 0, left: 2, timedOut: true } });
   expect(q(flushScript("print('not json')\n"))).toEqual({ code: EXIT.failed, out: { ok: false, busy: false, error: "flush-failed", quiesce: "error", flush: "failed", reason: "unreadable", exit: 0 } });
   expect(quiet(() => quiesceCommand(home, join(home, "no-python"), 1, flushScript(), defaultSweep, Date.now, none))).toEqual({ code: EXIT.failed, out: { ok: false, busy: false, error: "flush-failed", quiesce: "error", flush: "failed", reason: "no-python" } });
   expect(quiet(() => quiesceCommand(home, "python3", 1, join(home, "absent.py"), defaultSweep, Date.now, none))).toEqual({ code: EXIT.failed, out: { ok: false, busy: false, error: "flush-failed", quiesce: "error", flush: "failed", reason: "no-script" } });
