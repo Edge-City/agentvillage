@@ -44,6 +44,7 @@ export const AUTONOMY_SHIPPED = {
     "a4ee9ccde9fa06c48cd0920fb6bc8873e09c71ddb4cd0b722278f90a7e85ccd3", // + a turn carrying the app's schedule line also needs zzz_owner_repeating (review-b ov#632 S2)
     "24554bdf84635fcfd6334e6f9679a5fe41ce3c4fa9fb577fb8c927ce1912495f", // + the edgeos SKILL.md pin for the zone words (lead L67953; ov#637)
     "f7f7f0f6c15f6fdb8bcf43f65bdec8444babdf9ab3ceea730e67bf50968a729f", // + the edge-india SKILL.md pin for the zone words (plan L67999 S1, lead L68000; ov#637)
+    "844100e93036d5a2bf8fa8cd6b3c520854e777deebd1d838ba6e41e0bd09dbe6", // + the reader's new pin: the box image's root-owned job policy, when present, is the only policy (v3 O4)
   ],
   "prompts/autonomy.md": ["93b8442797de1957ac5e64eb7477e1288601654fdaccb56fc4791f0bfd608587"],
 } as const;

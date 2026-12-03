@@ -190,7 +190,7 @@ COVERED_JOBS = {
 CRON_ON_ACTIONS = frozenset({"resume", "enable", "update", "edit", "run", "run_now", "trigger"})
 #: The runner's own pin of the Python reader (skills/zzzbot/scripts/zzz_autonomy_runner.py POLICY_READER_SHA256);
 #: a closure test holds the three equal. The cron rule runs the reader only with these bytes.
-POLICY_READER_SHA256 = "57c6ad036e45d397dffb6305059e92e09d03b7e116fcebdb2ad68cbacf4f765d"
+POLICY_READER_SHA256 = "11e067d1f44766b07d9d09c7faa41f05e775c221d4c4ae32a8f7efaded506b18"
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 _WORD_SPLIT = re.compile(r"[\s;&|()<>`=]+")
 _GLOB_CHARS = frozenset("*?[{")
