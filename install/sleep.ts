@@ -14,14 +14,14 @@
  *   bun install/sleep.ts wake --pack-set <set> --pack none
  *                                           the same, when the community has no pack: the set is switched off
  *   bun install/sleep.ts wake               no pack: jobs found running paused; under sleep mode no knowledge sync at all
- *   bun install/sleep.ts quiesce            before suspend or stop: the last backup and events, bounded
+ *   bun install/sleep.ts quiesce            before suspend or stop: busy while a job runs, else the last backup and events, bounded
  *
  * Every command prints exactly one line of JSON on stdout; everything else
  * goes to stderr. Exit codes: 0 done; 1 a step failed; 2 refused before
  * anything changed (for `fire`, also `run-paused`); 4 `busy` (another job
- * command holds the jobs lock). `fire`'s codes per run outcome: RUN_EXIT and
- * docs/sleep-mode.md.
- * `wake` and `quiesce` always exit 0: neither may hold up a wake or a sleep.
+ * command holds the jobs lock; for quiesce, also work running). `fire`'s codes
+ * per run outcome: RUN_EXIT and docs/sleep-mode.md; quiesce's: quiesceCommand.
+ * `wake` always exits 0: it may not hold up a wake.
  *
  * A bare `wake` with sleep mode off (today's boxes) is as it was before the
  * pack arguments existed (the Edge India sync when stale). Pack arguments are
@@ -34,7 +34,7 @@
  * policy, a resident's or an admin's hold, and the pending alert's switch.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync, execFileSync } from "node:child_process";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
@@ -54,6 +54,7 @@ import {
 import { hermesZone } from "./jobs";
 import { postVillageRunnableGatesVerified } from "./post_village_audit";
 import { CRON_NAME_PREFIX, hermesHome } from "./paths";
+import { zzzJobKey, zzzSleepOptIn } from "./zzz_sleep_gate";
 import { HERMES_TIMEOUT_MS, HermesTimeout, hermesRunner } from "../skills/index-network/scripts/hermes-cli";
 import { communityTimeZone } from "../skills/index-network/scripts/community";
 import { readHolds } from "../skills/index-network/scripts/job-holds";
@@ -445,11 +446,14 @@ function slotTaken(home: string, job: StoredJob, slotMs: number, nowMs: number):
   }
   const taken = readFireSlots(home)[job.id];
   const takenSlot = typeof taken?.slot === "string" ? parseSlot(taken.slot) : null;
-  const age = nowMs - Date.parse(String(taken?.at ?? ""));
-  if (takenSlot !== null && takenSlot >= slotMs && Number.isFinite(age) && age >= 0 && age < FIRE_WORST_CASE_MS + 60_000 && ownerLive(taken?.by)) {
-    return { outcome: "in-progress", ranBy: "fire" };
-  }
+  if (takenSlot !== null && takenSlot >= slotMs && fireLive(taken, nowMs)) return { outcome: "in-progress", ranBy: "fire" };
   return null;
+}
+
+/** Whether a recorded fire is still running its slot: its process alive, within FIRE_WORST_CASE_MS and a minute. */
+function fireLive(taken: FireSlot | undefined, nowMs: number): boolean {
+  const age = nowMs - Date.parse(String(taken?.at ?? ""));
+  return Number.isFinite(age) && age >= 0 && age < FIRE_WORST_CASE_MS + 60_000 && ownerLive(taken?.by);
 }
 
 /**
@@ -643,8 +647,9 @@ export type SweepResult =
   | "store-unreadable";
 
 /**
- * Under sleep mode, at a wake: every job `fire` can run that is found running on Hermes's ticker
- * (a fire killed between its resume and its pause, a resume from outside the overlay) is paused and
+ * Under sleep mode, at a wake (and at quiesce): every job `fire` can run that is found running on Hermes's ticker
+ * (a fire killed between its resume and its pause, a resume from outside the overlay), and an installer-owned ZZZ job
+ * found running that the box's policy does not opt into (install/zzz_sleep_gate.ts), is paused and
  * read back, all within `budgetMs` (under the jobs lock's 150 s stale time, and each pause only while
  * the lock is still ours). Skipped when another job command holds the lock; an unreadable store is
  * said so, never counted as no job running.
@@ -659,7 +664,9 @@ export function pauseRunningJobs(ctx: FireContext, budgetMs: number = WAKE_SWEEP
     if (all === null) return "store-unreadable";
     const counts = { repaused: 0, leftRunning: 0, unconfirmed: 0, notReached: 0 };
     for (const job of all) {
-      if (!sleepJobKey(job.name) || !HERMES_JOB_ID_RE.test(job.id) || !storedJobEnabled(job)) continue;
+      const zzz = zzzJobKey(job.name);
+      const ours = sleepJobKey(job.name) !== null || (zzz !== null && !zzzSleepOptIn(ctx.home, zzz));
+      if (!ours || !HERMES_JOB_ID_RE.test(job.id) || !storedJobEnabled(job)) continue;
       if (deadline - clock() < FIRE_MIN_STEP_MS || !holdsLock(lock)) {
         counts.notReached++;
         continue;
@@ -890,25 +897,167 @@ export async function wakeCommand(
 /** quiesce's budget: the Python step's own (`--budget`), and this process kills it QUIESCE_KILL_GRACE_MS later. */
 export const QUIESCE_BUDGET_S = 20;
 export const QUIESCE_KILL_GRACE_MS = 5_000;
+/** Under sleep mode, what the pause sweep before the flush may take of QUIESCE_BUDGET_S; the flush gets the rest. */
+export const QUIESCE_SWEEP_BUDGET_MS = 10_000;
 
 const QUIESCE_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "plugins", "av-events", "quiesce.py");
 
+/** A turn count older than this is stale (the control plane's box sleeper, jobMaxMs). */
+export const QUIESCE_TURN_FRESH_MS = 30 * 60_000;
+
 /**
- * Before a suspend or stop: the av-events plugin's last memory backup and its
- * pending events, through `plugins/av-events/quiesce.py` in Hermes's Python.
- * Always exit 0 within QUIESCE_BUDGET_S plus QUIESCE_KILL_GRACE_MS: a hung
- * Python is killed (SIGKILL) and reported `timeout`. Whatever is not sent
- * stays on disk for the next process, so a skipped quiesce loses nothing that
- * is not lost today.
+ * Whether one command line (its words) is a Hermes job run: the `hermes` entry (by any path, or Hermes's
+ * `hermes_cli/main.py` or `-m hermes_cli.main` under a Python), its global flags, then `cron run` or `chat`.
+ * The gateway (`hermes gateway run`) is not.
+ */
+export function hermesJobCommand(words: string[]): boolean {
+  let at = -1;
+  for (let i = 0; i < words.length && at < 0; i++) {
+    const word = words[i]!;
+    const base = word.slice(word.lastIndexOf("/") + 1);
+    if (base === "hermes" || word.endsWith("hermes_cli/main.py")) at = i + 1;
+    else if (word === "-m" && (words[i + 1] === "hermes_cli.main" || words[i + 1] === "hermes_cli")) at = i + 2;
+  }
+  if (at < 0) return false;
+  while (at < words.length && words[at]!.startsWith("-")) at += ["-p", "--profile", "--hermes-home"].includes(words[at]!) ? 2 : 1;
+  return (words[at] === "cron" && words[at + 1] === "run") || words[at] === "chat";
+}
+
+/**
+ * The command lines of every process now, as words: `/proc/<pid>/cmdline` where there is a /proc (the box), else
+ * `ps -ww -e -o args=`; this process is left out. Throws when neither can be read (quiesce then answers busy).
+ */
+function processCommands(): string[][] {
+  if (existsSync("/proc/self/cmdline")) {
+    const out: string[][] = [];
+    for (const entry of readdirSync("/proc")) {
+      if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
+      try {
+        const words = readFileSync(join("/proc", entry, "cmdline"), "utf8").split("\0").filter(Boolean);
+        if (words.length) out.push(words);
+      } catch {
+        // gone meanwhile, or not ours to read
+      }
+    }
+    return out;
+  }
+  const ps = spawnSync("ps", ["-ww", "-e", "-o", "pid=", "-o", "args="], { encoding: "utf8", timeout: 5_000, env: { ...process.env, LC_ALL: "C" } });
+  if (ps.status !== 0 || typeof ps.stdout !== "string") throw new Error("processes-unreadable");
+  return ps.stdout.split("\n").map((line) => line.trim().split(/\s+/)).filter((words) => words.length > 1 && Number(words[0]) !== process.pid).map((words) => words.slice(1));
+}
+
+/**
+ * Hermes's own count of turns in flight (`active_agents` in `$HERMES_HOME/gateway_state.json`, written at every
+ * turn's start and end), when it is above zero and the file is fresh (under QUIESCE_TURN_FRESH_MS); else 0. A
+ * missing, linked or unreadable file is 0: the gateway writes it, and no gateway is no turn.
+ */
+function freshTurns(home: string, nowMs: number): number {
+  const path = join(home, "gateway_state.json");
+  try {
+    const meta = lstatSync(path);
+    if (!meta.isFile() || meta.size > 1024 * 1024) return 0;
+    const age = nowMs - meta.mtimeMs;
+    if (age < -60_000 || age >= QUIESCE_TURN_FRESH_MS) return 0;
+    const count = (JSON.parse(readFileSync(path, "utf8")) as { active_agents?: unknown }).active_agents;
+    return typeof count === "number" && Number.isSafeInteger(count) && count > 0 ? count : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * What keeps the box awake now (spec v8 4.1; the Mox Fly path spec 2.4: never suspend during a job), or null, as
+ * `{ reason }`: `store_unreadable` (cron/jobs.json cannot be read, so no run can be ruled out), `scheduler` (a live
+ * Hermes claim, `fire_claim` or `pending_slot`, on any job: a ticker run or a `hermes cron run`, ZZZ and other
+ * installers' jobs too; `id`), `fire` (a `fire --slot` whose run is still going: sleep-fire-slots.json; `id`),
+ * `jobs_lock` (another job command holds the jobs lock: a `fire` before its run, a `wake` sweep, install/jobs.ts),
+ * `process` (a `hermes ... cron run` or `hermes ... chat` process exists: a `fire` without `--slot` past Hermes's
+ * claim lease too), or `turn` (Hermes's gateway counts a turn in flight, freshly). Reads only; the lock is taken and
+ * released at once. Throws when the processes cannot be listed.
+ */
+export function jobsBusy(home: string, nowMs: number, commands: () => string[][] = processCommands): Record<string, unknown> | null {
+  const rows = storeRows(home);
+  if (rows === null) return { reason: "store_unreadable" };
+  const idOf = (id: unknown) => (typeof id === "string" && HERMES_JOB_ID_RE.test(id) ? { id } : {});
+  const claimed = rows.find((row) => claimLive(row.fire_claim, nowMs) || claimLive(row.pending_slot, nowMs));
+  if (claimed) return { reason: "scheduler", ...idOf(claimed.id) };
+  const fired = Object.entries(readFireSlots(home)).find(([, entry]) => fireLive(entry, nowMs));
+  if (fired) return { reason: "fire", ...idOf(fired[0]) };
+  const lock = tryAcquireLock(jobsLockPath(home));
+  if (!lock) return { reason: "jobs_lock" };
+  lock.release();
+  if (commands().some(hermesJobCommand)) return { reason: "process" };
+  if (freshTurns(home, nowMs) > 0) return { reason: "turn" };
+  return null;
+}
+
+/** The busy answer: exit 4, `busy: true`, `reason` naming what runs. Nothing was flushed unless `flush` says so. */
+const quiesceBusy = (busy: Record<string, unknown>, extra: Record<string, unknown> = {}): Result =>
+  ({ code: EXIT.busy, out: { ...extra, ok: false, busy: true, error: "busy", quiesce: "busy", ...busy } });
+
+/**
+ * Before a suspend or stop (the Mox Fly path spec 2.4). First, whether anything runs (jobsBusy); under sleep mode
+ * the wake's pause sweep runs here too (pauseRunningJobs, at most QUIESCE_SWEEP_BUDGET_MS), so no fireable job is left
+ * on Hermes's ticker to fire, or catch up, under a suspend. Busy: nothing is flushed. Otherwise the av-events
+ * plugin's last memory backup and its pending events, through `plugins/av-events/quiesce.py` in Hermes's Python,
+ * within what is left of QUIESCE_BUDGET_S (a hung Python is killed, SIGKILL, QUIESCE_KILL_GRACE_MS later), and then
+ * jobsBusy once more (work that started during the flush). The exits (docs/sleep-mode.md):
+ *
+ *   0 `{"ok":true,"busy":false}`  nothing running. `flush` is `done` (sent, or nothing to send) or `partial`
+ *                                 (the flush ran out of time; what was not sent waits on disk, as before).
+ *   4 `{"ok":false,"busy":true,"reason":<word>}`  work runs (jobsBusy's words), or under sleep mode a fireable job
+ *                                 could not be paused (`left_running`, with the sweep's counts), or a check
+ *                                 failed (`check_failed`). Do not suspend.
+ *   1 `{"ok":false,"busy":false,"error":"flush-failed","reason":...}`  nothing running, but the flush failed or
+ *                                 could not start (no Python, no script, no JSON line, a failed backup or send).
+ *
+ * The caller suspends only on exit 0 with `busy: false`: any other exit, or no readable line, counts as busy.
+ * `quiesce` repeats the outcome as one word (`done`, `partial`, `busy`, `error`) for the sleeper's log line.
  */
 export function quiesceCommand(
   home: string,
   python: string | null = process.env.AV_QUIESCE_PYTHON?.trim() || resolveHermesPython() || "python3",
   budgetS: number = QUIESCE_BUDGET_S,
   script: string = QUIESCE_SCRIPT,
+  sweep: (budgetMs: number) => SweepResult | null = (budgetMs) => (sleepModeOn() ? pauseRunningJobs(defaultFireContext(home), budgetMs) : null),
+  clock: () => number = Date.now,
+  commands: () => string[][] = processCommands,
 ): Result {
-  if (!python) return ok({ quiesce: "no-python" });
-  if (!existsSync(script)) return ok({ quiesce: "no-script" });
+  const started = clock();
+  let swept: Record<string, unknown> = {};
+  try {
+    const result = sweep(QUIESCE_SWEEP_BUDGET_MS);
+    if (result === "busy") return quiesceBusy({ reason: "jobs_lock" });
+    if (result === "store-unreadable") return quiesceBusy({ reason: "store_unreadable" });
+    if (result && (result.leftRunning || result.unconfirmed || result.notReached)) return quiesceBusy({ reason: "left_running", ...result });
+    if (result?.repaused) swept = { repaused: result.repaused };
+    const busy = jobsBusy(home, clock(), commands);
+    if (busy) return quiesceBusy(busy, swept);
+  } catch {
+    return quiesceBusy({ reason: "check_failed" });
+  }
+  const flushed = { ...flushStep(home, python, Math.max(1, Math.ceil(budgetS - (clock() - started) / 1000)), script), ...swept };
+  let after: Record<string, unknown> | null;
+  try {
+    after = jobsBusy(home, clock(), commands);
+  } catch {
+    after = { reason: "check_failed" };
+  }
+  const word = flushed.quiesce as string;
+  const flush = word === "done" ? "done" : word === "timeout" ? "partial" : "failed";
+  if (after) return quiesceBusy(after, { ...flushed, flush });
+  if (flush === "failed") return { code: EXIT.failed, out: { ...flushed, ok: false, busy: false, error: "flush-failed", flush, quiesce: "error" } };
+  return ok({ ...flushed, busy: false, flush, quiesce: flush === "done" ? "done" : "partial" });
+}
+
+/**
+ * The Python step, as `quiesce` and its fields: `done` (exit 0 with its JSON line), `timeout` (killed at
+ * the budget plus grace, or exit 3: its own budget ran out with work left), or `error` with `reason`
+ * (`no-python`, `no-script`, `step-failed`: exit 1 or another code, `unreadable`: no JSON line).
+ */
+function flushStep(home: string, python: string | null, budgetS: number, script: string): Record<string, unknown> {
+  if (!python) return { quiesce: "error", reason: "no-python" };
+  if (!existsSync(script)) return { quiesce: "error", reason: "no-script" };
   const child = spawnSync(python, [script, "--budget", String(budgetS)], {
     env: { ...process.env, HERMES_HOME: home },
     stdio: ["ignore", "pipe", "inherit"],
@@ -917,22 +1066,28 @@ export function quiesceCommand(
     killSignal: "SIGKILL",
     maxBuffer: 64 * 1024,
   });
-  if (child.error && (child.error as NodeJS.ErrnoException).code === "ETIMEDOUT") return ok({ quiesce: "timeout" });
-  if (child.error) return ok({ quiesce: "no-python" });
-  const last = (child.stdout ?? "").trim().split("\n").at(-1) ?? "";
+  if (child.error && (child.error as NodeJS.ErrnoException).code === "ETIMEDOUT") return { quiesce: "timeout" };
+  if (child.error) return { quiesce: "error", reason: "no-python" };
+  let fields: Record<string, unknown> | null = null;
   try {
-    const parsed = JSON.parse(last) as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return ok({ quiesce: "done", ...(parsed as Record<string, unknown>), ok: true });
+    const parsed = JSON.parse((child.stdout ?? "").trim().split("\n").at(-1) ?? "") as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) fields = parsed as Record<string, unknown>;
   } catch {
-    // fall through
+    // no JSON line
   }
-  return ok({ quiesce: "unknown", exit: child.status });
+  if (!fields) return { quiesce: "error", reason: "unreadable", exit: child.status };
+  if (child.status === 0) return { ...fields, quiesce: "done" };
+  if (child.status === QUIESCE_STEP_TIMEOUT_EXIT) return { ...fields, quiesce: "timeout" };
+  return { ...fields, quiesce: "error", reason: "step-failed", exit: child.status };
 }
+
+/** quiesce.py's exit when its own budget ran out with work left (EXIT_TIMEOUT there); 1 is its error. */
+export const QUIESCE_STEP_TIMEOUT_EXIT = 3;
 
 // ── main ────────────────────────────────────────────────────────────────────
 
-/** Commands that always exit 0: a fault is reported as `{"<command>": "fault"}`. */
-const NEVER_FAIL = new Set(["wake", "quiesce"]);
+/** Commands that always exit 0: a fault is reported as `{"<command>": "fault"}`. quiesce answers its own faults (quiesceCommand). */
+const NEVER_FAIL = new Set(["wake"]);
 
 export async function runSleepCommand(argv: string[], home: string = hermesHome()): Promise<Result> {
   const [command, ...rest] = argv;
@@ -953,6 +1108,7 @@ export async function runSleepCommand(argv: string[], home: string = hermesHome(
     }
     return refused("unknown-command");
   } catch {
+    if (command === "quiesce") return quiesceBusy({ reason: "check_failed" });
     return NEVER_FAIL.has(command ?? "") ? ok({ [command!]: "fault" }) : failed("fault");
   }
 }

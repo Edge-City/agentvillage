@@ -805,6 +805,80 @@ def test_a_stop_between_an_exit_75_and_its_restart_starts_nothing(world):
     assert gone(int((world.stubs / "approvald.pid").read_text()))
 
 
+def test_a_restarted_gateway_that_gets_an_earlier_childs_pid_is_not_read_as_exited(world):
+    """Review S1. After an exit 75 the old gateway's pid is forgotten, and a child just started never carries an old
+    status: the launcher's hook gives the restarted gateway exactly the state a reused pid would meet. It stays up,
+    is not killed, and is stopped by the stop signal like any gateway."""
+    world.provision()
+    world.reuse_pid = True
+    world.start(world.gateway_command("75x1"), env_extra=FAST)
+    world.wait_event("gateway start", 2)
+    time.sleep(0.5)
+    assert json.loads((world.stubs / "reuse.json").read_text()) == {"old_in_exited": False, "old_in_ours": False}
+    second = int((world.stubs / "gateway.pid").read_text())
+    assert world.proc.poll() is None and world.gateway_starts() == 2
+    assert not bw.gone(second, 0.2)  # the live gateway was not killed
+    assert world.err().count("ended with 75") == 1
+    code, _out, err = end_running(world)
+    assert code == 128 + signal.SIGTERM, err
+    assert "gateway got SIGTERM" in world.texts()
+
+
+def test_events_drop_a_stale_status_when_a_pid_is_tracked_or_forgotten():
+    sup = load_supervisor()
+    events = sup.Events()
+    try:
+        events.ours.add(4242)
+        events.exited[4242] = 75 << 8  # left by an earlier child with that pid
+        events.track(type("Child", (), {"pid": 4242})())
+        assert 4242 not in events.exited and 4242 in events.ours
+        events.exited[4242] = 0
+        events.forget(4242)
+        assert 4242 not in events.exited and 4242 not in events.ours
+    finally:
+        os.close(events._r)
+        os.close(events._w)
+
+
+@pytest.mark.parametrize("mode", ["grand-exit:7", "grand-75x1"])
+def test_a_process_the_gateway_started_is_killed_once_the_gateway_exits_by_itself(world, mode):
+    """Review S2. The gateway's process group is killed after any exit of its own: an exit that ends the box (7) and
+    an exit 75 before the restart. The descendant ignores SIGTERM, so only the group kill ends it."""
+    world.provision()
+    world.start(world.gateway_command(mode), env_extra=FAST)
+    if mode == "grand-exit:7":
+        code, _out, err = world.finish()
+        assert code == 7, err
+    else:
+        world.wait_event("gateway start", 2)
+    world.wait_until(lambda: (world.stubs / "grandchild.pid").exists(), "the gateway's descendant")
+    assert bw.gone(int((world.stubs / "grandchild.pid").read_text()))
+    if mode == "grand-75x1":
+        assert world.proc.poll() is None  # the restarted gateway runs on
+        end_running(world)
+
+
+@pytest.mark.parametrize("who", ["the gateway's user", "approvald"])
+def test_the_uid_drop_gives_the_user_its_own_uid_gid_and_supplementary_groups(monkeypatch, who):
+    """Review S3. As root, drop_to returns exactly the Popen keys user, group and extra_groups, the groups being the
+    user's own (getgrouplist), never root's: Popen then calls setgroups with them before the uid switch."""
+    sup = load_supervisor()
+    name, uid, gid = ("av-drop-hermes", 10000, 10000) if who == "the gateway's user" else (sup.APPROVALD_USER, 10001, 10001)
+    monkeypatch.setattr(sup.pwd, "getpwnam", lambda n: pwd.struct_passwd((n, "x", uid, gid, "", "/nonexistent", "/bin/sh")))
+    monkeypatch.setattr(sup.os, "geteuid", lambda: 0)
+    asked = []
+
+    def getgrouplist(user, group):
+        asked.append((user, group))
+        return [group, 4321, 5432]
+
+    monkeypatch.setattr(sup.os, "getgrouplist", getgrouplist)
+    monkeypatch.setattr(sup.os, "getgroups", lambda: [0, 1, 2])  # root's own groups: never passed on
+    ids, entry = sup.drop_to(name) if who == "the gateway's user" else sup.drop_to(sup.APPROVALD_USER, "approvald")
+    assert ids == {"user": uid, "group": gid, "extra_groups": [gid, 4321, 5432]}
+    assert asked == [(name, gid)] and entry.pw_uid == uid
+
+
 # --- D. the stop -------------------------------------------------------------------------------------------------------
 
 def gone(pid):

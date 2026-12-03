@@ -30,9 +30,9 @@ _spec = importlib.util.spec_from_file_location("av_box_world_b1", Path(__file__)
 bw = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(bw)
 
-#: Host-side names that must never reach Hermes (BA:137). FLY_MACHINE_ID is no longer one of them (lead ruling on
-#: the B2 plan): it is the machine's id, not a credential, and Hermes's self-suspend needs it in its own env to
-#: sleep its machine. Whether it reaches Hermes is up to hermes-env.names, not this list.
+#: Host-side names that must never reach Hermes (BA:137). FLY_MACHINE_ID was here until 3 Dec: the lead ruled that it
+#: may reach Hermes (an id, not a credential; Carter ruled the agent sleeps itself, and Hermes's self-suspend needs it
+#: with FLY_APP_NAME, gateway/scale_to_zero.py self_suspend_available). FLY_API_TOKEN, a credential, stays here.
 HOST_ONLY = ["MARITIME_INTERNAL_TOKEN", "FLY_API_TOKEN", "AV_RATE_CARDS", "BOX_AGENT_KEY", "PYTHONPATH"]
 
 #: macOS adds this to every process; nothing else may be outside the list.
@@ -98,13 +98,28 @@ DESIGN_NAMES = {
 }
 
 
+#: The relay connector's names (spec v8 3.1, S:110), each read by Hermes v2026.9.24 from its own environment:
+#: gateway/relay/__init__.py (GATEWAY_RELAY_URL, _ID, _SECRET, _PLATFORMS, _BOT_IDS, _WAKE_URL) and
+#: gateway/scale_to_zero.py (HERMES_SCALE_TO_ZERO: Hermes suspends its own machine when idle; FLY_APP_NAME and
+#: FLY_MACHINE_ID: its self-suspend arms only with both, self_suspend_available).
+RELAY_NAMES = {
+    "GATEWAY_RELAY_URL", "GATEWAY_RELAY_ID", "GATEWAY_RELAY_SECRET", "GATEWAY_RELAY_PLATFORMS",
+    "GATEWAY_RELAY_BOT_IDS", "GATEWAY_RELAY_WAKE_URL", "HERMES_SCALE_TO_ZERO", "FLY_APP_NAME", "FLY_MACHINE_ID",
+}
+#: A child that prints the NAMES of its relay variables, one per line, and never a value.
+PRINT_RELAY_NAMES = (
+    "import os\n"
+    "print('\\n'.join(sorted(k for k in os.environ if k.startswith(('GATEWAY_RELAY_', 'HERMES_SCALE_TO_ZERO', 'FLY_')))))\n"
+)
+
+
 def test_the_named_list_is_the_design_notes_list_the_community_zone_and_sleep_mode_less_home():
     """HOME is the design note's but not the list's: the supervisor gives the child its user's passwd home whatever
     the host env says (test_home.py)."""
     listed = names()
     assert len(DESIGN_NAMES) == 26
     assert len(listed) == len(set(listed))
-    assert set(listed) == (DESIGN_NAMES - {"HOME"}) | {"AV_COMMUNITY_TIMEZONE", "AV_SLEEP_MODE"}
+    assert set(listed) == (DESIGN_NAMES - {"HOME"}) | {"AV_COMMUNITY_TIMEZONE", "AV_SLEEP_MODE"} | RELAY_NAMES
     assert not set(listed) & set(HOST_ONLY)
     for setting in ["AV_BOX_STOP_GRACE_S", "AV_BOX_APPROVALD_STOP_GRACE_S", "AV_BOX_APPROVALD_READY_S",
                     "AV_BOX_STOP_TIMEOUT_S"]:
@@ -120,6 +135,23 @@ def test_the_sleep_mode_switch_reaches_hermes_only_when_the_host_sets_it(tmp_pat
     assert ("AV_SLEEP_MODE" in names_in(out)) is set_on_host
 
 
+@pytest.mark.parametrize("set_on_host", [True, False], ids=["host-sets-them", "host-sets-none"])
+def test_the_relay_variables_reach_hermes_only_when_the_host_sets_them(tmp_path, set_on_host):
+    """Spec v8 3.1 (S:110): the relay variables are on the named list, so the ones the host sets reach Hermes, and
+    an unset one is not invented. Placeholder values only, and the child prints names only (never a value)."""
+    host = {name: "placeholder" for name in RELAY_NAMES} if set_on_host else {}
+    proc = run_supervisor(tmp_path, PRINT_RELAY_NAMES, host)
+    out, err = proc.communicate(timeout=20)
+    assert proc.returncode == 0, err
+    assert names_in(out) == (RELAY_NAMES if set_on_host else set())
+    # A relay name the list does not hold stops at the supervisor, and so does Fly's API token.
+    proc = run_supervisor(tmp_path, PRINT_RELAY_NAMES, {"GATEWAY_RELAY_SLEEP_URL": "placeholder", "GATEWAY_RELAY_URL": "placeholder",
+                                                        "FLY_API_TOKEN": "placeholder"})
+    out, err = proc.communicate(timeout=20)
+    assert proc.returncode == 0, err
+    assert names_in(out) == {"GATEWAY_RELAY_URL"}
+
+
 def test_child_environ_is_names_only(tmp_path):
     host = {name: "x" for name in names() + HOST_ONLY}
     host["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
@@ -130,7 +162,7 @@ def test_child_environ_is_names_only(tmp_path):
 
 
 def test_an_unset_name_is_not_invented(tmp_path):
-    proc = run_supervisor(tmp_path, PRINT_ENV, {"TZ": "x", "FLY_API_TOKEN": "x"})
+    proc = run_supervisor(tmp_path, PRINT_ENV, {"TZ": "x", "FLY_API_TOKEN": "x", "FLY_REGION": "x"})
     out, err = proc.communicate(timeout=20)
     assert proc.returncode == 0, err
     assert names_in(out) - OS_NOISE == {"PATH", "TZ"}

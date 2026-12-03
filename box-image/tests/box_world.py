@@ -186,6 +186,23 @@ if cfg.get("fly"):
         def _raiser(*_a, **_k):
             raise OSError(_ferrno.EADDRINUSE, "Address already in use")
         setattr(sup, _name, _raiser)
+if cfg.get("reuse_pid"):
+    # The hook for "a restarted gateway gets an earlier child's pid": the OS cannot be made to reuse a pid, so when
+    # the restarted gateway is tracked (the third child: approvald, the first gateway, then this one), the hook
+    # records whether the first gateway's pid is still remembered, then puts back exactly the state a reused pid would
+    # meet if nothing were forgotten: that pid in `ours`, with the first gateway's exit 75 as its status.
+    observed = Path(cfg["reuse_pid"])
+    real_track = sup.Events.track
+    tracked = []
+    def track(self, popen, *args, **kwargs):
+        tracked.append(popen.pid)
+        if len(tracked) == 3:
+            old = tracked[1]
+            observed.write_text(json.dumps({"old_in_exited": old in self.exited, "old_in_ours": old in self.ours}))
+            self.ours.add(popen.pid)
+            self.exited[popen.pid] = 75 << 8  # a wait status: exited with 75
+        return real_track(self, popen, *args, **kwargs)
+    sup.Events.track = track
 if cfg.get("stop_at_restart"):
     # The hook for "a stop between an exit 75 and its restart": when the supervisor asks its restart window for a
     # restart (the exit 75 already handled, the next start not yet made), it receives SIGTERM first.
@@ -296,6 +313,14 @@ if mode == "deaf":  # a descendant in the gateway's group, deaf too: the group k
     grand = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); "
                               "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(600)"])
     (d / "grandchild.pid").write_text(str(grand.pid))
+elif mode.startswith("grand-"):
+    # A descendant in the gateway's process group that ignores SIGTERM, then the gateway exits by itself: with
+    # grand-exit:<code> at once with that code; with grand-75x1 with 75 at the first start (later starts stay up).
+    if mode.startswith("grand-exit:") or n == 1:
+        grand = subprocess.Popen([sys.executable, "-c", "import signal, time; "
+                                  "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(600)"])
+        (d / "grandchild.pid").write_text(str(grand.pid))
+        os._exit(int(mode.split(":")[1]) if mode.startswith("grand-exit:") else 75)
 elif mode.startswith("exit:"):
     os._exit(int(mode[5:]))
 elif mode == "75":
@@ -479,6 +504,7 @@ class World:
         self.clock_file = None
         self.hold_hook = False
         self.stop_at_restart = False
+        self.reuse_pid = False
         self.proc = None
         # The Fly proxy (v3 O1b): off unless a test calls fly_on (the setup runs as root only, which this run is not).
         self.fly = None
@@ -565,6 +591,8 @@ class World:
             cfg["clock_file"] = str(self.clock_file)
         if self.stop_at_restart:
             cfg["stop_at_restart"] = True
+        if self.reuse_pid:
+            cfg["reuse_pid"] = str(self.stubs / "reuse.json")
         if self.hold_hook:
             cfg["hold_ready_until_approvald_exits"] = str(self.stubs)
         return cfg

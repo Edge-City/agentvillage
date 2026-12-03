@@ -11,7 +11,10 @@ The separate operator command edits one key atomically, preserves other valid ch
 ```sh
 bun install/post_village_policy.ts status --home /absolute/resident/home
 bun install/post_village_policy.ts set --home /absolute/resident/home --job daily_digest --enabled true
+bun install/post_village_policy.ts recipe --home /absolute/resident/home --community mox
 ```
+
+`recipe` turns on a new community's keys (`COMMUNITY_RECIPES`; Mox: `daily_digest`, `negotiation_summary`, `pending_alert`, `welcome_seed`), each as `set` does, and turns nothing off (docs/sleep-mode.md).
 
 Only an operator should use that command, from a shell outside the agent.
 
