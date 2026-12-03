@@ -254,6 +254,10 @@ def test_the_locks_root_is_the_approval_md_the_pins_install():
     assert record["tarball-integrity"] == values["APPROVAL_MD_INTEGRITY"]
     assert record["lock-sha256"] == values["APPROVAL_MD_LOCK_SHA256"]
     assert record["npm-from"].startswith(f"node-v{values['NODE_VERSION']}-linux-x64.tar.xz ")
+    # Seeded from the release's own tested lock: its tag, at the commit the published tarball names as its gitHead.
+    assert record["seed-repo"] == "https://github.com/approval-md/approval.md"
+    assert record["seed-tag"] == f"v{version}"
+    assert re.fullmatch(r"[0-9a-f]{40}", record["seed-commit"]) and re.fullmatch(r"[0-9a-f]{64}", record["seed-lock-sha256"])
     assert lockcheck.check_lock(lock, version) == ("ok", "")
     proc = subprocess.run([sys.executable, "-I", str(BOX / "check_approval_md_lock.py"), "lock", str(APPROVAL_LOCK),
                            version], capture_output=True, text=True, timeout=30)

@@ -12,7 +12,7 @@ the overlay install, and no build job or installer reads this folder.
 | `image_hygiene.py` | The build's first step (a record of the base's setuid, setgid and capability files) and its last (the hygiene check). |
 | `check_approval_help.py` | The build's check that approval-md offers every flag the launcher passes, and a unix socket. |
 | `write_approval_wrapper.py` | Writes `/usr/local/bin/approval`, the wrapper that runs approval-md on the image's own Node by absolute path. |
-| `approval-md/` | `package-lock.json`, the lockfile for approval-md's whole dependency tree that the build installs from with `npm ci` (its sha256 pinned), and `README.md`, the record of how it was made and how to make it again. |
+| `approval-md/` | `package-lock.json`, the lockfile for approval-md's whole dependency tree that the build installs from with `npm ci` (its sha256 pinned): the tree the release was tested with, from approval-md's own lock at its tag. `README.md` is the record of how it was made and how to make it again. |
 | `check_approval_md_lock.py` | The build's check of that lock before `npm ci` reads it, and of the tree `npm ci` installed from it. |
 | `vendor/` | Byte copies of two control plane scripts, each pinned by sha256: `approvald-launcher.sh` (approvald's launcher) and `hermes-shell-hooks-fail-closed.py` (the shell_hooks patch). |
 | `supervisor.py` | The root first process. Checks the box is ready to run (else HOLD), starts approvald, waits for its endpoint, then starts `hermes gateway run --external-supervisor` as the user `hermes` with only the named variables; stops both, gateway first, on SIGINT and SIGTERM. Standard library only. |
@@ -82,9 +82,10 @@ literal `PENDING` (a pin someone has yet to fill), an unknown name, and any line
 assignment, so the file can be sourced in `sh` safely. The tests run the same script on the real file (which
 must pass) and on bad copies. The vendored files' sha256s are pinned beside the control plane commit they were
 copied from; a test recomputes each and the build checks each before it is used. The same holds for approval-md's
-lock, `approval-md/package-lock.json` (`APPROVAL_MD_LOCK_SHA256`). A test also holds the lock's root to
-`APPROVAL_MD_VERSION` and its record (`approval-md/README.md`) to `APPROVAL_MD_INTEGRITY`. A new approval-md version
-therefore needs a new lock, made as that record says.
+lock, `approval-md/package-lock.json` (`APPROVAL_MD_LOCK_SHA256`). The lock is seeded from approval-md's own lock at
+the release's tag, so the image installs the tree that release was tested with. A test also holds the lock's root
+to `APPROVAL_MD_VERSION`, and its record (`approval-md/README.md`) to `APPROVAL_MD_INTEGRITY` and to the tag
+`v<APPROVAL_MD_VERSION>`. A new approval-md version therefore needs a new lock, made as that record says.
 
 `HERMES_VERSION` is a label: the build does not compare it with the base (nothing inside the base that a build
 step can read cheaply is known to give its release tag). CI can compare it with the base image's own version
