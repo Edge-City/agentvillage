@@ -16,7 +16,8 @@
  *   - Telegram slash access (SEC-6): residents run only `RESIDENT_SLASH_COMMANDS`, no Telegram user is admin;
  *     when it cannot be configured the run records `slash_access_failed` in the status file, prints
  *     `agentvillage-install: slash_access_failed=<why>` and exits non-zero after every other step
- *   - Telegram backlog kept across gateway restarts (`platforms.telegram.extra.drop_pending_on_cold_boot: false`, only when unset)
+ *   - Telegram backlog kept across gateway restarts (`platforms.telegram.extra.drop_pending_on_cold_boot: false`, only when unset;
+ *     forced over any value under `AV_SLEEP_MODE`, docs/sleep-mode.md)
  *   - Cron in village time (`timezone: Asia/Kolkata`, only when no zone is configured; a loud warning when another is)
  *   - `cron.script_timeout_seconds: 120` when unset, Hermes's default 3600, or lower (the proactive triggers' budgets)
  *   - `context_file_max_chars: 48000` unless already 48000 or more (Hermes's dynamic 21,600 cap truncated AGENTS.md)
