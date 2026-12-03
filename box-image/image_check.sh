@@ -11,9 +11,9 @@
 # network (--network none) and no added capability, and is removed on the way out by the id docker recorded for it
 # (--cidfile, then the trap below); nothing else on the host is touched.
 #
-# Each check prints one line: `image_check <name>=ok`, `image_check <name>=FAILED <why>`, or
-# `image_check <name>=skipped <why>`. Every check runs, so one run shows every failure; the last line is
-# `image_check result=ok` or `image_check result=FAILED <n> failed`. Exit 0, 1 if any check failed, 2 on a bad call.
+# Each check prints one line: `image_check <name>=ok` or `image_check <name>=FAILED <why>`; none is skipped. Every
+# check runs, so one run shows every failure; the last line is `image_check result=ok (<n> checks)` or
+# `image_check result=FAILED <n> failed, <m> ok`. Exit 0, 1 if any check failed, 2 on a bad call.
 #
 # What this cannot show (box-image/README.md, "CI"): the store's pin (a bind mount, which needs CAP_SYS_ADMIN and a
 # provisioned store), approvald's bind and the approval hook, the uid drop under a real gateway start, and a stop
@@ -71,7 +71,6 @@ passed=0
 failures=0
 ok() { echo "image_check $1=ok"; passed=$((passed + 1)); }
 failed() { echo "image_check $1=FAILED $2"; failures=$((failures + 1)); }
-skipped() { echo "image_check $1=skipped $2"; }
 # The tail of the last command's stderr, on one line, for a FAILED reason.
 err_tail() { tail -c 300 "$work/err" 2>/dev/null | tr '\n' ' '; }
 
@@ -110,6 +109,29 @@ else:
     with open(path, "rb") as handle:
         got = handle.read(len(want) + 1)
     print("ok" if got == want else "its bytes are not the expected ones: %r" % got[:200])'
+
+# Every listener in the container's network namespace, one line each, nothing when none: TCP sockets in LISTEN (state
+# 0A) from <net>/tcp and <net>/tcp6, and unix-domain sockets that accept connections (flag 00010000, __SO_ACCEPTCON)
+# from <net>/unix. <net> is /proc/net in the container; a test runs it on copies. A missing tcp6 (no IPv6) is no
+# listener; anything else it cannot read fails it.
+LISTEN_PY='import os, sys
+net = sys.argv[1]
+found = []
+for name in ("tcp", "tcp6"):
+    if name == "tcp6" and not os.path.exists(os.path.join(net, name)):
+        continue
+    with open(os.path.join(net, name)) as handle:
+        for row in handle.read().splitlines()[1:]:
+            fields = row.split()
+            if len(fields) > 3 and fields[3] == "0A":
+                found.append(name + " " + fields[1])
+with open(os.path.join(net, "unix")) as handle:
+    for row in handle.read().splitlines()[1:]:
+        fields = row.split()
+        if len(fields) > 3 and int(fields[3], 16) & 0x10000:
+            found.append("unix " + (fields[7] if len(fields) > 7 else "(no path)"))
+for line in found:
+    print(line)'
 
 # The two Hermes patches' own markers, each written once by its patch: the shell_hooks patch's comment line
 # (box-image/vendor/hermes-shell-hooks-fail-closed.py, MARKER) and the Telegram patch's (patch_telegram_conflict.py,
@@ -441,17 +463,26 @@ else
     failed start_agent_env_on_volume "docker exec failed: $(err_tail)"
   fi
 
-  # Nothing listens: no TCP and no unix-domain listener, if the base has ss (found by absolute path; none: skipped).
+  # Nothing listens: no TCP and no unix-domain listener. With the image's ss when it has one (found by absolute path),
+  # else (the pinned base has none) read from /proc/net by the image's python, as root (LISTEN_PY).
   if ! ss_bin=$(docker exec -u 0 "$cid" /bin/sh -c \
     'for p in /usr/bin/ss /bin/ss /usr/sbin/ss /sbin/ss; do if [ -x "$p" ]; then echo "$p"; break; fi; done' \
     2>"$work/err"); then
     failed start_no_listener "docker exec failed: $(err_tail)"
-  elif [ -z "$ss_bin" ]; then
-    skipped start_no_listener "the image has no ss"
-  elif got=$(docker exec -u 0 "$cid" "$ss_bin" -H -ltnx 2>"$work/err"); then
-    if [ -z "$got" ]; then ok start_no_listener; else failed start_no_listener "listening: $(echo "$got" | tr '\n' ' ')"; fi
+  elif [ -n "$ss_bin" ]; then
+    if got=$(docker exec -u 0 "$cid" "$ss_bin" -H -ltnx 2>"$work/err"); then
+      if [ -z "$got" ]; then ok start_no_listener; else failed start_no_listener "listening: $(echo "$got" | tr '\n' ' ')"; fi
+    else
+      failed start_no_listener "ss failed: $(err_tail)"
+    fi
+  elif got=$(docker exec -u 0 "$cid" /usr/bin/python3 -I -c "$LISTEN_PY" /proc/net 2>"$work/err"); then
+    if [ -z "$got" ]; then
+      ok start_no_listener
+    else
+      failed start_no_listener "listening (read from /proc/net, no ss): $(echo "$got" | tr '\n' ' ')"
+    fi
   else
-    failed start_no_listener "ss failed: $(err_tail)"
+    failed start_no_listener "the image has no ss, and reading /proc/net failed: $(err_tail)"
   fi
 
   # docker stop sends the image's STOPSIGNAL (SIGINT); in HOLD the supervisor exits at once with 128 + 2. A kill

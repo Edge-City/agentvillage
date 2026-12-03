@@ -498,7 +498,7 @@ with no layer cache kept or exported anywhere (so every run builds from nothing)
 **What a green run proves**, beyond "the Dockerfile builds on the real base" (every build step's own checks, both
 patches fitting and the shell_hooks patch's probe, better-sqlite3 compiling, approval-md's help, the hygiene step):
 `image_check.sh` runs each of these in a throwaway container with no network, and prints one line per check,
-`image_check <name>=ok`, `=FAILED <why>` or `=skipped <why>`:
+`image_check <name>=ok` or `=FAILED <why>` (no check is ever skipped):
 
 - `pins`: the image's `/opt/av-box/pins.env` is this checkout's, byte for byte.
 - `overlay_ref`: `/opt/av-box/OVERLAY_REF` is the commit, one line, root's, 0644. `overlay_installer`:
@@ -537,7 +537,9 @@ patches fitting and the shell_hooks patch's probe, better-sqlite3 compiling, app
   `start_agent_env_on_volume` (as the control plane's host exec becomes the agent, `HOME` is `/home/hermes`,
   `HERMES_HOME` is `/home/hermes/.hermes` and the home's mount point is `/home/hermes`, the volume: the pinned
   base's own `HERMES_HOME=/opt/data` would fail it),
-  `start_no_listener` (`ss -H -ltnx` empty, or skipped when the base has no `ss`), `start_stop` (`docker stop`
+  `start_no_listener` (no TCP listener, v4 or v6, and no unix-domain listener: `ss -H -ltnx` empty where the
+  image has `ss`; the pinned base has none, so the image's `/usr/bin/python3` reads `/proc/net/tcp`, `tcp6` and
+  `unix` as root in the container and finds no socket in LISTEN and none accepting connections), `start_stop` (`docker stop`
   sends the image's STOPSIGNAL, SIGINT, and the supervisor exits 130, not a kill at the deadline's 137).
 - `start_without_community`: a second start with the community pair unset exits 78 at once, with its
   `refused to start` line.

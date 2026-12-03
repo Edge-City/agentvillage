@@ -285,6 +285,7 @@ def test_the_pins_the_script_reads_are_pins():
 
 
 ROOT_FILE_PY = re.search(r"^ROOT_FILE_PY='(.*?)'$", CHECK.read_text(), re.M | re.S)[1]
+LISTEN_PY = re.search(r"^LISTEN_PY='(.*?)'$", CHECK.read_text(), re.M | re.S)[1]
 
 
 def test_the_root_file_judge_runs(tmp_path):
@@ -502,6 +503,11 @@ def main():
         if box is None or not box["running"]:
             fail(1, "Error: container is not running")
         rest = args[4:]
+        if rest[:3] == ["/usr/bin/python3", "-I", "-c"] and rest[4:] == ["/proc/net"]:
+            assert rest[3] == os.environ["FAKE_LISTEN_PY"], rest
+            if "proc_fail" in faults:
+                fail(1, "FileNotFoundError: /proc/net/unix")
+            out("tcp6 00000000000000000000000000000000:1F90\nunix /run/x.sock\n" if "proc_listener" in faults else "")
         if rest[:3] == ["/usr/bin/python3", "-I", "-c"]:
             want = {"/opt/av-box/community.json": os.environ["FAKE_COMMUNITY_JSON"],
                     "/opt/av-box/post-village-policy.json": os.environ["FAKE_POLICY_JSON"]}
@@ -513,8 +519,8 @@ def main():
             home = "/opt/data" if "passwd_home" in faults else "/home/hermes"
             data = "/opt/data" if "hermes_home" in faults else "/home/hermes/.hermes"
             out("%s\n%s\n%s\n" % (home, data, "/" if "no_volume" in faults or "passwd_home" in faults else "/home/hermes"))
-        if rest[:2] == ["/bin/sh", "-c"]:
-            out("" if "no_ss" in faults else "/usr/bin/ss\n")
+        if rest[:2] == ["/bin/sh", "-c"]:  # the pinned base has no ss; these faults stand for it
+            out("" if faults & {"no_ss", "proc_listener", "proc_fail"} else "/usr/bin/ss\n")
         if rest == ["/usr/bin/ss", "-H", "-ltnx"]:
             out("tcp LISTEN 0 4096 0.0.0.0:8080\n" if "listener" in faults else "")
         fail(127, "fake docker exec: %r" % rest)
@@ -563,6 +569,7 @@ def fake(tmp_path):
         "FAKE_COMMIT": COMMIT,
         "FAKE_SHELL_HOOKS_MARKER": shell_hooks.MARKER,
         "FAKE_TELEGRAM_MARKER": telegram.PATCH_MARKER,
+        "FAKE_LISTEN_PY": LISTEN_PY,
         "FAKE_COMMUNITY_JSON": supervisor.write_community(
             {"AV_COMMUNITY_AUDIENCE_ID": "agentvillage/imagecheck", "AV_COMMUNITY_SHARE_LABEL": "Image check"},
             tmp_path / "community.json").rstrip("\n"),
@@ -627,7 +634,9 @@ def test_a_good_image_passes_every_check(fake):
     ("telegram", {"telegram_patch"}),
     ("writable", {"hermes_cannot_write"}),
     ("hygiene", {"hygiene"}),
-    ("listener", {"start_no_listener"}),
+    ("listener", {"start_no_listener"}),  # ss reports one
+    ("proc_listener", {"start_no_listener"}),  # no ss; the /proc/net read reports one
+    ("proc_fail", {"start_no_listener"}),  # no ss, and the /proc/net read fails
     ("hermes_home", {"start_agent_env_on_volume"}),  # the pinned base's own ENV, were it left
     ("passwd_home", {"start_agent_env_on_volume"}),
     ("no_volume", {"start_agent_env_on_volume"}),
@@ -681,11 +690,61 @@ def test_every_check_prints_exactly_one_line_even_when_the_start_cannot_run(fake
         assert sorted(named) == sorted(CHECKS + ["result"]), (faults, out)
 
 
-def test_an_image_without_ss_skips_that_check_only(fake):
-    code, out, _ = fake.run("no_ss")
-    assert code == 0
-    assert "image_check start_no_listener=skipped the image has no ss" in out
+def test_an_image_without_ss_reads_its_listeners_from_proc_and_no_check_is_ever_skipped(fake):
+    code, out, err = fake.run("no_ss")
+    assert code == 0, out + err
+    assert "image_check start_no_listener=ok" in out and "skipped" not in out
+    reads = [c for c in fake.calls() if c[0] == "exec" and "/proc/net" in c]
+    assert len(reads) == 1 and reads[0][4:7] == ["/usr/bin/python3", "-I", "-c"] and reads[0][-1] == "/proc/net"
+    assert not [c for c in fake.calls() if c[0] == "exec" and c[4] == "/usr/bin/ss"]
     assert_all_removed_and_nothing_else_touched(fake)
+    assert "skipped" not in "\n".join(code_lines())  # no check has a skipped arm
+
+
+def proc_net(tmp_path, tcp=(), tcp6=None, unix=()):
+    """A stand-in /proc/net: each file its kernel header, then the given rows."""
+    net = tmp_path / "net"
+    net.mkdir(parents=True)
+    head = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+    (net / "tcp").write_text(head + "".join(r + "\n" for r in tcp))
+    if tcp6 is not None:
+        (net / "tcp6").write_text(head + "".join(r + "\n" for r in tcp6))
+    (net / "unix").write_text("Num       RefCount Protocol Flags    Type St Inode Path\n" + "".join(r + "\n" for r in unix))
+    return net
+
+
+def listeners(net):
+    proc = subprocess.run([sys.executable, "-I", "-c", LISTEN_PY, str(net)], capture_output=True, text=True, timeout=30)
+    return proc.returncode, proc.stdout.splitlines()
+
+
+TCP_LISTEN = "   0: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1234 1 0 100 0 0 10 0"
+TCP_ESTABLISHED = "   1: 0100007F:1F90 0100007F:D2A4 01 00000000:00000000 00:00000000 00000000     0        0 1235 1 0 20 4 30 10 -1"
+TCP6_LISTEN = ("   0: 00000000000000000000000000000000:0050 00000000000000000000000000000000:0000 0A 00000000:00000000 "
+               "00:00000000 00000000     0        0 1236 1 0 100 0 0 10 0")
+UNIX_LISTEN = "0000000000000000: 00000002 00000000 00010000 0001 01 23456 /run/av-approvald/serve.sock"
+UNIX_ABSTRACT_LISTEN = "0000000000000000: 00000002 00000000 00010000 0001 01 23458 @hidden"
+UNIX_CONNECTED = "0000000000000000: 00000003 00000000 00000000 0001 03 23457 /run/x.sock"
+UNIX_UNNAMED = "0000000000000000: 00000003 00000000 00000000 0001 03 23459"
+
+
+def test_the_proc_listener_read_runs(tmp_path):
+    """The script's /proc/net read, run here on stand-in files with the kernel's own row shapes."""
+    assert listeners(proc_net(tmp_path / "a", tcp6=[])) == (0, [])
+    assert listeners(proc_net(tmp_path / "b", tcp=[TCP_ESTABLISHED], unix=[UNIX_CONNECTED, UNIX_UNNAMED])) == (0, [])
+    assert listeners(proc_net(tmp_path / "c", tcp=[TCP_LISTEN, TCP_ESTABLISHED])) == (0, ["tcp 00000000:1F90"])
+    assert listeners(proc_net(tmp_path / "d", tcp6=[TCP6_LISTEN])) == (
+        0, ["tcp6 00000000000000000000000000000000:0050"])
+    assert listeners(proc_net(tmp_path / "e", unix=[UNIX_CONNECTED, UNIX_LISTEN, UNIX_ABSTRACT_LISTEN])) == (
+        0, ["unix /run/av-approvald/serve.sock", "unix @hidden"])
+    # No tcp6 (a kernel without IPv6) is no listener; a missing tcp or unix fails the read, never passes it.
+    assert listeners(proc_net(tmp_path / "f"))[0] == 0
+    gone = proc_net(tmp_path / "g")
+    (gone / "unix").unlink()
+    assert listeners(gone)[0] != 0
+    gone = proc_net(tmp_path / "h")
+    (gone / "tcp").unlink()
+    assert listeners(gone)[0] != 0
 
 
 @pytest.mark.parametrize("args", [(), ("av-box:ci",), ("av-box:ci", "main"), ("av-box:ci", COMMIT[:39]),
