@@ -93,6 +93,7 @@ import {
   configureModelAllow,
   configureModelFallback,
   configureSlashAccess,
+  configureSleepIdleTail,
   configureStt,
   configureVillageTimezone,
   disableTelegramLinkPreviews,
@@ -369,6 +370,8 @@ function main(): void {
   // SEC-6 half 2: the model observer's local list; fail loud like the step above.
   const modelAllowFailed = configureModelAllow();
   keepTelegramBacklogOnColdBoot();
+  // v3 sleep mode only: Hermes's idle tail before it suspends its own box (AV_IDLE_TAIL_MIN). Off: config untouched.
+  configureSleepIdleTail();
   // v3 sleep mode only: a 409 from the doorbell webhook keeps the backlog (docs/sleep-mode.md). Off: adapter.py untouched.
   const telegramConflictPatch: TelegramConflictPatchStatus | null = sleepModeOn() ? patchHermesTelegramConflict() : null;
   disableTelegramLinkPreviews();

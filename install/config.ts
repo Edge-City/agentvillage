@@ -529,6 +529,46 @@ export function keepTelegramBacklogOnColdBoot(sleep: boolean = sleepModeOn()): v
   console.log(`→ set platforms.telegram.extra.${key}: false (keep Telegram backlog across restarts)${forced}`);
 }
 
+/** The idle tail under sleep mode: Hermes's scale-to-zero idle timeout, in minutes, from the install's own environment. */
+export const IDLE_TAIL_ENV = "AV_IDLE_TAIL_MIN";
+export const DEFAULT_IDLE_TAIL_MIN = 2;
+const IDLE_TAIL_MAX_MIN = 120;
+
+/**
+ * v3 sleep mode only: `gateway.scale_to_zero.idle_timeout_minutes`, how long Hermes waits with nothing to do before it
+ * suspends its own box (gateway/scale_to_zero.py `parse_idle_timeout_seconds`, read at each idle check through
+ * gateway/run_shutdown.py `_scale_to_zero_idle_timeout_seconds` at v2026.9.24). From `AV_IDLE_TAIL_MIN` in `env`
+ * (the install's process environment, which on a v3 box is the machine's; `.env` is not read): a whole number from 1
+ * to 120 is written; unset or empty writes 2 (Hermes's own default, and the Mox Fly path spec's tail); anything else
+ * writes 2 with one warning line, which never prints the value. The other keys of `gateway` and of
+ * `gateway.scale_to_zero` are kept; a `scale_to_zero` that is not a mapping is replaced, with a warning. When nothing
+ * changes the file is not rewritten. With sleep mode off nothing is read or written.
+ */
+export function configureSleepIdleTail(sleep: boolean = sleepModeOn(), env: NodeJS.ProcessEnv = process.env): void {
+  if (!sleep) return;
+  const raw = (env[IDLE_TAIL_ENV] ?? "").trim() === "" ? "" : env[IDLE_TAIL_ENV]!;
+  let minutes = DEFAULT_IDLE_TAIL_MIN;
+  if (raw !== "") {
+    if (/^[1-9][0-9]{0,2}$/.test(raw) && Number(raw) <= IDLE_TAIL_MAX_MIN) minutes = Number(raw);
+    else console.log(`→ warning: ${IDLE_TAIL_ENV} is not a whole number from 1 to ${IDLE_TAIL_MAX_MIN}; gateway.scale_to_zero.idle_timeout_minutes set to ${DEFAULT_IDLE_TAIL_MIN}`);
+  }
+  const doc = readConfig();
+  const gateway = isMapping(doc.gateway) ? { ...doc.gateway } : {};
+  const rawTail = gateway.scale_to_zero;
+  if (rawTail !== undefined && rawTail !== null && !isMapping(rawTail)) {
+    console.log("→ warning: gateway.scale_to_zero was not a mapping; replaced with { idle_timeout_minutes }");
+  }
+  const tail = isMapping(rawTail) ? rawTail : {};
+  if (isMapping(doc.gateway) && isMapping(rawTail) && tail.idle_timeout_minutes === minutes) {
+    console.log(`→ gateway.scale_to_zero.idle_timeout_minutes already ${minutes} (sleep mode)`);
+    return;
+  }
+  gateway.scale_to_zero = { ...tail, idle_timeout_minutes: minutes };
+  doc.gateway = gateway;
+  writeConfig(doc);
+  console.log(`→ set gateway.scale_to_zero.idle_timeout_minutes: ${minutes} (sleep mode: the idle tail before the box suspends itself)`);
+}
+
 /** Hermes `platforms.telegram.extra` key that turns off Telegram's link previews on every outgoing message. */
 export const TELEGRAM_LINK_PREVIEWS_KEY = "disable_link_previews";
 
