@@ -12,9 +12,13 @@ It owns two children, started in this order: approvald (the approval daemon's la
     writes `av-box: hold reason=<word>` (again only when the word changes), reaps orphans, and checks again only
     on SIGUSR1 (the control plane provisions by host exec, then sends it). HOLD never creates, chowns or
     initialises the store. A box with no approvald user, or an image with no overlay ref, is a refusal (78).
-  - Ready: SOCKET_DIR is made fresh (emptied of the endpoint approvald binds, owned by approvald, 0755), so an
-    endpoint there can only come from the approvald started next. approvald starts as its own user, in its
-    store, with HOME, TMPDIR and PATH only, through the control plane's own loop form: a shell that sources the env
+  - Ready: the store, as judged through its descriptor, is bind-mounted (by that descriptor) onto STORE_PIN, a
+    root-made folder under /run, and checked through the pin (the same device and inode, approvald's, 0700, its
+    env file approvald's and 0600). The home is the agent's, so no path through it is trusted after the check:
+    approvald only ever sees the pin. A pin that fails: `av-box: refuse reason=store-pin`, exit 78. The pin is
+    made once and detached on every way out. Then SOCKET_DIR is made fresh (emptied of the endpoint approvald
+    binds, owned by approvald, 0755), so an endpoint there can only come from the approvald started next.
+    approvald starts as its own user, in the pinned store, with HOME, TMPDIR and PATH only, through the control plane's own loop form: a shell that sources the env
     file and execs the launcher. The supervisor never reads, parses or logs the env file's values.
   - It waits, polling every 0.2 s for at most AV_BOX_APPROVALD_READY_S (default 30 s), until SOCKET exists, is a
     unix-domain endpoint (S_ISSOCK) and approvald's uid owns it. approvald exits first, or the bound passes:
@@ -138,6 +142,18 @@ APPROVALD_LOOP = 'set -a; . "$1"; set +a; exec "$2"'
 SOCKET_DIR = "/run/av-approvald"
 SOCKET_DIR_MODE = 0o755
 SOCKET = "/run/av-approvald/serve.sock"
+#: THE STORE'S PIN. The store sits in the agent's home, and the agent owns the home: after the check, the path
+#: /home/hermes/.approvald can be renamed aside and replaced at any moment, so no path through the home is trusted
+#: once the store has been judged. Root keeps the descriptor it judged the store on and bind-mounts that directory
+#: (by /proc/self/fd/<fd>, not by path) onto this root-made folder, checks through the pin that it is the same
+#: directory (device and inode), and from then on approvald sees only the pin: its working directory, HOME,
+#: TMPDIR and the env file it sources. The pin is made once per supervisor and detached on the way out.
+STORE_PIN = "/run/av-approvald-store"
+STORE_PIN_MODE = 0o755
+#: mount(2) and umount2(2) flags (Linux).
+MS_BIND = 4096
+MNT_DETACH = 2
+UMOUNT_NOFOLLOW = 8
 #: The overlay commit the image was built from (root's, in the image), and the one the last install on the volume
 #: recorded (one line, the agent's file: faking it skips only an install of files the agent can already edit).
 OVERLAY_REF_FILE = "/opt/av-box/OVERLAY_REF"
@@ -424,7 +440,16 @@ def image_ref():
 
 
 def ready_check(home):
-    """None when the box is ready to run, else the HOLD word, the first that applies, in this order: store-missing,
+    """The HOLD word, or None when the box is ready to run (_ready, with the store's descriptor closed)."""
+    word, store = _ready(home)
+    if store is not None:
+        os.close(store)
+    return word
+
+
+def _ready(home):
+    """(None, the store's descriptor) when the box is ready to run: the descriptor the store was judged on, left
+    open for the pin. Else (the HOLD word, None): the first that applies, in this order: store-missing,
     store-not-dir (a link too), store-owner, store-mode, env-missing, env-owner, env-mode, install-ref-missing,
     install-ref-mismatch. Refusals raise ValueError (exit 78): no approvald user or the wrong uid (first), an image
     without its overlay ref (after the env file), a path that is not where it must be.
@@ -439,58 +464,177 @@ def ready_check(home):
     try:
         parent, name = _open_parent(STORE_DIR, "approvald's store", home)
     except _AgentPath as err:
-        return "store-missing" if err.errno == errno.ENOENT else "store-not-dir"
+        return ("store-missing" if err.errno == errno.ENOENT else "store-not-dir"), None
     try:
         try:
             store = os.open(name, DIR_FLAGS, dir_fd=parent)
         except FileNotFoundError:
-            return "store-missing"
+            return "store-missing", None
         except OSError as err:
             if err.errno in (errno.ELOOP, errno.ENOTDIR, errno.EMLINK):
-                return "store-not-dir"
+                return "store-not-dir", None
             raise
     finally:
         os.close(parent)
+    keep = False
     try:
-        st = os.fstat(store)
-        if not stat.S_ISDIR(st.st_mode):
-            return "store-not-dir"
-        if st.st_uid != APPROVALD_UID:
-            return "store-owner"
-        if stat.S_IMODE(st.st_mode) != STORE_MODE:
-            return "store-mode"
-        opened = _open_file(os.path.basename(ENV_FILE), store)  # looked at, never read
+        word = _judge_store(store)
+        if word is not None:
+            return word, None
+        image = image_ref()
+        try:
+            parent, name = _open_parent(INSTALLED_REF_FILE, "the install's ref", home)
+        except _AgentPath:
+            return "install-ref-missing", None
+        try:
+            opened = _open_file(name, parent)
+        finally:
+            os.close(parent)
         if opened is None:
-            return "env-missing"
-        fd, st = opened
-        os.close(fd)
-        if st.st_uid != APPROVALD_UID:
-            return "env-owner"
-        if stat.S_IMODE(st.st_mode) != ENV_MODE:
-            return "env-mode"
+            return "install-ref-missing", None
+        fd, _st = opened
+        try:
+            data = _read_ref(fd)
+        finally:
+            os.close(fd)
+        if not data.strip():
+            return "install-ref-missing", None
+        if len(data) > REF_MAX_BYTES or data.strip() != image:
+            return "install-ref-mismatch", None
+        keep = True
+        return None, store
     finally:
-        os.close(store)
-    image = image_ref()
-    try:
-        parent, name = _open_parent(INSTALLED_REF_FILE, "the install's ref", home)
-    except _AgentPath:
-        return "install-ref-missing"
-    try:
-        opened = _open_file(name, parent)
-    finally:
-        os.close(parent)
+        if not keep:
+            os.close(store)
+
+
+def _judge_store(store):
+    """The store's HOLD word, or None, judged through its descriptor: a directory approvald owns, STORE_MODE, holding
+    a regular env file approvald owns, ENV_MODE (looked at, never read)."""
+    st = os.fstat(store)
+    if not stat.S_ISDIR(st.st_mode):
+        return "store-not-dir"
+    if st.st_uid != APPROVALD_UID:
+        return "store-owner"
+    if stat.S_IMODE(st.st_mode) != STORE_MODE:
+        return "store-mode"
+    opened = _open_file(os.path.basename(ENV_FILE), store)
     if opened is None:
-        return "install-ref-missing"
-    fd, _st = opened
-    try:
-        data = _read_ref(fd)
-    finally:
-        os.close(fd)
-    if not data.strip():
-        return "install-ref-missing"
-    if len(data) > REF_MAX_BYTES or data.strip() != image:
-        return "install-ref-mismatch"
+        return "env-missing"
+    fd, st = opened
+    os.close(fd)
+    if st.st_uid != APPROVALD_UID:
+        return "env-owner"
+    if stat.S_IMODE(st.st_mode) != ENV_MODE:
+        return "env-mode"
     return None
+
+
+class StorePinError(ValueError):
+    """The store could not be pinned, or the pin is not the store that was judged: a refusal (78), not a HOLD."""
+
+    def __init__(self, message, err=None):
+        super().__init__(message)
+        self.errno = err
+
+
+def _libc():
+    import ctypes  # only here: the mount calls are the one use, and a test replaces both functions
+    return ctypes, ctypes.CDLL(None, use_errno=True)
+
+
+def bind_mount(src, dst):
+    """mount(src, dst, NULL, MS_BIND, NULL) as root, through libc (no mount(8), no PATH). OSError on failure."""
+    ctypes, libc = _libc()
+    libc.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_void_p]
+    if libc.mount(os.fsencode(src), os.fsencode(dst), None, MS_BIND, None) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), dst)
+
+
+def unmount(path):
+    """umount2(path, MNT_DETACH | UMOUNT_NOFOLLOW). OSError on failure (EINVAL: nothing is mounted there)."""
+    ctypes, libc = _libc()
+    libc.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    if libc.umount2(os.fsencode(path), MNT_DETACH | UMOUNT_NOFOLLOW) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), path)
+
+
+def _open_pin():
+    parent, name = _open_parent(STORE_PIN, "the store's pin")
+    try:
+        try:
+            return _open_dir(name, parent, f"the store's pin {STORE_PIN}"), parent, name
+        except FileNotFoundError:
+            return None, parent, name
+    except BaseException:
+        os.close(parent)
+        raise
+
+
+def pin_store(store):
+    """Bind-mount the store judged on the descriptor `store` onto STORE_PIN, as root, and check the pin through a
+    descriptor: the same directory (st_dev, st_ino), approvald's, STORE_MODE, its env file approvald's regular file,
+    ENV_MODE. Before: a pin left from an earlier start is detached, and STORE_PIN made (root's, STORE_PIN_MODE) the
+    careful way, from the directory above with no link followed. Any failure: whatever was mounted here is
+    detached again and StorePinError (exit 78). Returns once pinned."""
+    judged = os.fstat(store)
+    try:
+        unmount(STORE_PIN)  # a pin left from an earlier start; EINVAL or ENOENT: there was none
+    except OSError as err:
+        if err.errno not in (errno.EINVAL, errno.ENOENT):
+            raise StorePinError(f"the old pin {STORE_PIN} could not be detached", err.errno) from None
+    try:
+        fd, parent, name = _open_pin()
+        try:
+            if fd is None:
+                os.mkdir(name, STORE_PIN_MODE, dir_fd=parent)
+                fd = _open_dir(name, parent, f"the store's pin {STORE_PIN}")
+        finally:
+            os.close(parent)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid not in {0, os.geteuid()}:
+                raise ValueError(f"the store's pin {STORE_PIN} is not a directory root owns")
+            if os.geteuid() == 0 and (st.st_uid, st.st_gid) != (0, 0):
+                os.fchown(fd, 0, 0)
+            if stat.S_IMODE(st.st_mode) != STORE_PIN_MODE:
+                os.fchmod(fd, STORE_PIN_MODE)
+        finally:
+            os.close(fd)
+    except OSError as err:
+        raise StorePinError(f"the store's pin {STORE_PIN} could not be made: {err}", err.errno) from None
+    except ValueError as err:
+        raise StorePinError(str(err)) from None
+    try:
+        bind_mount(f"/proc/self/fd/{store}", STORE_PIN)
+    except OSError as err:
+        raise StorePinError(f"the store could not be bound onto {STORE_PIN}", err.errno) from None
+    try:
+        pin, parent, _name = _open_pin()
+        os.close(parent)
+        if pin is None:
+            raise ValueError("the pin is gone")
+        try:
+            st = os.fstat(pin)
+            if (st.st_dev, st.st_ino) != (judged.st_dev, judged.st_ino):
+                raise ValueError("the pin is not the store that was checked")
+            if _judge_store(pin) is not None:
+                raise ValueError("the store seen through the pin is not approvald's")
+        finally:
+            os.close(pin)
+    except (OSError, ValueError) as err:
+        release_pin()
+        raise StorePinError(f"{STORE_PIN}: {err}") from None
+
+
+def release_pin():
+    """Detach the pin, best effort: a failure is logged and changes no exit code."""
+    try:
+        unmount(STORE_PIN)
+    except OSError as err:
+        log(f"could not detach {STORE_PIN}: {errno.errorcode.get(err.errno, err.errno)}")
 
 
 def make_endpoint_dir(gid):
@@ -542,17 +686,19 @@ def approvald_is_ready():
 
 
 def approvald_command():
-    return [APPROVALD_SHELL, "-c", APPROVALD_LOOP, "av-approvald", ENV_FILE, APPROVALD_BIN]
+    """Through the pin only: the env file approvald's shell sources is the pinned store's, never a path in the home."""
+    return [APPROVALD_SHELL, "-c", APPROVALD_LOOP, "av-approvald", f"{STORE_PIN}/{os.path.basename(ENV_FILE)}",
+            APPROVALD_BIN]
 
 
 def approvald_env():
-    return {"HOME": STORE_DIR, "TMPDIR": f"{STORE_DIR}/run", "PATH": APPROVALD_PATH}
+    return {"HOME": STORE_PIN, "TMPDIR": f"{STORE_PIN}/run", "PATH": APPROVALD_PATH}
 
 
 def start_approvald(ids):
-    """approvald as its own user (`ids`, from drop_to), in its own session, in its store, with approvald_env() and
-    nothing from the host env. The env file's path is an argument; its values reach only the shell's exec."""
-    return subprocess.Popen(approvald_command(), env=approvald_env(), cwd=STORE_DIR, stdin=subprocess.DEVNULL,
+    """approvald as its own user (`ids`, from drop_to), in its own session, in the pinned store, with approvald_env()
+    and nothing from the host env. The env file's path is an argument; its values reach only the shell's exec."""
+    return subprocess.Popen(approvald_command(), env=approvald_env(), cwd=STORE_PIN, stdin=subprocess.DEVNULL,
                             start_new_session=True, **ids)
 
 
@@ -731,7 +877,7 @@ def main(argv):
             return 128 + events.stop
         events.recheck = False
         try:
-            word = ready_check(home)
+            word, store = _ready(home)
         except (OSError, ValueError) as err:
             log(f"refused to start: {err}")
             return EX_CONFIG
@@ -746,6 +892,24 @@ def main(argv):
             log("SIGUSR1: checking again")
     # From here on SIGUSR1 is ignored for the rest of the process's life: at most one pair of children.
 
+    # THE PIN, once: the store judged on `store` is bound onto STORE_PIN, and approvald only ever sees the pin.
+    try:
+        pin_store(store)
+    except StorePinError as err:
+        say("av-box: refuse reason=store-pin" + (f" errno={errno.errorcode.get(err.errno, err.errno)}"
+                                                 if err.errno else ""))
+        log(f"refused to start: {err}")
+        return EX_CONFIG
+    finally:
+        os.close(store)
+    try:
+        return run_children(events, command, env, ids, home, grace, approvald_grace, ready_bound)
+    finally:
+        release_pin()  # on every way out once pinned
+
+
+def run_children(events, command, env, ids, home, grace, approvald_grace, ready_bound):
+    """approvald, its readiness, then the gateway, until one of the exit rules ends it (README: exit codes)."""
     try:
         approvald_ids, entry = drop_to(APPROVALD_USER, "approvald")
         make_endpoint_dir(entry.pw_gid)

@@ -177,9 +177,11 @@ def test_the_b2_paths_and_users_are_constants_no_env_variable_moves_them(monkeyp
     assert sup.OVERLAY_REF_FILE == "/opt/av-box/OVERLAY_REF"
     assert sup.INSTALLED_REF_FILE == "/home/hermes/.hermes/av-events/installed-overlay-ref"
     assert (sup.STORE_MODE, sup.ENV_MODE, sup.SOCKET_DIR_MODE) == (0o700, 0o600, 0o755)
+    assert (sup.STORE_PIN, sup.STORE_PIN_MODE) == ("/run/av-approvald-store", 0o755)
     src = SUPERVISOR.read_text()
     for const in ["APPROVALD_USER", "APPROVALD_UID", "APPROVALD_BIN", "STORE_DIR", "ENV_FILE", "SOCKET_DIR", "SOCKET",
-                  "OVERLAY_REF_FILE", "INSTALLED_REF_FILE", "APPROVALD_SHELL", "APPROVALD_PATH", "CLOCK"]:
+                  "OVERLAY_REF_FILE", "INSTALLED_REF_FILE", "APPROVALD_SHELL", "APPROVALD_PATH", "CLOCK",
+                  "STORE_PIN"]:
         assigned = re.findall(rf"^{const}\s*=.*$", src, re.M)
         assert len(assigned) == 1, const
         assert "environ" not in assigned[0] and "getenv" not in assigned[0] and "read_text" not in assigned[0]
@@ -445,12 +447,16 @@ def test_approvalds_argv_environment_and_session_are_exactly_as_specified(tmp_pa
     monkeypatch.setattr(sup.subprocess, "Popen", popen)
     monkeypatch.setenv("FLY_API_TOKEN", "x")
     assert sup.start_approvald({"user": 1, "group": 2, "extra_groups": [2]}) == "child"
-    assert seen["argv"] == ["/bin/sh", "-c", 'set -a; . "$1"; set +a; exec "$2"', "av-approvald", str(w.env_file),
+    assert seen["argv"] == ["/bin/sh", "-c", 'set -a; . "$1"; set +a; exec "$2"', "av-approvald", f"{w.pin}/env",
                             str(w.approvald_bin)]
-    assert seen["kwargs"] == {"env": {"HOME": str(w.store), "TMPDIR": f"{w.store}/run",
+    assert seen["kwargs"] == {"env": {"HOME": str(w.pin), "TMPDIR": f"{w.pin}/run",
                                       "PATH": "/usr/local/bin:/usr/bin:/bin"},
-                              "cwd": str(w.store), "stdin": subprocess.DEVNULL, "start_new_session": True,
+                              "cwd": str(w.pin), "stdin": subprocess.DEVNULL, "start_new_session": True,
                               "user": 1, "group": 2, "extra_groups": [2]}
+    assert str(w.store) not in repr(seen) and str(w.home) not in repr(seen)  # only the pin: never a path in the home
+    real = load_supervisor()
+    assert real.STORE_PIN == "/run/av-approvald-store"
+    assert "/home/hermes" not in repr((real.approvald_command(), real.approvald_env()))
     assert load_supervisor().approvald_command()[:4] == ["/bin/sh", "-c", 'set -a; . "$1"; set +a; exec "$2"',
                                                          "av-approvald"]
 
@@ -465,7 +471,8 @@ def test_approvald_gets_its_env_file_and_nothing_from_the_host(world):
     from_file = {"STUB_DIR", "STUB_SOCKET_DIR", "STUB_APPROVALD", *bw.SECRETS}
     assert set(seen["names"]) - bw.SHELL_NOISE - from_file == {"HOME", "TMPDIR", "PATH"}
     assert from_file <= set(seen["names"])  # the env file was sourced, in the child
-    assert os.path.samefile(seen["cwd"], world.store)
+    # The pin, never the home's path: the pin's name, and the store's own directory (the fake mount put it back)
+    assert seen["cwd"].endswith("/run/av-approvald-store") and seen["cwd_ino"] == os.stat(world.store).st_ino
     assert seen["sid"] == seen["pid"] == seen["pgid"]  # its own session and process group
 
 
@@ -601,6 +608,118 @@ def test_approvald_that_cannot_be_started_exits_127_and_never_starts_the_gateway
     code, _out, err = world.run(env_extra=FAST)
     assert code == 127 and "could not start approvald" in err
     assert world.approvald_starts() == 0 and world.gateway_starts() == 0
+
+
+# --- The store's pin (the home is the agent's: after the check, approvald sees only the pin) ------------------------
+
+def test_the_store_is_pinned_by_its_descriptor_and_approvald_sees_only_the_pin(world):
+    world.provision()
+    world.start(env_extra=FAST)
+    world.wait_event("gateway start")
+    end_running(world)
+    mounts = world.mounts()
+    assert mounts[0] == f"unmount {world.pin} none"  # an earlier pin looked for first
+    assert re.fullmatch(rf"bind /proc/self/fd/\d+ {re.escape(str(world.pin))}", mounts[1])  # the descriptor, no path
+    seen = json.loads((world.stubs / "approvald.json").read_text())
+    assert seen["cwd"].endswith("/run/av-approvald-store") and seen["cwd_ino"] == os.stat(world.store).st_ino
+    assert str(world.store) not in world.err()
+
+
+def test_a_store_swapped_between_the_check_and_the_pin_is_refused_with_78(world):
+    """Stands for a pin that is not the directory that was judged: the verify through the pin (device and inode)
+    catches it, the pin is detached again, and nothing starts. (A real bind by descriptor would take the judged
+    directory whatever the path then holds; this checks that the supervisor would notice if it did not.)"""
+    world.provision()
+    world.pin_mode = "swap"
+    code, _out, err = world.run(env_extra=FAST)
+    assert code == 78, err
+    assert "av-box: refuse reason=store-pin" in err and "hold reason" not in err
+    assert world.approvald_starts() == 0 and world.gateway_starts() == 0 and not world.socket_dir.exists()
+    assert [m.split()[0] for m in world.mounts()] == ["unmount", "bind", "unmount"]
+    assert world.mounts()[-1] == f"unmount {world.pin}"
+
+
+def test_a_mount_failure_is_refused_with_78_and_starts_nothing(world):
+    world.provision()
+    world.pin_mode = "fail"
+    code, _out, err = world.run(env_extra=FAST)
+    assert code == 78, err
+    assert "av-box: refuse reason=store-pin errno=EPERM" in err.splitlines()
+    assert world.approvald_starts() == 0 and world.gateway_starts() == 0 and not world.socket_dir.exists()
+    assert [m.split()[0] for m in world.mounts()] == ["unmount", "bind"]  # nothing was mounted, nothing to detach
+
+
+def test_a_pin_left_from_an_earlier_start_is_detached_first(world):
+    world.provision()
+    world.pin_mode = "premounted"
+    world.start(env_extra=FAST)
+    world.wait_event("gateway start")
+    end_running(world)
+    mounts = world.mounts()
+    assert mounts[0] == f"unmount {world.pin}" and mounts[1].startswith("bind /proc/self/fd/")
+
+
+def test_a_gateway_restart_does_not_pin_again(world):
+    world.provision()
+    world.start(world.gateway_command("75x2"), env_extra=FAST)
+    world.wait_event("gateway start", 3)
+    end_running(world)
+    assert sum(m.startswith("bind ") for m in world.mounts()) == 1
+
+
+@pytest.mark.parametrize("way_out", ["a stop", "the gateway's own exit", "approvald not ready (69)",
+                                     "the gateway cannot start (127)", "approvald cannot start (127)",
+                                     "approvald exits (69)"])
+def test_the_pin_is_detached_on_every_way_out(world, tmp_path, way_out):
+    world.provision(mode={"approvald not ready (69)": "never", "approvald exits (69)": "exit-after-gateway"}.get(
+        way_out, "ready"))
+    command = {"the gateway's own exit": world.gateway_command("exit:7"),
+               "the gateway cannot start (127)": [str(tmp_path / "no-such-hermes")]}.get(way_out)
+    if way_out == "approvald cannot start (127)":
+        config = world.config
+        world.config = lambda: {**config(), "set": {**config()["set"], "APPROVALD_SHELL": str(tmp_path / "no-sh")}}
+    env = {**FAST, "AV_BOX_APPROVALD_READY_S": "0.6"}
+    if way_out == "a stop":
+        world.start(env_extra=env)
+        world.wait_event("gateway start")
+        code, _out, err = end_running(world)
+    else:
+        code, _out, err = world.run(command, env_extra=env)
+    assert code == {"a stop": 143, "the gateway's own exit": 7, "approvald not ready (69)": 69,
+                    "approvald exits (69)": 69}.get(way_out, 127), err
+    mounts = world.mounts()
+    assert mounts[-1] == f"unmount {world.pin}" and sum(m == f"unmount {world.pin}" for m in mounts) == 1
+    assert world.store.is_dir() and world.env_file.exists()  # (the fake detach puts the store back)
+
+
+def test_pin_store_checks_the_pin_through_a_descriptor(tmp_path, monkeypatch):
+    """Unit: a bind that left the pin an empty folder (not the store) is refused, and detached again."""
+    w = bw.World(tmp_path).provision()
+    sup = load_supervisor(w, monkeypatch)
+    calls = []
+    monkeypatch.setattr(sup, "bind_mount", lambda src, dst: calls.append(("bind", dst)))
+
+    def unmount(path):
+        calls.append(("unmount", path))
+        raise OSError(22, "Invalid argument")
+
+    monkeypatch.setattr(sup, "unmount", unmount)
+    word, store = sup._ready(str(w.home))
+    assert word is None and store is not None
+    try:
+        with pytest.raises(sup.StorePinError):
+            sup.pin_store(store)
+    finally:
+        os.close(store)
+    assert calls == [("unmount", str(w.pin)), ("bind", str(w.pin)), ("unmount", str(w.pin))]
+    st = os.lstat(w.pin)
+    assert stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o755 and os.listdir(w.pin) == []
+
+
+def test_the_mount_calls_name_no_program_and_use_libc():
+    src = SUPERVISOR.read_text()
+    body = src[src.index("def bind_mount"):src.index("def _open_pin")]
+    assert "subprocess" not in body and "mount(8)" in body and "MS_BIND" in body and "MNT_DETACH" in body
 
 
 # --- C. while both run ------------------------------------------------------------------------------------------------

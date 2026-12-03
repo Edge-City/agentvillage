@@ -80,6 +80,43 @@ if cfg.get("hold_ready_until_approvald_exits"):
             time.sleep(0.02)
         return True
     sup.approvald_is_ready = ready
+if cfg.get("pin"):
+    # The mount, faked for an unprivileged run: a bind of the store onto the pin becomes a rename of the store's
+    # directory to the pin path (so the pin resolves to the same directory, inode and all), and the detach renames it
+    # back and leaves an empty pin folder. Every call goes to mounts.log. Only a real root run proves the bind.
+    import errno as _errno, shutil as _shutil
+    pin = cfg["pin"]
+    store, mounts = Path(pin["store"]), Path(pin["log"])
+    state = {"mounted": pin["mode"] == "premounted", "stale": pin["mode"] == "premounted"}
+    def _note(line):
+        with open(mounts, "a") as f:
+            f.write(line + "\n")
+    def bind_mount(src, dst):
+        _note(f"bind {src} {dst}")
+        if pin["mode"] == "fail":
+            raise OSError(_errno.EPERM, "Operation not permitted", dst)
+        if pin["mode"] == "swap":  # the agent swapped the store after the check; a bind by path would take this
+            store.rename(store.with_name("moved-aside"))
+            store.mkdir(mode=0o700)
+            (store / "env").write_text("STUB_APPROVALD='ready'\n")
+            os.chmod(store / "env", 0o600)
+        os.rmdir(dst)
+        store.rename(dst)
+        state["mounted"] = True
+    def unmount(path):
+        if not state["mounted"]:
+            _note(f"unmount {path} none")
+            raise OSError(_errno.EINVAL, "Invalid argument", path)
+        _note(f"unmount {path}")
+        if state["stale"]:  # a pin left from an earlier start: detached, the folder empty again
+            _shutil.rmtree(Path(path) / "stale")
+            state["stale"] = False
+        else:
+            Path(path).rename(store)
+            os.mkdir(path, 0o755)
+        state["mounted"] = False
+    sup.bind_mount = bind_mount
+    sup.unmount = unmount
 if cfg.get("stop_at_restart"):
     # The hook for "a stop between an exit 75 and its restart": when the supervisor asks its restart window for a
     # restart (the exit 75 already handled, the next start not yet made), it receives SIGTERM first.
@@ -118,7 +155,8 @@ def on_signal(signum, _frame):
         os._exit(0)
 signal.signal(signal.SIGTERM, on_signal)
 signal.signal(signal.SIGINT, on_signal)
-(d / "approvald.json").write_text(json.dumps({"names": sorted(os.environ), "cwd": os.getcwd(), "pid": os.getpid(),
+(d / "approvald.json").write_text(json.dumps({"names": sorted(os.environ), "cwd": os.getcwd(),
+                                              "cwd_ino": os.stat(".").st_ino, "pid": os.getpid(),
                                               "pgid": os.getpgid(0), "sid": os.getsid(0)}))
 (d / "approvald.pid").write_text(str(os.getpid()))
 note(f"approvald start {os.getpid()}")
@@ -235,6 +273,9 @@ class World:
         self.socket = self.socket_dir / "serve.sock"
         (self.root / "opt").mkdir(mode=0o755)
         self.image_ref = self.root / "opt" / "OVERLAY_REF"
+        self.pin = self.root / "run" / "av-approvald-store"
+        self.pin_mode = "rename"  # the fake mount: rename, swap, fail, or premounted (a pin left from before)
+        self.mounts_log = self.root / "stubs" / "mounts.log"
         self.image_ref.write_text(IMAGE_REF + "\n")
         self.approvald_bin = self.stubs / "approvald"
         self.approvald_bin.write_text(APPROVALD_STUB.replace("{python}", sys.executable))
@@ -283,10 +324,14 @@ class World:
             "WALK_ROOT": str(self.root), "COMMUNITY_FILE": str(self.community_file),
             "APPROVALD_USER": self.approvald_user, "APPROVALD_UID": self.approvald_uid,
             "APPROVALD_BIN": str(self.approvald_bin), "STORE_DIR": str(self.store), "ENV_FILE": str(self.env_file),
-            "SOCKET_DIR": str(self.socket_dir), "SOCKET": str(self.socket),
+            "SOCKET_DIR": str(self.socket_dir), "SOCKET": str(self.socket), "STORE_PIN": str(self.pin),
             "OVERLAY_REF_FILE": str(self.image_ref), "INSTALLED_REF_FILE": str(self.installed_ref),
         }
-        cfg = {"set": settings, "users": users}
+        cfg = {"set": settings, "users": users,
+               "pin": {"store": str(self.store), "log": str(self.mounts_log), "mode": self.pin_mode}}
+        if self.pin_mode == "premounted":
+            self.pin.mkdir(mode=0o755, exist_ok=True)
+            (self.pin / "stale").mkdir(exist_ok=True)
         if self.clock_file:
             cfg["clock_file"] = str(self.clock_file)
         if self.stop_at_restart:
@@ -357,6 +402,9 @@ class World:
 
     def wait_event(self, prefix, count=1):
         self.wait_until(lambda: sum(t.startswith(prefix) for t in self.texts()) >= count, f"event {prefix!r} x{count}")
+
+    def mounts(self):
+        return self.mounts_log.read_text().splitlines() if self.mounts_log.exists() else []
 
     def gateway_starts(self):
         """How many times the gateway was started: by the stub's own record, or by the supervisor's "started ... with
