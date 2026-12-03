@@ -229,6 +229,82 @@ ITEM_LINE = re.compile(
     re.I,
 )
 
+#: COMMUNITY AUDIENCE (v3 O2a; hosting spec v8 8.0 item 10): where this box's resident's shared lines go, as the
+#: control plane's community record names it: an audience id (agentvillage.visibility/1) and its sharing label, the
+#: words the control plane tags a shared `_profile.md` line with. A v3 box image's root supervisor writes the file
+#: from the host env before Hermes starts (box-image/supervisor.py write_community), root-owned, so the agent cannot
+#: change it the way it can change `.env`. No file (every Railway box, and a v3 box with no community named): Edge
+#: City India 2026, as before. A file that is there but is not root's regular file, is writable by anyone else, or
+#: is not exactly the record: None, and no line counts as shared (fail closed). Read on every call (a stat when
+#: there is no file). One code in three places: here and the USER.md gate block of village-memory and av-events
+#: (village-memory tests/test_community_audience.py); community.ts communityAudience is its TypeScript twin
+#: (tests/community-audience-vectors.json).
+COMMUNITY_FILE = "/opt/av-box/community.json"
+COMMUNITY_FILE_OWNER = 0
+DEFAULT_AUDIENCE = ("agentvillage/edgecityindia2026", "Edge City India 2026")
+AUDIENCE_ID_SHAPE = re.compile(r"agentvillage/[a-z0-9]{1,63}")
+SHARE_LABEL_SHAPE = re.compile(r"[A-Z0-9](?:[A-Za-z0-9 .-]{0,62}[A-Za-z0-9])?")
+
+
+def community_audience():
+    """(audience id, sharing label) of this box's community, read now; None when the file is there but unusable."""
+    import json
+    import os
+    import stat
+
+    try:
+        fd = os.open(COMMUNITY_FILE, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        return DEFAULT_AUDIENCE
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != COMMUNITY_FILE_OWNER or st.st_mode & 0o022 or st.st_size > 4096:
+            return None
+        record = json.loads(os.read(fd, 4097).decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    finally:
+        os.close(fd)
+    if not isinstance(record, dict) or set(record) != {"version", "audience_id", "share_label"}:
+        return None
+    version, audience, label = record["version"], record["audience_id"], record["share_label"]
+    if isinstance(version, bool) or version != 1 or not isinstance(audience, str) or not isinstance(label, str):
+        return None
+    if not AUDIENCE_ID_SHAPE.fullmatch(audience) or audience == "agentvillage/private":
+        return None
+    if not SHARE_LABEL_SHAPE.fullmatch(label) or label.lower() == "private":
+        return None
+    return audience, label
+
+
+def box_audience_id() -> Optional[str]:
+    """The audience id of this box's community (community_audience()), or None when its community file is unusable."""
+    audience = community_audience()
+    return None if audience is None else audience[0]
+
+
+def box_marks(audience_id: Optional[str]) -> dict:
+    """MARK_VISIBILITY for `audience_id`: itself for Edge City India 2026's; another community's id in its place
+    (`public` and `village` name it); for None only the Private marks, so every other mark is Private."""
+    if audience_id == VISIBILITY_EDGE_CITY_INDIA_2026:
+        return MARK_VISIBILITY
+    marks = {"private": VISIBILITY_PRIVATE, VISIBILITY_PRIVATE: VISIBILITY_PRIVATE}
+    if audience_id is not None:
+        marks.update({"public": audience_id, "village": audience_id, audience_id: audience_id})
+    return marks
+
+
+def box_item_line(audience_id: Optional[str]) -> "re.Pattern[str]":
+    """ITEM_LINE for `audience_id`: itself for Edge City India 2026's; another community's id in its place; for None
+    no id, so an id mark is words, as any unknown token is."""
+    if audience_id == VISIBILITY_EDGE_CITY_INDIA_2026:
+        return ITEM_LINE
+    ids = "" if audience_id is None else "|" + audience_id.replace("/", "\\/")
+    return re.compile(ITEM_LINE.pattern.replace("|agentvillage\\/edgecityindia2026", ids, 1), re.I)
+
+
 #: Sessions whose user turns are the resident's own words (as recall reads them).
 LOCAL_SURFACES = ("cli", "tui", "desktop", "local")
 #: Openings of turns Hermes injects as the user (DATA-109): never the resident.
@@ -597,14 +673,15 @@ def item_key(text: str) -> str:
     return re.sub(r"[\s.!…]+$", "", re.sub(r"\s+", " ", text).strip().lower())
 
 
-def mark_visibility(mark: Optional[str], guess: bool) -> str:
+def mark_visibility(mark: Optional[str], guess: bool, marks: Optional[dict] = None) -> str:
     """The visibility a card line's mark names (`context-tags.ts` markVisibility, the vocab's
     visibilityOfMark): a guess, or a line not known to be no guess (`guess` anything but False), is
-    Private whatever its mark; no mark and anything that is not a mark are Private."""
+    Private whatever its mark; no mark and anything that is not a mark are Private. `marks`: the box's
+    (box_marks), read now when not given."""
     if guess is not False:
         return VISIBILITY_PRIVATE
     key = _ascii_lower(mark) if isinstance(mark, str) else ""
-    return MARK_VISIBILITY.get(key, VISIBILITY_PRIVATE)
+    return (box_marks(box_audience_id()) if marks is None else marks).get(key, VISIBILITY_PRIVATE)
 
 
 def _ascii_lower(text: str) -> str:
@@ -625,7 +702,8 @@ def parse_item_line(line: str) -> Optional[tuple[str, str, Optional[str], str]]:
     whatever their mark; so is a line whose parenthesis holds anything but printable ASCII, or whose
     marker is not one of the five after ASCII lowering (`re.I` folds `ſ`/`ı`/`İ`, and the whitespace
     class differs from JavaScript's: OV-415 refute N1)."""
-    match = ITEM_LINE.match(line)
+    audience_id = box_audience_id()
+    match = box_item_line(audience_id).match(line)
     text = match.group(1).strip() if match else ""
     if not text:
         return None
@@ -637,7 +715,7 @@ def parse_item_line(line: str) -> Optional[tuple[str, str, Optional[str], str]]:
         match.group(2) is None or _ascii_lower(match.group(2)) in _ITEM_MARKERS
     )
     guess = not plain or marker in ("guess", "chat") or match.group(4) is not None
-    return text, marker, mark, mark_visibility(mark, guess)
+    return text, marker, mark, mark_visibility(mark, guess, box_marks(audience_id))
 
 
 def context_tags_entry(user_text: Optional[str]) -> Optional[str]:
@@ -707,8 +785,10 @@ def is_removed(text: str, removed: list[str]) -> bool:
 
 def stated_goals(groups: dict[str, list[tuple[str, ...]]], removed: list[str]) -> list[str]:
     """The items the resident stated under the goal headings, in heading order, none removed, no repeats;
-    VISIBILITY B3: in an entry with marks, only those whose visibility is Edge City India 2026 (an
-    allowlist: a `private` or `agentvillage/private` line, an unmarked one and anything else are skipped)."""
+    VISIBILITY B3: in an entry with marks, only those whose visibility is Edge City India 2026, or the
+    community the box's community file names (an allowlist: a `private` or `agentvillage/private` line, an
+    unmarked one and anything else are skipped; with an unusable community file, every marked one)."""
+    audience_id = box_audience_id()
     out: list[str] = []
     seen: set[str] = set()
     for heading in GOAL_HEADINGS:
@@ -716,8 +796,8 @@ def stated_goals(groups: dict[str, list[tuple[str, ...]]], removed: list[str]) -
             text, marker = item[0], item[1]
             if marker in ("guess", "chat") or is_removed(text, removed):
                 continue
-            # An allowlist, failing closed: a marked entry's item is a goal only when Edge City India 2026.
-            if len(item) > 2 and item[2] != VISIBILITY_EDGE_CITY_INDIA_2026:
+            # An allowlist, failing closed: a marked entry's item is a goal only when the box's community's.
+            if len(item) > 2 and item[2] != audience_id:
                 continue
             key = item_key(text)
             if key and key not in seen:

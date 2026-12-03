@@ -23,6 +23,14 @@ the overlay install, and no build job or installer reads this folder.
   the grace period it kills Hermes's process group (its children too). The grace is 4 s by default, so it is
   gone inside the 5 s Fly leaves between its two signals (hosting spec 4.1); a host that raises
   `kill_timeout` sets `AV_BOX_STOP_GRACE_S` to match (seconds, at most 300; it is not passed to Hermes).
+- **Community record** (v3 O2a). The control plane sets `AV_COMMUNITY_AUDIENCE_ID` (for example
+  `agentvillage/mox2026`) and `AV_COMMUNITY_SHARE_LABEL` (the words it tags a shared profile line with) in
+  the host env. Before Hermes starts, the supervisor writes the pair to `/opt/av-box/community.json`
+  (root's, mode 0644, in the root-owned `/opt/av-box`). village-memory, av-events' USER.md gate and the
+  Index readers read the file, never `.env`, so the agent cannot relabel its resident's shared lines. The
+  two names are not on the named list, so Hermes never sees them.
+  - Neither set: any old file is removed, and the readers use Edge City India 2026.
+  - Half set, the Private id or label, or a misshapen value: the supervisor refuses to start (exit 78).
 - **Exit.** When Hermes exits by itself the supervisor exits with the same code and the host's restart
   policy takes over. It does not restart Hermes itself.
 - **No listener.** It opens no port.

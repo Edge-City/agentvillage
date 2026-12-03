@@ -11,14 +11,18 @@ It is the image's first process, as root, on Fly and Maritime. Railway boxes hav
     does. A command still running the grace period later (AV_BOX_STOP_GRACE_S from the host env, default
     4 s) is killed with its whole process group, so with the default the supervisor is gone inside the 5 s
     the host allows between its signals. A host that raises its kill_timeout raises this with it.
+  - Before the start it writes the community record (AV_COMMUNITY_AUDIENCE_ID and AV_COMMUNITY_SHARE_LABEL from the
+    host env, never passed on) to a root-owned file the plugins read and the agent cannot write (write_community).
   - When the command exits by itself the supervisor exits with its code; the host's restart policy decides
     what happens next. It reaps orphans meanwhile, as a first process must.
   - It opens no port and reads no input.
 
 Standard library only: it runs before anything is installed for it.
 """
+import json
 import os
 import pwd
+import re
 import signal
 import subprocess
 import sys
@@ -33,6 +37,16 @@ GRACE_SECONDS = 4.0
 GRACE_VAR = "AV_BOX_STOP_GRACE_S"
 MAX_GRACE_SECONDS = 300.0
 EX_CONFIG = 78
+#: COMMUNITY AUDIENCE (v3 O2a; hosting spec v8 8.0 item 10): the control plane's community record for this box, as
+#: two host env values, written for the plugins to a root-owned file in this root-owned folder (village-memory's
+#: community_audience, community.ts communityAudience read it). Not in hermes-env.names: Hermes never sees the names,
+#: and an agent's `.env` cannot change what the plugins read. Neither set: no file, and the plugins read Edge City
+#: India 2026. The shapes are the readers' own (a test holds them together).
+COMMUNITY_FILE = Path("/opt/av-box/community.json")
+AUDIENCE_VAR = "AV_COMMUNITY_AUDIENCE_ID"
+LABEL_VAR = "AV_COMMUNITY_SHARE_LABEL"
+AUDIENCE_ID_SHAPE = re.compile(r"agentvillage/[a-z0-9]{1,63}")
+SHARE_LABEL_SHAPE = re.compile(r"[A-Z0-9](?:[A-Za-z0-9 .-]{0,62}[A-Za-z0-9])?")
 
 
 def log(message):
@@ -66,6 +80,37 @@ def grace_seconds(host_env):
     return GRACE_SECONDS
 
 
+def write_community(host_env, path=COMMUNITY_FILE):
+    """Write the community record for the plugins (0644, replaced whole), or remove one left from before when the
+    host names no community. A pair half set or misshapen raises ValueError: the box does not start, rather than
+    label a community's lines with another's name."""
+    audience, label = host_env.get(AUDIENCE_VAR, ""), host_env.get(LABEL_VAR, "")
+    if not audience and not label:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        return None
+    if not (AUDIENCE_ID_SHAPE.fullmatch(audience) and audience != "agentvillage/private"
+            and SHARE_LABEL_SHAPE.fullmatch(label) and label.lower() != "private"):
+        raise ValueError(f"{AUDIENCE_VAR} and {LABEL_VAR} must both be set, an agentvillage/ id and a label")
+    body = json.dumps({"version": 1, "audience_id": audience, "share_label": label}) + "\n"
+    temp = path.with_name(f".{path.name}.tmp")
+    try:
+        temp.unlink()
+    except FileNotFoundError:
+        pass
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    try:
+        os.fchmod(fd, 0o644)  # whatever the umask
+        os.write(fd, body.encode("ascii"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(temp, path)
+    return body
+
+
 def drop_to(user):
     """Popen's uid arguments for `user`, and its home directory (None for no user). An empty name means "stay as
     I am", for a run outside the image only."""
@@ -95,6 +140,7 @@ def main(argv):
     try:
         env = child_env(os.environ, named_list())
         ids, user_home = drop_to(os.environ.get("AV_BOX_USER", "hermes"))
+        write_community(os.environ)
     except (OSError, ValueError) as err:
         log(f"refused to start: {err}")
         return EX_CONFIG

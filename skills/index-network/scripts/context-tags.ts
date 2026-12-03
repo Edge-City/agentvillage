@@ -44,6 +44,7 @@
 
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { communityAudience } from "./community";
 
 export const CONTEXT_TAGS_MARK = "[Context tags, kept in the Agent Village app]";
 /** The control plane's setup entry (agentvillage-controlplane tenants.js PROFILE_ENTRY_MARK). */
@@ -95,7 +96,8 @@ export const VISIBILITY_VOCAB = "agentvillage.visibility/1";
 export const VISIBILITY_PRIVATE = "agentvillage/private";
 export const VISIBILITY_EDGE_CITY_INDIA_2026 = "agentvillage/edgecityindia2026";
 export const VISIBILITY_IDS = Object.freeze([VISIBILITY_PRIVATE, VISIBILITY_EDGE_CITY_INDIA_2026] as const);
-export type Visibility = (typeof VISIBILITY_IDS)[number];
+/** A vocab id: Private, Edge City India 2026's, or the community's a box's community file names (community.ts). */
+export type Visibility = string;
 
 /**
  * VISIBILITY MARKS: every mark a card line may carry, and the visibility it names. The old marks (the
@@ -136,12 +138,45 @@ export const ITEM_LINE_SOURCE = LINE.source;
  * no mark, and anything that is not a mark, are Private (`fail_closed`). A mark is read without case,
  * as LINE reads it. Never wider than the vocab says; the only narrowing beyond it is the caller's
  * (parseContextLine counts a plain `(chat)` line, and a guess suffix on another marker, as not known
- * to be no guess). Pure.
+ * to be no guess). Pure but for the box's community file, read when `marks` is not given (boxMarks).
  */
-export function markVisibility(mark: string | null | undefined, guess: boolean): Visibility {
+export function markVisibility(
+  mark: string | null | undefined,
+  guess: boolean,
+  marks: Readonly<Record<string, Visibility>> = boxMarks(boxAudienceId()),
+): Visibility {
   if (guess !== false) return VISIBILITY_PRIVATE;
   const key = typeof mark === "string" ? mark.toLowerCase() : "";
-  return Object.prototype.hasOwnProperty.call(MARK_VISIBILITY, key) ? MARK_VISIBILITY[key]! : VISIBILITY_PRIVATE;
+  return Object.prototype.hasOwnProperty.call(marks, key) ? marks[key]! : VISIBILITY_PRIVATE;
+}
+
+/**
+ * COMMUNITY AUDIENCE (v3 O2a): the audience id of the box's community (community.ts communityAudience,
+ * read now): Edge City India 2026's unless the community file names another; null when that file is
+ * unusable. memory_signal_gate.py box_audience_id, box_marks and box_item_line are the twins.
+ */
+export function boxAudienceId(): Visibility | null {
+  return communityAudience()?.audienceId ?? null;
+}
+
+/** MARK_VISIBILITY for `audienceId`: itself for India's; another community's id in its place (`public` and
+ * `village` name it); for null only the Private marks, so every other mark is Private. */
+export function boxMarks(audienceId: Visibility | null): Readonly<Record<string, Visibility>> {
+  if (audienceId === VISIBILITY_EDGE_CITY_INDIA_2026) return MARK_VISIBILITY;
+  const marks: Record<string, Visibility> = { private: VISIBILITY_PRIVATE, [VISIBILITY_PRIVATE]: VISIBILITY_PRIVATE };
+  if (audienceId !== null) Object.assign(marks, { public: audienceId, village: audienceId, [audienceId]: audienceId });
+  return Object.freeze(marks);
+}
+
+const BOX_LINES = new Map<string, RegExp>();
+/** LINE for `audienceId`: itself for India's; another community's id in its place; for null no id, so an id
+ * mark is words, as any unknown token is. */
+export function boxItemLine(audienceId: Visibility | null): RegExp {
+  if (audienceId === VISIBILITY_EDGE_CITY_INDIA_2026) return LINE;
+  const ids = audienceId === null ? "" : `|${audienceId.replace("/", "\\/")}`;
+  let line = BOX_LINES.get(ids);
+  if (!line) BOX_LINES.set(ids, (line = new RegExp(LINE.source.replace("|agentvillage\\/edgecityindia2026", ids), "i")));
+  return line;
 }
 
 export interface ContextLine extends ContextItem {
@@ -163,10 +198,11 @@ const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
  * Private whatever their mark. So is a line whose parenthesis holds anything but printable ASCII, or
  * whose marker is not one of the five (a lookalike or an invisible the two languages' `i` flag and `\s`
  * read differently: OV-415 refute N1; memory_signal_gate.py parse_item_line fails closed the same way).
- * parseContextTags keeps only the words and the marker. Pure.
+ * parseContextTags keeps only the words and the marker. Pure but for the box's community file (boxAudienceId).
  */
 export function parseContextLine(line: string): ContextLine | null {
-  const match = LINE.exec(line);
+  const audienceId = boxAudienceId();
+  const match = boxItemLine(audienceId).exec(line);
   const text = match?.[1]?.trim();
   if (!text) return null;
   const marker = (match![2]?.toLowerCase() ?? "telegram") as ContextMarker;
@@ -174,7 +210,7 @@ export function parseContextLine(line: string): ContextLine | null {
   const mark = match![5]?.toLowerCase() ?? null;
   const plain = PRINTABLE_ASCII.test(line.slice(2 + match![1]!.length)) && (match![2] === undefined || ITEM_MARKERS.includes(match![2].toLowerCase()));
   const guess = !plain || read === "guess" || read === "chat" || match![4] !== undefined;
-  return { text, marker: read, mark, visibility: markVisibility(mark, guess) };
+  return { text, marker: read, mark, visibility: markVisibility(mark, guess, boxMarks(audienceId)) };
 }
 
 /** The interest groups the morning brief takes when av-profile.json states no interests, in this order. */
@@ -191,7 +227,8 @@ function emptyGroups(): Record<ContextGroup, ContextItem[]> {
 
 /**
  * The entry's groups and removals. Lines it does not know (the header, `Summary:`, notes) are skipped.
- * VISIBILITY B3: when any item line carries a mark, every item carries its visibility. Pure.
+ * VISIBILITY B3: when any item line carries a mark, every item carries its visibility. Pure but for the box's
+ * community file (parseContextLine).
  */
 export function parseContextTags(entry: string): ContextTags {
   const groups = emptyGroups();
@@ -274,16 +311,19 @@ function itemKey(text: string): string {
  * A group's items the resident stated, in the entry's order: no `(guess)`, no
  * `(chat)` (the agent's reading, never the resident's words), none the
  * resident removed, and (VISIBILITY B3) in an entry with marks only those whose
- * visibility is Edge City India 2026 (an allowlist: a `private` /
+ * visibility is the box's community's (boxAudienceId: Edge City India 2026 unless the community file
+ * names another) (an allowlist: a `private` /
  * `agentvillage/private` line, an unmarked one and anything else are skipped). The app keeps a removal cut to 80 characters with an ellipsis, so an
- * item that starts with a cut removal counts as removed too. Pure.
+ * item that starts with a cut removal counts as removed too. Reads the community file.
  */
 export function statedItems(tags: ContextTags, group: ContextGroup): string[] {
   const removed = removedBy(tags);
+  const audienceId = boxAudienceId();
   return tags.groups[group]
     .filter((item) => item.marker !== "guess" && item.marker !== "chat")
-    // An allowlist, failing closed: no visibility (an entry with no marks: as on main) or Edge City India 2026 only.
-    .filter((item) => item.visibility === undefined || item.visibility === VISIBILITY_EDGE_CITY_INDIA_2026)
+    // An allowlist, failing closed: no visibility (an entry with no marks: as on main) or the box's community's
+    // only (Edge City India 2026 unless the community file names another; none when that file is unusable).
+    .filter((item) => item.visibility === undefined || item.visibility === audienceId)
     .map((item) => item.text)
     .filter((text) => !removed(itemKey(text)));
 }

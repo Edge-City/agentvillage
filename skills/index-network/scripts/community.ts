@@ -22,7 +22,7 @@
  * memory_signal_gate.py) apply the same rule; tests/community-zone-vectors.json
  * holds the cases both languages are tested against.
  */
-import { readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 
 export const COMMUNITY_TIMEZONE_VAR = "AV_COMMUNITY_TIMEZONE";
@@ -69,4 +69,72 @@ export function refusedCommunityTimeZone(env: Record<string, string | undefined>
   const raw = communityTimeZoneRaw(env)?.trim();
   if (!raw) return null;
   return communityTimeZone(env) === raw ? null : raw.slice(0, 80);
+}
+
+/**
+ * COMMUNITY AUDIENCE (v3 O2a; hosting spec v8 8.0 item 10): where this box's
+ * resident's shared lines go, as the control plane's community record names
+ * it: an audience id (agentvillage.visibility/1) and its sharing label. A v3
+ * box image's root supervisor writes the file from the host env before Hermes
+ * starts (box-image/supervisor.py write_community), root-owned, so the agent
+ * cannot change it the way it can change `.env`; it is read from nowhere
+ * else. No file (every Railway box): Edge City India 2026, as before. A file
+ * that is there but is not root's regular file, is writable by anyone else,
+ * or is not exactly `{"version": 1, "audience_id", "share_label"}` with both
+ * well formed: null, and nothing counts as shared (fail closed). Read on every
+ * call. The Python copies of community_audience() (the USER.md gate block of
+ * village-memory and av-events, memory_signal_gate.py) apply the same rule;
+ * tests/community-audience-vectors.json holds the cases.
+ */
+export const COMMUNITY_FILE = "/opt/av-box/community.json";
+export interface CommunityAudience {
+  readonly audienceId: string;
+  readonly shareLabel: string;
+}
+export const DEFAULT_AUDIENCE: CommunityAudience = Object.freeze({
+  audienceId: "agentvillage/edgecityindia2026",
+  shareLabel: "Edge City India 2026",
+});
+const AUDIENCE_ID_SHAPE = /^agentvillage\/[a-z0-9]{1,63}$/;
+/** Starts with a capital or a digit, so no marker word (`you`, `setup`, `gift ...`) can be a label. */
+const SHARE_LABEL_SHAPE = /^[A-Z0-9](?:[A-Za-z0-9 .-]{0,62}[A-Za-z0-9])?$/;
+let communityFile = COMMUNITY_FILE;
+let communityFileOwner = 0;
+
+/** Tests only: read a file of the test's own, owned by `owner`; no arguments restores the real one. */
+export function useCommunityFileForTests(path: string = COMMUNITY_FILE, owner = 0): void {
+  communityFile = path;
+  communityFileOwner = owner;
+}
+
+/** This box's community audience, read now; null when the file is there but unusable. */
+export function communityAudience(): CommunityAudience | null {
+  let fd: number;
+  try {
+    fd = openSync(communityFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException | null)?.code === "ENOENT" ? DEFAULT_AUDIENCE : null;
+  }
+  let record: unknown;
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.uid !== communityFileOwner || (st.mode & 0o022) !== 0 || st.size > 4096) return null;
+    const buf = Buffer.alloc(4097);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    // A byte order mark is kept, so JSON.parse refuses it as Python's json does.
+    record = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buf.subarray(0, n)));
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+  if (record === null || typeof record !== "object" || Array.isArray(record)) return null;
+  const keys = Object.keys(record);
+  if (keys.length !== 3 || !["version", "audience_id", "share_label"].every((key) => keys.includes(key))) return null;
+  const { version, audience_id: id, share_label: label } = record as Record<string, unknown>;
+  if (version !== 1 || typeof id !== "string" || typeof label !== "string") return null;
+  if (!AUDIENCE_ID_SHAPE.test(id) || id === "agentvillage/private") return null;
+  if (!SHARE_LABEL_SHAPE.test(label) || label.toLowerCase() === "private") return null;
+  if (id === DEFAULT_AUDIENCE.audienceId && label === DEFAULT_AUDIENCE.shareLabel) return DEFAULT_AUDIENCE;
+  return Object.freeze({ audienceId: id, shareLabel: label });
 }

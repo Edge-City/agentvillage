@@ -17,7 +17,9 @@ USER root
 # The non-root user Hermes runs as. A base image that already has it keeps its uid.
 RUN id -u hermes >/dev/null 2>&1 || useradd --create-home --shell /bin/bash hermes
 
-# Root-owned and not writable by hermes: the agent cannot edit its own supervisor or the named list.
+# Root-owned and not writable by hermes: the agent cannot edit its own supervisor or the named list, nor the
+# community record the supervisor writes here at each start (community.json; the plugins insist on root's file).
+RUN install -d -o root -g root -m 0755 /opt/av-box
 COPY --chown=root:root --chmod=0755 supervisor.py /opt/av-box/supervisor.py
 COPY --chown=root:root --chmod=0644 hermes-env.names /opt/av-box/hermes-env.names
 

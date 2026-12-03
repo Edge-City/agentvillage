@@ -170,6 +170,8 @@ OFF_VALUES = frozenset({"0", "false", "no", "off"})
 #: cp#487's visibility tags in `_profile.md` (control-plane/src/context-profile-render.js, visibility/vocab.js labels).
 #: Only these lines leave a private session: `- t (marker; Edge City India 2026)`, an app line
 #: `- t (Edge City India 2026)` and `Summary (Edge City India 2026): t`. The tag is the line's LAST parenthesis.
+#: These are Edge City India 2026's; a box whose community file names another community reads that community's
+#: sharing label in their place (`shared_patterns`, `for_audience`; COMMUNITY AUDIENCE in the USER.md gate block).
 SHARED_LABEL = "Edge City India 2026"
 SHARED_LINE_RE = re.compile(r"^- \S.*\((?:[^()]*; )?Edge City India 2026\)$")
 SHARED_SUMMARY_RE = re.compile(r"^Summary \(Edge City India 2026\): \S")
@@ -195,6 +197,25 @@ SHARE_RULE = (
     "everything under Setup profile and Shared on the Context page stay between you and your human, unless they "
     "ask you to share that exact thing."
 )
+
+
+def shared_patterns(audience: Any) -> Optional[Tuple[Any, Any]]:
+    """SHARED_LINE_RE and SHARED_SUMMARY_RE for `audience` (community_audience()): those very two for Edge City
+    India 2026, the same two with another community's sharing label (matched as words), None for None."""
+    if audience == DEFAULT_AUDIENCE:
+        return SHARED_LINE_RE, SHARED_SUMMARY_RE
+    if audience is None:
+        return None
+    label = re.escape(audience[1])
+    return re.compile(rf"^- \S.*\((?:[^()]*; )?{label}\)$"), re.compile(rf"^Summary \({label}\): \S")
+
+
+def for_audience(note: str, audience: Tuple[str, str]) -> str:
+    """SHARED_NOTE or SHARE_RULE naming `audience`'s sharing label and id where they name Edge City India 2026's."""
+    if audience == DEFAULT_AUDIENCE:
+        return note
+    return note.replace(DEFAULT_AUDIENCE[1], audience[1]).replace(DEFAULT_AUDIENCE[0], audience[0])
+
 
 SWITCH_VAR = "AV_VILLAGE_MEMORY"
 
@@ -378,8 +399,9 @@ def profile_tagged(raw: str) -> bool:
 
 
 def shared_lines(raw: str) -> str:
-    """The profile's lines tagged Edge City India 2026 (cp#487), under their section and card headings, for a
-    session that is not private. Classified on the RAW decoded text (before `visible()`), whole lines only:
+    """The profile's lines tagged Edge City India 2026 (cp#487), or with the sharing label of the community the
+    box's community file names (`shared_patterns`), under their section and card headings, for a session that is
+    not private. Classified on the RAW decoded text (before `visible()`), whole lines only:
     a line `_clean_line` refuses never opens a section and never counts as shared.
 
     Only the claim sections are read, in the order cp writes them: Context tags and From the village group
@@ -389,8 +411,10 @@ def shared_lines(raw: str) -> str:
     Fail closed too: a file without cp#487's tags (no `PRIVATE_SECTION` line under both raw headings) gives
     "", and so does a file with no shared line. cp#487 escapes every Markdown heading inside free text."""
     lines = raw.split("\n")
-    if not profile_tagged(raw):
+    patterns = shared_patterns(community_audience())
+    if patterns is None or not profile_tagged(raw):
         return ""
+    line_re, summary_re = patterns
     out: List[str] = []
     section: Optional[str] = None
     section_shown = False
@@ -422,7 +446,7 @@ def shared_lines(raw: str) -> str:
         if line.startswith("### "):
             card = line
             continue
-        shared = bool(SHARED_LINE_RE.match(line)) or (section == CLAIM_HEADINGS[0] and bool(SHARED_SUMMARY_RE.match(line)))
+        shared = bool(line_re.match(line)) or (section == CLAIM_HEADINGS[0] and bool(summary_re.match(line)))
         if not shared:
             continue
         if not section_shown:
@@ -734,7 +758,8 @@ def _norm(value: Any) -> str:
 # - The app's tags entry (lead L32765 R1, TAGS_MARK): outside a private session it is rebuilt from an
 #   ALLOWLIST of line shapes (`tags_entry_shared`), never filtered by a list of what to drop (closed ov#560
 #   went that way). Its structure lines stay (Shape S); a marked entry keeps only the items whose mark names
-#   Edge City India 2026 on the resident's own marker (Shape I); an entry wholly in a second allowlist (no
+#   the box's community (Edge City India 2026 unless the community file names another: COMMUNITY AUDIENCE
+#   below) on the resident's own marker (Shape I); an entry wholly in a second allowlist (no
 #   mark on any line, no sections note; gift, group and Summary lines allowed) keeps its stated unmarked
 #   items (Shape U) and its gift lines under "Can offer:", as Index's B3 reads it. Words may hold any
 #   character but a parenthesis, a line break or a control character; the tail is printable ASCII.
@@ -898,6 +923,69 @@ _TAGS_OTHER_BREAKS = re.compile("[\v\f\x1c\x1d\x1e\x85\u2028\u2029]")
 #: The section state after a line that is not printable ASCII and not an item line: no reader's heading is
 #: known there, so no line is kept until the next heading the gate reads.
 _TAGS_UNKNOWN_SECTION = "?"
+
+#: COMMUNITY AUDIENCE (v3 O2a; hosting spec v8 8.0 item 10): where this box's resident's shared lines go, as the
+#: control plane's community record names it: an audience id (agentvillage.visibility/1) and its sharing label, the
+#: words the control plane tags a shared `_profile.md` line with. A v3 box image's root supervisor writes the file
+#: from the host env before Hermes starts (box-image/supervisor.py write_community), root-owned, so the agent cannot
+#: change it the way it can change `.env`. No file (every Railway box, and a v3 box with no community named): Edge
+#: City India 2026, as before. A file that is there but is not root's regular file, is writable by anyone else, or
+#: is not exactly the record: None, and no line counts as shared (fail closed). Read on every call (a stat when
+#: there is no file). One code in three places: this block (both copies) and memory_signal_gate.py
+#: (village-memory tests/test_community_audience.py; tests/community-audience-vectors.json for TypeScript too).
+COMMUNITY_FILE = "/opt/av-box/community.json"
+COMMUNITY_FILE_OWNER = 0
+DEFAULT_AUDIENCE = ("agentvillage/edgecityindia2026", "Edge City India 2026")
+AUDIENCE_ID_SHAPE = re.compile(r"agentvillage/[a-z0-9]{1,63}")
+SHARE_LABEL_SHAPE = re.compile(r"[A-Z0-9](?:[A-Za-z0-9 .-]{0,62}[A-Za-z0-9])?")
+
+
+def community_audience():
+    """(audience id, sharing label) of this box's community, read now; None when the file is there but unusable."""
+    import json
+    import os
+    import stat
+
+    try:
+        fd = os.open(COMMUNITY_FILE, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        return DEFAULT_AUDIENCE
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != COMMUNITY_FILE_OWNER or st.st_mode & 0o022 or st.st_size > 4096:
+            return None
+        record = json.loads(os.read(fd, 4097).decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    finally:
+        os.close(fd)
+    if not isinstance(record, dict) or set(record) != {"version", "audience_id", "share_label"}:
+        return None
+    version, audience, label = record["version"], record["audience_id"], record["share_label"]
+    if isinstance(version, bool) or version != 1 or not isinstance(audience, str) or not isinstance(label, str):
+        return None
+    if not AUDIENCE_ID_SHAPE.fullmatch(audience) or audience == "agentvillage/private":
+        return None
+    if not SHARE_LABEL_SHAPE.fullmatch(label) or label.lower() == "private":
+        return None
+    return audience, label
+
+
+#: Shape I on a box whose community file is unusable: no marked item is shared.
+_TAGS_NONE_SHARED = re.compile(r"(?!)")
+
+
+def tags_shared_item(audience: Any) -> Any:
+    """Shape I for `audience` (community_audience()): TAGS_SHARED_ITEM itself for Edge City India 2026; with another
+    community's id in place of India's (`public` and `village` name the box's own community); none for None."""
+    if audience == DEFAULT_AUDIENCE:
+        return TAGS_SHARED_ITEM
+    if audience is None:
+        return _TAGS_NONE_SHARED
+    return re.compile(TAGS_SHARED_ITEM.pattern.replace("|" + DEFAULT_AUDIENCE[0] + ")", "|" + audience[0] + ")"))
+
 
 _GATE_LATCHED: set = set()
 _GATE_LATCH_LOCK = threading.Lock()
@@ -1196,7 +1284,7 @@ def tags_entry_shared(entry: str) -> str:
     or longer), so a memory result quoting it is judged as one quoting a Private entry."""
     lines = entry.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     unmarked = _tags_unmarked(lines)
-    shape = TAGS_UNMARKED_ITEM if unmarked else TAGS_SHARED_ITEM
+    shape = TAGS_UNMARKED_ITEM if unmarked else tags_shared_item(community_audience())
     section: Optional[str] = None
     removals: List[Tuple[str, bool]] = []
     reads: List[Tuple[str, str, Any]] = []  # (stripped line, kind, item key or heading) per line
@@ -1217,7 +1305,7 @@ def tags_entry_shared(entry: str) -> str:
         if stripped.startswith("- ") and section in (TAGS_REMOVED_HEADING, _TAGS_UNKNOWN_SECTION):
             removals.extend(_tags_removals(stripped))
         match = _tags_item(raw, shape) if section in TAGS_CARD_HEADINGS else None
-        stated = match is not None and (shape is TAGS_SHARED_ITEM or (
+        stated = match is not None and (not unmarked or (
             match.group("marker") in TAGS_STATED_MARKERS and match.group("guess") is None))
         if stated:
             reads.append((stripped, "item", _tags_key(match.group("words"))))
@@ -1758,7 +1846,7 @@ class VillageMemoryProvider(MemoryProvider):
         if shares_only:
             body, _removed = visible(shared_lines(profile.raw))
             if not body:
-                _log_once(f"{where}:no_shared", "village-memory: %s: no line tagged %s; no block", where, SHARED_LABEL)
+                _log_once(f"{where}:no_shared", "village-memory: %s: no shared line; no block", where)
         elif not full:
             body, _dropped = without_sources(body)
         body, cut = cap(body, limit)
@@ -1776,13 +1864,19 @@ class VillageMemoryProvider(MemoryProvider):
             # session) gets only the profile's lines tagged Edge City India 2026 (cp#487), or nothing when the
             # file carries no tags; never a raw section, an untagged line or a Private line. No tools there.
             shares_only = self.shares_only()
+            # COMMUNITY AUDIENCE (v3 O2a): the box's community names the shared lines and the notes; an unusable
+            # community file shares nothing, so a session that is not private gets no block and a private one no rule.
+            audience = community_audience()
+            if shares_only and audience is None:
+                _log_once("shared_block:no_community", "village-memory: shared_block: community file unusable; no block")
+                return ""
             body, _profile = self.render(where="shared_block" if shares_only else "block")
             if not body:
                 return ""
             # review-b ov#559 S1 (copy describes live only): the share rule names tags, so a private block carries it
             # only once its file is tagged (cp#487 deployed and re-rendered); an untagged file keeps today's note.
-            rule = SHARE_RULE if profile_tagged(_profile.raw) else ""
-            note = BLOCK_NOTE + (f" {SHARED_NOTE}" if shares_only else rule + TOOLS_NOTE)
+            rule = for_audience(SHARE_RULE, audience) if audience is not None and profile_tagged(_profile.raw) else ""
+            note = BLOCK_NOTE + (f" {for_audience(SHARED_NOTE, audience)}" if shares_only else rule + TOOLS_NOTE)
             return f"{SEPARATOR}\n{BLOCK_TITLE}\n{SEPARATOR}\n{note}\n\n{body}"
         except Exception as exc:  # noqa: BLE001 - never cost a prompt build
             _log_once(f"block:error_{type(exc).__name__}", "village-memory: block failed (%s); left out",

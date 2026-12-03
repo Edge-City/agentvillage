@@ -494,6 +494,11 @@ describe("writers are unchanged: nothing in the overlay writes a new id", () => 
       if (text.includes("agentvillage/private") || text.includes("agentvillage/edgecityindia2026")) hits.push(rel);
     }
     expect(hits.sort()).toEqual([
+      // COMMUNITY AUDIENCE (v3 O2a): the box image's supervisor writes the control plane's community record (an
+      // audience id from the host env, never a resident's line) to a root-owned file and refuses the Private id;
+      // community.ts reads it (the Python copies are in files listed below). Its tests and shared cases name ids.
+      "box-image/supervisor.py",
+      "box-image/tests/test_community.py",
       // ov#431: the developer docs describe the vocabulary; write nothing.
       "docs/MINI-APPS-DEVELOPER.md",
       // Lead L32765 R1 (ov#604): the USER.md gate's tags allowlist (one block, byte-identical in both plugins) keeps a
@@ -503,10 +508,14 @@ describe("writers are unchanged: nothing in the overlay writes a new id", () => 
       "plugins/av-events/_user_md_gate.py",
       "plugins/village-memory/README.md",
       "plugins/village-memory/__init__.py",
+      "plugins/village-memory/tests/test_community_audience.py",
       "plugins/village-memory/tests/test_user_md_tags.py",
       "scripts/tests/memory-signal-gate.test.ts",
+      "skills/index-network/scripts/community.ts",
       "skills/index-network/scripts/context-tags.ts",
       "skills/index-network/scripts/memory_signal_gate.py",
+      "skills/index-network/scripts/tests/community-audience-vectors.json",
+      "skills/index-network/scripts/tests/community-audience.test.ts",
       "skills/index-network/scripts/tests/context-marks-corpus.ts",
       "skills/index-network/scripts/tests/context-marks.test.ts",
       "skills/index-network/scripts/tests/context-private-skip.test.ts",

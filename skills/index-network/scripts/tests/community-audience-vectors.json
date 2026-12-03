@@ -1,0 +1,261 @@
+{
+ "comment": "COMMUNITY AUDIENCE (v3 O2a): the community file's contents and what every reader makes of them: the Python copies of community_audience() (village-memory, av-events _user_md_gate.py, memory_signal_gate.py) and community.ts communityAudience(). want: \"default\" (Edge City India 2026), the [audience id, sharing label] pair, or null (unusable: nothing is shared). body null: no file. pad: blanks added after the body. The file is the test's own (owner and mode right); the owner, mode and link checks are tested beside these.",
+ "default": [
+  "agentvillage/edgecityindia2026",
+  "Edge City India 2026"
+ ],
+ "cases": [
+  {
+   "name": "no file: Edge City India 2026, as before",
+   "body": null,
+   "want": "default"
+  },
+  {
+   "name": "a Mox record",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"Mox 2026\"}\n",
+   "want": [
+    "agentvillage/mox2026",
+    "Mox 2026"
+   ]
+  },
+  {
+   "name": "Edge City India written out: the same as no file",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/edgecityindia2026\", \"share_label\": \"Edge City India 2026\"}\n",
+   "want": [
+    "agentvillage/edgecityindia2026",
+    "Edge City India 2026"
+   ]
+  },
+  {
+   "name": "compact, keys in another order",
+   "body": "{\"share_label\":\"Mox 2026\",\"audience_id\":\"agentvillage/mox2026\",\"version\":1}",
+   "want": [
+    "agentvillage/mox2026",
+    "Mox 2026"
+   ]
+  },
+  {
+   "name": "version 1.0 is the number 1 in both languages",
+   "body": "{\"version\": 1.0, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"Mox 2026\"}",
+   "want": [
+    "agentvillage/mox2026",
+    "Mox 2026"
+   ]
+  },
+  {
+   "name": "version true",
+   "body": "{\"version\": true, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"Mox 2026\"}\n",
+   "want": null
+  },
+  {
+   "name": "version 2",
+   "body": "{\"version\": 2, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"Mox 2026\"}\n",
+   "want": null
+  },
+  {
+   "name": "version as a string",
+   "body": "{\"version\": \"1\", \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"Mox 2026\"}\n",
+   "want": null
+  },
+  {
+   "name": "no version",
+   "body": "{\"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"Mox 2026\"}",
+   "want": null
+  },
+  {
+   "name": "no label",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\"}",
+   "want": null
+  },
+  {
+   "name": "no id",
+   "body": "{\"version\": 1, \"share_label\": \"Mox 2026\"}",
+   "want": null
+  },
+  {
+   "name": "an extra key",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"Mox 2026\", \"time_zone\": \"America/Los_Angeles\"}\n",
+   "want": null
+  },
+  {
+   "name": "a later duplicate key wins in both languages",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/private\", \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"Mox 2026\"}",
+   "want": [
+    "agentvillage/mox2026",
+    "Mox 2026"
+   ]
+  },
+  {
+   "name": "an empty object",
+   "body": "{}",
+   "want": null
+  },
+  {
+   "name": "an array",
+   "body": "[1, \"agentvillage/mox2026\", \"Mox 2026\"]",
+   "want": null
+  },
+  {
+   "name": "an empty file",
+   "body": "",
+   "want": null
+  },
+  {
+   "name": "not JSON",
+   "body": "audience_id=agentvillage/mox2026\n",
+   "want": null
+  },
+  {
+   "name": "a byte order mark",
+   "body": "\ufeff{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"Mox 2026\"}\n",
+   "want": null
+  },
+  {
+   "name": "the Private id",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/private\", \"share_label\": \"Mox 2026\"}\n",
+   "want": null
+  },
+  {
+   "name": "the Private label",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"Private\"}\n",
+   "want": null
+  },
+  {
+   "name": "the Private label in capitals",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"PRIVATE\"}\n",
+   "want": null
+  },
+  {
+   "name": "an id with capitals",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/Mox2026\", \"share_label\": \"Mox 2026\"}\n",
+   "want": null
+  },
+  {
+   "name": "an id with a hyphen",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox-2026\", \"share_label\": \"Mox 2026\"}\n",
+   "want": null
+  },
+  {
+   "name": "an id with another prefix",
+   "body": "{\"version\": 1, \"audience_id\": \"skylight/mox2026\", \"share_label\": \"Mox 2026\"}\n",
+   "want": null
+  },
+  {
+   "name": "an id with a trailing newline",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\\n\", \"share_label\": \"Mox 2026\"}\n",
+   "want": null
+  },
+  {
+   "name": "an id with nothing after the prefix",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/\", \"share_label\": \"Mox 2026\"}\n",
+   "want": null
+  },
+  {
+   "name": "an id of 63 characters after the prefix",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\", \"share_label\": \"Mox 2026\"}\n",
+   "want": [
+    "agentvillage/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+    "Mox 2026"
+   ]
+  },
+  {
+   "name": "an id of 64 characters after the prefix",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\", \"share_label\": \"Mox 2026\"}\n",
+   "want": null
+  },
+  {
+   "name": "an id that is a number",
+   "body": "{\"version\": 1, \"audience_id\": 2026, \"share_label\": \"Mox 2026\"}\n",
+   "want": null
+  },
+  {
+   "name": "a label that starts lower case (a marker word could match)",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"you\"}\n",
+   "want": null
+  },
+  {
+   "name": "a label with a parenthesis",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"Mox (SF)\"}\n",
+   "want": null
+  },
+  {
+   "name": "a label with a semicolon",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"Mox; SF\"}\n",
+   "want": null
+  },
+  {
+   "name": "a label with a trailing blank",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"Mox \"}\n",
+   "want": null
+  },
+  {
+   "name": "a label with a newline",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"Mox\\n2026\"}\n",
+   "want": null
+  },
+  {
+   "name": "a label of one character",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"M\"}\n",
+   "want": [
+    "agentvillage/mox2026",
+    "M"
+   ]
+  },
+  {
+   "name": "a label with dots, hyphens and blanks",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"Mox S.F. - 2026\"}\n",
+   "want": [
+    "agentvillage/mox2026",
+    "Mox S.F. - 2026"
+   ]
+  },
+  {
+   "name": "a label of 64 characters",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM\"}\n",
+   "want": [
+    "agentvillage/mox2026",
+    "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM"
+   ]
+  },
+  {
+   "name": "a label of 65 characters",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM\"}\n",
+   "want": null
+  },
+  {
+   "name": "a label that is not ASCII",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"M\\u00f6x\"}\n",
+   "want": null
+  },
+  {
+   "name": "a label that is null",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": null}\n",
+   "want": null
+  },
+  {
+   "name": "nested 2000 deep (Python's json raises RecursionError)",
+   "body": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+   "want": null
+  },
+  {
+   "name": "a key holding commas beside version",
+   "body": "{\"version\": 1, \"audience_id,share_label\": \"agentvillage/mox2026\"}",
+   "want": null
+  },
+  {
+   "name": "4096 bytes in all: read",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"Mox 2026\"}\n",
+   "pad": 4015,
+   "want": [
+    "agentvillage/mox2026",
+    "Mox 2026"
+   ]
+  },
+  {
+   "name": "4097 bytes in all: too big",
+   "body": "{\"version\": 1, \"audience_id\": \"agentvillage/mox2026\", \"share_label\": \"Mox 2026\"}\n",
+   "pad": 4016,
+   "want": null
+  }
+ ]
+}
