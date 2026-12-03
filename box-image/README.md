@@ -9,14 +9,16 @@ the overlay install, and no build job or installer reads this folder.
 | `Dockerfile` | A pinned Hermes image, the user `hermes` with its home at `/home/hermes`, and the supervisor as the entrypoint, run by `/usr/bin/python3 -I` (an absolute path, isolated: no PATH lookup, no PYTHON* variable, nothing imported from the script's folder; the build checks that interpreter is root's). No `EXPOSE`. |
 | `supervisor.py` | The root first process. Starts `hermes gateway run` as the user `hermes` with only the named variables; exits on SIGINT and SIGTERM. Standard library only. |
 | `hermes-env.names` | The named list: the only variables Hermes may see (box agent design 2.1). |
+| `patch_telegram_conflict.py` | The Telegram conflict patch, applied to the base's Hermes by the build, as root (below). |
 
 ## What the supervisor does
 
 - **Environment.** Hermes gets a fresh environment holding the names in `hermes-env.names` that the host
   env sets, and nothing else. It is `env -i` plus the list, done through exec's own environment, so no
   value is written into a command line. `PATH` gets a default when the host sets none. `HOME` is not on
-  the list (see Home). `AV_COMMUNITY_TIMEZONE` is on the list beside 25 of the design note's 26 names (all
-  but `HOME`): the community's zone is harmless and is read from the environment or `$HERMES_HOME/.env`.
+  the list (see Home). `AV_COMMUNITY_TIMEZONE` and `AV_SLEEP_MODE` are on the list beside 25 of the design note's 26 names (all
+  but `HOME`): the community's zone is harmless and is read from the environment or `$HERMES_HOME/.env`, and the
+  sleep-mode switch must be in Hermes's own environment for the Telegram conflict patch (below) to act.
   `HERMES_HOME` is passed on as the host sets it; the supervisor does not invent it.
 - **Home** (lead ruling on ov#647 review N1). The agent's home is `/home/hermes` on every host, as on
   Railway. The Dockerfile makes it `hermes`'s passwd home: the pinned Hermes base has the user (uid 10000)
@@ -57,6 +59,22 @@ the overlay install, and no build job or installer reads this folder.
   policy takes over. It does not restart Hermes itself.
 - **No listener.** It opens no port.
 
+## The Telegram conflict patch (build step)
+
+Under `AV_SLEEP_MODE`, Hermes's Telegram 409 recovery must keep the updates Telegram holds when the 409 was the
+control plane's doorbell webhook, instead of discarding them (docs/sleep-mode.md, "The Telegram conflict patch"). The
+base's `/opt/hermes` is root's and read-only for `hermes`, and the overlay install runs as `hermes`, so the build
+patches `plugins/platforms/telegram/adapter.py` as root: `/usr/bin/python3 -I /opt/av-box/patch_telegram_conflict.py`
+on the path the base's own Python gives (`HERMES_BUNDLED_PLUGINS`, else `plugins/` beside `hermes_cli`). It prints
+`telegram_conflict_patch=<word>` and **the build fails on any word but `applied`**: anchors a Hermes upgrade moved
+(`anchor-missing`, `anchor-twice`), a base already patched (`already-applied`), a foreign patch, a missing file, a
+patched text that does not compile, or a failed write. The script is the Python port of
+`install/hermes_runtime_patches.ts` (the base has no bun, and this build's context is this folder alone); the TS test
+holds the two byte-equal. The patched file keeps its owner (root) and mode.
+
+`AV_SLEEP_MODE` is on the named list, so the switch the host sets reaches Hermes's environment, where the patched
+method reads it at run time; off or unset, the method returns upstream's value before any call.
+
 ## Tests
 
 ```
@@ -67,7 +85,7 @@ They run the supervisor directly, without Docker and without root: the names-onl
 code, the exit on each signal (with a child that flushes and with one that ignores the signal), the
 refusals, the home (`test_home.py`, with the user faked as this uid and a home in the test's folder; the
 hand-over of a root-owned home is called directly with `os.fchown` recorded), and that the source has no
-listener. `test_entrypoint.py` holds the ENTRYPOINT to an absolute interpreter with `-I`, and runs the supervisor with `-I` beside a planted module that it must not import. The home tests point the supervisor's `WALK_ROOT` (where the check of the directories above the home
+listener. `test_telegram_patch.py` holds the build step (it exists, root's, before anything drops to `hermes`, its failure fails the build) and runs the script on the Hermes excerpt in `install/tests/fixtures/` for each word. `test_entrypoint.py` holds the ENTRYPOINT to an absolute interpreter with `-I`, and runs the supervisor with `-I` beside a planted module that it must not import. The home tests point the supervisor's `WALK_ROOT` (where the check of the directories above the home
 starts; the literal `"/"` in the image, set by no env variable) at their own folder, so they pass wherever pytest's
 temp folder lives: CI's `/tmp` is 1777, which the walk from `/` refuses, and one test holds exactly that.
 

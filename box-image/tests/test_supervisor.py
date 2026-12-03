@@ -80,7 +80,8 @@ def wait_for(path, seconds=10.0):
     raise AssertionError(f"{path.name} never appeared")
 
 
-#: The box agent design's list (2.1, N4; tenantEnv's keys), 26 names, plus the community's zone.
+#: The box agent design's list (2.1, N4; tenantEnv's keys), 26 names, plus the community's zone and the sleep-mode
+#: switch (docs/sleep-mode.md: the image's Telegram conflict patch reads it in Hermes's own environment).
 DESIGN_NAMES = {
     "HERMES_HOME", "HOME", "TZ", "OPENROUTER_API_KEY", "INDEX_API_KEY", "INDEX_MCP_URL", "HERMES_MODEL",
     "HERMES_MAX_TOKENS", "TELEGRAM_BOT_TOKEN", "GROQ_API_KEY", "EDGEOS_API_KEY", "EDGEOS_BEARER_TOKEN", "TENANT_ID",
@@ -89,15 +90,24 @@ DESIGN_NAMES = {
 }
 
 
-def test_the_named_list_is_the_design_notes_list_and_the_community_zone_less_home():
+def test_the_named_list_is_the_design_notes_list_the_community_zone_and_sleep_mode_less_home():
     """HOME is the design note's but not the list's: the supervisor gives the child its user's passwd home whatever
     the host env says (test_home.py)."""
     listed = names()
     assert len(DESIGN_NAMES) == 26
     assert len(listed) == len(set(listed))
-    assert set(listed) == (DESIGN_NAMES - {"HOME"}) | {"AV_COMMUNITY_TIMEZONE"}
+    assert set(listed) == (DESIGN_NAMES - {"HOME"}) | {"AV_COMMUNITY_TIMEZONE", "AV_SLEEP_MODE"}
     assert not set(listed) & set(HOST_ONLY)
     assert "AV_BOX_STOP_GRACE_S" not in listed
+
+
+@pytest.mark.parametrize("set_on_host", [True, False])
+def test_the_sleep_mode_switch_reaches_hermes_only_when_the_host_sets_it(tmp_path, set_on_host):
+    """AV_SLEEP_MODE in the host env reaches Hermes's environment (names only, as everywhere here)."""
+    proc = run_supervisor(tmp_path, PRINT_ENV, {"AV_SLEEP_MODE": "1"} if set_on_host else {})
+    out, err = proc.communicate(timeout=20)
+    assert proc.returncode == 0, err
+    assert ("AV_SLEEP_MODE" in names_in(out)) is set_on_host
 
 
 def test_child_environ_is_names_only(tmp_path):

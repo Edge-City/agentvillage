@@ -1,0 +1,147 @@
+# Excerpt of Hermes plugins/platforms/telegram/adapter.py at v2026.9.24 (NousResearch/hermes-agent
+# f97608f178d1ffeca59860195ab7da295f7c8e5f; file sha256 2e18f91d2abeaa70e23b2b7e6e9d469a372f11f243dc161c158206d0e413bd79),
+# lines 476, 1944-1966 and 2445-2538, copied byte for byte, for install/tests/telegram_conflict_patch.test.ts
+# (the source patch in install/hermes_runtime_patches.ts) and telegram_conflict_patch_check.py (the patched
+# logic, run on a fake bot). The test checks each copied region against the pinned checkout when it is there.
+#
+# MIT License
+#
+# Copyright (c) 2025 Nous Research
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+class TelegramAdapter(BasePlatformAdapter):
+
+    async def _delete_webhook_best_effort(self, *, require_success: bool = False) -> bool:
+        """Clear a stale webhook; ``require_success`` (cold start) raises so GatewayRunner disposes the
+        partial adapter, while reconnects recover transient errors in background."""
+        if not self._bot:
+            return False
+        delete_webhook = getattr(self._bot, "delete_webhook", None)
+        if not callable(delete_webhook):
+            return True
+        try:
+            # Same shielded-cancellation class as initialize/start_polling: never let it pin connect.
+            await _await_with_thread_deadline(delete_webhook(drop_pending_updates=False), timeout=_UPDATER_START_TIMEOUT)
+            return True
+        except Exception as err:
+            if not self._looks_like_network_error(err):
+                raise
+            if require_success:
+                raise OSError("Telegram deleteWebhook did not complete during initial connect") from err
+            logger.warning(
+                "[%s] deleteWebhook failed with a recoverable network error; continuing to polling so getUpdates/retry can recover: %s",
+                self.name, _redact_telegram_error_text(err))
+            self._send_path_degraded = True
+            return False
+
+    async def _handle_polling_conflict(self, error: Exception) -> None:
+        """Recover a 409 Conflict: the previous gateway process was killed but Telegram holds its
+        getUpdates session ~30s. Stop, wait (growing delay), drain, restart — MAX_CONFLICT_RETRIES
+        times before going fatal; a failed retry must never return silently (limbo)."""
+        if self._teardown_started:
+            return
+        if self.has_fatal_error and self.fatal_error_code == "telegram_polling_conflict":
+            return
+        self._polling_conflict_count += 1
+        MAX_CONFLICT_RETRIES = 5
+        # 15s, 25s, 35s, 45s, 55s — clears Telegram's ~30s session window without hammering the API.
+        RETRY_DELAY = 10 + (self._polling_conflict_count * 10)  # seconds
+        if self._polling_conflict_count <= MAX_CONFLICT_RETRIES:
+            logger.warning(
+                "[%s] Telegram polling conflict (%d/%d) — previous session still "
+                "held open on Telegram's servers. Waiting %ds for it to expire. Error: %s",
+                self.name, self._polling_conflict_count, MAX_CONFLICT_RETRIES,
+                RETRY_DELAY, _redact_telegram_error_text(error))
+            # Stop the updater before sleeping (no-op if PTB raised before running was set).
+            if not await self._stop_updater_or_go_fatal(self._app, "conflict-retry"):
+                return
+            await asyncio.sleep(RETRY_DELAY)
+            if self._teardown_started:
+                return
+            await self._drain_polling_connections()
+            if self._teardown_started:
+                return
+            # Stable local ref: a concurrent disconnect() may null self._app across the awaits above.
+            app = self._app
+            # Capture a stable local reference: self._app can be reassigned to None by a concurrent
+            # disconnect() while we're suspended across the awaits above (same race #55992 fixed on the
+            # network path). Re-reading self._app after that point would raise AttributeError deep inside
+            # start_polling instead of failing fast here, where the except below reschedules or escalates to
+            # fatal.
+            expected_generation = self._polling_generation + 1
+            if not app:
+                raise RuntimeError("Telegram application was torn down during conflict reconnect")
+            # drop_pending_updates=True makes Telegram terminate any other getUpdates session for this
+            # token (zombie or our own prior retry); without it each retry is immediately 409'd.
+            # The competing session is either a zombie from the previous gateway process (whose long-poll
+            # hasn't expired server-side yet) or our own previous retry's still-expiring session. Without
+            # this, each retry starts a new getUpdates session that immediately gets 409'd by the previous
+            # one, creating the very conflict we are trying to recover from (#75017).
+            self._polling_conflict_recovery_generation = expected_generation
+            try:
+                await self._start_polling_once(app, drop_pending_updates=True, error_callback=self._polling_error_callback_ref)
+                logger.info(
+                    "[%s] Telegram polling restarted after conflict retry %d/%d; health pending getUpdates progress",
+                    self.name, self._polling_conflict_count, MAX_CONFLICT_RETRIES)
+                return
+            except _PollingLifecycleAbort:
+                return
+            except Exception as retry_err:
+                if self._teardown_started:
+                    return
+                logger.warning(
+                    "[%s] Telegram polling retry %d/%d failed: %s. Scheduling next attempt.", self.name,
+                    self._polling_conflict_count, MAX_CONFLICT_RETRIES, _redact_telegram_error_text(retry_err))
+                # Never return silently: alive-and-"connected" with no polling is limbo.
+                if self._polling_conflict_count < MAX_CONFLICT_RETRIES and not self._teardown_started:
+                    # get_running_loop(): get_event_loop() raises on 3.10+ from PTB's callback context.
+                    self._restart_polling_in_task(self._handle_polling_conflict(retry_err))
+                    return
+                # Fall through to fatal on the last retry.
+            finally:
+                if self._polling_conflict_recovery_generation == expected_generation:
+                    self._polling_conflict_recovery_generation = None
+        if self._teardown_started:
+            return
+        # Retries exhausted — fatal so the runner surfaces it and the user knows to act.
+        message = (
+            "Telegram polling could not recover after %d retries (%ds total wait). "
+            "The previous gateway session is still held open on Telegram's servers, "
+            "or another process is using the same bot token. To recover: ensure no other Hermes or OpenClaw instance is running "
+            "with this token, then restart the gateway with 'hermes gateway restart'."
+            % (MAX_CONFLICT_RETRIES, sum(10 + i * 10 for i in range(1, MAX_CONFLICT_RETRIES + 1))))
+        logger.error("[%s] %s Original error: %s", self.name, message, _redact_telegram_error_text(error))
+        # Snapshot whether WE transition to fatal: a concurrent retry task suspended past the entry
+        # guard reaches this branch too. Only the first transition notifies.
+        _already_fatal = self.has_fatal_error and self.fatal_error_code == "telegram_polling_conflict"
+        self._set_fatal_error("telegram_polling_conflict", message, retryable=False)
+        try:
+            if self._app and self._app.updater:
+                await _await_with_thread_deadline(self._app.updater.stop(), timeout=_UPDATER_STOP_TIMEOUT)
+        except asyncio.TimeoutError:
+            logger.warning("[%s] updater.stop() timed out after exhausting conflict retries (likely CLOSE-WAIT socket); proceeding to fatal notify", self.name)
+        except Exception as stop_error:
+            logger.warning(
+                "[%s] Failed stopping Telegram updater after exhausting conflict retries: %s", self.name, stop_error,
+                exc_info=True,
+            )
+        if not _already_fatal:
+            await self._handoff_polling_fatal_error()
+
