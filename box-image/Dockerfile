@@ -34,11 +34,27 @@ RUN install -d -o root -g root -m 0755 /opt/av-box
 COPY --chown=root:root --chmod=0755 supervisor.py /opt/av-box/supervisor.py
 COPY --chown=root:root --chmod=0644 hermes-env.names /opt/av-box/hermes-env.names
 
+# The supervisor's interpreter, by absolute path (push security review on main d8c57c4b, item 2): never a PATH lookup.
+# The base's PATH lists /opt/data/.local/bin, a folder the agent can write, after /opt/hermes/bin and
+# /opt/hermes/.venv/bin; a bare `python3` resolves there to /opt/hermes/.venv/bin/python3, a link to Debian's
+# /usr/bin/python3 (python3.13), root's. Read by docker create and export (never started) of F-37's cached image,
+# whose base label is nousresearch/hermes-agent:v2026.9.21; the pin's own digest is not in this repo. /usr/bin/python3
+# is that interpreter without the venv's site-packages: the supervisor is standard library only. The build fails
+# unless it resolves to a file root owns, in root's directories, none writable by group or other, and runs with -I.
+RUN set -eu; \
+    real="$(readlink -f /usr/bin/python3)"; \
+    for path in "$real" "$(dirname "$real")" /usr/bin /usr /; do \
+      [ "$(stat -c %u "$path")" = 0 ] && [ -z "$(find "$path" -maxdepth 0 -perm /022)" ] \
+        || { echo "not root's alone: $path" >&2; exit 1; }; \
+    done; \
+    /usr/bin/python3 -I -c 'import sys; assert sys.flags.isolated'
+
 # No EXPOSE: the box has no listener. It polls; nothing dials in.
 # Fly sends SIGINT first; the supervisor handles SIGINT and SIGTERM alike (spec 4.1).
 STOPSIGNAL SIGINT
 
 # The supervisor is the first process, as root; it starts `hermes gateway run` as hermes with only
 # the variables named in hermes-env.names, HOME=/home/hermes (hermes's passwd home, whatever the runtime set)
-# and that home as its working directory.
-ENTRYPOINT ["python3", "/opt/av-box/supervisor.py"]
+# and that home as its working directory. -I (isolated): no PYTHON* variable, no user site-packages, and not the
+# script's folder on sys.path; the supervisor imports only the standard library (box-image/tests/test_entrypoint.py).
+ENTRYPOINT ["/usr/bin/python3", "-I", "/opt/av-box/supervisor.py"]
