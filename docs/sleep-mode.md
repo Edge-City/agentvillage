@@ -14,7 +14,7 @@ In Agent Village v3 a resident's box is suspended or stopped when idle and woken
 | `install/jobs.ts set --enabled true` | Resumes the job | Refused `sleep-mode`, exit 2, nothing changed: a running job would fire on the ticker |
 | `install/jobs.ts add` | Creates the template job running | Creates it paused, and lists it |
 | A resident's resume (`pause-job.ts resume`) | Clears the hold and resumes the job | Clears the hold only (`sleepMode: true` in the reply); the job stays paused and `fire` runs it |
-| `platforms.telegram.extra.drop_pending_on_cold_boot` | Written `false` only when absent | Forced `false`, over a hand-set value too, and in a top-level `telegram:` block, which Hermes reads first: the message that woke a stopped box is pending at its cold start. No router `base_url` is written: Hermes keeps polling Telegram |
+| `platforms.telegram.extra.drop_pending_on_cold_boot` | Written `false` only when absent | Forced `false`, over a hand-set value too, and in a top-level `telegram:` block, which Hermes reads first; a YAML merge key (`<<`) on that path is first folded into plain keys as Hermes's PyYAML merges it: the message that woke a stopped box is pending at its cold start. No router `base_url` is written: Hermes keeps polling Telegram |
 
 ## The control plane's commands
 

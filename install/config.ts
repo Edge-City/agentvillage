@@ -401,6 +401,26 @@ export function configureHostedGateway(): void {
   console.log("→ hosted gateway: pairing mode, approvals off, no telegram restart pings, message timestamps on");
 }
 
+/**
+ * `value` with its YAML merge key folded in as PyYAML merges it (constructor.py
+ * `flatten_mapping`): the mapping's own keys win, then each merged mapping in
+ * list order, each folded first. A new mapping; `value` and the merged ones are
+ * not changed. Null when `<<` holds anything but a mapping or a list of
+ * mappings (PyYAML refuses such a file).
+ */
+export function foldYamlMerges(value: Record<string, unknown>): Record<string, unknown> | null {
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) if (key !== "<<") out[key] = item;
+  if (!("<<" in value)) return out;
+  const sources = Array.isArray(value["<<"]) ? value["<<"] : [value["<<"]];
+  for (const source of sources) {
+    const plain = isMapping(source) ? foldYamlMerges(source) : null;
+    if (!plain) return null;
+    for (const [key, item] of Object.entries(plain)) if (!(key in out)) out[key] = item;
+  }
+  return out;
+}
+
 /** Hermes `platforms.telegram.extra` key that decides whether a cold start discards the backlog. */
 export const TELEGRAM_COLD_BOOT_KEY = "drop_pending_on_cold_boot";
 
@@ -430,20 +450,37 @@ function isMapping(value: unknown): value is Record<string, unknown> {
  * of the day and the message that woke it is pending at the cold start, so the
  * key is forced `false`, over a hand-set value too (under `extra` and the
  * promoted copy), and in a top-level `telegram:` block, which Hermes reads
- * first. No router `base_url` is written: Hermes keeps polling Telegram itself.
+ * first. A YAML merge key on that path (the top level, `telegram`,
+ * `platforms`, `platforms.telegram` and their `extra`) is first folded into
+ * plain keys as PyYAML merges it (foldYamlMerges), so a value merged in is
+ * forced too and nothing else Hermes reads changes; a `<<` PyYAML could not
+ * merge (not a mapping) is left with the warning. No router `base_url` is
+ * written: Hermes keeps polling Telegram itself.
  */
 export function keepTelegramBacklogOnColdBoot(sleep: boolean = sleepModeOn()): void {
-  const doc: unknown = readConfig();
+  const read: unknown = readConfig();
   const skip = (why: string): void =>
     console.log(`→ warning: ${why}; left ${TELEGRAM_COLD_BOOT_KEY} unset`);
-  if (!isMapping(doc)) return skip("the top level of config.yaml is not a mapping");
+  if (!isMapping(read)) return skip("the top level of config.yaml is not a mapping");
+  // Under sleep mode a `<<` on the path is folded in (a new mapping, so an anchor's other users keep theirs).
+  let folded = false;
+  const fold = (value: Record<string, unknown>): Record<string, unknown> | null => {
+    if (!sleep || !("<<" in value)) return value;
+    const plain = foldYamlMerges(value);
+    if (plain) folded = true;
+    return plain;
+  };
+  const doc = fold(read);
+  if (!doc) return skip(`YAML merge key "<<" at the top of config.yaml that is not a mapping`);
 
   // Each level may be absent or null (treated as empty); anything else must be a plain mapping.
   const section = (parent: Record<string, unknown>, key: string, path: string): Record<string, unknown> | string => {
     const value = parent[key] ?? {};
     if (!isMapping(value)) return `${path} is not a mapping`;
-    if ("<<" in value) return `YAML merge key "<<" under ${path}; set it by hand if wanted`;
-    return value;
+    const plain = fold(value);
+    if (!plain || "<<" in plain) return `YAML merge key "<<" under ${path}; set it by hand if wanted`;
+    if (plain !== value) parent[key] = plain;
+    return plain;
   };
   const rawPlatforms = section(doc, "platforms", "platforms");
   if (typeof rawPlatforms === "string") return skip(rawPlatforms);
@@ -458,7 +495,10 @@ export function keepTelegramBacklogOnColdBoot(sleep: boolean = sleepModeOn()): v
   // message that woke the box dropped. A block Hermes could not merge cleanly gets the warning.
   let topForced = false;
   if (sleep && isMapping(doc.telegram)) {
-    const top = doc.telegram;
+    // Copies (a `<<` folded in), so a mapping an anchor shares is not changed for its other users.
+    const top = ("<<" in doc.telegram ? fold(doc.telegram) : { ...doc.telegram }) ?? doc.telegram;
+    if (isMapping(top.extra)) top.extra = ("<<" in top.extra ? fold(top.extra) : { ...top.extra }) ?? top.extra;
+    doc.telegram = top;
     for (const [path, holder] of [["telegram", top], ["telegram.extra", isMapping(top.extra) ? top.extra : {}]] as const) {
       if (!(key in holder) || holder[key] === false) continue;
       if ("<<" in top || "<<" in holder) {
@@ -473,7 +513,8 @@ export function keepTelegramBacklogOnColdBoot(sleep: boolean = sleepModeOn()): v
   const promotedStale = sleep && key in rawTelegram && rawTelegram[key] !== false;
   if (key in rawExtra || key in rawTelegram) {
     if (!sleep || (rawExtra[key] === false && !promotedStale)) {
-      if (topForced) writeConfig(doc);
+      if (topForced || folded) writeConfig(doc);
+      if (folded) console.log(`→ folded YAML merge keys on the telegram path into plain keys (sleep mode)`);
       console.log(`→ telegram ${key} already set; left as is`);
       return;
     }
