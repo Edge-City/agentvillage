@@ -1,0 +1,34 @@
+# The variables Hermes may see in the box image: the names only, one per line.
+# This is the named list of the box agent design, section 2.1 (N4): the keys the control plane's
+# tenantEnv sets today. The supervisor passes a name on only when the host env sets it; every other
+# host variable stops at the supervisor. A new name is a reviewed change to this file.
+HERMES_HOME
+HOME
+TZ
+OPENROUTER_API_KEY
+INDEX_API_KEY
+INDEX_MCP_URL
+HERMES_MODEL
+HERMES_MAX_TOKENS
+TELEGRAM_BOT_TOKEN
+GROQ_API_KEY
+EDGEOS_API_KEY
+EDGEOS_BEARER_TOKEN
+TENANT_ID
+TENANT_EMAIL
+CONTROL_PLANE_URL
+LANDING_URL
+# calendarEnv's keys
+EDGEOS_API_BASE
+AV_POPUP_ID
+AV_PORTAL_URL
+AV_WELCOME_REASON
+HERMES_TIMEZONE
+# ingestSandboxVars's URL keys (AV_RATE_CARDS is a .env line, not a variable)
+AV_EVENTS_URL
+AV_BACKUP_URL
+AV_MINI_APPS_OFFERED
+PATH
+LANG
+# The community's zone (skills/index-network/scripts/community.ts), when the host sets it rather than .env
+AV_COMMUNITY_TIMEZONE
