@@ -18,8 +18,9 @@ It owns two children, started in this order: approvald (the approval daemon's la
     approvald only ever sees the pin. A pin that fails: `av-box: refuse reason=store-pin`, exit 78. The pin is
     made once and detached on every way out. Then SOCKET_DIR is made fresh (emptied of the endpoint approvald
     binds, owned by approvald, 0755), so an endpoint there can only come from the approvald started next.
-    approvald starts as its own user, in the pinned store, with HOME, TMPDIR and PATH only, through the control plane's own loop form: a shell that sources the env
-    file and execs the launcher. The supervisor never reads, parses or logs the env file's values.
+    approvald starts as its own user, in the pinned store, with HOME, TMPDIR and PATH only, through the control
+    plane's own loop form: a shell that sources the env file and execs the launcher. The supervisor never reads,
+    parses or logs the env file's values.
   - It waits, polling every 0.2 s for at most AV_BOX_APPROVALD_READY_S (default 30 s), until SOCKET exists, is a
     unix-domain endpoint (S_ISSOCK) and approvald's uid owns it. approvald exits first, or the bound passes:
     approvald's group is stopped, `av-box: approvald not ready`, exit 69, and the gateway never starts.
@@ -808,8 +809,18 @@ class Events:
         pass  # the wake-up pipe is what matters
 
     def track(self, popen):
+        """Watch a child just started. A status left under its pid (an earlier child that had the same pid) is
+        dropped first: a tracked pid never carries an old status. No reap runs between the start and this call, so
+        no status of this child can be lost here."""
+        self.exited.pop(popen.pid, None)
         self.ours.add(popen.pid)
         return popen
+
+    def forget(self, pid):
+        """A child whose exit has been handled: no longer ours, its status gone, so a later child that gets the same
+        pid is never read as exited. Only for a child nothing will wait on or signal again."""
+        self.exited.pop(pid, None)
+        self.ours.discard(pid)
 
     def reap(self):
         """Reap every child that has exited, orphans included (the first process must); never blocks."""
@@ -1064,6 +1075,7 @@ def run_children(events, command, env, ids, home, grace, approvald_grace, ready_
                     say("av-box: gateway restart limit")
                     stop_approvald(events, approvald.pid, approvald_grace)
                     return EX_UNAVAILABLE
+                events.forget(gateway.pid)  # handled: its pid may come back for a later child
                 gateway = None  # started again at the top, unless a stop or approvald's exit comes first
                 continue
             stop_approvald(events, approvald.pid, approvald_grace)
