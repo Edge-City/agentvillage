@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { COMMUNITY_TIMEZONE_VAR, DEFAULT_COMMUNITY_TIMEZONE, communityTimeZone, refusedCommunityTimeZone } from "../community";
+import { COMMUNITY_TIMEZONE_VAR, DEFAULT_COMMUNITY_TIMEZONE, communityTimeZone, communityTimeZoneRaw, refusedCommunityTimeZone } from "../community";
 import { villageDay } from "../passes";
 import { INDIA_END_MS, POST_VILLAGE_KEYS, postVillageAllowed } from "../post-village-policy";
 
@@ -75,6 +75,38 @@ describe("where the value is read: $HERMES_HOME/.env first, as Hermes loads it, 
       expect(communityTimeZone(env)).toBe(DEFAULT_COMMUNITY_TIMEZONE);
       // Without HERMES_HOME no file is read.
       expect(communityTimeZone({ [COMMUNITY_TIMEZONE_VAR]: "Europe/London" })).toBe("Europe/London");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a raw .env, parsed as Hermes loads it (community-dotenv-vectors.json; review S1)", () => {
+  const DOTENV = JSON.parse(readFileSync(join(import.meta.dir, "community-dotenv-vectors.json"), "utf8")) as {
+    cases: { case: string; dotenv: string; env: Record<string, string>; environ: string | null }[];
+  };
+
+  test("each file leaves the value Hermes's loader leaves: inline comments, ${VAR}, quotes, multi-line values", () => {
+    expect(DOTENV.cases.length).toBeGreaterThan(20);
+    const home = mkdtempSync(join(tmpdir(), "agentvillage-community-"));
+    try {
+      for (const { case: name, dotenv, env, environ } of DOTENV.cases) {
+        writeFileSync(join(home, ".env"), dotenv);
+        expect([name, communityTimeZoneRaw({ ...env, HERMES_HOME: home }) ?? null]).toEqual([name, environ]);
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("the zone used follows: a commented or interpolated Los Angeles line is Los Angeles, not India", () => {
+    const home = mkdtempSync(join(tmpdir(), "agentvillage-community-"));
+    try {
+      writeFileSync(join(home, ".env"), `${COMMUNITY_TIMEZONE_VAR}=America/Los_Angeles # community\n`);
+      expect(communityTimeZone({ HERMES_HOME: home })).toBe("America/Los_Angeles");
+      writeFileSync(join(home, ".env"), `ZONE=America/Los_Angeles\n${COMMUNITY_TIMEZONE_VAR}=\${ZONE}\n`);
+      expect(communityTimeZone({ HERMES_HOME: home })).toBe("America/Los_Angeles");
+      expect(refusedCommunityTimeZone({ HERMES_HOME: home })).toBeNull();
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
