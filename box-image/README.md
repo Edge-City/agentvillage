@@ -67,7 +67,9 @@ They run the supervisor directly, without Docker and without root: the names-onl
 code, the exit on each signal (with a child that flushes and with one that ignores the signal), the
 refusals, the home (`test_home.py`, with the user faked as this uid and a home in the test's folder; the
 hand-over of a root-owned home is called directly with `os.fchown` recorded), and that the source has no
-listener.
+listener. The home tests point the supervisor's `WALK_ROOT` (where the check of the directories above the home
+starts; the literal `"/"` in the image, set by no env variable) at their own folder, so they pass wherever pytest's
+temp folder lives: CI's `/tmp` is 1777, which the walk from `/` refuses, and one test holds exactly that.
 
 ## What needs a built image to check
 

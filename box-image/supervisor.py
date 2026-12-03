@@ -63,6 +63,10 @@ SHARE_LABEL_SHAPE = re.compile(r"[A-Z0-9](?:[A-Za-z0-9 .-]{0,62}[A-Za-z0-9])?")
 #: directory: ensure_home hands its top to the user, as root, before the drop.
 HOME_MODE = 0o700  # a home made here: useradd -m's on Debian trixie, the base's distribution (Railway's, by cp notes)
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+#: Where ensure_home's walk starts, itself checked like every directory below it: "/" in the image, always. A
+#: constant in this root-owned file, read from no env variable and no file, so neither the host env nor the agent can
+#: move it; only a test that imports the module points it at its own folder (CI's /tmp is 1777, not root's).
+WALK_ROOT = "/"
 
 
 def log(message):
@@ -144,7 +148,7 @@ def ensure_home(home, uid, gid):
       - a link, not a directory, or anyone else's: ValueError, and the box does not start.
     Nothing inside the home is ever read, followed, chowned or chmodded: no recursion.
 
-    Why the agent cannot point this at something else: every directory from / down to the home's parent must be a
+    Why the agent cannot point this at something else: every directory from / (WALK_ROOT) to the home's parent must be a
     real directory owned by root (or this process) and writable by no group or other, so only root can rename,
     replace or plant the entries the home is reached through (/ and /home in the image; /home/hermes is a mount point
     or an image directory under them). Each is opened from the one above with O_NOFOLLOW, never by path, so a link
@@ -153,10 +157,13 @@ def ensure_home(home, uid, gid):
     parts = home.split("/")
     if not home.startswith("/") or len(parts) < 2 or any(part in ("", ".", "..") for part in parts[1:]):
         raise ValueError(f"the home {home!r} is not a plain absolute path below /")
+    above = [] if WALK_ROOT == "/" else WALK_ROOT.split("/")[1:]  # [] in the image
+    if parts[1:len(above) + 1] != above or len(parts) < len(above) + 2:
+        raise ValueError(f"the home {home} is not below {WALK_ROOT}")
     trusted = {0, os.geteuid()}
-    fd = os.open("/", DIR_FLAGS)
+    fd = os.open(WALK_ROOT, DIR_FLAGS)
     try:
-        for name in [None, *parts[1:-1]]:
+        for name in [None, *parts[len(above) + 1:-1]]:  # None: WALK_ROOT itself, checked like the rest
             if name is not None:
                 parent, fd = fd, _open_dir(name, fd, home)
                 os.close(parent)
