@@ -43,6 +43,7 @@ import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { archivePushOn } from "./archive_option";
 import { sleepModeOn } from "./config";
 import { hermesBin, hermesExecEnv } from "./hermes_cli";
 import { resolveHermesPython } from "./install_approval";
@@ -1209,6 +1210,24 @@ export const QUIESCE_STEP_TIMEOUT_EXIT = 3;
 
 // ── main ────────────────────────────────────────────────────────────────────
 
+/**
+ * Discord spec slice 7 (7.5, 7.6): with the archive pusher's switch on (install/archive_option.ts: AV_ARCHIVE_PUSH in
+ * the process environment, on a relay-only box), a wake also starts the pusher's `start` trigger, detached, and the
+ * line gains `archive: "spawned"` (or `spawn-failed`, `as-root`). With the switch off nothing is imported, spawned or
+ * added: the wake is exactly what it was. Never fails the wake.
+ */
+export async function withArchivePush(result: Result, env: NodeJS.ProcessEnv = process.env,
+  spawnStart?: (env: NodeJS.ProcessEnv) => string): Promise<Result> {
+  if (!archivePushOn(env)) return result;
+  let archive: string;
+  try {
+    archive = (spawnStart ?? (await import("./archive_push")).spawnStart)(env);
+  } catch {
+    archive = "spawn-failed";
+  }
+  return { ...result, out: { ...result.out, archive } };
+}
+
 /** Commands that always exit 0: a fault is reported as `{"<command>": "fault"}`. quiesce answers its own faults (quiesceCommand). */
 const NEVER_FAIL = new Set(["wake"]);
 
@@ -1216,7 +1235,7 @@ export async function runSleepCommand(argv: string[], home: string = hermesHome(
   const [command, ...rest] = argv;
   try {
     if (command === "jobs" && rest.length === 0) return ok(sleepJobs(home));
-    if (command === "wake") return await wakeCommand(home, undefined, undefined, undefined, undefined, rest);
+    if (command === "wake") return withArchivePush(await wakeCommand(home, undefined, undefined, undefined, undefined, rest));
     if (command === "quiesce" && rest.length === 0) return quiesceCommand(home);
     if (command === "hold") {
       // Exactly `--for <seconds>`, 1 to HOLD_MAX_S, digits only; then sleep mode, read as `fire` reads it.
