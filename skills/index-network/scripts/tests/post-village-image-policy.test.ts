@@ -4,8 +4,11 @@
  * file, no write bit for group or others, at most 4096 bytes, not a link) and parsed as today's shape; anything else
  * refuses every covered job, and the agent's own home file is not read. With no file, today's reader, byte for byte.
  * Tests point the image path at a file of their own, owned by this process (the hook's owner).
+ * post-village-image-policy-vectors.json holds the cases both readers must answer alike; the Python reader's test
+ * (plugins/village-bridge/tests/test_post_village_policy.py) reads the same file.
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -149,6 +152,82 @@ test("an lstat error other than ENOENT (a file where the folder should be) count
   expect(readPostVillagePolicy(home)).toStrictEqual({ status: "invalid", source: "image" });
   expect(readsHomeFile(() => readPostVillagePolicy(home))).toBe(false);
 });
+
+// ── the shared vectors: the Python reader's test (plugins/village-bridge/tests/test_post_village_policy.py) reads the same file ──
+
+type ImageVector = {
+  name: string;
+  image: { kind: string; text?: string; base64?: string; pad_to?: number; mode?: string; owner?: "hook" | "other"; skip_as_root?: boolean };
+  home: "all" | "invalid" | "missing";
+  want: { status: "ok" | "invalid" | "missing"; enabled?: string[]; source: "image" | null; home_read: boolean | null };
+};
+const VECTORS = JSON.parse(readFileSync(join(import.meta.dir, "post-village-image-policy-vectors.json"), "utf8")) as {
+  home_all: string;
+  home_invalid: string;
+  cases: ImageVector[];
+};
+
+test("the shared vectors' home file enables every key, so a wrong fallback shows", () => {
+  expect(JSON.parse(VECTORS.home_all)).toEqual({ version: 1, enabled: [...POST_VILLAGE_KEYS] });
+  expect(VECTORS.cases.length).toBeGreaterThan(0);
+});
+
+/** Puts the vector's image file (or its absence) at `image`, and points the hook at the path it reads. */
+function placeImage(spec: ImageVector["image"]): void {
+  const mode = parseInt(spec.mode ?? "0644", 8);
+  let path = image;
+  if (spec.kind === "file") {
+    let bytes = spec.base64 !== undefined ? Buffer.from(spec.base64, "base64") : Buffer.from(spec.text!, "utf8");
+    if (spec.pad_to !== undefined) bytes = Buffer.concat([bytes, Buffer.alloc(spec.pad_to - bytes.length, 0x20)]);
+    writeFileSync(image, bytes);
+    chmodSync(image, mode);
+  } else if (spec.kind === "link_to_valid") {
+    const real = join(root, "real.json");
+    writeFileSync(real, spec.text!);
+    chmodSync(real, 0o644);
+    symlinkSync(real, image);
+  } else if (spec.kind === "dangling_link") {
+    symlinkSync(join(root, "no-such-target.json"), image);
+  } else if (spec.kind === "directory") {
+    mkdirSync(image);
+  } else if (spec.kind === "fifo") {
+    expect(spawnSync("mkfifo", [image]).status).toBe(0);
+    chmodSync(image, mode);
+  } else if (spec.kind === "not_a_directory") {
+    writeFileSync(join(root, "a-file"), "x");
+    path = join(root, "a-file", "post-village-policy.json");
+  } else if (spec.kind === "missing_folder") {
+    path = join(root, "no-such-folder", "post-village-policy.json");
+  } else if (spec.kind !== "missing") {
+    throw new Error(`unknown image kind ${spec.kind}`);
+  }
+  usePostVillageImageFileForTests(path, spec.owner === "other" ? me + 1 : me);
+}
+
+for (const c of VECTORS.cases) {
+  test.skipIf(Boolean(c.image.skip_as_root) && me === 0)(`shared vector: ${c.name}`, () => {
+    if (c.home === "all") writeFileSync(homeFile(), VECTORS.home_all);
+    else if (c.home === "invalid") writeFileSync(homeFile(), VECTORS.home_invalid);
+    placeImage(c.image);
+    const source = c.want.source === "image" ? { source: "image" } : {};
+    const want = c.want.status === "ok"
+      ? { status: "ok", policy: { version: 1, enabled: c.want.enabled }, ...source }
+      : { status: c.want.status, ...source };
+    expect(readPostVillagePolicy(home)).toStrictEqual(want as ReturnType<typeof readPostVillagePolicy>);
+    expect(postVillageImagePolicyPresent()).toBe(c.want.source === "image");
+    for (const key of POST_VILLAGE_KEYS) {
+      const allowed = c.want.status === "ok" && c.want.enabled!.includes(key);
+      expect([key, postVillageAllowed(home, key, AFTER)]).toEqual([key, allowed]);
+      expect([key, postVillageRuntimeAllowed(home, key, AFTER)]).toEqual([key, allowed]);
+    }
+    if (c.want.home_read !== null) {
+      expect(readsHomeFile(() => {
+        readPostVillagePolicy(home);
+        for (const key of POST_VILLAGE_KEYS) postVillageRuntimeAllowed(home, key, AFTER);
+      })).toBe(c.want.home_read);
+    }
+  });
+}
 
 // ── the operator command ──
 
