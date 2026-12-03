@@ -6,7 +6,8 @@ import { DIGEST_CRON_SPECS, KNOWLEDGE_SYNC_JOB, reconcileDigestCronJobs } from "
 
 // v3 sleep mode (AV_SLEEP_MODE): the 30-minute knowledge sync is not on Hermes's ticker (48 firings
 // a day, each of which would wake or keep awake a sleeping box). It is not installed at all, and an
-// existing one is removed as retired; `bun install/sleep.ts wake` runs it when stale. Off, nothing changes.
+// existing one is removed as retired; `bun install/sleep.ts wake` syncs only the community pack the
+// control plane names on its command line (docs/sleep-mode.md). Off, nothing changes.
 
 const keys = ["HERMES_HOME", "HERMES_BIN", "INDEX_API_KEY", "TOKEN_USAGE_AUDIT_CRON", "FAKE_HERMES_FAIL", "FAKE_HERMES_NOOP", "FAKE_HERMES_PAUSED", "PENDING_ALERT_ENABLED", "AV_SLEEP_MODE"];
 let saved: Record<string, string | undefined>;

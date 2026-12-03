@@ -8,7 +8,7 @@ In Agent Village v3 a resident's box is suspended or stopped when idle and woken
 
 | Step | Off (today) | On |
 |---|---|---|
-| Knowledge sync (`Edge — knowledge sync`) | Ticker job every 30 minutes (48 a day) | Not installed (an existing one is removed as retired). `bun install/sleep.ts wake` runs it at a wake when its last run is over 30 minutes old: at most one run per wake |
+| Knowledge sync (`Edge — knowledge sync`) | Ticker job every 30 minutes (48 a day) | Not installed (an existing one is removed as retired). No Edge City India sync at all: `bun install/sleep.ts wake` syncs only the community pack the control plane names on its command line, and a wake with no pack syncs nothing (below) |
 | `platforms.telegram.extra.drop_pending_on_cold_boot` | Written `false` only when absent | Forced `false`, over a hand-set value too, and in a top-level `telegram:` block, which Hermes reads first: the message that woke a stopped box is pending at its cold start. No router `base_url` is written: Hermes keeps polling Telegram |
 
 ## The control plane's commands
@@ -23,4 +23,35 @@ Each prints one JSON line. Exit codes: 0 done, 1 a step failed, 2 refused before
 
 | Command | When | What |
 |---|---|---|
-| `wake` | Right after a box starts or resumes | The knowledge sync, when its last run (the newer of `knowledge/edge-india/_sync.json` `checked_at` and the `av-events/knowledge/sync.jsonl` time) is over 30 minutes old, or more than a minute in the future. At most about 90 s, the sync's own budget. Always exit 0. An empty `KNOWLEDGE_SNAPSHOT_URL=` makes it a no-op (`unconfigured`) |
+| `wake [pack arguments]` | Right after a box starts or resumes | Under sleep mode: the community knowledge pack named by the arguments, or nothing (below). Off: the Edge City India sync when stale, as before. Always exit 0 |
+
+### `wake` and the community knowledge pack
+
+A pack is a set of Markdown files in the format the Edge City India snapshot uses (`manifest.json`, `index.md`, the documents, `SNAPSHOT.json`), published at a URL pinned to a git commit. The control plane builds the arguments from its own `communities` row, so the agent cannot change what is fetched (`$HERMES_HOME/.env` is never read for a pack: `KNOWLEDGE_SNAPSHOT_URL` and `KNOWLEDGE_SNAPSHOT_HOSTS` do not apply):
+
+```sh
+bun install/sleep.ts wake --pack-set community --pack-url <manifest URL> --pack-sha <its sha256>
+bun install/sleep.ts wake --pack-set community --pack none     # the community has no pack
+bun install/sleep.ts wake                                       # no pack argument
+```
+
+| Under sleep mode | What happens | `knowledgeSync` | `pack.status` |
+|---|---|---|---|
+| `--pack-set S --pack-url U --pack-sha H` | The knowledge sync for set `S` (`knowledge/S/`, the previous copy in `knowledge-prev/S/`) pinned to `U` at `H`. When the copy on disk is `U` at `H` and whole (every file a regular file matching its stored `SNAPSHOT.json`, nothing extra or missing), nothing is fetched. Otherwise the set is fetched in full and kept only when the manifest's sha256 is `H`; else the copy on disk stays as it was | the sync's status (`ok`, `unchanged`, `failed`, ...) with `reason` (`pinned`, `written`, `pin-mismatch`, ...) | `current`, or `failed` with `code` |
+| `--pack-set S --pack none` | `knowledge/S/` moves to `knowledge-prev/S/` (marked switched off, so no later run brings it back) and `knowledge/index.md` is regenerated. No request | `off` (`reason` `moved`, or `absent` when there was no set) | `off` |
+| no argument | Nothing: no sync, no request. In particular no fallback to `KNOWLEDGE_SNAPSHOT_URL` or the Edge City India default | `no-pack` | `none` |
+| anything else | Nothing is synced | `refused`, `reason` = the code | `invalid`, with `code` |
+
+**No staleness rule for a pack.** A wake with a pack runs the pinned sync every time, whatever the age of the last run (the 30-minute rule is the off path's). A pinned copy that is whole costs no request, only hashing its files (a few tens of milliseconds for a pack of about 200 KB), and checking every wake means a copy changed on disk, or a new pin from the control plane, is put right at the next wake instead of up to 30 minutes later.
+
+**Arguments**, strictly: `--flag value` pairs (not `--flag=value`), each flag once, in any order. The set name follows the provider id rule (`^[a-z0-9][a-z0-9-]{1,40}$`); the sha is 64 lowercase hex; the URL must pass the sync's own fetch allowlist (https; on `raw.githubusercontent.com` only under `/Edge-City/` or `/p2p-lanes/edge-agent-skill/`). Codes: `unknown-argument`, `missing-value`, `duplicate-argument`, `no-pack-set`, `bad-pack-set`, `bad-pack-value` (`--pack` with anything but `none`), `pack-none-with-url`, `no-pack` (`--pack-set` alone), `sha-without-url`, `url-without-sha`, `bad-pack-sha`, `bad-pack-url`.
+
+**The line** keeps its keys and gains `pack`: `{"set": S, "status": ..., "sha": <the manifest sha256 the box's copy of S now holds, or null>, "code": ...}` (`set` only when one was given, `code` only for `failed`, `invalid` and `ignored`), so the control plane can record which version each box holds. For example:
+
+```json
+{"ok":true,"knowledgeSync":"unchanged","reason":"pinned","pack":{"set":"community","status":"current","sha":"<64 hex>"}}
+{"ok":true,"knowledgeSync":"no-pack","pack":{"status":"none","sha":null}}
+```
+
+**Sleep mode off** (today's boxes): `wake` with no argument prints exactly what it did before, and runs the Edge City India sync when its last run (the newer of `knowledge/edge-india/_sync.json` `checked_at` and the `av-events/knowledge/sync.jsonl` time) is over 30 minutes old, or more than a minute in the future (at most about 90 s, the sync's own budget; an empty `KNOWLEDGE_SNAPSHOT_URL=` makes it a no-op, `unconfigured`). With arguments it does the same, reads none of them, and adds `"pack":{"status":"ignored","code":"sleep-mode-off","sha":null}`.
+

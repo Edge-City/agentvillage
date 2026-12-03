@@ -141,6 +141,9 @@
  *     the run is accepted only when the fetched manifest's sha256 equals the
  *     pin: else `failed`, reason `pin-mismatch`, before any other file is
  *     fetched, the current set untouched.
+ *   `retireKnowledgeSet` (the wake's `--pack none`): the set moves to
+ *     `knowledge-prev/<set>/`, marked `.retired` so that a later run's crash
+ *     recovery never brings it back, and `knowledge/index.md` is regenerated.
  */
 
 import { createHash, randomBytes } from "node:crypto";
@@ -155,6 +158,8 @@ export const MANIFEST_FILE = "manifest.json";
 export const SET_NAME_RE = /^[a-z0-9][a-z0-9-]{1,40}$/;
 /** A pinned manifest sha256. */
 export const PIN_SHA256_RE = /^[0-9a-f]{64}$/;
+/** In `knowledge-prev/<set>/`: the set was switched off (retireKnowledgeSet), not left by a killed swap. */
+export const RETIRED_MARKER = ".retired";
 export const FILE_CAP_BYTES = 2 * 1024 * 1024;
 export const TOTAL_CAP_BYTES = 20 * 1024 * 1024;
 export const FETCH_TIMEOUT_MS = 20_000;
@@ -667,11 +672,12 @@ function pinnedIntact(home: string, set: string, state: SyncState, source: strin
 /**
  * Before any work, under the lock: a run killed between the two renames of a
  * swap left no current set and the previous one, so the previous one comes
- * back; temp directories a killed run left behind are removed.
+ * back (never a set switched off: its previous copy carries RETIRED_MARKER);
+ * temp directories a killed run left behind are removed.
  */
 function recover(home: string, set: string): void {
   const dir = knowledgeDir(home);
-  if (!existsSync(currentSetDir(home, set)) && existsSync(previousSetDir(home, set))) {
+  if (!existsSync(currentSetDir(home, set)) && existsSync(previousSetDir(home, set)) && !existsSync(join(previousSetDir(home, set), RETIRED_MARKER))) {
     try {
       renameSync(previousSetDir(home, set), currentSetDir(home, set));
     } catch {
@@ -985,6 +991,73 @@ export async function runKnowledgeSync(options: SyncOptions): Promise<SyncResult
   }
   appendSyncLog(options.home, result);
   return result;
+}
+
+export interface RetireResult {
+  /** `off`: no set is left in knowledge/; `skipped`: another run holds the set's lock; `failed`: see reason. */
+  status: "off" | "skipped" | "failed";
+  /** `moved`, `absent` (there was no set), `locked`, `bad-set`, `write-failed`. */
+  reason: string;
+  /** The `knowledge/index.md` step's outcome, when it ran. */
+  index?: string;
+}
+
+/**
+ * Switch a set off (the v3 wake's `--pack none`): under the set's lock, move
+ * `knowledge/<set>/` to `knowledge-prev/<set>/` (replacing what was there),
+ * marked RETIRED_MARKER first so the move is one rename and a later run never
+ * restores it, then regenerate `knowledge/index.md`. A set that is not a real
+ * directory (a symlink) is removed, never followed. No request, no log line.
+ * Never throws.
+ */
+export async function retireKnowledgeSet(options: { home: string; set: string; knowledgeIndex?: SyncOptions["knowledgeIndex"] }): Promise<RetireResult> {
+  const { home, set } = options;
+  if (typeof set !== "string" || !SET_NAME_RE.test(set)) return { status: "failed", reason: "bad-set" };
+  let out: RetireResult;
+  try {
+    if (!existsSync(knowledgeDir(home))) {
+      out = { status: "off", reason: "absent" };
+    } else {
+      const lock = acquireLock(home, set, Date.now());
+      if (!lock) return { status: "skipped", reason: "locked" };
+      try {
+        const current = currentSetDir(home, set);
+        const isDir = (path: string): boolean | null => {
+          try {
+            return lstatSync(path).isDirectory();
+          } catch {
+            return null;
+          }
+        };
+        // With no set to move, a copy already in prev is marked off too, so no later recovery restores it.
+        const markPrev = (): void => {
+          if (isDir(previousSetDir(home, set))) writeFileSync(join(previousSetDir(home, set), RETIRED_MARKER), "", { mode: 0o600 });
+        };
+        const kind = isDir(current);
+        if (kind === null) {
+          markPrev();
+          out = { status: "off", reason: "absent" };
+        } else if (!kind) {
+          // Not a set this sync wrote (a symlink, a file): removed, never followed.
+          rmSync(current, { force: true });
+          markPrev();
+          out = { status: "off", reason: "moved" };
+        } else {
+          writeFileSync(join(current, RETIRED_MARKER), "", { mode: 0o600 });
+          mkdirSync(previousRoot(home), { recursive: true, mode: 0o700 });
+          rmSync(previousSetDir(home, set), { recursive: true, force: true });
+          renameSync(current, previousSetDir(home, set));
+          out = { status: "off", reason: "moved" };
+        }
+      } finally {
+        rmSync(lock, { recursive: true, force: true });
+      }
+    }
+  } catch {
+    return { status: "failed", reason: "write-failed" };
+  }
+  out.index = await refreshKnowledgeIndex({ home, knowledgeIndex: options.knowledgeIndex });
+  return out;
 }
 
 export function wakeLine(result: SyncResult): string {
