@@ -2,6 +2,9 @@
 # This is the named list of the box agent design, section 2.1 (N4): the keys the control plane's
 # tenantEnv sets today. The supervisor passes a name on only when the host env sets it; every other
 # host variable stops at the supervisor. A new name is a reviewed change to this file.
+# HERMES_HOME reaches Hermes from this list only when the supervisor drops to no user (a run outside the image):
+# in the image the supervisor gives Hermes <passwd home>/.hermes whatever the host env says (the pinned base's
+# image config sets /opt/data, which is off the box's volume).
 HERMES_HOME
 # HOME is not here, though tenantEnv sets it: the supervisor gives Hermes its user's passwd home
 # (/home/hermes in the image) whatever the host env says (a container runtime sets root's /root).
