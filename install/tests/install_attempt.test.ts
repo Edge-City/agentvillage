@@ -411,19 +411,100 @@ for (const [name, setup, check] of failingEnds) {
   }, 60_000);
 }
 
-for (const [which, ref] of [["the same image ref", REF], ["another ref", OTHER_REF]] as const) {
-  test(`a failed install leaves an earlier receipt naming ${which} alone`, () => {
-    mkdirSync(events, { mode: 0o700 });
-    const receipt = join(events, "installed-overlay-ref");
-    writeFileSync(receipt, `${ref}\n`, { mode: 0o644 });
-    const before = snapshot(receipt);
+// ---- An earlier receipt: gone before the install changes anything (the supervisor holds until success) ----
+
+const RECEIPT_CASES = [["the same image ref", REF], ["another ref", OTHER_REF]] as const;
+
+function earlierReceipt(ref: string): string {
+  mkdirSync(events, { recursive: true, mode: 0o700 });
+  const receipt = join(events, "installed-overlay-ref");
+  writeFileSync(receipt, `${ref}\n`, { mode: 0o644 });
+  return receipt;
+}
+
+for (const [which, ref] of RECEIPT_CASES) {
+  test(`a failed install removes an earlier receipt naming ${which}: no receipt after it, so the box stays in HOLD`, () => {
+    const receipt = earlierReceipt(ref);
     const out = run(["--attempt", "fail-2"], { AV_APPROVAL_HERMES_PYTHON: join(aux, "project.sh") });
     expect(out.code).toBe(1);
     expect(record().state).toBe("failed");
-    expect(snapshot(receipt)).toEqual(before);
-    expect(readFileSync(receipt, "utf8")).toBe(`${ref}\n`);
+    expect(existsSync(receipt)).toBe(false);
+    expect(leftovers()).toEqual([]);
+  }, 60_000);
+
+  test(`a success over an earlier receipt naming ${which}: the receipt is this install's, the image's ref`, () => {
+    const receipt = earlierReceipt(ref);
+    const before = statSync(receipt).ino;
+    const out = run(["--attempt", "again-1"]);
+    expect({ code: out.code, stderr: out.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(record()).toMatchObject({ attempt: "again-1", image_ref: REF, state: "succeeded" });
+    expect(readFileSync(receipt, "utf8")).toBe(`${REF}\n`);
+    expect(mode(receipt)).toBe(0o644);
+    expect(statSync(receipt).ino).not.toBe(before);
   }, 60_000);
 }
+
+test("a re-install of the same ref killed half-way: the earlier receipt is gone once the record says running, a restart finds none (HOLD), and the next attempt writes it again", async () => {
+  // The first install succeeds: the box would start (the receipt equals the image's ref).
+  const ok = run(["--attempt", "first-ok"]);
+  expect(ok.code).toBe(0);
+  const receipt = join(events, "installed-overlay-ref");
+  expect(readFileSync(receipt, "utf8")).toBe(`${REF}\n`);
+
+  // P6 failed, so the control plane runs P5 again on the same image; it is held half-way, after files changed.
+  const again = start(["--attempt", "re-1"]);
+  await waitFor("the held step", () => reachedPids().length === 1);
+  expect(record()).toMatchObject({ attempt: "re-1", pid: again.pid, state: "running" });
+  expect(existsSync(receipt)).toBe(false);
+
+  // The machine dies here. What a restart finds: no receipt, so the supervisor holds
+  // (box-image/supervisor.py _ready: install-ref-missing; test_b2.py pins that word for a missing receipt).
+  process.kill(again.pid, "SIGKILL");
+  expect((await again.done()).code).not.toBe(0);
+  expect(existsSync(receipt)).toBe(false);
+  expect(record()).toEqual({ attempt: "re-1", pid: again.pid, image_ref: REF, state: "running", started_at: expect.stringMatching(ISO), ended_at: null });
+  expect(readJson(join(events, "install.lock"))).toMatchObject({ attempt: "re-1", pid: again.pid });
+
+  // Once the read shows it ended, a new attempt finishes it and the receipt is back.
+  const next = run(["--attempt", "re-2"]);
+  expect({ code: next.code, stderr: next.stderr }).toEqual({ code: 0, stderr: "" });
+  expect(record()).toMatchObject({ attempt: "re-2", state: "succeeded" });
+  expect(readFileSync(receipt, "utf8")).toBe(`${REF}\n`);
+  expect(existsSync(join(events, "install.lock"))).toBe(false);
+  expect(leftovers()).toEqual([]);
+}, 120_000);
+
+test("a refused attempt leaves an earlier receipt alone: a live holder (exit 4) and a missing image ref (exit 2)", () => {
+  const receipt = earlierReceipt(REF);
+  writeFileSync(join(events, "install.lock"), `${JSON.stringify({ attempt: "live-9", pid: process.pid, token: "t", started_at: "2026-12-01T00:00:00.000Z" })}\n`);
+  const before = snapshot(home);
+  expect(run(["--attempt", "new-9"])).toEqual({ code: 4, stdout: runningLine("live-9"), stderr: "" });
+  expect(snapshot(home)).toEqual(before);
+  rmSync(join(aux, "OVERLAY_REF"));
+  expect(run(["--attempt", "new-10"])).toEqual({ code: 2, stdout: '{"ok":false,"error":"image-ref-missing"}\n', stderr: "" });
+  expect(snapshot(home)).toEqual(before);
+  expect(readFileSync(receipt, "utf8")).toBe(`${REF}\n`);
+}, 60_000);
+
+// macOS only: a user-immutable file (chflags uchg) is one its owner cannot unlink; Linux needs root for that.
+test.skipIf(process.platform !== "darwin")("an earlier receipt that cannot be removed: exit 2 attempt-setup-failed, state failed, the lock released, nothing installed", () => {
+  const receipt = earlierReceipt(REF);
+  const flags = (how: string) => Bun.spawnSync(["/usr/bin/chflags", how, receipt]).exitCode;
+  expect(flags("uchg")).toBe(0);
+  try {
+    const out = run(["--attempt", "stuck-1"]);
+    expect(out.code).toBe(2);
+    expect(out.stdout).toBe('{"ok":false,"error":"attempt-setup-failed"}\n');
+    expect(out.stderr).toMatch(/^error: install attempt stuck-1: the earlier receipt \(av-events\/installed-overlay-ref\) could not be removed \(E[A-Z]+\)\n$/);
+    expect(record()).toMatchObject({ attempt: "stuck-1", state: "failed", ended_at: expect.stringMatching(ISO) });
+    expect(existsSync(join(events, "install.lock"))).toBe(false);
+    expect(existsSync(join(home, "SOUL.md"))).toBe(false);
+    expect(readFileSync(receipt, "utf8")).toBe(`${REF}\n`);
+    expect(leftovers()).toEqual([]);
+  } finally {
+    expect(flags("nouchg")).toBe(0);
+  }
+}, 60_000);
 
 // ---- Two installers ----
 

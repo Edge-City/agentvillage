@@ -186,14 +186,15 @@ On a v3 image box the control plane runs the install over an exec whose answer c
 2. `$HERMES_HOME/av-events/` is made if missing (0700). A link or a non-directory there, or at the lock's path: exit 2, `{"ok":false,"error":"attempt-path-invalid"}`. An I/O failure while the lock or the record is set up: exit 2, `{"ok":false,"error":"attempt-setup-failed"}`, with the reason on stderr.
 3. The exclusive lock `av-events/install.lock` is taken. When a live installer holds it (its pid is alive and, where `/proc` exists, its command line runs `install/install.ts`), nothing is changed and the answer is exit 4, `{"ok":false,"error":"install-running","attempt":"<the running attempt's id>"}`. A lock whose holder is dead is taken over. Two installers started together: exactly one proceeds.
 4. `av-events/install-attempt.json` (0600) is written: `{"attempt":"<id>","pid":<n>,"image_ref":"<40 hex>","state":"running","started_at":"<ISO UTC>","ended_at":null}`.
+5. The receipt an earlier install left, `av-events/installed-overlay-ref`, is removed. From here until this attempt succeeds the image's supervisor finds no receipt and holds, so a re-install of the same ref that fails or is killed half-way never leaves a receipt beside a half-written overlay. A directory at that path is left alone (the supervisor never reads one as a ref). A receipt that cannot be removed: `state: "failed"`, the lock released, exit 2, `{"ok":false,"error":"attempt-setup-failed"}`, before the install has changed anything.
 
 Then the install runs exactly as without the flag. At its end:
 
 | The run | Then |
 |---|---|
 | Succeeds (exit 0) | First the receipt `av-events/installed-overlay-ref` (0644, one line: the image's ref), then `state: "succeeded"` with `ended_at`, then the lock is released. Nothing more is printed. A receipt that cannot be written fails the install: `state: "failed"`, exit 1, one line on stderr |
-| Ends any other way it lives to see (a non-zero exit, `process.exit`, a thrown error) | `state: "failed"` with `ended_at`, the lock released. No receipt is written, and a receipt an earlier attempt left (naming this ref or another) stays as it was |
-| Is killed outright | Nothing more: the record stays `running` with a pid that is no longer alive, and the lock stays with that dead holder. The control plane's read tells this apart from a live install; the next `--attempt` takes the lock over |
+| Ends any other way it lives to see (a non-zero exit, `process.exit`, a thrown error) | `state: "failed"` with `ended_at`, the lock released. No receipt: none is written, and step 5 removed any an earlier attempt left (naming this ref or another), so the box stays in HOLD |
+| Is killed outright | Nothing more: the record stays `running` with a pid that is no longer alive, the lock stays with that dead holder, and there is no receipt, so the box stays in HOLD. The control plane's read tells this apart from a live install; the next `--attempt` takes the lock over |
 
 Every file is written temp, fsync, rename. The image's supervisor starts the box only when the receipt equals the image's ref.
 

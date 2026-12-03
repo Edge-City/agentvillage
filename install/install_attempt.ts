@@ -14,7 +14,13 @@
  *      changed, exit 4, `{"ok":false,"error":"install-running","attempt":"<its id>"}`. A lock whose
  *      holder is dead is taken over;
  *   4. writes `av-events/install-attempt.json` (0600): `{"attempt","pid","image_ref","state":"running",
- *      "started_at","ended_at":null}`.
+ *      "started_at","ended_at":null}`;
+ *   5. removes the receipt an earlier install left, `av-events/installed-overlay-ref`, and syncs the
+ *      directory. From here until this attempt succeeds the image's supervisor finds no receipt and
+ *      holds, so a re-install of the same ref that fails or is killed half-way never leaves a receipt
+ *      beside a half-written overlay. A directory there is left alone (the supervisor never reads one as
+ *      a ref). A receipt that cannot be removed: state `failed`, the lock released, exit 2,
+ *      `{"ok":false,"error":"attempt-setup-failed"}`, before the install has changed anything.
  *
  * At the end of the run (`finish`, on the process's `exit` event, so every exit path the process lives
  * to see: a return, `process.exitCode`, `process.exit(n)` anywhere, an uncaught throw):
@@ -23,9 +29,10 @@
  *     (the image's ref and a newline, 0644), THEN the record's state `succeeded`, then the lock is
  *     released. A receipt that cannot be written makes the install fail (state `failed`, exit 1, one
  *     line on stderr);
- *   - any other end: state `failed`, the lock released, no receipt written and none removed;
- *   - killed outright: nothing. The record stays `running` with a dead pid and the lock stays with a
- *     dead holder, which the control plane's read tells apart and the next attempt takes over.
+ *   - any other end: state `failed`, the lock released, no receipt (step 5 removed any earlier one);
+ *   - killed outright: nothing. The record stays `running` with a dead pid, the lock stays with a
+ *     dead holder and there is no receipt, so the box stays in HOLD. The control plane's read tells this
+ *     apart, and the next attempt takes the lock over.
  *
  * Without `--attempt` nothing here is read, written or checked (`beginInstallAttempt` returns null).
  *
@@ -393,6 +400,23 @@ export class InstallAttempt {
     writeFileAtomic(this.dir, RECEIPT_NAME, `${this.imageRef}\n`, 0o644);
   }
 
+  /**
+   * The receipt an earlier install left goes before this one changes anything, so until this attempt
+   * succeeds the supervisor finds none and holds. A directory there is left: the supervisor never reads
+   * one as a ref (box-image/supervisor.py `_ready`, install-ref-missing).
+   */
+  removeReceipt(): void {
+    const path = join(this.dir, RECEIPT_NAME);
+    try {
+      unlinkSync(path);
+    } catch (err) {
+      if (errCode(err) === "ENOENT") return;
+      if (lstatOrNull(path)?.isDirectory()) return;
+      throw err;
+    }
+    syncDir(this.dir);
+  }
+
   /** The lock goes only while it is still this attempt's. */
   release(): void {
     const path = join(this.dir, LOCK_NAME);
@@ -435,7 +459,8 @@ export class InstallAttempt {
 
 /**
  * Before the install changes anything: null without `--attempt` (nothing read, written or checked);
- * otherwise the image's ref read, the lock taken, the record written `running`, and the end step armed
+ * otherwise the image's ref read, the lock taken, the record written `running`, the earlier receipt
+ * removed, and the end step armed
  * on the process's exit. Refusals print one JSON line on stdout and exit (2, or 4 for a live install).
  */
 export function beginInstallAttempt(argv: string[] = process.argv): InstallAttempt | null {
@@ -464,6 +489,19 @@ export function beginInstallAttempt(argv: string[] = process.argv): InstallAttem
   } catch (err) {
     attempt.release();
     printNow(2, `error: install attempt ${id}: the attempt record could not be written (${errCode(err)})`);
+    refuse("attempt-setup-failed", EXIT_ATTEMPT_REFUSED);
+  }
+  // The record says running first, so a kill from here on reads as proven ended, never as an earlier success.
+  try {
+    attempt.removeReceipt();
+  } catch (err) {
+    try {
+      attempt.writeRecord("failed", new Date().toISOString());
+    } catch {
+      // the record stays running with this pid, dead once it exits: proven ended all the same
+    }
+    attempt.release();
+    printNow(2, `error: install attempt ${id}: the earlier receipt (${EVENTS_DIR_NAME}/${RECEIPT_NAME}) could not be removed (${errCode(err)})`);
     refuse("attempt-setup-failed", EXIT_ATTEMPT_REFUSED);
   }
   // Every end the process lives to see reaches `exit` once: a return, process.exitCode, process.exit(n)
