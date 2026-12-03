@@ -4,7 +4,12 @@ Covers the two acceptance checks of plan 2.7 B1: the child sees only the named v
 here prints or compares a value from the host env), and the supervisor exits within 5 s of SIGINT and of SIGTERM,
 also when the child ignores the signal. Not root here, so the uid drop is tested as a refusal only; the drop
 itself needs the built image (see box-image/README.md).
+
+Since B2 the supervisor starts the command (the gateway) only after approvald is up and the box is ready, so these
+tests run it in the stand-in box of box_world.py (a stub approvald, a provisioned store, the refs), with no user
+named (AV_BOX_USER empty, as before). B2's own tests are in test_b2.py.
 """
+import importlib.util
 import os
 import signal
 import subprocess
@@ -20,6 +25,10 @@ pytestmark = pytest.mark.skipif(os.geteuid() == 0, reason="the supervisor refuse
 BOX = Path(__file__).resolve().parents[1]
 SUPERVISOR = BOX / "supervisor.py"
 NAMES_FILE = BOX / "hermes-env.names"
+
+_spec = importlib.util.spec_from_file_location("av_box_world_b1", Path(__file__).with_name("box_world.py"))
+bw = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(bw)
 
 #: Host-side names that must never reach Hermes (BA:137). FLY_MACHINE_ID was here until 3 Dec: the lead ruled that it
 #: may reach Hermes (an id, not a credential; Carter ruled the agent sleeps itself, and Hermes's self-suspend needs it
@@ -45,32 +54,29 @@ def names():
 #: An image box always names its community (review S2 on ov#647: neither name set, it does not start).
 COMMUNITY = {"AV_COMMUNITY_AUDIENCE_ID": "agentvillage/mox2026", "AV_COMMUNITY_SHARE_LABEL": "Mox 2026"}
 
-#: The supervisor's own main(), with its community file in the test's folder (the real one is root's
-#: /opt/av-box/community.json, which this user cannot write).
-LAUNCHER = """
-import importlib.util, sys
-from pathlib import Path
-spec = importlib.util.spec_from_file_location("av_box_supervisor", sys.argv[1])
-sup = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(sup)
-sup.COMMUNITY_FILE = Path(sys.argv[2])
-sys.exit(sup.main([sys.argv[1], *sys.argv[3:]]))
-"""
+_WORLDS = []
+
+
+@pytest.fixture(autouse=True)
+def _cleanup_worlds():
+    yield
+    while _WORLDS:
+        _WORLDS.pop().cleanup()
 
 
 def run_supervisor(tmp_path, child, env_extra=None):
     """Start the supervisor over a command (a list) or a Python child (its source); stdout is the child's. The host
-    env names a community, and the record goes to tmp_path / "community.json"."""
+    env names a community, and the record goes to tmp_path / "community.json". The supervisor's main() runs in a
+    provisioned stand-in box (box_world.py), so it starts the stub approvald first, then the command."""
     if isinstance(child, str):
         (tmp_path / "child.py").write_text(child)
         child = [sys.executable, str(tmp_path / "child.py")]
-    (tmp_path / "launch.py").write_text(LAUNCHER)
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "AV_BOX_USER": "", **COMMUNITY}
-    env.update(env_extra or {})
-    return subprocess.Popen(
-        [sys.executable, str(tmp_path / "launch.py"), str(SUPERVISOR), str(tmp_path / "community.json"), *child],
-        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-    )
+    box = tmp_path / f"world{len(list(tmp_path.glob('world*')))}"  # one stand-in box per run (a test may run two)
+    box.mkdir(mode=0o700)
+    world = bw.World(box, user=False).provision()
+    world.community_file = tmp_path / "community.json"
+    _WORLDS.append(world)
+    return world.start(child, env_extra, err_pipe=True)
 
 
 def wait_for(path, seconds=10.0):
@@ -115,7 +121,9 @@ def test_the_named_list_is_the_design_notes_list_the_community_zone_and_sleep_mo
     assert len(listed) == len(set(listed))
     assert set(listed) == (DESIGN_NAMES - {"HOME"}) | {"AV_COMMUNITY_TIMEZONE", "AV_SLEEP_MODE"} | RELAY_NAMES
     assert not set(listed) & set(HOST_ONLY)
-    assert "AV_BOX_STOP_GRACE_S" not in listed
+    for setting in ["AV_BOX_STOP_GRACE_S", "AV_BOX_APPROVALD_STOP_GRACE_S", "AV_BOX_APPROVALD_READY_S",
+                    "AV_BOX_STOP_TIMEOUT_S"]:
+        assert setting not in listed  # the supervisor's own settings, never Hermes's
 
 
 @pytest.mark.parametrize("set_on_host", [True, False])
@@ -219,13 +227,14 @@ def gone(pid, seconds=2.0):
 
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
 def test_exits_on_signal_and_the_child_gets_it(tmp_path, sig):
+    """B2: a stop exits 128 + the signal (B1 returned the child's own code, 0 here), after approvald is stopped too."""
     proc = run_supervisor(tmp_path, POLITE)
     wait_for(tmp_path / "ready")
     t0 = time.monotonic()
     proc.send_signal(sig)
     proc.communicate(timeout=10)
     assert time.monotonic() - t0 < 5.0
-    assert proc.returncode == 0
+    assert proc.returncode == 128 + sig
     assert (tmp_path / "flushed").read_text() == sig.name  # the child had its chance to flush
 
 
@@ -242,7 +251,7 @@ def test_a_child_that_ignores_the_signal_is_killed_with_its_group_at_the_grace(t
         proc.communicate(timeout=10)
         took = time.monotonic() - t0
         assert 0.4 < took < 3.0
-        assert proc.returncode == 128 + signal.SIGKILL
+        assert proc.returncode == 128 + sig  # B2: 128 + the stop signal (B1 gave the killed child's 128 + SIGKILL)
         assert gone(child_pid) and gone(grand_pid)  # no orphan left behind, the grandchild included
     finally:
         for pid in (child_pid, grand_pid):  # a failing run leaves nothing behind either
@@ -252,16 +261,28 @@ def test_a_child_that_ignores_the_signal_is_killed_with_its_group_at_the_grace(t
                 pass
 
 
-def test_the_default_grace_is_4s_and_a_bad_value_keeps_it(tmp_path):
-    sys.path.insert(0, str(BOX))
-    try:
-        import supervisor
-    finally:
-        sys.path.remove(str(BOX))
-    assert supervisor.grace_seconds({}) == 4.0
+def test_the_default_grace_is_15s_and_a_bad_value_is_refused(tmp_path):
+    """B2: the gateway's grace is 15 s by default (B1 had 4 s), and a malformed value is a refusal (exit 78), where
+    B1 logged it and kept the default (box image plan B2, section 7: "a malformed setting" is a 78)."""
+    spec = importlib.util.spec_from_file_location("av_test_box_supervisor_grace", SUPERVISOR)
+    supervisor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(supervisor)
+    assert supervisor.grace_seconds({}) == 15.0
     assert supervisor.grace_seconds({"AV_BOX_STOP_GRACE_S": "9"}) == 9.0
     for bad in ["0", "-1", "nan", "inf", "301", "soon"]:
-        assert supervisor.grace_seconds({"AV_BOX_STOP_GRACE_S": bad}) == 4.0
+        with pytest.raises(ValueError):
+            supervisor.grace_seconds({"AV_BOX_STOP_GRACE_S": bad})
+
+
+def test_fly_machine_id_may_reach_hermes_when_the_named_list_carries_it():
+    """Lead ruling on the B2 plan: FLY_MACHINE_ID is not host-only any more (see HOST_ONLY). The supervisor passes
+    exactly what hermes-env.names lists, so carrying it is a change to that list alone."""
+    assert "FLY_MACHINE_ID" not in HOST_ONLY
+    spec = importlib.util.spec_from_file_location("av_test_box_supervisor_fly", SUPERVISOR)
+    supervisor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(supervisor)
+    assert supervisor.child_env({"FLY_MACHINE_ID": "x", "PATH": "/bin"}, ["FLY_MACHINE_ID", "PATH"]) == {
+        "FLY_MACHINE_ID": "x", "PATH": "/bin"}
 
 
 def test_refuses_to_start_hermes_as_root_or_as_an_unknown_user(tmp_path):
