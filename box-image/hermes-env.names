@@ -39,7 +39,9 @@ AV_SLEEP_MODE
 # The relay connector (spec v8 3.1; each read by Hermes v2026.9.24 from its own environment, gateway/relay/__init__.py):
 # where the box dials, its id and credential there, the platforms the relay fronts and their bot ids, and the URL
 # that wakes the box. Hermes itself keeps GATEWAY_RELAY_ID and GATEWAY_RELAY_SECRET out of its tools' subprocesses
-# (tools/environments/local_env_policy.py).
+# (tools/environments/local_env_policy.py); the other relay names, HERMES_SCALE_TO_ZERO and the FLY_ ids do reach
+# them. So the agent can read GATEWAY_RELAY_WAKE_URL: whoever builds the wake should make it a low-grade capability
+# (the worst use is waking the box again and again) or none (ov#652 review N5).
 GATEWAY_RELAY_URL
 GATEWAY_RELAY_ID
 GATEWAY_RELAY_SECRET
@@ -53,5 +55,10 @@ HERMES_SCALE_TO_ZERO
 # environment and /.fly/api exists (gateway/scale_to_zero.py self_suspend_available). Ids, not credentials: the lead
 # ruled on 3 Dec that FLY_MACHINE_ID may reach Hermes (the box agent design had kept it host-side). FLY_API_TOKEN and
 # every other FLY_ name stay off this list.
+# NOT ENOUGH FOR SELF-SUSPEND (ov#652 review S2): Hermes suspends by POSTing to the /.fly/api socket, which Fly
+# mounts root:root 0755. Hermes's own image grants the hermes group (docker/stage2-hook.sh); this image does not run
+# that hook, so uid hermes gets EACCES, Hermes abandons each suspend and re-dials (fail-awake, nothing lost). Still
+# needed: the socket grant, owned by the B2 image after each socket verb is measured. Until then the control plane
+# leaves HERMES_SCALE_TO_ZERO unset (with it unset Hermes never arms), and nothing in this repo sets it.
 FLY_APP_NAME
 FLY_MACHINE_ID
