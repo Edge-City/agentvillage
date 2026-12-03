@@ -4,13 +4,14 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 
-import { type WakeDeps, heldPackSha, parsePackArgs, runSleepCommand, staleWake, wakeCommand } from "../sleep";
+import { WAKE_BUDGET_MS, WAKE_SWEEP_BUDGET_MS, type WakeDeps, heldPackSha, parsePackArgs, runSleepCommand, wakeCommand } from "../sleep";
 import { RETIRED_MARKER, type SyncOptions, type SyncResult, currentSetDir, previousSetDir, retireKnowledgeSet, runKnowledgeSync } from "../../skills/edge-india/scripts/knowledge-sync";
 
 // K2 (v3 community packs, docs/sleep-mode.md): `bun install/sleep.ts wake` takes the community pack
-// on its command line. Under sleep mode a pack is synced pinned (K1), `--pack none` switches the set
-// off, and a bare wake syncs nothing (no fallback to the Edge City India default). Off, wake is as
-// it was and the pack arguments are ignored.
+// on its command line. A pack is synced pinned (K1) and `--pack none` switches the set off, whatever
+// the sleep-mode switch says; under sleep mode a bare wake syncs nothing (no fallback to the Edge City
+// India default), and with sleep mode off a bare wake is as it was. wake's pause sweep, which runs
+// before the knowledge step, is tested in sleep_commands.test.ts; here it is stood in by "nothing found".
 
 const keys = ["HERMES_HOME", "AV_SLEEP_MODE"];
 let saved: Record<string, string | undefined>;
@@ -59,6 +60,11 @@ const real: WakeDeps = {
 };
 const packArgs = (url: string, pin: string, set = "community"): string[] => ["--pack-set", set, "--pack-url", url, "--pack-sha", pin];
 
+/** The knowledge step's stand-ins, and the bare wake's unpinned sync (default: the real one, behind the fetch guard). */
+type Deps = WakeDeps & { now?: Date; sync?: (home: string, budgetMs: number) => Promise<SyncResult> };
+/** `wake` with these arguments and stand-ins, its pause sweep finding nothing. */
+const wake = (home: string, args: string[], deps: Deps = {}) => wakeCommand(home, deps.now, deps.sync, () => null, Date.now, args, deps);
+
 function tree(dir: string, prefix = ""): Record<string, string> {
   const out: Record<string, string> = {};
   if (!existsSync(dir)) return out;
@@ -71,7 +77,7 @@ function tree(dir: string, prefix = ""): Record<string, string> {
 }
 
 /** Spies that fail the test if any sync runs. */
-function spies(): { deps: WakeDeps; calls: string[] } {
+function spies(): { deps: Deps; calls: string[] } {
   const calls: string[] = [];
   const result: SyncResult = { status: "unchanged", reason: "etag", files: 0, bytes: 0, sha256: null, fetched_at: "" };
   return {
@@ -147,7 +153,7 @@ describe("strict parsing: a malformed pack syncs nothing, reports a code, exits 
   for (const [label, args, code] of cases) {
     test(`${label}: ${code}`, async () => {
       const { deps, calls } = spies();
-      const result = await wakeCommand(home, args, { ...deps, sleep: true });
+      const result = await wake(home, args, { ...deps, sleep: true });
       expect(result).toEqual({ code: 0, out: { ok: true, knowledgeSync: "refused", reason: code, pack: { status: "invalid", code, sha: null } } });
       expect(calls).toEqual([]);
     });
@@ -158,7 +164,8 @@ describe("strict parsing: a malformed pack syncs nothing, reports a code, exits 
     expect(result.code).toBe(0);
     expect(result.out).toMatchObject({ knowledgeSync: "refused", reason: "bad-pack-sha" });
     expect(existsSync(join(home, "knowledge"))).toBe(false);
-    expect(existsSync(join(home, "av-events"))).toBe(false);
+    // No sync log line. (Under sleep mode the pause sweep takes the jobs lock in av-events/, so that folder may exist.)
+    expect(existsSync(join(home, "av-events", "knowledge"))).toBe(false);
   });
 
   test("the command line: one JSON line, exit 0", () => {
@@ -182,56 +189,56 @@ describe("under sleep mode, a wake with a pack runs the pinned sync for that set
   test("whatever the 30-minute rule says: the pinned sync is called with the caller's set, URL and sha only", async () => {
     stampFresh();
     const seen: SyncOptions[] = [];
-    const result = await wakeCommand(home, packArgs(URL_V1, SHA), {
+    const result = await wake(home, packArgs(URL_V1, SHA), {
       sleep: true,
       sync: async () => { throw new Error("the unpinned sync must not run"); },
       packSync: async (options) => { seen.push(options); return { status: "unchanged", reason: "pinned", files: 3, bytes: 9, sha256: SHA, fetched_at: "" }; },
     });
-    expect(seen).toEqual([{ home, set: "community", pin: { url: URL_V1, manifestSha256: SHA } }]);
+    expect(seen).toEqual([{ home, set: "community", pin: { url: URL_V1, manifestSha256: SHA }, runBudgetMs: 90_000 }]);
     expect(result.code).toBe(0);
   });
 
   test("end to end: the first wake fetches and holds the pin; the next makes no request; the line names set, status and sha", async () => {
     const pin = servePack(BASE, V1);
-    const first = await wakeCommand(home, packArgs(URL_V1, pin), real);
+    const first = await wake(home, packArgs(URL_V1, pin), real);
     expect(first).toEqual({ code: 0, out: { ok: true, knowledgeSync: "ok", reason: "written", pack: { set: "community", status: "current", sha: pin } } });
     expect(requests.length).toBeGreaterThan(0);
     expect(tree(currentSetDir(home, "community"))["house/hours.md"]).toBe("# Hours\n");
     expect(readFileSync(join(home, "knowledge", "index.md"), "utf8")).toContain("- community:");
     requests = [];
-    const second = await wakeCommand(home, packArgs(URL_V1, pin), real);
+    const second = await wake(home, packArgs(URL_V1, pin), real);
     expect(second.out).toEqual({ ok: true, knowledgeSync: "unchanged", reason: "pinned", pack: { set: "community", status: "current", sha: pin } });
     expect(requests).toEqual([]);
   });
 
   test("a new pin moves the box to it; the old version is kept in knowledge-prev/", async () => {
     const pin1 = servePack(BASE, V1);
-    await wakeCommand(home, packArgs(URL_V1, pin1), real);
+    await wake(home, packArgs(URL_V1, pin1), real);
     const pin2 = servePack(BASE_V2, V2);
-    const result = await wakeCommand(home, packArgs(URL_V2, pin2), real);
+    const result = await wake(home, packArgs(URL_V2, pin2), real);
     expect(result.out).toMatchObject({ knowledgeSync: "ok", pack: { set: "community", status: "current", sha: pin2 } });
     expect(tree(previousSetDir(home, "community"))["house/hours.md"]).toBe("# Hours\n");
   });
 
   test("a pin mismatch keeps the copy and reports the sha the box still holds", async () => {
     const pin1 = servePack(BASE, V1);
-    await wakeCommand(home, packArgs(URL_V1, pin1), real);
+    await wake(home, packArgs(URL_V1, pin1), real);
     const before = tree(join(home, "knowledge"));
     servePack(BASE_V2, V2);
-    const result = await wakeCommand(home, packArgs(URL_V2, SHA), real);
+    const result = await wake(home, packArgs(URL_V2, SHA), real);
     expect(result).toEqual({ code: 0, out: { ok: true, knowledgeSync: "failed", reason: "pin-mismatch", pack: { set: "community", status: "failed", code: "pin-mismatch", sha: pin1 } } });
     expect(tree(join(home, "knowledge"))).toEqual(before);
   });
 
   test("a pinned pack whose body was swapped (SNAPSHOT.json rewritten to match) fails and keeps the copy", async () => {
     const pin1 = servePack(BASE, V1);
-    await wakeCommand(home, packArgs(URL_V1, pin1), real);
+    await wake(home, packArgs(URL_V1, pin1), real);
     const before = tree(join(home, "knowledge"));
     const pin2 = servePack(BASE_V2, V2);
     served.set(`${BASE_V2}events.md`, "# swapped\n");
     const files = ["manifest.json", "index.md", ...Object.keys(V2)].map((path) => ({ path, sha256: sha(served.get(`${BASE_V2}${path}`)!), bytes: 0 }));
     served.set(`${BASE_V2}SNAPSHOT.json`, JSON.stringify({ schema: 1, source: {}, synced_at: "2026-12-01T00:00:00.000Z", files }));
-    const result = await wakeCommand(home, packArgs(URL_V2, pin2), real);
+    const result = await wake(home, packArgs(URL_V2, pin2), real);
     expect(result.out).toEqual({ ok: true, knowledgeSync: "failed", reason: "pin-mismatch", pack: { set: "community", status: "failed", code: "pin-mismatch", sha: pin1 } });
     expect(tree(join(home, "knowledge"))).toEqual(before);
   });
@@ -239,30 +246,44 @@ describe("under sleep mode, a wake with a pack runs the pinned sync for that set
   test("a hostile .env is not read: only the pinned URL's directory is requested", async () => {
     writeFileSync(join(home, ".env"), "AV_SLEEP_MODE=1\nKNOWLEDGE_SNAPSHOT_URL=https://raw.githubusercontent.com/Edge-City/evil/main/manifest.json\nKNOWLEDGE_SNAPSHOT_HOSTS=evil.example\n");
     const pin = servePack(BASE, V1);
-    const result = await wakeCommand(home, packArgs(URL_V1, pin), real);
+    const result = await wake(home, packArgs(URL_V1, pin), real);
     expect(result.out).toMatchObject({ knowledgeSync: "ok", pack: { status: "current", sha: pin } });
     expect(requests.every((url) => url.startsWith(BASE))).toBe(true);
   });
 
   test("current only when the box holds the pinned sha: a sync that says ok but left no copy is reported failed", async () => {
-    const result = await wakeCommand(home, packArgs(URL_V1, SHA), { sleep: true, packSync: async () => ({ status: "ok", reason: "written", files: 3, bytes: 9, sha256: SHA, fetched_at: "" }) });
+    const result = await wake(home, packArgs(URL_V1, SHA), { sleep: true, packSync: async () => ({ status: "ok", reason: "written", files: 3, bytes: 9, sha256: SHA, fetched_at: "" }) });
     expect(result.out).toEqual({ ok: true, knowledgeSync: "ok", reason: "written", pack: { set: "community", status: "failed", code: "written", sha: null } });
   });
 
   test("a sync that throws is reported, exit 0", async () => {
-    const result = await wakeCommand(home, packArgs(URL_V1, SHA), { sleep: true, packSync: async () => { throw new Error("x"); } });
+    const result = await wake(home, packArgs(URL_V1, SHA), { sleep: true, packSync: async () => { throw new Error("x"); } });
     expect(result).toEqual({ code: 0, out: { ok: true, knowledgeSync: "failed", reason: "error", pack: { set: "community", status: "failed", code: "error", sha: null } } });
+  });
+
+  test("the pinned sync gets what the pause sweep left of the wake's budget; with under 5 s left it is not started", async () => {
+    let clock = Date.now();
+    const budgets: number[] = [];
+    const packSync = async (options: SyncOptions): Promise<SyncResult> => { budgets.push(options.runBudgetMs ?? -1); return { status: "unchanged", reason: "pinned", files: 0, bytes: 0, sha256: null, fetched_at: "" }; };
+    const unpinned = async (): Promise<never> => { throw new Error("the unpinned sync must not run"); };
+    const slowSweep = (budgetMs: number) => { clock += budgetMs; return { repaused: 0, leftRunning: 1, unconfirmed: 0, notReached: 0 }; };
+    expect((await wakeCommand(home, new Date(), unpinned, slowSweep, () => clock, packArgs(URL_V1, SHA), { packSync })).out).toMatchObject({ knowledgeSync: "unchanged", leftRunning: 1 });
+    await wakeCommand(home, new Date(), unpinned, () => null, () => clock, packArgs(URL_V1, SHA), { packSync });
+    expect(budgets).toEqual([WAKE_BUDGET_MS - WAKE_SWEEP_BUDGET_MS, 90_000]);
+    const late = await wakeCommand(home, new Date(), unpinned, () => { clock += WAKE_BUDGET_MS - 4_000; return null; }, () => clock, packArgs(URL_V1, SHA), { packSync });
+    expect(late).toEqual({ code: 0, out: { ok: true, knowledgeSync: "skipped", reason: "wake-budget", pack: { set: "community", status: "failed", code: "wake-budget", sha: null } } });
+    expect(budgets).toHaveLength(2);
   });
 });
 
 describe("--pack none switches the set off", () => {
   test("knowledge/<set>/ moves to knowledge-prev/<set>/, knowledge/index.md no longer lists it, exit 0", async () => {
     const pin = servePack(BASE, V1);
-    await wakeCommand(home, packArgs(URL_V1, pin), real);
+    await wake(home, packArgs(URL_V1, pin), real);
     const held = tree(currentSetDir(home, "community"));
     expect(readFileSync(join(home, "knowledge", "index.md"), "utf8")).toContain("- community:");
     requests = [];
-    const result = await wakeCommand(home, ["--pack-set", "community", "--pack", "none"], real);
+    const result = await wake(home, ["--pack-set", "community", "--pack", "none"], real);
     expect(result).toEqual({ code: 0, out: { ok: true, knowledgeSync: "off", reason: "moved", pack: { set: "community", status: "off", sha: null } } });
     expect(requests).toEqual([]);
     expect(existsSync(currentSetDir(home, "community"))).toBe(false);
@@ -272,57 +293,57 @@ describe("--pack none switches the set off", () => {
   });
 
   test("with no set (or no knowledge/ at all): off, absent", async () => {
-    expect((await wakeCommand(home, ["--pack-set", "community", "--pack", "none"], real)).out).toMatchObject({ knowledgeSync: "off", reason: "absent", pack: { status: "off" } });
+    expect((await wake(home, ["--pack-set", "community", "--pack", "none"], real)).out).toMatchObject({ knowledgeSync: "off", reason: "absent", pack: { status: "off" } });
     mkdirSync(join(home, "knowledge", "edge-india"), { recursive: true });
-    expect((await wakeCommand(home, ["--pack-set", "community", "--pack", "none"], real)).out).toMatchObject({ knowledgeSync: "off", reason: "absent" });
+    expect((await wake(home, ["--pack-set", "community", "--pack", "none"], real)).out).toMatchObject({ knowledgeSync: "off", reason: "absent" });
     expect(existsSync(join(home, "knowledge", "edge-india"))).toBe(true);
   });
 
   test("a later wake whose pin fails does not bring the switched-off copy back", async () => {
     const pin = servePack(BASE, V1);
-    await wakeCommand(home, packArgs(URL_V1, pin), real);
-    await wakeCommand(home, ["--pack-set", "community", "--pack", "none"], real);
-    const result = await wakeCommand(home, packArgs(URL_V1, SHA), real);
+    await wake(home, packArgs(URL_V1, pin), real);
+    await wake(home, ["--pack-set", "community", "--pack", "none"], real);
+    const result = await wake(home, packArgs(URL_V1, SHA), real);
     expect(result.out).toMatchObject({ knowledgeSync: "failed", reason: "pin-mismatch", pack: { status: "failed", sha: null } });
     expect(existsSync(currentSetDir(home, "community"))).toBe(false);
   });
 
   test("with no set but a copy in knowledge-prev/ (a run killed mid-swap), that copy is marked off too and never restored", async () => {
     const pin = servePack(BASE, V1);
-    await wakeCommand(home, packArgs(URL_V1, pin), real);
+    await wake(home, packArgs(URL_V1, pin), real);
     mkdirSync(join(home, "knowledge-prev"), { recursive: true });
     renameSync(currentSetDir(home, "community"), previousSetDir(home, "community"));
-    expect((await wakeCommand(home, ["--pack-set", "community", "--pack", "none"], real)).out).toMatchObject({ knowledgeSync: "off", reason: "absent" });
+    expect((await wake(home, ["--pack-set", "community", "--pack", "none"], real)).out).toMatchObject({ knowledgeSync: "off", reason: "absent" });
     expect(existsSync(join(previousSetDir(home, "community"), RETIRED_MARKER))).toBe(true);
-    expect((await wakeCommand(home, packArgs(URL_V1, SHA), real)).out).toMatchObject({ reason: "pin-mismatch", pack: { sha: null } });
+    expect((await wake(home, packArgs(URL_V1, SHA), real)).out).toMatchObject({ reason: "pin-mismatch", pack: { sha: null } });
     expect(existsSync(currentSetDir(home, "community"))).toBe(false);
   });
 
   test("with no knowledge/ at all, a copy left in knowledge-prev/ is marked off too: a later failing pin never restores it", async () => {
     const pin1 = servePack(BASE, V1);
-    await wakeCommand(home, packArgs(URL_V1, pin1), real);
+    await wake(home, packArgs(URL_V1, pin1), real);
     const pin2 = servePack(BASE_V2, V2);
-    await wakeCommand(home, packArgs(URL_V2, pin2), real); // v1 is now in knowledge-prev/
+    await wake(home, packArgs(URL_V2, pin2), real); // v1 is now in knowledge-prev/
     rmSync(join(home, "knowledge"), { recursive: true, force: true });
-    expect((await wakeCommand(home, ["--pack-set", "community", "--pack", "none"], real)).out).toMatchObject({ knowledgeSync: "off", reason: "absent", pack: { status: "off" } });
+    expect((await wake(home, ["--pack-set", "community", "--pack", "none"], real)).out).toMatchObject({ knowledgeSync: "off", reason: "absent", pack: { status: "off" } });
     expect(existsSync(join(previousSetDir(home, "community"), RETIRED_MARKER))).toBe(true);
     served.delete(URL_V2); // the next pin's manifest cannot be fetched
-    const result = await wakeCommand(home, packArgs(URL_V2, pin2), real);
+    const result = await wake(home, packArgs(URL_V2, pin2), real);
     expect(result.out).toMatchObject({ knowledgeSync: "failed", pack: { status: "failed", sha: null } });
     expect(existsSync(currentSetDir(home, "community"))).toBe(false);
   });
 
   test("--pack none takes the set's lock: held, it is skipped and changes nothing; released, it retires", async () => {
     const pin = servePack(BASE, V1);
-    await wakeCommand(home, packArgs(URL_V1, pin), real);
+    await wake(home, packArgs(URL_V1, pin), real);
     const before = { cur: tree(join(home, "knowledge")), prev: tree(join(home, "knowledge-prev")) };
     const lock = join(home, "knowledge", ".community.lock");
     mkdirSync(lock);
-    const held = await wakeCommand(home, ["--pack-set", "community", "--pack", "none"], real);
+    const held = await wake(home, ["--pack-set", "community", "--pack", "none"], real);
     expect(held.out).toEqual({ ok: true, knowledgeSync: "skipped", reason: "locked", pack: { set: "community", status: "failed", code: "locked", sha: pin } });
     rmSync(lock, { recursive: true });
     expect({ cur: tree(join(home, "knowledge")), prev: tree(join(home, "knowledge-prev")) }).toEqual(before);
-    expect((await wakeCommand(home, ["--pack-set", "community", "--pack", "none"], real)).out).toMatchObject({ knowledgeSync: "off", reason: "moved" });
+    expect((await wake(home, ["--pack-set", "community", "--pack", "none"], real)).out).toMatchObject({ knowledgeSync: "off", reason: "moved" });
     expect(existsSync(currentSetDir(home, "community"))).toBe(false);
   });
 
@@ -332,16 +353,16 @@ describe("--pack none switches the set off", () => {
     writeFileSync(join(target, "keep.md"), "# mine\n");
     mkdirSync(join(home, "knowledge"), { recursive: true });
     symlinkSync(target, currentSetDir(home, "community"));
-    expect((await wakeCommand(home, ["--pack-set", "community", "--pack", "none"], real)).out).toMatchObject({ knowledgeSync: "off", reason: "moved" });
+    expect((await wake(home, ["--pack-set", "community", "--pack", "none"], real)).out).toMatchObject({ knowledgeSync: "off", reason: "moved" });
     expect(existsSync(currentSetDir(home, "community"))).toBe(false);
     expect(readdirSync(target)).toEqual(["keep.md"]);
   });
 
   test("a later wake with a good pin installs it again", async () => {
     const pin = servePack(BASE, V1);
-    await wakeCommand(home, packArgs(URL_V1, pin), real);
-    await wakeCommand(home, ["--pack-set", "community", "--pack", "none"], real);
-    expect((await wakeCommand(home, packArgs(URL_V1, pin), real)).out).toMatchObject({ pack: { status: "current", sha: pin } });
+    await wake(home, packArgs(URL_V1, pin), real);
+    await wake(home, ["--pack-set", "community", "--pack", "none"], real);
+    expect((await wake(home, packArgs(URL_V1, pin), real)).out).toMatchObject({ pack: { status: "current", sha: pin } });
     expect(existsSync(join(currentSetDir(home, "community"), RETIRED_MARKER))).toBe(false);
   });
 });
@@ -349,7 +370,7 @@ describe("--pack none switches the set off", () => {
 describe("under sleep mode, a bare wake syncs nothing", () => {
   test("no sync of any kind, whatever the staleness: knowledgeSync no-pack", async () => {
     const { deps, calls } = spies();
-    expect(await wakeCommand(home, [], { ...deps, sleep: true })).toEqual({ code: 0, out: { ok: true, knowledgeSync: "no-pack", pack: { status: "none", sha: null } } });
+    expect(await wake(home, [], { ...deps, sleep: true })).toEqual({ code: 0, out: { ok: true, knowledgeSync: "no-pack", pack: { status: "none", sha: null } } });
     expect(calls).toEqual([]);
   });
 
@@ -359,7 +380,8 @@ describe("under sleep mode, a bare wake syncs nothing", () => {
     const result = await runSleepCommand(["wake"], home);
     expect(result).toEqual({ code: 0, out: { ok: true, knowledgeSync: "no-pack", pack: { status: "none", sha: null } } });
     expect(existsSync(join(home, "knowledge"))).toBe(false);
-    expect(existsSync(join(home, "av-events"))).toBe(false);
+    // No sync log line. (Under sleep mode the pause sweep takes the jobs lock in av-events/, so that folder may exist.)
+    expect(existsSync(join(home, "av-events", "knowledge"))).toBe(false);
   });
 });
 
@@ -367,19 +389,16 @@ describe("a wake that names a pack never runs the unpinned sync, whatever the sl
   const syncResult: SyncResult = { status: "unchanged", reason: "etag", files: 2, bytes: 9, sha256: null, fetched_at: "" };
   const INDIA = "https://raw.githubusercontent.com/Edge-City/agentvillage/main/skills/edge-india/references/";
 
-  test("a bare wake with sleep mode off is exactly the staleness wake (same calls, same line)", async () => {
-    let ran = 0;
-    const sync = async () => { ran++; return syncResult; };
-    const now = new Date();
-    const expected = await staleWake(home, now, sync);
-    expect(await wakeCommand(home, [], { sleep: false, now, sync })).toEqual(expected);
-    expect(expected).toEqual({ code: 0, out: { ok: true, knowledgeSync: "unchanged", reason: "etag" } });
-    expect(ran).toBe(2);
+  test("a bare wake with sleep mode off is the staleness wake (one unpinned sync with the wake's budget, the line as before)", async () => {
+    const budgets: number[] = [];
+    const sync = async (_home: string, budgetMs: number) => { budgets.push(budgetMs); return syncResult; };
+    expect(await wake(home, [], { sleep: false, sync })).toEqual({ code: 0, out: { ok: true, knowledgeSync: "unchanged", reason: "etag" } });
+    expect(budgets).toEqual([90_000]);
   });
 
   test("sleep mode off + a valid pack: the pinned sync runs, the unpinned one does not, no request to the Edge City India default", async () => {
     const pin = servePack(BASE, V1);
-    const result = await wakeCommand(home, packArgs(URL_V1, pin), { ...real, sleep: false });
+    const result = await wake(home, packArgs(URL_V1, pin), { ...real, sleep: false });
     expect(result).toEqual({ code: 0, out: { ok: true, knowledgeSync: "ok", reason: "written", pack: { set: "community", status: "current", sha: pin } } });
     expect(requests.length).toBeGreaterThan(0);
     expect(requests.every((url) => url.startsWith(BASE))).toBe(true);
@@ -390,11 +409,11 @@ describe("a wake that names a pack never runs the unpinned sync, whatever the sl
   test("sleep mode off + malformed pack arguments: nothing syncs, zero requests", async () => {
     for (const args of [["now"], ["--pack", "bogus"], packArgs(URL_V1, "nope"), ["--pack-set", "community", "--pack", "off"], packArgs("https://raw.githubusercontent.com/Edge-City/agentvillage/main/packs/mox/manifest.json", SHA)]) {
       const { deps, calls } = spies();
-      const result = await wakeCommand(home, args, { ...deps, sleep: false });
+      const result = await wake(home, args, { ...deps, sleep: false });
       expect(result.code).toBe(0);
       expect(result.out).toMatchObject({ ok: true, knowledgeSync: "refused", pack: { status: "invalid", sha: null } });
       expect(calls).toEqual([]);
-      expect(await wakeCommand(home, args, { ...real, sleep: false })).toEqual(result);
+      expect(await wake(home, args, { ...real, sleep: false })).toEqual(result);
     }
     expect(requests).toEqual([]);
     expect(existsSync(join(home, "knowledge"))).toBe(false);
@@ -402,10 +421,10 @@ describe("a wake that names a pack never runs the unpinned sync, whatever the sl
 
   test("sleep mode off + --pack none: the set is retired, zero requests", async () => {
     const pin = servePack(BASE, V1);
-    await wakeCommand(home, packArgs(URL_V1, pin), real);
+    await wake(home, packArgs(URL_V1, pin), real);
     requests = [];
     const { deps, calls } = spies();
-    const result = await wakeCommand(home, ["--pack-set", "community", "--pack", "none"], { sleep: false, sync: deps.sync, retire: real.retire });
+    const result = await wake(home, ["--pack-set", "community", "--pack", "none"], { sleep: false, sync: deps.sync, retire: real.retire });
     expect(result).toEqual({ code: 0, out: { ok: true, knowledgeSync: "off", reason: "moved", pack: { set: "community", status: "off", sha: null } } });
     expect(calls).toEqual([]);
     expect(requests).toEqual([]);
