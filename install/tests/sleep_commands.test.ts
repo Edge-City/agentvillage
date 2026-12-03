@@ -1,0 +1,83 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
+
+import { EXIT, KNOWLEDGE_STALE_MS, runSleepCommand, wakeCommand } from "../sleep";
+
+// install/sleep.ts, the control plane's commands on a sleeping box (docs/sleep-mode.md).
+
+const keys = ["HERMES_HOME", "AV_SLEEP_MODE"];
+let saved: Record<string, string | undefined>;
+let home: string;
+
+beforeEach(() => {
+  saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  for (const key of keys) delete process.env[key];
+  home = mkdtempSync(join(tmpdir(), "av-test-sleep-commands-"));
+  process.env.HERMES_HOME = home;
+  process.env.AV_SLEEP_MODE = "1";
+});
+afterEach(() => {
+  rmSync(home, { recursive: true, force: true });
+  for (const key of keys) if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
+});
+
+test("an unknown command or extra arguments are refused, exit 2", async () => {
+  expect(await runSleepCommand(["nope"], home)).toEqual({ code: EXIT.refused, out: { ok: false, error: "unknown-command" } });
+  expect((await runSleepCommand(["wake", "now"], home)).code).toBe(EXIT.refused);
+  expect((await runSleepCommand([], home)).code).toBe(EXIT.refused);
+});
+
+// ── wake ──
+
+function stamp(ageMs: number): void {
+  const log = join(home, "av-events", "knowledge", "sync.jsonl");
+  mkdirSync(dirname(log), { recursive: true });
+  writeFileSync(log, "{}\n");
+  const at = (Date.now() - ageMs) / 1000;
+  utimesSync(log, at, at);
+}
+
+test("wake: the knowledge sync runs when it never ran or its last run is 30 minutes old, not when fresh", async () => {
+  let ran = 0;
+  const sync = async () => { ran++; return { status: "unchanged", reason: "etag", files: 0, bytes: 0, sha256: null, fetched_at: "" } as const; };
+  expect((await wakeCommand(home, new Date(), sync)).out).toEqual({ ok: true, knowledgeSync: "unchanged", reason: "etag" });
+  stamp(KNOWLEDGE_STALE_MS - 60_000);
+  expect((await wakeCommand(home, new Date(), sync)).out).toMatchObject({ ok: true, knowledgeSync: "fresh" });
+  stamp(KNOWLEDGE_STALE_MS + 1_000);
+  await wakeCommand(home, new Date(), sync);
+  stamp(-3_600_000); // a clock set back after a resume: a future stamp is not fresh
+  await wakeCommand(home, new Date(), sync);
+  expect(ran).toBe(3);
+});
+
+test("wake: the copy's own checked_at counts as a run", async () => {
+  let ran = 0;
+  const sync = async () => { ran++; return { status: "unchanged", reason: "etag", files: 0, bytes: 0, sha256: null, fetched_at: "" } as const; };
+  mkdirSync(join(home, "knowledge", "edge-india"), { recursive: true });
+  writeFileSync(join(home, "knowledge", "edge-india", "_sync.json"), JSON.stringify({ checked_at: new Date(Date.now() - 60_000).toISOString() }));
+  expect((await wakeCommand(home, new Date(), sync)).out).toMatchObject({ knowledgeSync: "fresh" });
+  expect(ran).toBe(0);
+});
+
+test("wake: a sync that throws is reported, exit 0", async () => {
+  const result = await wakeCommand(home, new Date(), async () => { throw new Error("x"); });
+  expect(result).toEqual({ code: 0, out: { ok: true, knowledgeSync: "failed", reason: "error" } });
+});
+
+test("wake: the real sync, switched off by an empty KNOWLEDGE_SNAPSHOT_URL in .env, logs its run and the next wake is fresh", async () => {
+  writeFileSync(join(home, ".env"), "KNOWLEDGE_SNAPSHOT_URL=\n");
+  expect((await runSleepCommand(["wake"], home)).out).toMatchObject({ ok: true, knowledgeSync: "unconfigured" });
+  expect(existsSync(join(home, "av-events/knowledge/sync.jsonl"))).toBe(true);
+  expect((await runSleepCommand(["wake"], home)).out).toMatchObject({ knowledgeSync: "fresh" });
+});
+
+test("the command line: one JSON line on stdout, exit 0", () => {
+  writeFileSync(join(home, ".env"), "KNOWLEDGE_SNAPSHOT_URL=\n");
+  const run = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "sleep.ts"), "wake"], { env: { ...process.env, HERMES_HOME: home } });
+  expect(run.exitCode).toBe(0);
+  const lines = run.stdout.toString().trim().split("\n");
+  expect(lines).toHaveLength(1);
+  expect(JSON.parse(lines[0]!)).toMatchObject({ ok: true, knowledgeSync: "unconfigured" });
+});

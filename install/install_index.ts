@@ -92,7 +92,7 @@ import { execFileSync } from "node:child_process";
 import YAML from "yaml";
 
 import { readFlag } from "./args";
-import { dotenvFileValue, dumpConfig } from "./config";
+import { dotenvFileValue, dumpConfig, sleepModeOn } from "./config";
 import { upsertEnvVar } from "./env";
 import { hermesBin, hermesExecEnv } from "./hermes_cli";
 import { HERMES_TIMEOUT_MS, HermesTimeout, hermesAvailable, hermesRunner } from "../skills/index-network/scripts/hermes-cli";
@@ -996,8 +996,12 @@ export function reconcileDigestCronJobs(
   const installed: string[] = [];
   const createdId = (name: string): string | undefined =>
     readCronJobs().find((job) => job.name === name && !idsBefore.has(job.id))?.id;
+  // v3 sleep mode (docs/sleep-mode.md): the knowledge sync is not on Hermes's ticker. It is not
+  // installed (an existing one is removed as retired); `install/sleep.ts wake` runs it when stale.
+  const sleep = sleepModeOn(env);
   const activeSpecs = DIGEST_CRON_SPECS.filter(
-    (spec) => spec.name !== "Edge — token usage audit" || !tokenUsageAuditCronDisabled(argv, env),
+    (spec) => (spec.name !== "Edge — token usage audit" || !tokenUsageAuditCronDisabled(argv, env))
+      && !(sleep && spec.name === KNOWLEDGE_SYNC_JOB),
   );
   const specNames = new Set(activeSpecs.map((s) => s.name));
   // rc29: the hourly pending alert ships off; this install's switch for it (pendingAlertStep).

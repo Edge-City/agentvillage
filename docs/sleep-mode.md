@@ -8,4 +8,19 @@ In Agent Village v3 a resident's box is suspended or stopped when idle and woken
 
 | Step | Off (today) | On |
 |---|---|---|
+| Knowledge sync (`Edge — knowledge sync`) | Ticker job every 30 minutes (48 a day) | Not installed (an existing one is removed as retired). `bun install/sleep.ts wake` runs it at a wake when its last run is over 30 minutes old: at most one run per wake |
 | `platforms.telegram.extra.drop_pending_on_cold_boot` | Written `false` only when absent | Forced `false`, over a hand-set value too, and in a top-level `telegram:` block, which Hermes reads first; a YAML merge key (`<<`) on that path is first folded into plain keys as Hermes's PyYAML merges it: the message that woke a stopped box is pending at its cold start. No router `base_url` is written: Hermes keeps polling Telegram |
+
+## The control plane's commands
+
+Run from the overlay checkout as the hermes user, with `HERMES_HOME` set, as for `install/jobs.ts`:
+
+```sh
+cd "$HOME/.hermes/edge-src" && bun install/sleep.ts <command>
+```
+
+Each prints one JSON line. Exit codes: 0 done, 1 a step failed, 2 refused before anything changed, 4 busy (another job command holds the jobs lock).
+
+| Command | When | What |
+|---|---|---|
+| `wake` | Right after a box starts or resumes | The knowledge sync, when its last run (the newer of `knowledge/edge-india/_sync.json` `checked_at` and the `av-events/knowledge/sync.jsonl` time) is over 30 minutes old, or more than a minute in the future. At most about 90 s, the sync's own budget. Always exit 0. An empty `KNOWLEDGE_SNAPSHOT_URL=` makes it a no-op (`unconfigured`) |
