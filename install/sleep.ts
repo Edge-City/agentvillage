@@ -16,9 +16,9 @@
  * anything changed; 4 `busy` (another job command holds the jobs lock).
  * `wake` always exits 0: it may not hold up a wake.
  *
- * Sleep mode off (today's boxes): `wake` is as it was before the pack
- * arguments existed (the Edge India sync when stale); pack arguments are
- * ignored and the line says so.
+ * A bare `wake` with sleep mode off (today's boxes) is as it was before the
+ * pack arguments existed (the Edge India sync when stale). Pack arguments are
+ * honoured whatever the switch says, and with them the unpinned sync never runs.
  */
 
 import { readFileSync, statSync } from "node:fs";
@@ -178,26 +178,28 @@ export interface WakeDeps {
 }
 
 /**
- * `wake [pack arguments]`. Always exit 0. The line keeps `knowledgeSync` (and
- * `reason`) and, whenever sleep mode is on or pack arguments were given,
- * gains `pack: {set?, status, sha, code?}`: `status` is `current` (the box
- * holds the pinned version), `failed`, `off`, `none` (no pack argument),
- * `invalid` (the arguments; `code` says how) or `ignored` (sleep mode off);
- * `sha` is the manifest sha256 the box's copy of the set now holds, or null.
+ * `wake [pack arguments]`. Always exit 0. With pack arguments the pack path
+ * runs whatever the sleep-mode switch says, and the unpinned sync never does;
+ * a bare wake runs the old stale-rule sync with sleep mode off and nothing with
+ * it on. The line keeps `knowledgeSync` (and `reason`) and, except on a bare
+ * wake with sleep mode off (exactly as before), gains
+ * `pack: {set?, status, sha, code?}`: `status` is `current` (the box holds the
+ * pinned version), `failed`, `off`, `none` (no pack argument) or `invalid`
+ * (the arguments; `code` says how); `sha` is the manifest sha256 the box's
+ * copy of the set now holds, or null.
  */
 export async function wakeCommand(home: string, args: string[] = [], deps: WakeDeps = {}): Promise<Result> {
-  const sleep = deps.sleep ?? sleepModeOn();
-  if (!sleep) {
-    // Today's boxes: wake exactly as before; pack arguments are not read.
-    const result = await staleWake(home, deps.now ?? new Date(), deps.sync);
-    if (args.length === 0) return result;
-    return { code: EXIT.done, out: { ...result.out, pack: { status: "ignored", code: "sleep-mode-off", sha: null } } };
-  }
-  const parsed = parsePackArgs(args);
-  if (parsed.kind === "bare") {
-    // No pack named by the control plane: nothing is synced (no fallback to .env or the Edge India default).
+  if (args.length === 0) {
+    // A bare wake: the switch decides. Off (today's boxes): exactly as before. On: nothing is synced
+    // (no fallback to .env or the Edge City India default).
+    const sleep = deps.sleep ?? sleepModeOn();
+    if (!sleep) return staleWake(home, deps.now ?? new Date(), deps.sync);
     return ok({ knowledgeSync: "no-pack", pack: { status: "none", sha: null } });
   }
+  // A wake that names a pack, valid or not, never runs the unpinned sync, whatever AV_SLEEP_MODE says
+  // (the switch can come from the agent-writable .env): the caller, the control plane, named the pack.
+  const parsed = parsePackArgs(args);
+  if (parsed.kind === "bare") return ok({ knowledgeSync: "no-pack", pack: { status: "none", sha: null } });
   if (parsed.kind === "invalid") {
     return ok({ knowledgeSync: "refused", reason: parsed.code, pack: { status: "invalid", code: parsed.code, sha: null } });
   }

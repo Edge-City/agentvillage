@@ -444,6 +444,28 @@ describe("integrity under a pin: every file is checked against the pinned manife
     expect(trees()).toEqual(before);
   });
 
+  test("a served SNAPSHOT.json whose manifest.json entry disagrees with the pin fails as pin-mismatch, the copy kept", async () => {
+    const { before } = await installedV1();
+    const pin2 = servePack(BASE_V2, V2);
+    const record = JSON.parse(served.get(`${BASE_V2}SNAPSHOT.json`)!);
+    for (const entry of record.files) if (entry.path === "manifest.json") entry.sha256 = sha("another manifest");
+    served.set(`${BASE_V2}SNAPSHOT.json`, JSON.stringify(record));
+    expect(await runKnowledgeSync(opts({ url: URL_V2, manifestSha256: pin2 }))).toMatchObject({ status: "failed", reason: "pin-mismatch", path: "manifest.json" });
+    expect(trees()).toEqual(before);
+  });
+
+  test("on disk: _sync.json swapped for a symlink (to an identical copy) is not intact: refetched, and written back as a regular file", async () => {
+    const { pin } = await installedV1();
+    const dir = currentSetDir(home, SET);
+    const copy = join(home, "state-copy.json");
+    writeFileSync(copy, readFileSync(join(dir, "_sync.json")));
+    rmSync(join(dir, "_sync.json"));
+    symlinkSync(copy, join(dir, "_sync.json"));
+    expect(await runKnowledgeSync(opts({ url: URL_V1, manifestSha256: pin }))).toMatchObject({ status: "ok", reason: "written" });
+    expect(requests.length).toBeGreaterThan(0);
+    expect(lstatSync(join(dir, "_sync.json")).isFile()).toBe(true);
+  });
+
   test("on disk: a document edited with SNAPSHOT.json and _sync.json rewritten to match is not intact: the next pinned run refetches and restores it", async () => {
     const { pin } = await installedV1();
     const dir = currentSetDir(home, SET);

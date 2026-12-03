@@ -1090,25 +1090,27 @@ export async function retireKnowledgeSet(options: { home: string; set: string; k
   const { home, set } = options;
   if (typeof set !== "string" || !SET_NAME_RE.test(set)) return { status: "failed", reason: "bad-set" };
   let out: RetireResult;
+  const isDir = (path: string): boolean | null => {
+    try {
+      return lstatSync(path).isDirectory();
+    } catch {
+      return null;
+    }
+  };
+  // With no set to move, a copy already in prev is marked off too, so no later recovery restores it.
+  const markPrev = (): void => {
+    if (isDir(previousSetDir(home, set))) writeFileSync(join(previousSetDir(home, set), RETIRED_MARKER), "", { mode: 0o600 });
+  };
   try {
     if (!existsSync(knowledgeDir(home))) {
+      // No knowledge/ (so no set and no lock to take): a copy left in prev is still marked off.
+      markPrev();
       out = { status: "off", reason: "absent" };
     } else {
       const lock = acquireLock(home, set, Date.now());
       if (!lock) return { status: "skipped", reason: "locked" };
       try {
         const current = currentSetDir(home, set);
-        const isDir = (path: string): boolean | null => {
-          try {
-            return lstatSync(path).isDirectory();
-          } catch {
-            return null;
-          }
-        };
-        // With no set to move, a copy already in prev is marked off too, so no later recovery restores it.
-        const markPrev = (): void => {
-          if (isDir(previousSetDir(home, set))) writeFileSync(join(previousSetDir(home, set), RETIRED_MARKER), "", { mode: 0o600 });
-        };
         const kind = isDir(current);
         if (kind === null) {
           markPrev();
