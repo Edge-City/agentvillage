@@ -123,3 +123,53 @@ def test_the_memory_signal_gate_dates_runs_in_the_community_zone(monkeypatch):
     assert gate.village_date(at) == "2026-12-02"
     monkeypatch.setenv("AV_COMMUNITY_TIMEZONE", "America/Los_Angeles")
     assert gate.village_date(at) == "2026-12-01"
+
+
+# ---------------------------------------------------------------- the raw .env, as Hermes loads it (review S1)
+
+DOTENV = json.loads((REPO / "skills/index-network/scripts/tests/community-dotenv-vectors.json").read_text())
+_HERMES_LOAD = r"""
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from hermes_cli.env_loader import _load_dotenv_with_fallback, _sanitize_env_file_if_needed
+path = Path(sys.argv[2])
+_sanitize_env_file_if_needed(path)
+_load_dotenv_with_fallback(path, override=True)
+print(json.dumps(os.environ.get("AV_COMMUNITY_TIMEZONE")))
+"""
+
+
+def _python_dotenv_environ(text, env):
+    """What Hermes's _load_dotenv_with_fallback leaves (override on): _sanitize_env_lines, python-dotenv's parser, then ${VAR} from the file's earlier lines over the environment."""
+    from io import StringIO
+
+    from dotenv.main import DotEnv
+    from dotenv.variables import parse_variables
+
+    lines = [(raw if not raw.strip() or raw.strip().startswith("#") else raw.strip()) + "\n"
+             for raw in (line.rstrip("\r\n") for line in StringIO(text.removeprefix("\ufeff"), newline=None).readlines())]
+    resolved = {}
+    for name, value in DotEnv(dotenv_path=None, stream=StringIO("".join(lines)), interpolate=False).parse():
+        if value is not None:
+            value = "".join(atom.resolve({**env, **resolved}) for atom in parse_variables(value))
+        resolved[name] = value
+    found = resolved.get("AV_COMMUNITY_TIMEZONE")
+    return found if found is not None else env.get("AV_COMMUNITY_TIMEZONE")
+
+
+@pytest.mark.parametrize("case", DOTENV["cases"], ids=lambda case: case["case"])
+def test_each_raw_dotenv_gives_the_value_the_typescript_reader_reads(case, tmp_path):
+    ref = os.environ.get("HERMES_AGENT_REF", "").strip()
+    if ref:
+        import subprocess
+        import sys
+
+        path = tmp_path / ".env"
+        path.write_bytes(case["dotenv"].encode())
+        env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "HOME": str(tmp_path), "HERMES_HOME": str(tmp_path), **case["env"]}
+        run = subprocess.run([sys.executable, "-c", _HERMES_LOAD, ref, str(path)], env=env, capture_output=True, text=True, timeout=60, check=True)
+        assert json.loads(run.stdout.strip().splitlines()[-1]) == case["environ"]
+        return
+    pytest.importorskip("dotenv")
+    assert _python_dotenv_environ(case["dotenv"], case["env"]) == case["environ"]
