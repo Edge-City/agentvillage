@@ -4,10 +4,15 @@ import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, unlin
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { acquireStateLock } from "../skills/index-network/scripts/state-lock";
-import { isPostVillageKey, parsePostVillagePolicy, POST_VILLAGE_KEYS, postVillageAllowed, postVillagePolicyPath, readPostVillagePolicy, type PostVillageKey } from "../skills/index-network/scripts/post-village-policy";
+import { isPostVillageKey, parsePostVillagePolicy, POST_VILLAGE_KEYS, postVillageAllowed, postVillageImagePolicyPresent, postVillagePolicyPath, readPostVillagePolicy, type PostVillageKey } from "../skills/index-network/scripts/post-village-policy";
 
+/**
+ * Turn one key on or off in the home policy file. Refused (`managed-by-image`, nothing written) when the box image's
+ * root-owned policy file exists, whatever its state: that file is then the only policy, and the home file is not read.
+ */
 export async function setPostVillageOptIn(home: string, key: PostVillageKey, enabled: boolean): Promise<void> {
   if (!isPostVillageKey(key) || typeof enabled !== "boolean") throw new Error("invalid-arguments");
+  if (postVillageImagePolicyPresent()) throw new Error("managed-by-image");
   const dir = join(home, "av-events");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (lstatSync(dir).isSymbolicLink()) throw new Error("policy-invalid");
@@ -73,10 +78,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       await applyCommunityRecipe(home, community);
     } else if (fields.has("--job") || fields.has("--enabled")) return 2;
     const read = readPostVillagePolicy(home);
-    console.log(JSON.stringify({ policy: read.status, jobs: POST_VILLAGE_KEYS.map((key) => ({ key, allowed: postVillageAllowed(home, key), reason: postVillageAllowed(home, key) ? "policy-allows-existing-gates-still-required" : "post-village-disabled" })) }));
+    // With the image's file present the line says so (`source`); without it the line is as before, byte for byte.
+    console.log(JSON.stringify({ policy: read.status, ...(read.source === "image" ? { source: "image" } : {}), jobs: POST_VILLAGE_KEYS.map((key) => ({ key, allowed: postVillageAllowed(home, key), reason: postVillageAllowed(home, key) ? "policy-allows-existing-gates-still-required" : "post-village-disabled" })) }));
     return read.status === "invalid" ? 2 : 0;
-  } catch {
-    console.error("post-village-policy: update-failed");
+  } catch (error) {
+    console.error(error instanceof Error && error.message === "managed-by-image" ? "post-village-policy: managed-by-image" : "post-village-policy: update-failed");
     return 2;
   }
 }
