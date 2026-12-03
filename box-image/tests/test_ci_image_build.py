@@ -636,11 +636,14 @@ def test_an_image_without_ss_skips_that_check_only(fake):
 
 
 @pytest.mark.parametrize("args", [(), ("av-box:ci",), ("av-box:ci", "main"), ("av-box:ci", COMMIT[:39]),
-                                  ("av-box:ci", COMMIT.upper()), ("av-box:ci", COMMIT, "x")])
+                                  ("av-box:ci", COMMIT.upper()), ("av-box:ci", COMMIT, "x"),
+                                  # an image name docker would read as an option, or none
+                                  ("--help", COMMIT), ("-q", COMMIT), ("--format={{.Id}}", COMMIT), ("", COMMIT)])
 def test_a_bad_call_exits_2_and_starts_nothing(fake, args):
     code, _, err = fake.run(args=args)
     assert code == 2 and "usage:" in err
     assert not fake.created()
+    assert fake.calls() == []  # refused before docker is asked anything
 
 
 def test_a_stop_signal_mid_run_still_removes_every_container(fake):

@@ -27,6 +27,8 @@ usage() {
 [ "$#" -eq 2 ] || usage
 image=$1
 commit=$2
+# An image name is never empty and never starts with `-`: docker would read such a name as an option.
+case "$image" in '' | -*) usage ;; esac
 case "$commit" in '' | *[!0-9a-f]*) usage ;; esac
 [ "${#commit}" -eq 40 ] || usage
 
