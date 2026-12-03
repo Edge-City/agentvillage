@@ -1,0 +1,85 @@
+# The archive pusher (Discord spec slice 7, the box's half)
+
+The research copy of a Mox resident's conversations with their agent (Discord spec v2.2 D15 and 3.5c, slice 7 items
+7.0, 7.5, 7.5b and 7.6, with the errata after v2.2 and the lead's rulings of 3 Dec 2026). A Mox box has no public
+address, so nothing can pull its sessions: the box pushes the new part of Hermes's session store to the connector's
+archive intake (control plane `src/archive-intake.js`, which holds the wire in its header). The intake checks consent,
+writes the batch to the archive bucket encrypted to the research estate's key, and answers.
+
+**Off by default.** Slice 4's overlay relay-only option is not in this repo, so the pusher has its own switch:
+`AV_ARCHIVE_PUSH` (`1`, `true`, `yes` or `on`), read from the process environment only (the control plane's create
+env), never from `$HERMES_HOME/.env`, and only on a relay-only box (`GATEWAY_RELAY_URL` set,
+`GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS` unset). Off, nothing changes: the installer writes nothing for the pusher, and
+`bun install/sleep.ts wake` prints and does exactly what it did before.
+
+## The one rule
+
+The session store on the box's volume is the source, and the pusher's mark moves only on the intake's answer: a
+**receipt** for rows it wrote, or a **discard** its recorded answer authorises (rows it will not take). A `wait` moves
+the mark only up to the first young row. So a failed or cut push loses nothing (the same rows go again), and a box
+sleeps with an unpushed delta exactly as without one: it goes after the next wake.
+
+## How it runs
+
+| What | Where |
+|---|---|
+| The pusher | `install/archive_push.ts`, run as the agent from the overlay checkout; refused as root |
+| The store read | `install/archive_store.ts`: `$HERMES_HOME/state.db` opened read-only in a child process (below) |
+| The redaction | `install/archive_redaction.ts`: the data repo's `src/archive/redact.ts` (`archive_redaction_v5`), vendored in `install/vendor/archive-redact/` and loaded only at its pinned sha256; without it no row is sent |
+| The mark | `$HERMES_HOME/state/archive.mark`: `{"v":1,"mark":<messages.id>,"intervals":[...]}`, written temp, fsync, rename |
+| One pusher | `$HERMES_HOME/state/archive.lock`; the watcher's own `state/archive.watch` |
+| What the operator sees | `$HERMES_HOME/av-events/archive-status.json`: batches, messages and bytes today, the oldest take with no receipt, the last answer and error, the rows left out by reason, the mark. Codes and counts only |
+
+**Triggers.** Never a timer that could wake anything, never in front of a sleep:
+
+- **Once after each start or resume.** With the switch on, `sleep.ts wake` (which the control plane runs as the agent
+  after every start it makes) spawns `bun install/archive_push.ts start`, detached, and its line gains
+  `"archive":"spawned"`. `start` sends the empty offer (`sessions: []`, from = to = the mark, so the intake can tell a
+  quiet box from a silent pusher), pushes the delta, then stays as the watcher unless one is already running.
+- **About 20 seconds after a turn ends.** The watcher stats `state.db` and its `-wal` every 5 seconds, reads the
+  highest id when they change, and pushes once `messages` has not grown for 20 seconds with rows past the mark. It
+  runs inside the box, is frozen with it, and calls nothing while the store is quiet.
+
+The first attempt of a trigger takes the overlay's keep-awake lease for 30 seconds (`sleep.ts hold --for 30`, under
+sleep mode); `busy` from it means nothing is done until the next trigger. A failure (no network, 5xx, 408, 409, 429)
+is retried at 30 seconds, then 2 minutes, with no lease, then left for the next trigger. Any other refusal is left for
+the next trigger. The mark never moves on a failure.
+
+**A push.** An offer, then rows. A batch is at most 500 rows of the store and 1 MiB of plain JSONL. The offer lists,
+with no text, the sessions of the rows that could be sent. On `take` the pusher sends the `user` and `assistant` rows
+of the listed sessions, off `skip_platforms`, with a timestamp at or after `reach_from`, redacted, gzip and base64,
+with `plain_sha`; everything else in the batch is discarded. On `wait` it discards only rows older than `settle_s` and
+holds the rest until they are that old. At a take naming a consent interval it has not seen, it rewinds the mark to
+the start of the store once and records the interval with the mark (so retroactive consent reaches rows it passed
+over); a recorded answer naming an older interval it has seen is offered again one row shorter, so the marks are new.
+
+**Whose words (A11).** A `user` row is sent only when the box can show it is its resident's own: on Discord, whose
+connector routes by author, and only when Hermes neither marked it observed nor injected it (`display_kind` other
+than `steer`). Every other platform can put other people's words, or an author the box cannot check, in a `user` row
+(group and thread sessions, `[sender]` prefixes, channel history folded into the row, a DM whose counterpart is
+whoever the allow-list admits, a script-built prompt), so those rows stay out and are counted
+(`left_out.user_unknown_author`). The agent's own replies are sent on every platform.
+
+## Reading the store (7.0)
+
+The store is SQLite in WAL mode (the box image's Hermes links SQLite 3.53.4). A WAL reader never blocks the writer.
+The read:
+
+- runs in a child process (`bun install/archive_store.ts read|max`) with only `HERMES_HOME` and `PATH`, killed after
+  10 seconds; text is read only for `user` and `assistant` rows, cut to 1 MiB a row, and a read stops once its text
+  passes 1 MiB;
+- opens with `SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW` and `PRAGMA query_only`: no write, no checkpoint;
+- refuses a store not in WAL mode (a reader's lock would block the writer there), a link, a file with a second link
+  or another owner (the store, its `-wal`, its `-shm`), a store swapped between the check and the open (every
+  descriptor SQLite opened must be one of the files checked), a store whose sidecars are absent (nothing is created),
+  and tables that are not exactly Hermes v2026.9.24's (`messages` and `sessions` as plain tables, the same columns).
+
+## What a live box must still prove
+
+- The exec that runs `sleep.ts wake` carries `GATEWAY_RELAY_URL`, `_ID` and `_SECRET` and `AV_ARCHIVE_PUSH` (the
+  machine's environment), and a detached child outlives that exec on Fly.
+- The keep-awake lease holds a real Hermes awake for the push; the added awake time after a turn is the 20 seconds of
+  quiet plus the lease, up to about 50 seconds beyond Hermes's own idle tail (a bound by design, not measured).
+- U21: a delta left unpushed across a real suspend arrives after the wake.
+- A Hermes upgrade that changes `messages` or `sessions` stops the read (`store_schema`) until the column lists in
+  `install/archive_store.ts` are updated.

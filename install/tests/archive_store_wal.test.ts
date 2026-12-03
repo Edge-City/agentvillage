@@ -185,6 +185,9 @@ test("7.0: the open never writes: a write and a checkpoint through the handle ar
   const store = openStore(home);
   expect(() => store.db.exec("INSERT INTO messages (session_id, role, content, timestamp) VALUES ('s-1', 'user', 'x', 1)")).toThrow(/readonly|read-only|query_only|attempt to write/i);
   expect(() => store.db.exec("PRAGMA wal_checkpoint(TRUNCATE)")).toThrow();
+  // Not only query_only: with it switched off the handle still cannot write, because the open itself is read-only.
+  store.db.exec("PRAGMA query_only = 0");
+  expect(() => store.db.exec("INSERT INTO messages (session_id, role, content, timestamp) VALUES ('s-1', 'user', 'x', 1)")).toThrow(/readonly|read-only|attempt to write/i);
   const rows = store.rowsAfter(0, 10);
   expect(rows.map((r) => [r.id, r.role, r.content])).toEqual([[1, "user", "synthetic"], [2, "assistant", [{ type: "text", text: "parts" }]]]);
   store.close();
