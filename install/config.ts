@@ -425,8 +425,14 @@ function isMapping(value: unknown): value is Record<string, unknown> {
  * Hermes (PyYAML) merges it, so the presence check cannot see a merged-in value
  * and an explicit `extra` written beside a merge would replace the merged one in
  * Hermes. Idempotent: when nothing changes the file is not rewritten.
+ *
+ * v3 sleep mode (`sleep`, `AV_SLEEP_MODE` by default): the box is stopped most
+ * of the day and the message that woke it is pending at the cold start, so the
+ * key is forced `false`, over a hand-set value too (under `extra` and the
+ * promoted copy), and in a top-level `telegram:` block, which Hermes reads
+ * first. No router `base_url` is written: Hermes keeps polling Telegram itself.
  */
-export function keepTelegramBacklogOnColdBoot(): void {
+export function keepTelegramBacklogOnColdBoot(sleep: boolean = sleepModeOn()): void {
   const doc: unknown = readConfig();
   const skip = (why: string): void =>
     console.log(`→ warning: ${why}; left ${TELEGRAM_COLD_BOOT_KEY} unset`);
@@ -446,15 +452,39 @@ export function keepTelegramBacklogOnColdBoot(): void {
   const rawExtra = section(rawTelegram, "extra", "platforms.telegram.extra");
   if (typeof rawExtra === "string") return skip(rawExtra);
 
-  if (TELEGRAM_COLD_BOOT_KEY in rawExtra || TELEGRAM_COLD_BOOT_KEY in rawTelegram) {
-    console.log(`→ telegram ${TELEGRAM_COLD_BOOT_KEY} already set; left as is`);
-    return;
+  const key = TELEGRAM_COLD_BOOT_KEY;
+  // A top-level `telegram:` block is what Hermes reads first (gateway/config_loader.py:182-190 at
+  // v2026.9.24), so under sleep mode its value is forced too: a warning alone would leave the
+  // message that woke the box dropped. A block Hermes could not merge cleanly gets the warning.
+  let topForced = false;
+  if (sleep && isMapping(doc.telegram)) {
+    const top = doc.telegram;
+    for (const [path, holder] of [["telegram", top], ["telegram.extra", isMapping(top.extra) ? top.extra : {}]] as const) {
+      if (!(key in holder) || holder[key] === false) continue;
+      if ("<<" in top || "<<" in holder) {
+        console.log(`→ warning: ${path}.${key} is ${JSON.stringify(holder[key])} beside a YAML merge key; Hermes reads it first, set it to false by hand (sleep mode)`);
+        continue;
+      }
+      console.log(`→ set ${path}.${key}: false (sleep mode: Hermes reads the top-level block first; it was ${JSON.stringify(holder[key])})`);
+      holder[key] = false;
+      topForced = true;
+    }
+  }
+  const promotedStale = sleep && key in rawTelegram && rawTelegram[key] !== false;
+  if (key in rawExtra || key in rawTelegram) {
+    if (!sleep || (rawExtra[key] === false && !promotedStale)) {
+      if (topForced) writeConfig(doc);
+      console.log(`→ telegram ${key} already set; left as is`);
+      return;
+    }
   }
 
-  const extra = { ...rawExtra, [TELEGRAM_COLD_BOOT_KEY]: false };
-  doc.platforms = { ...rawPlatforms, telegram: { ...rawTelegram, extra } };
+  const telegram: Record<string, unknown> = { ...rawTelegram, extra: { ...rawExtra, [key]: false } };
+  if (promotedStale) telegram[key] = false;
+  doc.platforms = { ...rawPlatforms, telegram };
   writeConfig(doc);
-  console.log(`→ set platforms.telegram.extra.${TELEGRAM_COLD_BOOT_KEY}: false (keep Telegram backlog across restarts)`);
+  const forced = sleep && (key in rawExtra || promotedStale) ? " (sleep mode: forced over the value that was set)" : "";
+  console.log(`→ set platforms.telegram.extra.${key}: false (keep Telegram backlog across restarts)${forced}`);
 }
 
 /** Hermes `platforms.telegram.extra` key that turns off Telegram's link previews on every outgoing message. */
@@ -1558,6 +1588,19 @@ export function dotenvFileValue(name: string): string | undefined {
     found = dotenvValue(m[1] ?? ""); // last assignment wins, as python-dotenv does
   }
   return found;
+}
+
+/**
+ * v3 sleep mode: the box is stopped or suspended most of the day and woken on
+ * demand (docs/sleep-mode.md). On only for a TRUTHY word in `AV_SLEEP_MODE`
+ * (the environment when present there, even blank, else `$HERMES_HOME/.env`);
+ * unset or anything else is off, and every step behaves exactly as before.
+ */
+export const SLEEP_MODE_ENV = "AV_SLEEP_MODE";
+
+export function sleepModeOn(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env[SLEEP_MODE_ENV] !== undefined ? env[SLEEP_MODE_ENV] : dotenvFileValue(SLEEP_MODE_ENV);
+  return TRUTHY.has((raw ?? "").trim().toLowerCase());
 }
 
 /** `AV_RECALL_ENABLED`, read by `envOrDotenv`. */
