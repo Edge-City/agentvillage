@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1113,3 +1113,28 @@ test("post-village fresh stage stays paused and permitted reinstall preserves th
   expect(stage(projection).status).toBe(0); expect(jobs()).toHaveLength(1); expect(jobs()[0]).toMatchObject({ id, enabled: false });
   expect(JSON.parse(readFileSync(registry, "utf8")).zzzJobId).toBe(id);
 });
+
+test("v3-10 sleep mode: a previously enabled ZZZ pairs job stays on the ticker only with the policy's own key, whatever the clock; sleep mode off as before", () => {
+  const { home, stage, jobs } = fakeBox();
+  expect(stage(projection).status).toBe(0);
+  const id = jobs()[0].id;
+  const enable = () => writeFileSync(join(home, "cron/jobs.json"), JSON.stringify({ jobs: [{ ...jobs()[0], enabled: true, state: "scheduled", paused_at: null }] }));
+  const beforeEnd = new Date(Date.parse("2026-11-01T18:30:00Z") - 86_400_000);
+  setSystemTime(beforeEnd);
+  try {
+    // Sleep mode off, before the village's end: the village default allows it, so a previously enabled job stays on.
+    enable(); reconcileZzzManagedJob(home, true); expect(jobs()[0]).toMatchObject({ id, enabled: true });
+    // Sleep mode on: the default does not count; without the key it is paused.
+    process.env.AV_SLEEP_MODE = "1";
+    enable(); reconcileZzzManagedJob(home, true); expect(jobs()[0]).toMatchObject({ id, enabled: false });
+    // With the key, a previously enabled job stays on; a paused one is still never resumed by the reconciler.
+    mkdirSync(join(home, "av-events"), { recursive: true });
+    writeFileSync(join(home, "av-events/post-village-policy.json"), '{"version":1,"enabled":["zzz_pairs"]}');
+    enable(); reconcileZzzManagedJob(home, true); expect(jobs()[0]).toMatchObject({ id, enabled: true });
+    writeFileSync(join(home, "cron/jobs.json"), JSON.stringify({ jobs: [{ ...jobs()[0], enabled: false, state: "paused" }] }));
+    reconcileZzzManagedJob(home, true); expect(jobs()[0]).toMatchObject({ id, enabled: false });
+  } finally {
+    setSystemTime();
+    delete process.env.AV_SLEEP_MODE;
+  }
+}, 60_000);

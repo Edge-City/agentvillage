@@ -32,21 +32,45 @@ export async function setPostVillageOptIn(home: string, key: PostVillageKey, ena
   }
 }
 
+/**
+ * A new community's opt-ins (docs/sleep-mode.md, "Which jobs a new community runs"): the keys
+ * `recipe --community <name>` turns on, each as `set --job <key> --enabled true` does. It turns nothing
+ * off, so an opt-in made since (a ZZZ one through the mini-apps) stays. Mox, Carter's rulings of 3 Dec
+ * 2026: the brief, the negotiation summary and the pending alert on, the drops and the evening job off,
+ * welcome seeds for new residents on. Edge City India has none: its boxes keep the policy they have.
+ */
+export const COMMUNITY_RECIPES: Readonly<Record<string, readonly PostVillageKey[]>> = Object.freeze({
+  mox: Object.freeze(["daily_digest", "negotiation_summary", "pending_alert", "welcome_seed"] as PostVillageKey[]),
+});
+
+/** Turn on every key of `community`'s recipe; the keys it turned on. Throws `unknown-community` before any write. */
+export async function applyCommunityRecipe(home: string, community: string): Promise<readonly PostVillageKey[]> {
+  if (!Object.hasOwn(COMMUNITY_RECIPES, community)) throw new Error("unknown-community");
+  const keys = COMMUNITY_RECIPES[community]!;
+  for (const key of keys) await setPostVillageOptIn(home, key, true);
+  return keys;
+}
+
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   const [command, ...args] = argv;
   const fields = new Map<string, string>();
   for (let i = 0; i < args.length; i += 2) {
-    if (!["--home", "--job", "--enabled"].includes(args[i]!) || fields.has(args[i]!) || !args[i + 1]) return 2;
+    if (!["--home", "--job", "--enabled", "--community"].includes(args[i]!) || fields.has(args[i]!) || !args[i + 1]) return 2;
     fields.set(args[i]!, args[i + 1]!);
   }
   const home = fields.get("--home");
-  if (!home || (command !== "status" && command !== "set")) return 2;
+  if (!home || (command !== "status" && command !== "set" && command !== "recipe")) return 2;
+  if (command !== "recipe" && fields.has("--community")) return 2;
   try {
     if (command === "set") {
       const key = fields.get("--job");
       const enabled = fields.get("--enabled");
       if (!isPostVillageKey(key) || !["true", "false"].includes(enabled ?? "")) return 2;
       await setPostVillageOptIn(home, key, enabled === "true");
+    } else if (command === "recipe") {
+      const community = fields.get("--community");
+      if (!community || !Object.hasOwn(COMMUNITY_RECIPES, community) || fields.has("--job") || fields.has("--enabled")) return 2;
+      await applyCommunityRecipe(home, community);
     } else if (fields.has("--job") || fields.has("--enabled")) return 2;
     const read = readPostVillagePolicy(home);
     console.log(JSON.stringify({ policy: read.status, jobs: POST_VILLAGE_KEYS.map((key) => ({ key, allowed: postVillageAllowed(home, key), reason: postVillageAllowed(home, key) ? "policy-allows-existing-gates-still-required" : "post-village-disabled" })) }));
