@@ -956,3 +956,18 @@ def test_a_stage_three_days_old_is_dropped_not_sent(plugin, home, on):
     assert not path.exists()
     path = stage(home, plugin, staged_at=plugin.now_iso(T0 - plugin.STAGE_MAX_AGE_S + 60))
     assert pickup(plugin, Bot(), now=T0) == {"sent": 1}
+
+
+def test_a_window_without_a_tz_is_read_in_the_community_zone_as_job_settings_ts_reads_it(plugin, home, monkeypatch):
+    """job-settings.ts DEFAULT_TZ follows AV_COMMUNITY_TIMEZONE (community.ts); the cards read the same zone."""
+    write_settings(home, json.dumps({"v": 1, "jobs": {"evening": {"window": "19:00-21:00"}}}))
+    monkeypatch.delenv("AV_COMMUNITY_TIMEZONE", raising=False)
+    assert plugin.quiet_delivery() == ((19 * 60, 21 * 60), "Asia/Kolkata", None)
+    monkeypatch.setenv("AV_COMMUNITY_TIMEZONE", "America/Los_Angeles")
+    assert plugin.quiet_delivery() == ((19 * 60, 21 * 60), "America/Los_Angeles", None)
+    monkeypatch.setenv("AV_COMMUNITY_TIMEZONE", "UTC")
+    assert plugin.quiet_delivery() == ((19 * 60, 21 * 60), "Asia/Kolkata", None)
+    # The default quiet hours stay in the box's own zone (HERMES_TIMEZONE), not the community's.
+    write_settings(home, json.dumps({"v": 1}))
+    monkeypatch.setenv("AV_COMMUNITY_TIMEZONE", "America/Los_Angeles")
+    assert plugin.quiet_delivery() == ((8 * 60, 22 * 60), "Asia/Kolkata", None)

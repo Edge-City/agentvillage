@@ -34,6 +34,7 @@ import {
   pruneDeliveryLog,
   readDeliveryLog,
 } from "./delivery-state";
+import { communityTimeZone } from "./community";
 import { callIndexTool, indexMcpUrl, toolJsonArray, toolJsonObject } from "./index-mcp";
 import { envOrDotenv } from "./proactive-text";
 import { writeStateFile } from "./state-file";
@@ -74,8 +75,11 @@ const DEFAULT_EDGEOS_BASE = "https://api.edgeos.world/api/v1";
 export function edgeosBase(): string {
   return (process.env.EDGEOS_API_BASE?.trim() || DEFAULT_EDGEOS_BASE).replace(/\/+$/, "");
 }
-/** Edge City India 2026 — Mandrem, Goa. All brief/cron day boundaries and displayed times use this zone. */
-const VILLAGE_TZ = "Asia/Kolkata";
+/**
+ * The community's zone (AV_COMMUNITY_TIMEZONE; unset: Asia/Kolkata, Edge City India 2026 — Mandrem, Goa).
+ * All brief/cron day boundaries and displayed times use this zone.
+ */
+const VILLAGE_TZ = communityTimeZone();
 
 const EDGE_TAGS = [
   "Consciousness",
@@ -339,7 +343,7 @@ export type InterestSource = "profile" | "context" | "memory" | "none";
 export interface DailyBriefContext {
   date: string;
   displayDate: string;
-  timezone: "Asia/Kolkata";
+  timezone: string;
   announcements: BriefAnnouncement[];
   rsvpEvents: BriefEvent[];
   highlightedEvents: BriefEvent[];

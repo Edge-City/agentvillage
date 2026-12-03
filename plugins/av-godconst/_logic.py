@@ -7,6 +7,7 @@ to Telegram and are never returned into the ledger. The ledger holds positions, 
 from __future__ import annotations
 
 import html
+import os
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
@@ -30,6 +31,8 @@ PAGE_SIZE = 2 * PAIRS_PER_PAGE
 LABELS = {1: "Strongly oppose inclusion", 2: "Oppose inclusion", 3: "Neutral", 4: "Support inclusion", 5: "Strongly support inclusion"}
 CHECK = "✅ "
 IST = timezone(timedelta(hours=5, minutes=30))
+#: The community's IANA zone, set on the box by the control plane; unset, village daytime is IST as before.
+COMMUNITY_ZONE_ENV = "AV_COMMUNITY_TIMEZONE"
 #: Village daytime (B7's opener window): a ballot's first card and every send a pass (a tick) makes go out only inside
 #: it; the reply to the resident's own tap goes at once (ov#483 N2).
 SEND_FROM = (8, 0)
@@ -189,17 +192,51 @@ def epoch_from_iso(value: Any) -> Optional[float]:
     except ValueError:
         return None
     return None if stamp.tzinfo is None else stamp.timestamp()
+#: Zone names already checked (the name: its zone, or None when refused); a refused one is logged once.
+_COMMUNITY_ZONES: dict = {}
+
+
+def community_zone():
+    """The community's zone: `AV_COMMUNITY_TIMEZONE` when it is an `Area/Location` name this box's tz database
+    knows in exactly that spelling, daylight time included (skills/index-network/scripts/community.ts applies the
+    same rule; tests/community-zone-vectors.json holds the cases). Unset, blank or Asia/Kolkata: IST, fixed. A value
+    that is set and refused (a typo, `UTC`, an offset, no tz database on the box) is logged once and gives IST."""
+    name = os.environ.get(COMMUNITY_ZONE_ENV, "").strip()
+    if not name or name == "Asia/Kolkata":
+        return IST
+    if name not in _COMMUNITY_ZONES:
+        import logging
+        import re as _re
+
+        zone = None
+        if len(name) <= 64 and _re.fullmatch(r"[A-Z][A-Za-z0-9_+-]*(?:/[A-Z][A-Za-z0-9_+-]*){1,2}", name):
+            try:
+                from zoneinfo import ZoneInfo, available_timezones
+
+                zone = ZoneInfo(name) if name in available_timezones() else None
+            except Exception:  # noqa: BLE001 - no tz database, or a zone file that will not load
+                zone = None
+        if zone is None:
+            logging.getLogger("agentvillage.community").warning(
+                "%s=%r is not an Area/Location zone this box's tz database knows; using Asia/Kolkata",
+                COMMUNITY_ZONE_ENV, name[:80])
+        _COMMUNITY_ZONES[name] = zone
+    zone = _COMMUNITY_ZONES[name]
+    return IST if zone is None else zone
 
 
 def in_send_window(now: float) -> bool:
-    local = datetime.fromtimestamp(now, tz=IST)
+    local = datetime.fromtimestamp(now, tz=community_zone())
     minutes = local.hour * 60 + local.minute
     return SEND_FROM[0] * 60 + SEND_FROM[1] <= minutes < SEND_UNTIL[0] * 60 + SEND_UNTIL[1]
 
 
 def ist_label(epoch: float) -> str:
-    local = datetime.fromtimestamp(epoch, tz=IST)
-    return f"{local.strftime('%H:%M')} IST, {local.strftime('%a')} {local.day} {local.strftime('%b')}"
+    """`21:00 IST, Wed 2 Dec` in the community's zone; another zone is named by its own abbreviation (`PST`)."""
+    zone = community_zone()
+    local = datetime.fromtimestamp(epoch, tz=zone)
+    name = "IST" if zone is IST else (local.tzname() or "UTC")
+    return f"{local.strftime('%H:%M')} {name}, {local.strftime('%a')} {local.day} {local.strftime('%b')}"
 
 
 # --------------------------------------------------------------------------- texts (HTML, escaped)

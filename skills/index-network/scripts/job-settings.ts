@@ -27,6 +27,8 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
+import { communityTimeZone } from "./community";
+
 /** The agent jobs a settings entry can name: the six default jobs, then the three template jobs. */
 export const SETTINGS_JOB_KEYS = [
   "brief",
@@ -53,8 +55,11 @@ export function isTemplateName(value: unknown): value is TemplateName {
   return typeof value === "string" && (TEMPLATE_NAMES as readonly string[]).includes(value);
 }
 
-/** The village zone: every window without a `tz` is read in it (rc13's only zone). */
-export const DEFAULT_TZ = "Asia/Kolkata";
+/**
+ * The village zone: every window without a `tz` is read in it (rc13's only zone). It is the community's
+ * zone (community.ts, AV_COMMUNITY_TIMEZONE): Asia/Kolkata when that is unset.
+ */
+export const DEFAULT_TZ: string = communityTimeZone();
 
 /** A window in minutes since local midnight: `start` inclusive, `end` exclusive; `start > end` crosses midnight. */
 export interface DeliveryWindow {
