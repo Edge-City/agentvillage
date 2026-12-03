@@ -7,7 +7,7 @@ import { SLEEP_PAUSED_REASON, readSleepPaused, recordSleepPaused, resumeSleepPau
 
 // v3 sleep mode (AV_SLEEP_MODE): no Edge job may run on Hermes's ticker, which would fire it while
 // the box is awake for a message and catch up missed slots at every wake. The knowledge sync is not
-// installed at all (`bun install/sleep.ts wake` runs it when stale); every other job is installed,
+// installed at all (`bun install/sleep.ts wake` syncs only the pack the control plane names); every other job is installed,
 // and kept, paused, for the control plane to fire (`bun install/sleep.ts fire`). Off, nothing changes.
 
 const keys = ["HERMES_HOME", "HERMES_BIN", "INDEX_API_KEY", "TOKEN_USAGE_AUDIT_CRON", "FAKE_HERMES_FAIL", "FAKE_HERMES_NOOP", "FAKE_HERMES_PAUSED", "FAKE_HERMES_FAIL_AFTER", "FAKE_HERMES_HANG", "FAKE_HERMES_HANG_AFTER", "FAKE_HERMES_HANG_NTH", "PENDING_ALERT_ENABLED", "AV_SLEEP_MODE"];

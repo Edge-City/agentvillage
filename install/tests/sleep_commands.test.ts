@@ -28,6 +28,8 @@ import { jobsLockPath } from "../../skills/index-network/scripts/message-labels"
 import { allowPostVillageFixture } from "../../skills/index-network/scripts/tests/post-village-fixtures";
 
 // install/sleep.ts, the control plane's commands on a sleeping box (docs/sleep-mode.md).
+// The community pack arguments of `wake` are in sleep_wake_pack.test.ts. Since them, the
+// staleness rule below is `wake` with sleep mode OFF; under sleep mode a bare wake syncs nothing.
 
 const keys = ["HERMES_HOME", "HERMES_BIN", "INDEX_API_KEY", "TOKEN_USAGE_AUDIT_CRON", "FAKE_HERMES_FAIL", "FAKE_HERMES_NOOP", "FAKE_HERMES_PAUSED", "FAKE_HERMES_HANG", "FAKE_HERMES_RUN_OUTCOME", "PENDING_ALERT_ENABLED", "AV_SLEEP_MODE"];
 let saved: Record<string, string | undefined>;
@@ -250,7 +252,8 @@ function stamp(ageMs: number): void {
   utimesSync(log, at, at);
 }
 
-test("wake: the knowledge sync runs when it never ran or its last run is 30 minutes old, not when fresh", async () => {
+test("wake, sleep mode off: the knowledge sync runs when it never ran or its last run is 30 minutes old, not when fresh", async () => {
+  delete process.env.AV_SLEEP_MODE;
   let ran = 0;
   const sync = async () => { ran++; return { status: "unchanged", reason: "etag", files: 0, bytes: 0, sha256: null, fetched_at: "" } as const; };
   expect((await wakeCommand(home, new Date(), sync)).out).toEqual({ ok: true, knowledgeSync: "unchanged", reason: "etag" });
@@ -263,12 +266,14 @@ test("wake: the knowledge sync runs when it never ran or its last run is 30 minu
   expect(ran).toBe(3);
 });
 
-test("wake: a sync that throws is reported, exit 0", async () => {
+test("wake, sleep mode off: a sync that throws is reported, exit 0", async () => {
+  delete process.env.AV_SLEEP_MODE;
   const result = await wakeCommand(home, new Date(), async () => { throw new Error("x"); });
   expect(result).toEqual({ code: 0, out: { ok: true, knowledgeSync: "failed", reason: "error" } });
 });
 
-test("wake: the real sync, switched off by an empty KNOWLEDGE_SNAPSHOT_URL in .env, logs its run and the next wake is fresh", async () => {
+test("wake, sleep mode off: the real sync, switched off by an empty KNOWLEDGE_SNAPSHOT_URL in .env, logs its run and the next wake is fresh", async () => {
+  delete process.env.AV_SLEEP_MODE;
   writeFileSync(join(home, ".env"), "KNOWLEDGE_SNAPSHOT_URL=\n");
   expect((await wakeCommand(home)).out).toMatchObject({ ok: true, knowledgeSync: "unconfigured" });
   expect(existsSync(join(home, "av-events/knowledge/sync.jsonl"))).toBe(true);
@@ -304,9 +309,10 @@ test("quiesce: the real plugins/av-events/quiesce.py on a box with no events tok
 
 // ── the command line ──
 
-test("an unknown command or extra arguments are refused, exit 2", async () => {
+test("an unknown command or extra arguments are refused, exit 2; wake with an argument it does not know syncs nothing and still exits 0", async () => {
   expect(await runSleepCommand(["nope"], home)).toEqual({ code: EXIT.refused, out: { ok: false, error: "unknown-command" } });
-  expect((await runSleepCommand(["wake", "now"], home)).code).toBe(EXIT.refused);
+  expect(await runSleepCommand(["wake", "now"], home)).toEqual({ code: EXIT.done, out: { ok: true, knowledgeSync: "refused", reason: "unknown-argument", pack: { status: "invalid", code: "unknown-argument", sha: null } } });
+  expect(existsSync(join(home, "av-events/knowledge/sync.jsonl"))).toBe(false);
   expect(await runSleepCommand(["fire", "--job"], home)).toEqual({ code: EXIT.refused, out: { ok: false, error: "usage" } });
   expect((await runSleepCommand(["fire", "--job", "x".repeat(65)], home)).out).toMatchObject({ error: "usage" });
   expect((await runSleepCommand([], home)).code).toBe(EXIT.refused);
@@ -328,7 +334,8 @@ test("review S1 (#645): `fire --job <name> --slot <ISO>` from the command line, 
   expect(runs()).toHaveLength(1);
 });
 
-test("wake: the copy's own checked_at counts as a run", async () => {
+test("wake, sleep mode off: the copy's own checked_at counts as a run", async () => {
+  delete process.env.AV_SLEEP_MODE;
   let ran = 0;
   const sync = async () => { ran++; return { status: "unchanged", reason: "etag", files: 0, bytes: 0, sha256: null, fetched_at: "" } as const; };
   mkdirSync(join(home, "knowledge", "edge-india"), { recursive: true });
@@ -343,7 +350,12 @@ test("the command line: one JSON line on stdout, exit 0", () => {
   expect(run.exitCode).toBe(0);
   const lines = run.stdout.toString().trim().split("\n");
   expect(lines).toHaveLength(1);
-  expect(JSON.parse(lines[0]!)).toMatchObject({ ok: true, knowledgeSync: "unconfigured" });
+  // Under sleep mode (this file's default) a bare wake syncs nothing.
+  expect(JSON.parse(lines[0]!)).toEqual({ ok: true, knowledgeSync: "no-pack", pack: { status: "none", sha: null } });
+  const off = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "sleep.ts"), "wake"], { env: { ...process.env, HERMES_HOME: home, AV_SLEEP_MODE: "" } });
+  expect(off.exitCode).toBe(0);
+  expect(off.stdout.toString().trim().split("\n")).toHaveLength(1);
+  expect(JSON.parse(off.stdout.toString())).toEqual({ ok: true, knowledgeSync: "unconfigured", reason: "unset" });
 });
 
 // ── the review's paths (M1, M2, S1, S2, S6) ──
@@ -412,15 +424,40 @@ test("wake: under sleep mode every fireable job found running is paused first; o
   expect(jobs().every((job) => storedJobEnabled(job))).toBe(true);
   process.env.AV_SLEEP_MODE = "1";
   const out = (await wakeCommand(home, new Date(), sync)).out;
-  expect(out).toMatchObject({ ok: true, knowledgeSync: "unchanged", repaused: all.length, leftRunning: 0 });
+  expect(out).toMatchObject({ ok: true, knowledgeSync: "no-pack", repaused: all.length, leftRunning: 0 });
   expect(jobs().some((job) => storedJobEnabled(job))).toBe(false);
-  // Busy: another job command holds the lock; the wake still runs the sync.
+  // Busy: another job command holds the lock; the wake still goes on to its knowledge step.
   const lock = tryAcquireLock(jobsLockPath(home))!;
   try {
     expect(pauseRunningJobs(defaultFireContext(home))).toBe("busy");
   } finally {
     lock.release();
   }
+});
+
+test("wake with pack arguments: under sleep mode the jobs found running are paused first too (a pin, --pack none, malformed arguments)", async () => {
+  expect(reconcile()).toEqual([]);
+  const runAll = (): number => {
+    const all = jobs();
+    for (const job of all) Object.assign(job, { enabled: true, state: "scheduled", paused_at: null });
+    save(all);
+    return all.length;
+  };
+  const synced: string[] = [];
+  const deps = { packSync: async () => { synced.push("pin"); return { status: "unchanged", reason: "pinned", files: 0, bytes: 0, sha256: null, fetched_at: "" } as const; } };
+  const pin = ["--pack-set", "community", "--pack-url", `https://raw.githubusercontent.com/Edge-City/agentvillage/${"0".repeat(40)}/packs/mox/manifest.json`, "--pack-sha", "a".repeat(64)];
+  let n = runAll();
+  const unpinned = async (): Promise<never> => { throw new Error("the unpinned sync must not run"); };
+  expect((await wakeCommand(home, new Date(), unpinned, undefined, undefined, pin, deps)).out).toMatchObject({ ok: true, knowledgeSync: "unchanged", pack: { set: "community" }, repaused: n, leftRunning: 0 });
+  expect(synced).toEqual(["pin"]);
+  expect(jobs().some((job) => storedJobEnabled(job))).toBe(false);
+  n = runAll();
+  expect((await runSleepCommand(["wake", "--pack-set", "community", "--pack", "none"], home)).out).toMatchObject({ ok: true, knowledgeSync: "off", pack: { status: "off" }, repaused: n, leftRunning: 0 });
+  expect(jobs().some((job) => storedJobEnabled(job))).toBe(false);
+  n = runAll();
+  expect((await runSleepCommand(["wake", "now"], home)).out).toMatchObject({ ok: true, knowledgeSync: "refused", pack: { status: "invalid" }, repaused: n, leftRunning: 0 });
+  expect(jobs().some((job) => storedJobEnabled(job))).toBe(false);
+  expect(existsSync(join(home, "av-events/knowledge/sync.jsonl"))).toBe(false);
 });
 
 test("fire killed between its resume and its pause (SIGKILL): the job is left running, and the next wake pauses it", async () => {

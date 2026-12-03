@@ -9,7 +9,11 @@
  *   bun install/sleep.ts fire --job <name> [--slot <ISO>]
  *                                           run one paused job once, now (`daily-digest`, or its key `brief`);
  *                                           with the slot's instant, at most once for that slot
- *   bun install/sleep.ts wake               at box start or resume: jobs found running paused; the knowledge sync, when stale
+ *   bun install/sleep.ts wake --pack-set <set> --pack-url <url> --pack-sha <sha256>
+ *                                           at box start or resume: jobs found running paused; the community pack at that pinned version
+ *   bun install/sleep.ts wake --pack-set <set> --pack none
+ *                                           the same, when the community has no pack: the set is switched off
+ *   bun install/sleep.ts wake               no pack: jobs found running paused; under sleep mode no knowledge sync at all
  *   bun install/sleep.ts quiesce            before suspend or stop: the last backup and events, bounded
  *
  * Every command prints exactly one line of JSON on stdout; everything else
@@ -18,6 +22,10 @@
  * command holds the jobs lock). `fire`'s codes per run outcome: RUN_EXIT and
  * docs/sleep-mode.md.
  * `wake` and `quiesce` always exit 0: neither may hold up a wake or a sleep.
+ *
+ * A bare `wake` with sleep mode off (today's boxes) is as it was before the
+ * pack arguments existed (the Edge India sync when stale). Pack arguments are
+ * honoured whatever the switch says, and with them the unpinned sync never runs.
  *
  * Under sleep mode the installer leaves every Edge job paused (install_index.ts)
  * and Hermes refuses `cron run` on a paused job ("Job is paused/disabled; resume
@@ -53,7 +61,20 @@ import { TEMPLATE_NAMES, isTemplateName, parseStoredCron } from "../skills/index
 import { HERMES_JOB_ID_RE, jobsLockPath, missedSlot, rawSchedule, readJobsStore } from "../skills/index-network/scripts/message-labels";
 import { postVillageKeyForAction, postVillageRuntimeAllowed } from "../skills/index-network/scripts/post-village-policy";
 import { type HeldLock, LOCK_STALE_MS, holdsLock, tryAcquireLock } from "../skills/index-network/scripts/state-lock";
-import { RUN_BUDGET_MS as SYNC_RUN_BUDGET_MS, type SyncResult, runKnowledgeSync } from "../skills/edge-india/scripts/knowledge-sync";
+import {
+  PIN_SHA256_RE,
+  RUN_BUDGET_MS as SYNC_RUN_BUDGET_MS,
+  type RetireResult,
+  SET_NAME_RE,
+  STATE_FILE,
+  type SyncOptions,
+  type SyncResult,
+  currentSetDir,
+  pinUrlNamesCommit,
+  retireKnowledgeSet,
+  runKnowledgeSync,
+  snapshotSource,
+} from "../skills/edge-india/scripts/knowledge-sync";
 
 /** Exit codes, as install/jobs.ts. */
 export const EXIT = { done: 0, failed: 1, refused: 2, busy: 4 } as const;
@@ -642,11 +663,129 @@ export function knowledgeLastSync(home: string): number | null {
   return times.length ? Math.max(...times) : null;
 }
 
+// ── wake's pack arguments: the community pack from the command line ──
+
+export type PackArgs =
+  | { kind: "bare" }
+  | { kind: "pin"; set: string; url: string; sha: string }
+  | { kind: "off"; set: string }
+  | { kind: "invalid"; code: string };
+
+const PACK_FLAGS = new Set(["--pack-set", "--pack-url", "--pack-sha", "--pack"]);
+
+/**
+ * The pack arguments, strictly: `--flag value` pairs (no `--flag=value`), each
+ * flag at most once, and exactly one of the two forms
+ *   --pack-set <set> --pack-url <url> --pack-sha <64 lowercase hex>
+ *   --pack-set <set> --pack none
+ * in any order. The set follows the provider id rule; the URL must pass the
+ * sync's own fetch allowlist (no extra hosts) and name a commit (its ref is 40
+ * hex); anything else is `invalid` with a code, and nothing is synced.
+ */
+export function parsePackArgs(args: string[]): PackArgs {
+  const invalid = (code: string): PackArgs => ({ kind: "invalid", code });
+  if (args.length === 0) return { kind: "bare" };
+  const seen = new Map<string, string>();
+  for (let at = 0; at < args.length; at += 2) {
+    const flag = args[at]!;
+    if (!PACK_FLAGS.has(flag)) return invalid("unknown-argument");
+    if (seen.has(flag)) return invalid("duplicate-argument");
+    const value = args[at + 1];
+    if (value === undefined || value.startsWith("--")) return invalid("missing-value");
+    seen.set(flag, value);
+  }
+  const set = seen.get("--pack-set");
+  const url = seen.get("--pack-url");
+  const sha = seen.get("--pack-sha");
+  const pack = seen.get("--pack");
+  if (set === undefined) return invalid("no-pack-set");
+  if (!SET_NAME_RE.test(set)) return invalid("bad-pack-set");
+  if (pack !== undefined) {
+    if (pack !== "none") return invalid("bad-pack-value");
+    if (url !== undefined || sha !== undefined) return invalid("pack-none-with-url");
+    return { kind: "off", set };
+  }
+  if (url === undefined && sha === undefined) return invalid("no-pack");
+  if (url === undefined) return invalid("sha-without-url");
+  if (sha === undefined) return invalid("url-without-sha");
+  if (!PIN_SHA256_RE.test(sha)) return invalid("bad-pack-sha");
+  const source = snapshotSource(url, new Set());
+  if (!source.ok) return invalid("bad-pack-url");
+  if (!pinUrlNamesCommit(source.manifest)) return invalid("pack-url-not-commit");
+  return { kind: "pin", set, url, sha };
+}
+
+/** The manifest sha256 the box's copy of a set was written at (its `_sync.json`), or null. */
+export function heldPackSha(home: string, set: string): string | null {
+  try {
+    const state = JSON.parse(readFileSync(join(currentSetDir(home, set), STATE_FILE), "utf8")) as { manifest_sha256?: unknown };
+    return typeof state.manifest_sha256 === "string" && PIN_SHA256_RE.test(state.manifest_sha256) ? state.manifest_sha256 : null;
+  } catch {
+    return null;
+  }
+}
+
+/** wakeCommand's stand-ins for the knowledge step (tests); the sweep's are its own parameters. */
+export interface WakeDeps {
+  /** Sleep mode, for a bare wake's knowledge step; default `sleepModeOn()` (the environment, else `$HERMES_HOME/.env`). */
+  sleep?: boolean;
+  /** A pin: the pinned sync. */
+  packSync?: (options: SyncOptions) => Promise<SyncResult>;
+  /** `--pack none`. */
+  retire?: (options: { home: string; set: string }) => Promise<RetireResult>;
+}
+
+/**
+ * A wake's knowledge step when it names a pack (any argument): the pinned sync with `budgetMs`
+ * (none started under FIRE_MIN_STEP_MS: `skipped`, `wake-budget`), `--pack none`, or, for
+ * malformed arguments, `refused` with the code. Never the unpinned sync.
+ */
+async function packWake(home: string, parsed: PackArgs, budgetMs: number, deps: WakeDeps): Promise<Record<string, unknown>> {
+  if (parsed.kind === "bare") return { knowledgeSync: "no-pack", pack: { status: "none", sha: null } };
+  if (parsed.kind === "invalid") {
+    return { knowledgeSync: "refused", reason: parsed.code, pack: { status: "invalid", code: parsed.code, sha: null } };
+  }
+  const { set } = parsed;
+  if (parsed.kind === "off") {
+    let retired: RetireResult;
+    try {
+      retired = await (deps.retire ?? retireKnowledgeSet)({ home, set });
+    } catch {
+      retired = { status: "failed", reason: "error" };
+    }
+    const sha = heldPackSha(home, set);
+    const pack = retired.status === "off" ? { set, status: "off", sha } : { set, status: "failed", code: retired.reason, sha };
+    return { knowledgeSync: retired.status, reason: retired.reason, pack };
+  }
+  let result: SyncResult;
+  if (budgetMs < FIRE_MIN_STEP_MS) {
+    result = { status: "skipped", reason: "wake-budget", files: 0, bytes: 0, sha256: null, fetched_at: "" };
+  } else {
+    try {
+      result = await (deps.packSync ?? runKnowledgeSync)({ home, set, pin: { url: parsed.url, manifestSha256: parsed.sha }, runBudgetMs: budgetMs });
+    } catch {
+      result = { status: "failed", reason: "error", files: 0, bytes: 0, sha256: null, fetched_at: "" };
+    }
+  }
+  const sha = heldPackSha(home, set);
+  const current = (result.status === "ok" || result.status === "unchanged") && sha === parsed.sha;
+  const pack = current ? { set, status: "current", sha } : { set, status: "failed", code: result.reason, sha };
+  return { knowledgeSync: result.status, reason: result.reason, pack };
+}
+
 /**
  * At a wake, within WAKE_BUDGET_MS: under sleep mode first the pause sweep (pauseRunningJobs, at most
- * WAKE_SWEEP_BUDGET_MS), then the knowledge sync once when its last run is over KNOWLEDGE_STALE_MS old
- * (or never ran, or is over a minute in the future), with what is left of the budget (at most the
- * sync's own RUN_BUDGET_MS).
+ * WAKE_SWEEP_BUDGET_MS), for every wake, with pack arguments or without. Then the knowledge step, with
+ * what is left of the budget (at most the sync's own RUN_BUDGET_MS):
+ * - pack arguments (`args`, valid or not, whatever the sleep-mode switch says): the pack's own step
+ *   (packWake), never the unpinned sync;
+ * - a bare wake under sleep mode: nothing (`no-pack`);
+ * - a bare wake with sleep mode off: the knowledge sync once when its last run is over
+ *   KNOWLEDGE_STALE_MS old (or never ran, or is over a minute in the future).
+ * Except on a bare wake with sleep mode off, the line gains `pack: {set?, status, sha, code?}`:
+ * `status` is `current` (the box holds the pinned version), `failed`, `off`, `none` (no pack
+ * argument) or `invalid` (the arguments; `code` says how); `sha` is the manifest sha256 the box's
+ * copy of the set now holds, or null.
  */
 export async function wakeCommand(
   home: string,
@@ -654,6 +793,8 @@ export async function wakeCommand(
   sync: (home: string, budgetMs: number) => Promise<SyncResult> = (h, budgetMs) => runKnowledgeSync({ home: h, runBudgetMs: budgetMs }),
   pauseRunning: (budgetMs: number) => SweepResult | null = (budgetMs) => (sleepModeOn() ? pauseRunningJobs(defaultFireContext(home), budgetMs) : null),
   clock: () => number = Date.now,
+  args: string[] = [],
+  deps: WakeDeps = {},
 ): Promise<Result> {
   const deadline = clock() + WAKE_BUDGET_MS;
   // Under sleep mode no fireable job may stay on Hermes's ticker (fireCommand): pause any found running first.
@@ -666,6 +807,11 @@ export async function wakeCommand(
     swept = { pauseRunning: "fault" };
   }
   const done = (out: Record<string, unknown>): Result => ok({ ...out, ...swept });
+  // A wake that names a pack, valid or not, never runs the unpinned sync, whatever AV_SLEEP_MODE says
+  // (the switch can come from the agent-writable .env): the caller, the control plane, named the pack.
+  if (args.length > 0) return done(await packWake(home, parsePackArgs(args), Math.min(SYNC_RUN_BUDGET_MS, deadline - clock()), deps));
+  // A bare wake under sleep mode: nothing is synced (no fallback to .env or the Edge City India default).
+  if (deps.sleep ?? sleepModeOn()) return done({ knowledgeSync: "no-pack", pack: { status: "none", sha: null } });
   const last = knowledgeLastSync(home);
   const age = last === null ? null : now.getTime() - last;
   // A file time a hair ahead of Date.now() (sub-millisecond mtimes) is fresh; an hour ahead (a clock set back) is not.
@@ -733,7 +879,7 @@ export async function runSleepCommand(argv: string[], home: string = hermesHome(
   const [command, ...rest] = argv;
   try {
     if (command === "jobs" && rest.length === 0) return ok(sleepJobs(home));
-    if (command === "wake" && rest.length === 0) return await wakeCommand(home);
+    if (command === "wake") return await wakeCommand(home, undefined, undefined, undefined, undefined, rest);
     if (command === "quiesce" && rest.length === 0) return quiesceCommand(home);
     if (command === "fire") {
       // `--job <name>` and an optional `--slot <ISO>`, in either order, each once.
