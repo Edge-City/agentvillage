@@ -19,18 +19,28 @@ the overlay install, and no build job or installer reads this folder.
 
 ## The image
 
-**No image has been built from this Dockerfile yet**, and nothing builds or reads it: Railway boxes are a
-checkpoint, and no CI job builds the image (that is the next change). **An image built from this change stays in
+**No image has been built from this Dockerfile yet**, and nothing on a host reads it: Railway boxes are a
+checkpoint. CI builds it and checks the result, and pushes it nowhere (the box-image workflow, "CI" below). **An
+image built from this change stays in
 HOLD with `install-ref-missing`** at every start, even after the control plane's install: the install's lock,
 attempt record and receipt (`~/.hermes/av-events/installed-overlay-ref`) are another change, and the image leaves
 HOLD only once that change is in the overlay commit the image is built from. Build it from the repo root, on the
-host's own builder, for linux/amd64 only:
+host's own builder, for linux/amd64 only, from a clean checkout of the commit to build. The base and the overlay's
+commit both come from the checkout, never typed by hand (this is the command CI runs, less its tag):
 
 ```
+python3 -I box-image/check_pins.py box-image/pins.env &&
+test -z "$(git status --porcelain)" &&
 docker build -f box-image/Dockerfile \
-  --build-arg HERMES_IMAGE=<a Hermes image>@sha256:<its digest> \
-  --build-arg OVERLAY_REF=<the 40-hex commit being built> .
+  --build-arg HERMES_IMAGE="$(sed -n 's/^HERMES_IMAGE_REPO=//p' box-image/pins.env)@$(sed -n 's/^HERMES_IMAGE_DIGEST=//p' box-image/pins.env)" \
+  --build-arg OVERLAY_REF="$(git rev-parse HEAD)" \
+  -t av-box:local .
 ```
+
+`HERMES_IMAGE` stays a build argument (a `FROM` cannot read a file), but the build's first step refuses any value
+that is not exactly `HERMES_IMAGE_REPO@HERMES_IMAGE_DIGEST` from `pins.env`, so the base is a function of the commit
+like every other pin, and another base is a one-line reviewed change there. A dirty tree is refused above because
+`OVERLAY_REF` would then name a commit whose files are not the ones in the image.
 
 The build context is the repo root, and **it is an allowlist**: `.dockerignore` starts with `*` (everything out)
 and then lets back in only what the image reads. The overlay step copies the whole context into
@@ -57,7 +67,7 @@ whatever the image put there):
 
 | Piece | Where | How it is pinned |
 |---|---|---|
-| Hermes | the base image | `HERMES_IMAGE`, a build argument with no default; the build refuses one without `@sha256:<digest>` |
+| Hermes | the base image | `HERMES_IMAGE_REPO` and `HERMES_IMAGE_DIGEST` (the image index that the release tag `v2026.9.24` named on Docker Hub when it was read, 3 Dec 2026; a tag can move, the digest cannot); passed as the build argument `HERMES_IMAGE`, with no default, which the build refuses unless it is exactly those two joined by `@` |
 | Two Hermes patches | the base's Hermes checkout (`/opt/hermes`), root's | the Telegram conflict patch (`patch_telegram_conflict.py`, build passes on `applied` or `upstream-fixed`) and the shell_hooks fail-closed patch (`vendor/hermes-shell-hooks-fail-closed.py`, sha256 pinned, build passes only on its `shell_hooks_patch applied` line) |
 | Bytecode | the same checkout and Hermes's venv | `compileall` at build, after both patches; `hermes` cannot write `__pycache__` there |
 | Bun | `/opt/av-box/bin/bun` | `BUN_VERSION`, `BUN_SHA256` (the x64 zip) |
@@ -81,6 +91,12 @@ assignment, so the file can be sourced in `sh` safely. The tests run the same sc
 must pass) and on bad copies. The vendored files' sha256s are pinned beside the control plane commit they were
 copied from; a test recomputes each and the build checks each before it is used.
 
+The Hermes base is pinned in the same file: `HERMES_IMAGE_REPO` (`nousresearch/hermes-agent`, pulled from Docker
+Hub with no login) and `HERMES_IMAGE_DIGEST`, the digest of the image index the release tag named on the day it
+was read. `check_pins.py --image` (the build's first step) refuses a `HERMES_IMAGE` that is not by digest
+(`image-not-by-digest`, a tag alone included), names another digest (`image-digest-mismatch`), or names another
+repository or carries a tag beside the digest (`image-repo-mismatch`).
+
 `HERMES_VERSION` is a label: the build does not compare it with the base (nothing inside the base that a build
 step can read cheaply is known to give its release tag). CI can compare it with the base image's own version
 label from outside. Both patches are checked against the base's real files instead.
@@ -90,8 +106,9 @@ label from outside. Both patches are checked against the base's real files inste
 Each step prints one `<step>=<word>` line (the shell_hooks patch's own report goes to stderr) and fails the
 build on anything unexpected. In order:
 
-1. `/opt/av-box` made root's; the supervisor's interpreter checked; the pins and `HERMES_IMAGE`'s digest
-   checked; the base's setuid, setgid and file-capability files recorded (`image_hygiene.py baseline`).
+1. `/opt/av-box` made root's; the supervisor's interpreter checked; the pins checked, and `HERMES_IMAGE` held to
+   them (exactly the pinned repository and digest); the base's setuid, setgid and file-capability files recorded
+   (`image_hygiene.py baseline`).
 2. The user `hermes` and its home, as B1 made them.
 3. `exec_programs`: `/usr/sbin/runuser`, `/bin/bash` (the control plane's host exec runs `runuser -u hermes --
    bash`) and `/bin/sh` (approvald's loop) are on the base, and each resolved file and every folder above it is
@@ -121,7 +138,9 @@ build on anything unexpected. In order:
 10. `overlay`: the context at `/opt/av-box/overlay`, `bun install --frozen-lockfile --production` there as root,
     the tree made root's and not writable by group or other, `OVERLAY_REF` (required, 40 hex) written to
     `/opt/av-box/OVERLAY_REF` (root's, 0644, one line).
-11. `image_hygiene`: last (`image_hygiene.py` lists each finding).
+11. `image_hygiene`: last (`image_hygiene.py` lists each finding): `check /opt/av-box/build/baseline.json
+    --hermes-patched`, where `--hermes-patched` has the script ask Hermes's own interpreter for the two patched
+    files, as the patch steps find them. The image check runs the same line in the finished image.
 
 ## What the supervisor does
 

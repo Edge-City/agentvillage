@@ -15,6 +15,8 @@ the line number) and why. The values are public pins, never secrets.
   pending     a pin still reading PENDING: someone has yet to fill it, so no image can be built
   misshapen   a value of the wrong shape (the control plane's own checkpoint-build rules are the model)
   image-not-by-digest   --image is not `<name>@sha256:<64 hex>`
+  image-digest-mismatch --image's digest is not HERMES_IMAGE_DIGEST
+  image-repo-mismatch   --image's repository is not HERMES_IMAGE_REPO, exactly (a tag beside the digest included)
   overlay-ref-misshapen --overlay-ref is not a full 40-hex commit
   unreadable  the file cannot be read
 
@@ -39,13 +41,18 @@ SHAPES = {
     "CP_COMMIT": (r"[0-9a-f]{40}", None),
     "APPROVALD_LAUNCHER_SHA256": (r"[0-9a-f]{64}", None),
     "SHELL_HOOKS_PATCH_SHA256": (r"[0-9a-f]{64}", None),
+    # The Hermes base: its repository (Docker's reference grammar, lowercase, no tag and no registry port) and the
+    # digest of what the release's tag named when it was read. --image must be exactly the two joined by `@`.
+    "HERMES_IMAGE_REPO": (r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*", None),
+    "HERMES_IMAGE_DIGEST": (r"sha256:[0-9a-f]{64}", None),
     # A hermes-agent release tag, v2026.9.21 or later (the control plane's floor).
     "HERMES_VERSION": (r"v(\d{4})\.(\d{1,2})\.(\d{1,2})",
                        lambda m: (int(m[1]), int(m[2]), int(m[3])) >= (2026, 9, 21)),
 }
 
-#: A line the build may source in sh: a plain assignment, nothing quoted, expanded or run.
-LINE = re.compile(r"([A-Z][A-Z0-9_]*)=([A-Za-z0-9.+/=_-]*)")
+#: A line the build may source in sh: a plain assignment, nothing quoted, expanded or run. `:` is inert there (no `~`
+#: can follow it, so no tilde expansion); the image digest needs it.
+LINE = re.compile(r"([A-Z][A-Z0-9_]*)=([A-Za-z0-9.+/=:_-]*)")
 IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:-]*@sha256:[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 
@@ -81,8 +88,15 @@ def check_text(text):
 
 def check(text, image=None, overlay_ref=None):
     word, detail, pins = check_text(text)
-    if word == "ok" and image is not None and not IMAGE.fullmatch(image):
-        word, detail = "image-not-by-digest", "HERMES_IMAGE must be <image>@sha256:<64 hex>"
+    if word == "ok" and image is not None:
+        repo, _, digest = image.rpartition("@")
+        if not IMAGE.fullmatch(image):
+            word, detail = "image-not-by-digest", "HERMES_IMAGE must be <image>@sha256:<64 hex>"
+        elif digest != pins["HERMES_IMAGE_DIGEST"]:
+            word, detail = "image-digest-mismatch", "HERMES_IMAGE's digest is not HERMES_IMAGE_DIGEST in the pins file"
+        elif repo != pins["HERMES_IMAGE_REPO"]:
+            word, detail = ("image-repo-mismatch",
+                            "HERMES_IMAGE must be HERMES_IMAGE_REPO@HERMES_IMAGE_DIGEST from the pins file, no tag")
     if word == "ok" and overlay_ref is not None and not COMMIT.fullmatch(overlay_ref):
         word, detail = "overlay-ref-misshapen", "OVERLAY_REF must be the 40-hex commit the image is built from"
     return word, detail, pins

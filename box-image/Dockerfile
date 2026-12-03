@@ -7,14 +7,16 @@
 # volume mounts there and hides whatever the image put there). The box agent is not in B2.
 #
 # Build from the repo root (the overlay tree goes into the image), on the host's own builder (a push of the 3 GB
-# image from a laptop failed, spec 3.1), linux/amd64 only:
-#   docker build -f box-image/Dockerfile --build-arg HERMES_IMAGE=<image>@sha256:<digest> \
+# image from a laptop failed, spec 3.1), linux/amd64 only. HERMES_IMAGE is the pins file's HERMES_IMAGE_REPO and
+# HERMES_IMAGE_DIGEST joined by `@` (box-image/README.md gives the exact command; CI's box-image workflow runs it):
+#   docker build -f box-image/Dockerfile --build-arg HERMES_IMAGE=<HERMES_IMAGE_REPO>@<HERMES_IMAGE_DIGEST> \
 #     --build-arg OVERLAY_REF=<the 40-hex commit being built> .
 #
-# HERMES_IMAGE has no default on purpose: the base is a pinned Hermes image that has `hermes` and python3, and a
-# build without a digest fails at the first step rather than pull something unpinned. Every other version and
-# checksum is in box-image/pins.env, checked by check_pins.py before any step sources it; no pin's value is
-# repeated in this file. Each step prints one `<step>=<word>` line and fails the build on anything unexpected.
+# HERMES_IMAGE has no default on purpose (a FROM cannot read the pins file): the base is a pinned Hermes image that
+# has `hermes` and python3, and the first step fails the build unless the argument is exactly the pinned repository
+# and digest, so nothing unpinned or other than the reviewed base is built on. Every version and checksum is in
+# box-image/pins.env, checked by check_pins.py before any step sources it; no pin's value is repeated in this file.
+# Each step prints one `<step>=<word>` line and fails the build on anything unexpected.
 ARG HERMES_IMAGE
 FROM ${HERMES_IMAGE}
 
@@ -26,7 +28,8 @@ COPY --chown=root:root --chmod=0644 box-image/pins.env /opt/av-box/pins.env
 COPY --chown=root:root --chmod=0644 box-image/check_pins.py box-image/image_hygiene.py box-image/check_approval_help.py box-image/write_approval_wrapper.py /opt/av-box/build/
 
 # The first step, before this build changes anything: /opt/av-box is root's and 0755; the supervisor's interpreter
-# is checked (below); the pins and HERMES_IMAGE's digest are checked; and the base's setuid, setgid and
+# is checked (below); the pins are checked, and HERMES_IMAGE against them (by digest, and exactly the pinned
+# repository and digest); and the base's setuid, setgid and
 # file-capability files are recorded, so the hygiene step can refuse any this build adds.
 #
 # The supervisor's interpreter, by absolute path (push security review on main d8c57c4b, item 2): never a PATH lookup.
@@ -353,12 +356,11 @@ RUN set -eu; \
 # no approvald store, env file or token anywhere; no token-shaped file under /opt/av-box or /opt/approvald; no
 # setuid, setgid or file capability the base did not have (against the first step's record); and every tree this
 # build installs, the patched Hermes files with them, root's and not writable by group or other, with every folder
-# above each. No sudo rule and no privileged group for hermes or approvald.
+# above each. No sudo rule and no privileged group for hermes or approvald. --hermes-patched: the two patched Hermes
+# files, found by image_hygiene.py as the patch steps above find them. The image check (box-image/image_check.sh)
+# runs this same line again in the finished image, so the two cannot judge different files.
 RUN set -eu; \
-    py=/opt/hermes/.venv/bin/python; \
-    root="$($py -I -c 'import os, hermes_cli; print(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))))')"; \
-    adapter="$($py -I -c 'import os, hermes_cli; d = os.environ.get("HERMES_BUNDLED_PLUGINS") or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))), "plugins"); print(os.path.join(d, "platforms", "telegram", "adapter.py"))')"; \
-    /usr/bin/python3 -I /opt/av-box/build/image_hygiene.py check /opt/av-box/build/baseline.json "$root/agent/shell_hooks.py" "$adapter"
+    /usr/bin/python3 -I /opt/av-box/build/image_hygiene.py check /opt/av-box/build/baseline.json --hermes-patched
 
 # No EXPOSE: the box has no listener. It polls; nothing dials in. approvald listens on a unix socket.
 # Fly sends SIGINT first; the supervisor handles SIGINT and SIGTERM alike (spec 4.1).
