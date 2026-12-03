@@ -55,6 +55,7 @@ import {
 import { hermesZone } from "./jobs";
 import { postVillageRunnableGatesVerified } from "./post_village_audit";
 import { CRON_NAME_PREFIX, hermesHome } from "./paths";
+import { zzzJobKey, zzzSleepOptIn } from "./zzz_sleep_gate";
 import { HERMES_TIMEOUT_MS, HermesTimeout, hermesRunner } from "../skills/index-network/scripts/hermes-cli";
 import { communityTimeZone } from "../skills/index-network/scripts/community";
 import { readHolds } from "../skills/index-network/scripts/job-holds";
@@ -647,8 +648,9 @@ export type SweepResult =
   | "store-unreadable";
 
 /**
- * Under sleep mode, at a wake: every job `fire` can run that is found running on Hermes's ticker
- * (a fire killed between its resume and its pause, a resume from outside the overlay) is paused and
+ * Under sleep mode, at a wake (and at quiesce): every job `fire` can run that is found running on Hermes's ticker
+ * (a fire killed between its resume and its pause, a resume from outside the overlay), and an installer-owned ZZZ job
+ * found running that the box's policy does not opt into (install/zzz_sleep_gate.ts), is paused and
  * read back, all within `budgetMs` (under the jobs lock's 150 s stale time, and each pause only while
  * the lock is still ours). Skipped when another job command holds the lock; an unreadable store is
  * said so, never counted as no job running.
@@ -663,7 +665,9 @@ export function pauseRunningJobs(ctx: FireContext, budgetMs: number = WAKE_SWEEP
     if (all === null) return "store-unreadable";
     const counts = { repaused: 0, leftRunning: 0, unconfirmed: 0, notReached: 0 };
     for (const job of all) {
-      if (!sleepJobKey(job.name) || !HERMES_JOB_ID_RE.test(job.id) || !storedJobEnabled(job)) continue;
+      const zzz = zzzJobKey(job.name);
+      const ours = sleepJobKey(job.name) !== null || (zzz !== null && !zzzSleepOptIn(ctx.home, zzz));
+      if (!ours || !HERMES_JOB_ID_RE.test(job.id) || !storedJobEnabled(job)) continue;
       if (deadline - clock() < FIRE_MIN_STEP_MS || !holdsLock(lock)) {
         counts.notReached++;
         continue;

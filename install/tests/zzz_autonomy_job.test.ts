@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -550,5 +550,25 @@ test("only an ABSENT credential defers: anything else at village-bridge.json sti
     expect(JSON.parse(readFileSync(join(home,"mini-apps.json"),"utf8")).apps.map((app:{id:string})=>app.id)).toEqual(["zzzbot"]);
     expect(existsSync(join(home,"cron/jobs.json"))).toBe(false);
     expect(existsSync(join(home,"scripts",AUTONOMY_JOB_SCRIPT))).toBe(false);
+  }
+}, 60_000);
+
+test("v3-10 sleep mode: a previously enabled ZZZ event autonomy job stays on the ticker only with the policy's own key, whatever the clock; sleep mode off as before",()=>{
+  const {home,stage,jobs}=box();
+  expect(stage([zzzbot,autonomy]).status).toBe(0);
+  const id=jobs()[0].id;
+  const store=join(home,"cron/jobs.json");
+  const enable=()=>{ const doc=JSON.parse(readFileSync(store,"utf8")); doc.jobs[0].enabled=true; writeFileSync(store,JSON.stringify(doc)); };
+  setSystemTime(new Date(Date.parse("2026-11-01T18:30:00Z")-86_400_000));
+  try {
+    enable(); reconcileOwner(home); expect(jobs()[0]).toMatchObject({id,enabled:true});
+    process.env.AV_SLEEP_MODE="1";
+    enable(); reconcileOwner(home); expect(jobs()[0]).toMatchObject({id,enabled:false});
+    mkdirSync(join(home,"av-events"),{recursive:true});
+    writeFileSync(join(home,"av-events/post-village-policy.json"),'{"version":1,"enabled":["zzz_event_autonomy"]}');
+    enable(); reconcileOwner(home); expect(jobs()[0]).toMatchObject({id,enabled:true});
+  } finally {
+    setSystemTime();
+    delete process.env.AV_SLEEP_MODE;
   }
 }, 60_000);
