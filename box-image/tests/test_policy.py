@@ -14,7 +14,8 @@ import pytest
 BOX = Path(__file__).resolve().parents[1]
 REPO = BOX.parent
 POLICY_TS = REPO / "skills/index-network/scripts/post-village-policy.ts"
-CONFIG_TS = REPO / "install/config.ts"
+#: The overlay's sleep switch: install/sleep_switch.ts where it exists, else install/config.ts (where it lived before).
+SWITCH_TS = next(p for p in (REPO / "install/sleep_switch.ts", REPO / "install/config.ts") if p.exists())
 
 _spec = importlib.util.spec_from_file_location("av_box_world_policy", Path(__file__).with_name("box_world.py"))
 bw = importlib.util.module_from_spec(_spec)
@@ -75,9 +76,9 @@ def test_the_keys_are_the_overlays_post_village_keys_in_its_order(sup):
 
 
 def test_the_sleep_switch_is_the_overlays(sup):
-    """install/config.ts: TRUTHY, and sleepModeOn reading AV_SLEEP_MODE trimmed and lowercased."""
-    text = CONFIG_TS.read_text()
-    truthy = re.findall(r"^const TRUTHY = new Set\(\[([^\]]*)\]\);$", text, re.M)
+    """The overlay's switch file: TRUTHY, and sleepModeOn reading AV_SLEEP_MODE trimmed and lowercased."""
+    text = SWITCH_TS.read_text()
+    truthy = re.findall(r"^(?:export )?const TRUTHY = new Set\(\[([^\]]*)\]\);$", text, re.M)
     assert len(truthy) == 1
     assert tuple(re.findall(r'"([^"]*)"', truthy[0])) == sup.TRUTHY
     assert 'export const SLEEP_MODE_ENV = "AV_SLEEP_MODE";' in text and sup.SLEEP_MODE_VAR == "AV_SLEEP_MODE"
