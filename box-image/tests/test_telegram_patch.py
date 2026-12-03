@@ -3,8 +3,9 @@
 docs/sleep-mode.md, "The Telegram conflict patch": /opt/hermes is root's and read-only for hermes in the base, so the
 overlay install (run as hermes) cannot write the adapter; the Dockerfile does, before anything drops to hermes, with
 patch_telegram_conflict.py (the Python port of install/hermes_runtime_patches.ts; install/tests/
-telegram_conflict_patch.test.ts holds the two byte-equal). Any word but `applied` fails the build. The Dockerfile
-reading uses test_entrypoint.py's instruction parser.
+telegram_conflict_patch.test.ts holds the two byte-equal). The patch is upstream's fix carried early (NousResearch/
+hermes-agent PR #150983, first in v0.23.1). The build passes on `applied`, or `upstream-fixed` (a base Hermes that has
+the fix), and fails on every other word. The Dockerfile reading uses test_entrypoint.py's instruction parser.
 """
 import importlib.util
 import os
@@ -19,7 +20,10 @@ import pytest
 BOX = Path(__file__).resolve().parents[1]
 DOCKERFILE = BOX / "Dockerfile"
 SCRIPT = BOX / "patch_telegram_conflict.py"
-FIXTURE = BOX.parent / "install" / "tests" / "fixtures" / "hermes_telegram_adapter.v2026.9.24.py.fixture"
+FIXTURES = BOX.parent / "install" / "tests" / "fixtures"
+FIXTURE = FIXTURES / "hermes_telegram_adapter.v2026.9.24.py.fixture"
+FIXED_FIXTURE = FIXTURES / "hermes_telegram_adapter.v0.23.1.py.fixture"
+OV650_FIXTURE = FIXTURES / "hermes_telegram_adapter.v2026.9.24.ov650-patched.py.fixture"
 IN_IMAGE = "/opt/av-box/patch_telegram_conflict.py"
 CALL = f"/usr/bin/python3 -I {IN_IMAGE}"
 
@@ -89,7 +93,8 @@ def test_the_script_applies_once_keeps_the_mode_and_then_refuses_a_patched_file(
     path = adapter_copy(tmp_path)
     assert run_script(path) == (0, "telegram_conflict_patch=applied")
     patched = path.read_bytes()
-    assert b"async def _av_conflict_drop_pending(self) -> bool:" in patched
+    assert b'drop_pending_updates=str(os.environ.get("AV_SLEEP_MODE") or "")' in patched
+    assert b"_av_conflict_drop_pending" not in patched
     assert stat.S_IMODE(path.stat().st_mode) == 0o644
     assert sorted(os.listdir(path.parent)) == ["adapter.py"]
     # A second build step on the same file (a pre-patched base) fails, and changes nothing.
@@ -113,6 +118,19 @@ def test_the_script_fails_and_writes_nothing_when_the_anchors_moved(tmp_path, ed
     path = adapter_copy(tmp_path, text)
     assert run_script(path) == (1, f"telegram_conflict_patch={word}")
     assert path.read_text() == text
+
+
+def test_a_base_with_upstreams_fix_passes_the_build_unwritten(tmp_path):
+    path = adapter_copy(tmp_path, FIXED_FIXTURE.read_text())
+    assert run_script(path) == (0, "telegram_conflict_patch=upstream-fixed")
+    assert path.read_bytes() == FIXED_FIXTURE.read_bytes()
+
+
+def test_a_base_with_the_650_form_fails_the_build(tmp_path):
+    """Rewritten to the current form on the file, but a fresh image is never pre-patched: exit 1."""
+    path = adapter_copy(tmp_path, OV650_FIXTURE.read_text())
+    assert run_script(path) == (1, "telegram_conflict_patch=rewritten")
+    assert b"_av_conflict_drop_pending" not in path.read_bytes()
 
 
 def test_the_script_fails_on_a_missing_adapter(tmp_path):
