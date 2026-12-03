@@ -196,7 +196,7 @@ Then the install runs exactly as without the flag. At its end:
 | Ends any other way it lives to see (a non-zero exit, `process.exit`, a thrown error) | `state: "failed"` with `ended_at`, the lock released. No receipt: none is written, and step 5 removed any an earlier attempt left (naming this ref or another), so the box stays in HOLD |
 | Is killed outright | Nothing more: the record stays `running` with a pid that is no longer alive, the lock stays with that dead holder, and there is no receipt, so the box stays in HOLD. The control plane's read tells this apart from a live install; the next `--attempt` takes the lock over |
 
-Every file is written temp, fsync, rename. The image's supervisor starts the box only when the receipt equals the image's ref.
+Every file is written temp, fsync, rename. The image's supervisor starts the box only when the receipt equals the image's ref. The receipt follows `$HERMES_HOME` (`install/paths.ts`), but the supervisor reads the fixed path `/home/hermes/.hermes/av-events/installed-overlay-ref` (`box-image/supervisor.py`, `INSTALLED_REF_FILE`): the control plane's exec must leave `HERMES_HOME` unset or set it to `/home/hermes/.hermes`, or the box stays in HOLD.
 
 These files are the agent's own, and it can forge them. That gains it only a repeat or a skip of an install of files it can already edit. The control plane reads the pid's liveness from `/proc` as root, and the supervisor compares the receipt with the image's own ref.
 
