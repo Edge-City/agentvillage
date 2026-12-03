@@ -292,7 +292,7 @@ function sleepMs(ms: number): void {
  * Remove the lock at `path` only while it still holds `deadRaw`, and only as the one installer that made
  * the marker for those bytes. Returns having done it, or having found someone else at it.
  */
-function clearDeadLock(dir: string, path: string, deadRaw: Buffer): void {
+export function clearDeadLock(dir: string, path: string, deadRaw: Buffer): void {
   const marker = `${path}.takeover-${createHash("sha256").update(deadRaw).digest("hex").slice(0, 32)}`;
   const temp = join(dir, `.${LOCK_NAME}.takeover.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
   writeFileFresh(temp, `${JSON.stringify({ pid: process.pid })}\n`, 0o600);
@@ -324,13 +324,13 @@ function clearDeadLock(dir: string, path: string, deadRaw: Buffer): void {
   }
 }
 
-type LockTaken = { held: true; token: string } | { held: false; attempt: string | null };
+export type LockTaken = { held: true; token: string } | { held: false; attempt: string | null };
 
 /**
  * The lock, or the live holder's attempt id. The lock is read first, so an installer that finds a live
  * holder writes nothing at all; the link is still the one atomic step that decides between racers.
  */
-function takeLock(dir: string, id: string, startedAt: string): LockTaken {
+export function takeLock(dir: string, id: string, startedAt: string): LockTaken {
   const path = join(dir, LOCK_NAME);
   const token = randomBytes(16).toString("hex");
   const temp = join(dir, `.${LOCK_NAME}.${process.pid}.${token.slice(0, 12)}.tmp`);

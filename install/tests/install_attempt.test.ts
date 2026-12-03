@@ -21,6 +21,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -29,9 +30,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { clearDeadLock } from "../install_attempt";
+
 const REPO = join(import.meta.dir, "..", "..");
 const INSTALL = join(REPO, "install", "install.ts");
 const PRELOAD = join(import.meta.dir, "install_attempt_preload.ts");
+const RACER = join(import.meta.dir, "install_attempt_racer.ts");
 const RECEIPT_PRELOAD = join(import.meta.dir, "gate_receipt_preload.ts");
 const NONCE = "0123456789abcdef0123456789abcdef";
 const REF = "0123456789abcdef0123456789abcdef01234567";
@@ -638,3 +642,99 @@ test("a killed installer (SIGKILL by its saved pid) leaves state running with it
   expect(existsSync(join(events, "install.lock"))).toBe(false);
   expect(leftovers()).toEqual([]);
 }, 60_000);
+
+// ---- Every record write is temp, fsync, rename (never in place) ----
+
+test("the record is never written in place: an earlier attempt's, running and succeeded are each a new file renamed over the last (new inodes)", async () => {
+  mkdirSync(events, { mode: 0o700 });
+  const path = join(events, "install-attempt.json");
+  writeFileSync(path, `${JSON.stringify({ attempt: "old-9", pid: deadPid(), image_ref: REF, state: "failed", started_at: "2026-12-01T00:00:00.000Z", ended_at: "2026-12-01T00:01:00.000Z" })}\n`, { mode: 0o600 });
+  const earlier = statSync(path).ino;
+  const first = start(["--attempt", "ino-1"]);
+  await waitFor("the held step", () => reachedPids().length === 1);
+  expect(record()).toMatchObject({ attempt: "ino-1", state: "running" });
+  const running = statSync(path).ino;
+  writeFileSync(join(aux, "go"), "");
+  expect((await first.done()).code).toBe(0);
+  expect(record()).toMatchObject({ attempt: "ino-1", state: "succeeded" });
+  const ended = statSync(path).ino;
+  // Each new file is made while the one it replaces still exists, so neighbours never share an inode.
+  expect([running === earlier, ended === running]).toEqual([false, false]);
+  expect(mode(path)).toBe(0o600);
+  expect(leftovers()).toEqual([]);
+}, 60_000);
+
+// ---- The takeover's byte compare, and racers over dead locks ----
+
+test("a clearer whose dead lock was replaced by a live one before its turn removes nothing (the takeover's byte compare)", () => {
+  // The interleaving the compare exists for: racer B read the dead lock, racer A cleared it and linked its
+  // own; B then wins the marker for the dead bytes. B must find other bytes and leave A's lock in place.
+  mkdirSync(events, { mode: 0o700 });
+  const lock = join(events, "install.lock");
+  const dead = Buffer.from(`${JSON.stringify({ attempt: "old-1", pid: deadPid(), token: "t" })}\n`);
+  const live = `${JSON.stringify({ attempt: "live-1", pid: process.pid, token: "u" })}\n`;
+  writeFileSync(lock, live);
+  clearDeadLock(events, lock, dead);
+  expect(readFileSync(lock, "utf8")).toBe(live);
+  expect(leftovers()).toEqual([]);
+  // The same call while the lock still holds the dead bytes removes it.
+  writeFileSync(lock, dead);
+  clearDeadLock(events, lock, dead);
+  expect(existsSync(lock)).toBe(false);
+  expect(leftovers()).toEqual([]);
+});
+
+test("racers: 4 processes over 240 folders (a dead lock, an unreadable lock, a dead lock with a dead clearer's marker, no lock): every folder has exactly one holder", async () => {
+  const ROUNDS = 240;
+  const RACERS = 4;
+  const PERIOD_MS = 40;
+  const race = join(base, "race");
+  const kinds = ["dead", "garbage", "dead+marker", "none"] as const;
+  for (let r = 0; r < ROUNDS; r++) {
+    const dir = join(race, String(r));
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const kind = kinds[r % kinds.length];
+    if (kind === "none") continue;
+    const raw = kind === "garbage" ? "not json" : `${JSON.stringify({ attempt: `old-${r}`, pid: deadPid(), token: `t${r}` })}\n`;
+    const lock = join(dir, "install.lock");
+    writeFileSync(lock, raw);
+    if (kind === "dead+marker") {
+      const hash = createHash("sha256").update(raw).digest("hex").slice(0, 32);
+      writeFileSync(`${lock}.takeover-${hash}`, `${JSON.stringify({ pid: deadPid() })}\n`);
+    }
+  }
+  const env = installEnv();
+  const racers = Array.from({ length: RACERS }, (_, i) => {
+    const proc = Bun.spawn(["bun", "--preload", PRELOAD, RACER, race, String(ROUNDS), String(PERIOD_MS), String(i)], {
+      cwd: REPO, env, stdout: "pipe", stderr: "pipe",
+    });
+    const out = new Response(proc.stdout).text();
+    const err = new Response(proc.stderr).text();
+    children.push({ pid: proc.pid, exited: proc.exited });
+    return { proc, out, err };
+  });
+  await waitFor("every racer ready", () => Array.from({ length: RACERS }, (_, i) => existsSync(join(race, `ready-${i}`))).every(Boolean), 60_000);
+  writeFileSync(join(race, "go.tmp"), String(Date.now() + 200));
+  renameSync(join(race, "go.tmp"), join(race, "go"));
+  const codes = await Promise.all(racers.map((r) => r.proc.exited));
+  expect({ codes, stderr: (await Promise.all(racers.map((r) => r.err))).join("") }).toEqual({ codes: Array(RACERS).fill(0), stderr: "" });
+
+  const holders = new Array<number>(ROUNDS).fill(0);
+  const faults: string[] = [];
+  for (const out of await Promise.all(racers.map((r) => r.out))) {
+    const lines = out.split("\n").filter(Boolean);
+    expect(lines.length).toBe(ROUNDS);
+    for (const line of lines) {
+      const [round, word] = line.split(" ");
+      if (word === "1") holders[Number(round)]++;
+      else if (word !== "0") faults.push(line);
+    }
+  }
+  const wrong = holders.flatMap((n, r) => (n === 1 ? [] : [`round ${r} (${kinds[r % kinds.length]}): ${n} holders`]));
+  expect({ wrong, faults }).toEqual({ wrong: [], faults: [] });
+  // Every folder ends with one lock, its holder's, and nothing else of the takeover.
+  for (let r = 0; r < ROUNDS; r++) {
+    const left = readdirSync(join(race, String(r))).filter((n) => n.endsWith(".tmp") || n.includes(".takeover-"));
+    expect([r, left]).toEqual([r, []]);
+  }
+}, 180_000);
