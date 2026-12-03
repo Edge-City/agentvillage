@@ -1,5 +1,5 @@
-"""The box image's build scripts, run here on test values and fake trees: check_pins.py, image_hygiene.py and
-check_approval_help.py. The Dockerfile runs each as root under /usr/bin/python3 -I; here they run as this user,
+"""The box image's build scripts, run here on test values and fake trees: check_pins.py, image_hygiene.py,
+check_approval_help.py, write_approval_wrapper.py and check_approval_md_lock.py. The Dockerfile runs each as root under /usr/bin/python3 -I; here they run as this user,
 with image_hygiene's ROOT and OWNER_UID pointed at a folder and a uid of the test's own.
 
 Token-shaped strings below are built from pieces at run time: this file is in the overlay tree the image carries,
@@ -30,6 +30,8 @@ def _load(name, path):
 check_pins = _load("box_check_pins_scripts", BOX / "check_pins.py")
 hygiene = _load("box_image_hygiene_scripts", BOX / "image_hygiene.py")
 helpcheck = _load("box_check_approval_help", BOX / "check_approval_help.py")
+lockcheck = _load("box_check_approval_md_lock_scripts", BOX / "check_approval_md_lock.py")
+APPROVAL_LOCK = BOX / "approval-md" / "package-lock.json"
 
 
 # ---- check_pins.py --------------------------------------------------------------------------------------------------
@@ -70,6 +72,7 @@ def test_an_empty_or_missing_pin_stops_the_build(tmp_path, name):
     ("APPROVAL_MD_VERSION", "0.4"), ("APPROVAL_MD_VERSION", "latest"),
     ("APPROVAL_MD_INTEGRITY", "sha256-abc="), ("APPROVAL_MD_INTEGRITY", "sha512-" + "A" * 85 + "=="),
     ("CP_COMMIT", "78bcebec"), ("APPROVALD_LAUNCHER_SHA256", "0" * 65), ("SHELL_HOOKS_PATCH_SHA256", "x"),
+    ("APPROVAL_MD_LOCK_SHA256", "0" * 63), ("APPROVAL_MD_LOCK_SHA256", "sha256-" + "0" * 64),
     ("HERMES_VERSION", "v2026.9.20"), ("HERMES_VERSION", "2026.9.24"), ("HERMES_VERSION", "latest"),
 ])
 def test_a_misshapen_pin_stops_the_build(tmp_path, name, value):
@@ -533,3 +536,146 @@ def test_the_wrapper_script_prints_one_word(node_tree):
     proc = subprocess.run([sys.executable, "-I", script, str(package), str(node), str(out)],
                           capture_output=True, text=True, timeout=30)
     assert (proc.returncode, proc.stdout.strip()) == (1, "approval_wrapper=exists")
+
+
+# ---- check_approval_md_lock.py --------------------------------------------------------------------------------------
+
+def a_lock():
+    """The repo's lock, parsed (a copy each call: a test changes its own)."""
+    return json.loads(APPROVAL_LOCK.read_text())
+
+
+def version_of(lock):
+    return lock["packages"][""]["version"]
+
+
+def run_lockcheck(*args):
+    proc = subprocess.run([sys.executable, "-I", str(BOX / "check_approval_md_lock.py"), *map(str, args)],
+                          capture_output=True, text=True, timeout=60)
+    return proc.returncode, proc.stdout.strip(), proc.stderr
+
+
+def test_the_repos_lock_passes_and_a_bad_call_is_refused(tmp_path):
+    lock = a_lock()
+    assert run_lockcheck("lock", APPROVAL_LOCK, version_of(lock))[:2] == (0, "approval_md_lock=ok")
+    assert run_lockcheck("lock", tmp_path / "none", version_of(lock))[:2] == (1, "approval_md_lock=unreadable")
+    (tmp_path / "list.json").write_text("[]")
+    assert run_lockcheck("lock", tmp_path / "list.json", version_of(lock))[:2] == (1, "approval_md_lock=unreadable")
+    assert run_lockcheck("lock", APPROVAL_LOCK)[0] == 64
+    assert run_lockcheck("other", APPROVAL_LOCK, "0.4.8")[0] == 64
+
+
+def bad_lock(change):
+    lock = a_lock()
+    version = version_of(lock)
+    change(lock["packages"], lock)
+    return lockcheck.check_lock(lock, version)[0]
+
+
+def an_installed(packages, name="node_modules/yaml"):
+    assert name in packages and not packages[name].get("dev")
+    return packages[name]
+
+
+@pytest.mark.parametrize("change, word", [
+    (lambda p, l: l.update(lockfileVersion=2), "lock-version"),
+    (lambda p, l: l.update(version="0.4.9"), "root-mismatch"),
+    (lambda p, l: p[""].update(version="0.4.9"), "root-mismatch"),
+    (lambda p, l: p[""].update(name="approval-mx"), "root-mismatch"),
+    (lambda p, l: p.pop(""), "root-mismatch"),
+    (lambda p, l: p.update({"lib/evil": {"version": "1.0.0"}}), "bad-path"),
+    (lambda p, l: p.update({"node_modules/approval-md": dict(p["node_modules/yaml"])}), "bad-path"),
+    (lambda p, l: an_installed(p).pop("integrity"), "unpinned"),
+    (lambda p, l: an_installed(p).update(integrity="sha1-" + "A" * 27 + "="), "unpinned"),
+    (lambda p, l: an_installed(p).update(integrity=an_installed(p)["integrity"][:-3] + "=="), "unpinned"),
+    (lambda p, l: an_installed(p).pop("resolved"), "unpinned"),
+    (lambda p, l: an_installed(p).update(resolved="https://registry.example.com/yaml/-/yaml-2.9.0.tgz"), "unpinned"),
+    (lambda p, l: an_installed(p).update(resolved="git+ssh://git@github.com/eemeli/yaml.git#abc"), "unpinned"),
+    (lambda p, l: an_installed(p).update(resolved="file:../yaml-2.9.0.tgz"), "unpinned"),
+    (lambda p, l: an_installed(p).update(version="2.9.1"), "unpinned"),
+    (lambda p, l: an_installed(p).update(link=True), "unpinned"),
+    (lambda p, l: an_installed(p).update(inBundle=True), "unpinned"),
+    (lambda p, l: an_installed(p).update(name="yaml-alias"), "unpinned"),
+    (lambda p, l: an_installed(p).update(hasInstallScript=True), "install-script"),
+    (lambda p, l: p["node_modules/better-sqlite3"].update(dev=True), "native-missing"),
+    (lambda p, l: p.pop("node_modules/better-sqlite3"), "native-missing"),
+])
+def test_a_lock_the_build_must_not_install_from_is_refused(change, word):
+    assert bad_lock(change) == word
+
+
+def test_a_development_tool_with_an_install_script_is_not_installed_so_passes():
+    def change(packages, _):
+        dev = next(path for path, entry in packages.items() if path and entry.get("dev"))
+        packages[dev]["hasInstallScript"] = True
+    assert bad_lock(change) == "ok"
+
+
+def fake_tree(root, lock):
+    """What `npm ci --omit=dev` makes from the lock, as far as the check reads it: each kept entry's package.json."""
+    for path, entry in lock["packages"].items():
+        if path and not entry.get("dev"):
+            folder = root / path
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "package.json").write_text(json.dumps({"name": path.rsplit("node_modules/", 1)[1],
+                                                             "version": entry["version"]}))
+    native = root / "node_modules" / "better-sqlite3"
+    (native / "package.json").write_text(json.dumps({
+        "name": "better-sqlite3", "version": lock["packages"]["node_modules/better-sqlite3"]["version"],
+        "scripts": {"install": "prebuild-install || node-gyp rebuild --release"}}))
+    (native / "binding.gyp").write_text("{}\n")
+    (root / "node_modules" / ".bin").mkdir(exist_ok=True)  # npm's own folders are not packages
+    (root / "node_modules" / ".package-lock.json").write_text("{}")
+    return root
+
+
+def test_the_tree_npm_ci_makes_from_the_lock_passes(tmp_path):
+    tree = fake_tree(tmp_path / "approval-md", a_lock())
+    assert lockcheck.check_tree(str(tree), a_lock()) == ("ok", "")
+    assert run_lockcheck("tree", tree, APPROVAL_LOCK)[:2] == (0, "approval_md_tree=ok")
+    assert run_lockcheck("tree", tree, tmp_path / "none")[:2] == (1, "approval_md_tree=unreadable")
+
+
+def test_a_tree_that_is_not_the_locks_is_refused(tmp_path):
+    lock = a_lock()
+    tree = fake_tree(tmp_path / "approval-md", lock)
+    extra = tree / "node_modules" / "@evil" / "pkg"
+    extra.mkdir(parents=True)
+    (extra / "package.json").write_text(json.dumps({"name": "@evil/pkg", "version": "1.0.0"}))
+    assert lockcheck.check_tree(str(tree), lock)[0] == "tree-mismatch"
+    shutil.rmtree(tree / "node_modules" / "@evil")
+    shutil.rmtree(tree / "node_modules" / "yaml")
+    assert lockcheck.check_tree(str(tree), lock)[0] == "tree-mismatch"
+    tree = fake_tree(tmp_path / "again", lock)
+    (tree / "node_modules" / "yaml" / "package.json").write_text(json.dumps({"name": "yaml", "version": "2.9.1"}))
+    assert lockcheck.check_tree(str(tree), lock)[0] == "tree-mismatch"
+    (tree / "node_modules" / "yaml" / "package.json").write_text("not json")
+    assert lockcheck.check_tree(str(tree), lock)[0] == "unreadable"
+
+
+@pytest.mark.parametrize("hook", ["preinstall", "install", "postinstall", "binding.gyp"])
+def test_an_installed_package_with_an_install_script_the_lock_did_not_admit_is_refused(tmp_path, hook):
+    """Read from the installed package.json, not the registry's word in the lock: a tarball whose manifest says more
+    than its registry entry is still found."""
+    lock = a_lock()
+    tree = fake_tree(tmp_path / "approval-md", lock)
+    folder = tree / "node_modules" / "yaml"
+    if hook == "binding.gyp":
+        (folder / "binding.gyp").write_text("{}\n")
+    else:
+        meta = json.loads((folder / "package.json").read_text())
+        meta["scripts"] = {hook: "node steal.js"}
+        (folder / "package.json").write_text(json.dumps(meta))
+    assert lockcheck.check_tree(str(tree), lock)[0] == "install-script"
+    assert run_lockcheck("tree", tree, APPROVAL_LOCK)[:2] == (1, "approval_md_tree=install-script")
+
+
+def test_a_prepare_script_is_not_an_install_script(tmp_path):
+    """npm never runs `prepare` for a registry tarball; several packages in the tree declare one."""
+    lock = a_lock()
+    tree = fake_tree(tmp_path / "approval-md", lock)
+    meta_path = tree / "node_modules" / "yaml" / "package.json"
+    meta = json.loads(meta_path.read_text())
+    meta["scripts"] = {"prepare": "npm run build", "prepublish": "npm run build"}
+    meta_path.write_text(json.dumps(meta))
+    assert lockcheck.check_tree(str(tree), lock) == ("ok", "")

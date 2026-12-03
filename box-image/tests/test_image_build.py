@@ -6,6 +6,7 @@ the vendored files and the supervisor's constants. What only a built image can s
 """
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -142,9 +143,10 @@ def test_bun_and_node_are_x86_64_only_and_checked_before_use():
 
 def test_approval_md_is_checked_against_the_written_integrity_before_install():
     _, args = the_run("npm pack")
-    assert args.index('= "$APPROVAL_MD_INTEGRITY" ]') < args.index("/opt/node/bin/npm install -g --prefix /opt/node")
+    checked = args.index('= "$APPROVAL_MD_INTEGRITY" ]')
+    assert checked < args.index('tar -xzf "$f" -C "$p"') < args.index(NPM_CI)
     assert "npm_config_build_from_source=true" in args and "npm_config_userconfig=/dev/null" in args
-    assert args.index("npm install -g") < args.index('[ "$v" = "$APPROVAL_MD_VERSION" ]')
+    assert args.index(NPM_CI) < args.index('[ "$v" = "$APPROVAL_MD_VERSION" ]')
 
 
 # ---- the image's Node never replaces the base's; approval runs on it by absolute path ---------------------------
@@ -176,11 +178,17 @@ def test_the_node_step_links_only_a_name_the_base_does_not_have():
 
 def test_approval_md_is_installed_under_the_images_node_with_its_npm():
     _, args = the_run("npm pack")
-    assert '--prefix /opt/node "$f"' in args and "--prefix /usr/local" not in args
+    assert 'p=/opt/node/lib/node_modules/approval-md;' in args and "--prefix" not in args
     path = args.index('export PATH="/opt/node/bin:$PATH";')
-    assert path < args.index("npm pack") and path < args.index("npm install")
-    for prefix, _ in re.findall(r"(\S*)npm (pack|install)", args):
+    assert path < args.index("npm pack") and path < args.index("npm ci")
+    found = re.findall(r"(\S*)npm (pack|ci|ls|rebuild|install|i|add|update|exec)\b", args)
+    assert sorted(verb for _, verb in found) == ["ci", "pack"], found
+    for prefix, _ in found:
         assert prefix == "/opt/node/bin/", prefix
+    # npm's own global bin link, as `npm install -g` made it, to the bin script the package names.
+    assert 'bin="$(/opt/node/bin/node -p \'require(process.argv[1]).bin.approval\' "$p/package.json")";' in args
+    assert 'ln -s "../lib/node_modules/approval-md/${bin#./}" /opt/node/bin/approval;' in args
+    assert 'for path in "$p" /opt/node/bin/approval; do' in args
     assert "/opt/node/bin/node -e " in args
     assert "/usr/local/lib" not in DOCKERFILE.read_text()
 
@@ -188,18 +196,19 @@ def test_approval_md_is_installed_under_the_images_node_with_its_npm():
 def test_the_native_module_builds_against_the_checked_nodes_own_headers():
     """node-gyp takes Node's headers from /opt/node, the tarball whose sha256 the build checked, and downloads
     none: nodedir is set before npm runs, the headers must be there, and no devdir (a download folder) is named."""
-    _, args = the_run("npm install -g --prefix /opt/node")
+    _, args = the_run(NPM_CI)
     assert "npm_config_nodedir=/opt/node" in args and "npm_config_devdir" not in args
     assert "[ -f /opt/node/include/node/node.h ] || { echo approval_md_install=no-headers; exit 1; }" in args
     assert args.index("npm_config_nodedir=/opt/node") < args.index("/opt/node/bin/npm pack")
-    assert args.index("npm_config_nodedir=/opt/node") < args.index("/opt/node/bin/npm install -g")
+    assert args.index("npm_config_nodedir=/opt/node") < args.index(NPM_CI)
+    assert NODE_GYP in args and "--nodedir=/opt/node" in NODE_GYP and "--devdir" not in args
 
 
 def test_approval_runs_through_the_wrapper_on_the_images_node():
     _, args = the_run("npm pack")
     write = ("/usr/bin/python3 -I /opt/av-box/build/write_approval_wrapper.py /opt/node/lib/node_modules/approval-md "
              "/opt/node/bin/node /usr/local/bin/approval >&2;")
-    assert args.index("npm install -g") < args.index(write) < args.index('v="$(/usr/local/bin/approval --version)"')
+    assert args.index(NPM_CI) < args.index(NODE_GYP) < args.index(write) < args.index('v="$(/usr/local/bin/approval --version)"')
     assert "-type f -user root -group root -perm 0755" in args
     assert "find -L /opt/node /usr/local/bin/approval " in args
     capability, _ = the_run("check_approval_help.py")
@@ -210,6 +219,111 @@ def test_approval_runs_through_the_wrapper_on_the_images_node():
     assert "/usr/local/bin" in supervisor.APPROVALD_PATH.split(":")
     source = (BOX / "write_approval_wrapper.py").read_text()
     assert "f'#!/bin/sh\\nexec {node} {script} \"$@\"\\n'" in source
+
+
+# ---- approval-md from its lockfile, scripts off (review finding S1 of overlay #659) --------------------------------
+
+APPROVAL_LOCK = BOX / "approval-md" / "package-lock.json"
+LOCK_RECORD = BOX / "approval-md" / "README.md"
+lockcheck = _load("box_check_approval_md_lock", BOX / "check_approval_md_lock.py")
+#: The one install: in the unpacked, checked package, from the lock beside it, development tools left out, no script.
+NPM_CI = '(cd "$p" && /opt/node/bin/npm ci --omit=dev --ignore-scripts)'
+#: The one native build, run by the build itself: node-gyp from the checked Node tarball, its headers, root's python3.
+NODE_GYP = ('(cd "$p/node_modules/better-sqlite3" && /opt/node/bin/node '
+            '/opt/node/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js rebuild --release '
+            '--nodedir=/opt/node --python=/usr/bin/python3)')
+
+
+def lock_record():
+    """The lock's record in box-image/approval-md/README.md: the `key: value` lines of its first fenced block."""
+    block = LOCK_RECORD.read_text().split("```\n", 2)[1]
+    return dict(line.split(": ", 1) for line in block.strip().splitlines())
+
+
+def test_the_locks_root_is_the_approval_md_the_pins_install():
+    """The pins' version and tarball hash, the lock's root, and the record of how the lock was made all agree; the
+    lock is the pinned bytes and passes the check the build runs on it."""
+    values, lock = pins(), json.loads(APPROVAL_LOCK.read_text())
+    version = values["APPROVAL_MD_VERSION"]
+    assert (lock["name"], lock["version"]) == ("approval-md", version)
+    assert (lock["packages"][""]["name"], lock["packages"][""]["version"]) == ("approval-md", version)
+    assert hashlib.sha256(APPROVAL_LOCK.read_bytes()).hexdigest() == values["APPROVAL_MD_LOCK_SHA256"]
+    record = lock_record()
+    assert record["approval-md"] == version
+    assert record["tarball"] == f"https://registry.npmjs.org/approval-md/-/approval-md-{version}.tgz"
+    assert record["tarball-integrity"] == values["APPROVAL_MD_INTEGRITY"]
+    assert record["lock-sha256"] == values["APPROVAL_MD_LOCK_SHA256"]
+    assert record["npm-from"].startswith(f"node-v{values['NODE_VERSION']}-linux-x64.tar.xz ")
+    # Seeded from the release's own tested lock: its tag, at the commit the published tarball names as its gitHead.
+    assert record["seed-repo"] == "https://github.com/approval-md/approval.md"
+    assert record["seed-tag"] == f"v{version}"
+    assert re.fullmatch(r"[0-9a-f]{40}", record["seed-commit"]) and re.fullmatch(r"[0-9a-f]{64}", record["seed-lock-sha256"])
+    assert lockcheck.check_lock(lock, version) == ("ok", "")
+    proc = subprocess.run([sys.executable, "-I", str(BOX / "check_approval_md_lock.py"), "lock", str(APPROVAL_LOCK),
+                           version], capture_output=True, text=True, timeout=30)
+    assert (proc.returncode, proc.stdout.strip()) == (0, "approval_md_lock=ok"), proc.stderr
+
+
+def test_the_lock_pins_every_package_and_the_direct_ones_exactly():
+    packages = json.loads(APPROVAL_LOCK.read_text())["packages"]
+    direct = packages[""]["dependencies"]
+    assert len(direct) == 5
+    for name, version in direct.items():
+        assert re.fullmatch(r"\d+\.\d+\.\d+", version), (name, version)  # exact, as approval-md publishes them
+        assert packages[f"node_modules/{name}"]["version"] == version and not packages[f"node_modules/{name}"].get("dev")
+    for path, entry in packages.items():
+        if path:
+            assert lockcheck.INTEGRITY.fullmatch(entry["integrity"]), path
+            assert entry["resolved"].startswith(lockcheck.REGISTRY), path
+    installed = [path for path, entry in packages.items() if path and not entry.get("dev")]
+    assert len(installed) > 100
+    scripts = sorted(path for path in installed if packages[path].get("hasInstallScript"))
+    assert scripts == sorted(lockcheck.NATIVE_BUILDS) == ["node_modules/better-sqlite3"]
+
+
+def test_approval_md_is_installed_by_npm_ci_from_the_lock_with_scripts_off():
+    """Never `npm install` again (it resolves by range and runs install scripts as root): one `npm ci`, in the
+    unpacked package with the checked lock beside it, scripts off by its flag and by npm's environment."""
+    code = "\n".join(args for keyword, args in steps() if keyword == "RUN")
+    assert not re.search(r"\bnpm\s+(install|isntall|i|in|add|update|up|rebuild|exec|x)\b", code)
+    for never in ("npx ", "ignore-scripts=false", "ignore_scripts=false", "--foreground-scripts", "--force",
+                  "package-lock=false", "--no-package-lock", "--legacy-peer-deps", "--prefix /opt/node"):
+        assert never not in code, never
+    assert code.count("npm ci") == 1
+    _, args = the_run("npm pack")
+    assert NPM_CI + " || { echo approval_md_install=ci-failed; exit 1; };" in args
+    assert args.index("npm_config_ignore_scripts=true") < args.index("/opt/node/bin/npm pack") < args.index(NPM_CI)
+    copy = steps().index(("COPY", "--chown=root:root --chmod=0644 box-image/approval-md/package-lock.json "
+                                  "/opt/av-box/build/approval-md-package-lock.json"))
+    assert copy < the_run(NPM_CI)[0]
+    order = ["lock=/opt/av-box/build/approval-md-package-lock.json;",
+             '[ "$(sha256sum "$lock" | cut -d\' \' -f1)" = "$APPROVAL_MD_LOCK_SHA256" ] '
+             "|| { echo approval_md_install=lock-sha-mismatch; exit 1; };",
+             '/usr/bin/python3 -I /opt/av-box/build/check_approval_md_lock.py lock "$lock" "$APPROVAL_MD_VERSION" >&2;',
+             '= "$APPROVAL_MD_INTEGRITY" ]',
+             'mkdir "$p";',
+             'tar -xzf "$f" -C "$p" --strip-components=1 --no-same-owner --no-same-permissions;',
+             'install -m 0644 "$lock" "$p/package-lock.json";',
+             NPM_CI,
+             '/usr/bin/python3 -I /opt/av-box/build/check_approval_md_lock.py tree "$p" "$lock" >&2;',
+             NODE_GYP]
+    where = [args.index(each) for each in order]
+    assert where == sorted(where), list(zip(order, where))
+
+
+def test_the_one_native_build_is_run_by_the_build_from_source():
+    """better-sqlite3's own install script (prebuild-install, which can fetch a prebuilt binary, then node-gyp) never
+    runs: the build runs node-gyp itself, from the checked Node tarball and against its headers, then loads it."""
+    _, args = the_run("npm pack")
+    assert lockcheck.NATIVE_BUILDS == {"node_modules/better-sqlite3"}
+    assert NODE_GYP + " || { echo approval_md_install=native-build-failed; exit 1; };" in args
+    assert args.count("node-gyp.js") == 1 and "prebuild-install" not in args
+    built = ('[ -f "$p/node_modules/better-sqlite3/build/Release/better_sqlite3.node" ] '
+             "|| { echo approval_md_install=native-not-built; exit 1; };")
+    load = ('(cd "$p" && /opt/node/bin/node -e \'const D=require("better-sqlite3"),db=new D(":memory:");'
+            'db.prepare("select 1").get();db.close()\') || { echo approval_md_install=native-not-loaded; exit 1; };')
+    assert args.index(NODE_GYP) < args.index(built) < args.index(load) < args.index("write_approval_wrapper.py")
+    assert args.index(load) < args.index('chown -R root:root "$p";')
 
 
 def test_the_approvald_user_is_uid_10001_not_hermes():
@@ -459,7 +573,7 @@ def test_what_must_never_go_in_stays_out_inside_the_folders_let_in():
                  "plugins/a/b.pyc", "install/.pytest_cache/v", "skills/edgeos/.env.example", "plugins/a/.env",
                  "workspace/.env.local", "skills/a/x.session", "skills/a/x.session-journal",
                  "box-image/tests/test_image_build.py", "box-image/README.md", "box-image/Dockerfile",
-                 "box-image/vendor/other.sh", "docs/sleep-mode.md", "mini-apps/catalog.json", "release/RC-MANIFEST.md",
+                 "box-image/vendor/other.sh", "box-image/approval-md/README.md", "docs/sleep-mode.md", "mini-apps/catalog.json", "release/RC-MANIFEST.md",
                  "scripts/tag-release.ts", "tests/vectors/ask-odin-contract.json", ".github/workflows/test.yml"):
         assert ignored(path), path
 
