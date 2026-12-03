@@ -18,6 +18,10 @@
  *     `agentvillage-install: slash_access_failed=<why>` and exits non-zero after every other step
  *   - Telegram backlog kept across gateway restarts (`platforms.telegram.extra.drop_pending_on_cold_boot: false`, only when unset;
  *     forced over any value under `AV_SLEEP_MODE`, docs/sleep-mode.md)
+ *   - Under `AV_SLEEP_MODE` only: Hermes's Telegram adapter patched so a 409 from the doorbell webhook keeps the backlog
+ *     (`hermes_runtime_patches.ts`, docs/sleep-mode.md); one check line, `agentvillage-install: telegram_conflict_patch=<word>`,
+ *     at the step and in the summary, `telegram_conflict_patch` in the status file, and a loud warning when it is not in
+ *     place (never fatal). With sleep mode off the adapter is not read or written
  *   - Cron in village time (`timezone: Asia/Kolkata`, only when no zone is configured; a loud warning when another is)
  *   - `cron.script_timeout_seconds: 120` when unset, Hermes's default 3600, or lower (the proactive triggers' budgets)
  *   - `context_file_max_chars: 48000` unless already 48000 or more (Hermes's dynamic 21,600 cap truncated AGENTS.md)
@@ -94,6 +98,7 @@ import {
   disableTelegramLinkPreviews,
   keepTelegramBacklogOnColdBoot,
   setCodeExecutionMode,
+  sleepModeOn,
   setCompactionSettings,
   setCompressionTrigger,
   setContextFileMaxChars,
@@ -120,6 +125,8 @@ import { postVillageKeyForJob } from "../skills/index-network/scripts/post-villa
 import { recordPostVillageAuditStatus } from "./install_status";
 import { cronFailedLine, recordSlashAccessStatus, slashAccessFailedLine, writeInstallStatus } from "./install_status";
 import { modelAllowFailedLine, recordModelAllowStatus } from "./install_status";
+import { recordTelegramConflictPatchStatus } from "./install_status";
+import { patchHermesTelegramConflict, TELEGRAM_CONFLICT_PATCH_OK, telegramConflictPatchLine, type TelegramConflictPatchStatus } from "./hermes_runtime_patches";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const SOURCE_WORKSPACE = join(SCRIPT_DIR, "../workspace");
@@ -362,6 +369,8 @@ function main(): void {
   // SEC-6 half 2: the model observer's local list; fail loud like the step above.
   const modelAllowFailed = configureModelAllow();
   keepTelegramBacklogOnColdBoot();
+  // v3 sleep mode only: a 409 from the doorbell webhook keeps the backlog (docs/sleep-mode.md). Off: adapter.py untouched.
+  const telegramConflictPatch: TelegramConflictPatchStatus | null = sleepModeOn() ? patchHermesTelegramConflict() : null;
   disableTelegramLinkPreviews();
   configureVillageTimezone();
   configureCronScriptTimeout();
@@ -422,6 +431,13 @@ function main(): void {
   } catch {
     console.warn("  warning: could not record the model_allow step in av-events/install-status.json");
   }
+  if (telegramConflictPatch) {
+    try {
+      recordTelegramConflictPatchStatus(hermesHome(), telegramConflictPatch);
+    } catch {
+      console.warn("  warning: could not record the Telegram conflict patch in av-events/install-status.json");
+    }
+  }
   if (resident) installEdgeos();
   restoreWelcomeState(welcomeState);
 
@@ -459,6 +475,15 @@ function main(): void {
   }
 
   if (indexPluginFailed) console.log(indexPluginFailedLine(indexPluginFailed));
+  if (telegramConflictPatch) {
+    console.log(telegramConflictPatchLine(telegramConflictPatch));
+    if (!TELEGRAM_CONFLICT_PATCH_OK.has(telegramConflictPatch)) {
+      console.error(
+        `warning: sleep mode is on but the Hermes Telegram conflict patch is not in place (${telegramConflictPatch}); `
+        + "a doorbell 409 drops the messages Telegram holds for this bot. See docs/sleep-mode.md.",
+      );
+    }
+  }
   if (cronFailures.length > 0) {
     console.log(cronFailedLine(cronFailures.length));
     console.warn(

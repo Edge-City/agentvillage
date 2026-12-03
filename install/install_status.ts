@@ -109,3 +109,29 @@ export function recordPostVillageAuditStatus(home: string, audit: import("./post
   writeFileSync(tmp, text, { mode: 0o600 }); chmodSync(tmp, 0o600); renameSync(tmp, path);
   return true;
 }
+
+/**
+ * Set `telegram_conflict_patch` (the step's word: `applied`, `already-applied`, `anchor-missing`, ...) in this
+ * run's status file, as `recordSlashAccessStatus` sets its field. Written only by a sleep-mode install, the one
+ * kind that runs the step (docs/sleep-mode.md), so a box with sleep mode off keeps the file as before. A missing
+ * or unreadable file is left alone.
+ *
+ * @returns Whether the field was written.
+ */
+export function recordTelegramConflictPatchStatus(home: string, status: string): boolean {
+  const path = installStatusPath(home);
+  let current: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    current = parsed as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  current.telegram_conflict_patch = status;
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(current)}\n`, { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, path);
+  return true;
+}
