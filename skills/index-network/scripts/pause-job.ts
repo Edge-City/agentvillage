@@ -270,8 +270,8 @@ export function holdsFileText(holds: Map<string, Hold>): string {
   return `${JSON.stringify(body)}\n`;
 }
 
-/** Replace the holds file whole: a temp file beside it, then a rename. */
-function writeHolds(home: string, holds: Map<string, Hold>): void {
+/** Replace the holds file whole: a temp file beside it, then a rename. Callers hold the jobs lock. */
+export function writeHolds(home: string, holds: Map<string, Hold>): void {
   const path = jobHoldsPath(home);
   const text = holdsFileText(holds);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });

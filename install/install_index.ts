@@ -96,7 +96,7 @@ import { dotenvFileValue, dumpConfig, sleepModeOn } from "./config";
 import { upsertEnvVar } from "./env";
 import { hermesBin, hermesExecEnv } from "./hermes_cli";
 import { HERMES_TIMEOUT_MS, HermesTimeout, hermesAvailable, hermesRunner } from "../skills/index-network/scripts/hermes-cli";
-import { HERMES_JOB_ID_RE, installedJobsPath, missedSlot, rawSchedule, storedJobEnabled } from "../skills/index-network/scripts/message-labels";
+import { HERMES_JOB_ID_RE, installedJobsPath, missedSlot, rawSchedule, readJobsStore, storedJobEnabled } from "../skills/index-network/scripts/message-labels";
 import { type HoldsRead, readHolds } from "../skills/index-network/scripts/pause-job";
 import { CRON_NAME_PREFIX, hermesHome } from "./paths";
 import { TEMPLATE_NAMES, type TemplateName, adminScheduleKeys, prunePreviewFiles, readJobSettings, scheduleAdminManaged } from "../skills/index-network/scripts/job-settings";
@@ -839,37 +839,55 @@ export function recordSleepPaused(home: string, ids: Iterable<string>): void {
 }
 
 /**
- * Sleep mode switched off: resume each listed job that is still paused, still one of ours, not held
- * paused (av-events/job-holds.json) and not covered by the post-village policy, then re-apply its
- * schedule when a slot passed while it was paused (a resume keeps a passed slot due, and the next tick
- * would send it now; the schedule edit re-anchors it from now, as install/jobs.ts set does). A job
- * resumed and read back leaves the list; a failure keeps it there for the next roll and is named.
+ * Sleep mode switched off: resume each listed job that is still one of ours, not held paused
+ * (av-events/job-holds.json, a resident's or an admin's) and not covered by the post-village policy,
+ * then re-apply its schedule when a slot passed while it was paused (a resume keeps a passed slot due,
+ * and the next tick would send it now; the schedule edit re-anchors it from now, as install/jobs.ts
+ * set does). A job resumed, re-anchored and read back leaves the list. On a failure the job is paused
+ * back (a resume Hermes saved before the failure would otherwise leave the passed slot due), stays
+ * listed for the next roll and is named; a job the list names that is found running (a pause back
+ * that failed, a resume from elsewhere) has a passed slot re-anchored before it leaves the list.
+ * Unreadable jobs or holds keep the whole list.
  */
 export function resumeSleepPaused(home: string, runHermes: (args: string[]) => void, readJobs: () => StoredCronJob[], failed: string[], now: Date = new Date()): void {
   const listed = readSleepPaused(home);
   if (listed.length === 0) return;
   const holds = readHolds(home);
+  if (holds.status !== "ok" || "unreadable" in readJobsStore(home)) {
+    failed.push("sleep-paused jobs");
+    console.warn("  warning: sleep mode off: jobs or holds unreadable; the paused jobs stay paused until the next roll");
+    return;
+  }
   const keep: string[] = [];
+  const current = (id: string) => readJobs().find((entry) => entry.id === id);
   for (const id of listed) {
-    const job = readJobs().find((entry) => entry.id === id);
-    if (!job || storedJobEnabled(job) || !job.name.startsWith(CRON_NAME_PREFIX) || postVillageKeyForJob(job.name) || job.name === PENDING_ALERT_JOB) continue;
-    if (holds.status !== "ok") {
-      keep.push(id);
-      continue;
-    }
+    const job = current(id);
+    if (!job || !job.name.startsWith(CRON_NAME_PREFIX) || postVillageKeyForJob(job.name) || job.name === PENDING_ALERT_JOB) continue;
     if (holds.holds.get(id)?.state === "paused") continue;
+    const missed = missedSlot(job, now);
+    const schedule = storedSchedule(job);
     try {
-      const missed = missedSlot(job, now);
-      runHermes(["cron", "resume", id]);
-      const schedule = storedSchedule(job);
+      if (!storedJobEnabled(job)) runHermes(["cron", "resume", id]);
       if (missed && schedule) runHermes(cronEditArgs(id, { schedule }));
-      const fresh = readJobs().find((entry) => entry.id === id);
+      const fresh = current(id);
       if (!fresh || !storedJobEnabled(fresh)) throw new Error("resume-readback");
+      if (missed && schedule && missedSlot(fresh, new Date())) throw new Error("reanchor-readback");
       console.log(`→ sleep mode off: resumed cron "${job.name}"`);
     } catch {
       keep.push(id);
       failed.push(job.name);
-      console.warn(`  warning: sleep mode off: could not resume cron "${job.name}"; it stays paused until the next roll`);
+      let paused = false;
+      try {
+        const left = current(id);
+        if (left && storedJobEnabled(left)) runHermes(["cron", "pause", id]);
+        const back = current(id);
+        paused = !back || !storedJobEnabled(back);
+      } catch {
+        // read below as not paused
+      }
+      console.warn(paused
+        ? `  warning: sleep mode off: could not resume cron "${job.name}"; it stays paused until the next roll`
+        : `  warning: sleep mode off: could not resume cron "${job.name}" nor pause it back; it may send a passed slot`);
     }
   }
   writeSleepPaused(home, keep);
