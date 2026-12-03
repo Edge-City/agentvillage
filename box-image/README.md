@@ -428,7 +428,7 @@ container with `--network none` and a recorded id, removes them by id in a trap 
 Dockerfile's own hygiene line, and its markers, start values, expected bytes, PATH and exit codes are read from the
 patch scripts and the supervisor; and the script and the workflow stay out of the image's context. Then the script
 runs end to end against a fake `docker` on PATH that answers as the built image would: every check passes; each of
-ten faults fails its own check and no other; a base without `ss` skips that check only; a bad call exits 2 and
+thirteen faults fails its own check and no other; a base without `ss` skips that check only; a bad call exits 2 and
 starts nothing; and a SIGTERM mid-run still removes every container it started, by id.
 
 `test_policy.py` holds the job policy: each row of its table, called directly and end to end through the supervisor
@@ -452,8 +452,8 @@ request's own run is the check. A change to `install/`, `skills/`, `plugins/` or
 though those trees go into the image: they change daily, the build is long, and Actions minutes are scarce. **A
 release image is built by dispatch** on the release's commit, so that commit's whole tree is the one checked.
 One job on `ubuntu-latest` (x86_64), `contents: read` only, a newer run of the same branch or pull request
-cancelling the older one, and a 45-minute limit (unmeasured: the first run gives the real time and the limit
-comes down to fit it). The suites in `box-image/tests` are not run here: `test.yml`'s pytest job runs them.
+cancelling the older one, and a 15-minute limit (the first run took 3 minutes, the build under 3 and the check
+14 s). The suites in `box-image/tests` are not run here: `test.yml`'s pytest job runs them.
 
 **What it does.** It checks out the exact commit (a pull request's head, not GitHub's merge commit), checks the
 tree is clean, runs `check_pins.py` (and `--image` and `--overlay-ref` on the values it is about to pass), builds
@@ -502,6 +502,9 @@ patches fitting and the shell_hooks patch's probe, better-sqlite3 compiling, app
   (stderr has `av-box: hold reason=store-missing` within 30 s), `start_running` (it stays up), `start_community_file`
   and `start_policy_file` (`/opt/av-box/community.json` and `/opt/av-box/post-village-policy.json` root's, 0644,
   exactly the bytes the supervisor writes for those values), `start_home` (`/home/hermes` is `hermes`'s),
+  `start_agent_env_on_volume` (as the control plane's host exec becomes the agent, `HOME` is `/home/hermes`,
+  `HERMES_HOME` is `/home/hermes/.hermes` and the home's mount point is `/home/hermes`, the volume: the pinned
+  base's own `HERMES_HOME=/opt/data` would fail it),
   `start_no_listener` (`ss -H -ltnx` empty, or skipped when the base has no `ss`), `start_stop` (`docker stop`
   sends the image's STOPSIGNAL, SIGINT, and the supervisor exits 130, not a kill at the deadline's 137).
 - `start_without_community`: a second start with the community pair unset exits 78 at once, with its

@@ -330,6 +330,11 @@ fi
 # ---- THE START: the supervisor's first run ---------------------------------------------------------------------------
 
 # Its state, or "gone".
+# What the agent's shell sees, and where its home is mounted (start_agent_env_on_volume).
+AGENT_ENV_SH='printf "%s\n%s\n%s\n" "$HOME" "$HERMES_HOME" "$(stat -c %m "$HOME")"'
+AGENT_ENV_WANT='/home/hermes
+/home/hermes/.hermes
+/home/hermes'
 state() { docker inspect -f '{{.State.Running}} {{.State.ExitCode}}' "$1" 2>/dev/null || echo gone; }
 # Its stderr (docker logs gives the container's stderr on its own stderr).
 stderr_of() { docker logs "$1" 2>&1 >/dev/null || true; }
@@ -401,6 +406,20 @@ else
     ok start_home
   else
     failed start_home "/home/hermes's owner is '${got:-}' (want hermes): $(err_tail)"
+  fi
+
+  # One home, on the volume (the pinned base's config has HERMES_HOME=/opt/data, off it). As the control plane's host
+  # exec becomes the agent (runuser -u hermes -- bash --noprofile --norc -c), in this container, whose volume is at
+  # /home/hermes: HOME is /home/hermes, HERMES_HOME is its .hermes, and the home's mount point is /home/hermes. So
+  # the $HOME/.hermes/.env the control plane writes is the file Hermes reads, and a stop does not lose it.
+  if got=$(docker exec -u 0 "$cid" runuser -u hermes -- bash --noprofile --norc -c "$AGENT_ENV_SH" 2>"$work/err"); then
+    if [ "$got" = "$AGENT_ENV_WANT" ]; then
+      ok start_agent_env_on_volume
+    else
+      failed start_agent_env_on_volume "HOME, HERMES_HOME and the home's mount point are '$(echo "$got" | tr '\n' ' ')' (want '$(echo "$AGENT_ENV_WANT" | tr '\n' ' ')')"
+    fi
+  else
+    failed start_agent_env_on_volume "docker exec failed: $(err_tail)"
   fi
 
   # Nothing listens: no TCP and no unix-domain listener, if the base has ss (found by absolute path; none: skipped).

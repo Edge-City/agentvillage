@@ -86,7 +86,7 @@ def test_it_reads_the_repo_and_nothing_more_and_a_newer_run_cancels_the_older():
     assert data["concurrency"] == {"group": "box-image-${{ github.ref }}", "cancel-in-progress": True}
     (name, job), = data["jobs"].items()
     assert job["runs-on"] == "ubuntu-latest"
-    assert job["timeout-minutes"] == 45
+    assert job["timeout-minutes"] == 15  # the first run took 3 minutes
     assert "permissions" not in job and "services" not in job and "container" not in job and "strategy" not in job
 
 
@@ -166,7 +166,7 @@ CHECKS = ["pins", "overlay_ref", "overlay_installer", "overlay_read_only", "user
           "users_differ", "bun_version", "node_version", "approval_version", "launcher", "shell_hooks_patch",
           "telegram_patch", "hermes_cannot_write", "bun_as_hermes", "installer_import_as_hermes", "hygiene",
           "start_hold", "start_running", "start_community_file", "start_policy_file", "start_home",
-          "start_no_listener", "start_stop", "start_without_community"]
+          "start_agent_env_on_volume", "start_no_listener", "start_stop", "start_without_community"]
 
 
 def code_lines():
@@ -311,7 +311,7 @@ def test_the_readme_says_when_it_runs_what_it_proves_what_it_does_not_and_that_i
                   "**What a green run proves**", "**What it does not prove** (these need Fly)", "store's pin",
                   "`CAP_SYS_ADMIN`", "approvald's bind", "the uid drop under a real\ngateway start",
                   "a stop inside the host's limit with both children's flushes", "**The same check locally**",
-                  'box-image/image_check.sh av-box:local "$(git rev-parse HEAD)"', "45-minute limit"):
+                  'box-image/image_check.sh av-box:local "$(git rev-parse HEAD)"', "15-minute limit"):
         assert words in ci, words
     for name in CHECKS:
         assert f"`{name}`" in ci, name
@@ -492,6 +492,11 @@ def main():
             out("ok\n" if want.get(rest[4]) == rest[5] else "its bytes are not the expected ones\n")
         if rest == ["/usr/bin/stat", "-c", "%U", "/home/hermes"]:
             out("hermes\n")
+        if rest[:8] == ["runuser", "-u", "hermes", "--", "bash", "--noprofile", "--norc", "-c"] and len(rest) == 9:
+            assert rest[8] == 'printf "%s\\n%s\\n%s\\n" "$HOME" "$HERMES_HOME" "$(stat -c %m "$HOME")"', rest
+            home = "/opt/data" if "passwd_home" in faults else "/home/hermes"
+            data = "/opt/data" if "hermes_home" in faults else "/home/hermes/.hermes"
+            out("%s\n%s\n%s\n" % (home, data, "/" if "no_volume" in faults or "passwd_home" in faults else "/home/hermes"))
         if rest[:2] == ["/bin/sh", "-c"]:
             out("" if "no_ss" in faults else "/usr/bin/ss\n")
         if rest == ["/usr/bin/ss", "-H", "-ltnx"]:
@@ -606,9 +611,12 @@ def test_a_good_image_passes_every_check(fake):
     ("writable", {"hermes_cannot_write"}),
     ("hygiene", {"hygiene"}),
     ("listener", {"start_no_listener"}),
+    ("hermes_home", {"start_agent_env_on_volume"}),  # the pinned base's own ENV, were it left
+    ("passwd_home", {"start_agent_env_on_volume"}),
+    ("no_volume", {"start_agent_env_on_volume"}),
     ("stop", {"start_stop"}),
     ("hold", {"start_hold", "start_running", "start_community_file", "start_policy_file", "start_home",
-              "start_no_listener", "start_stop"}),
+              "start_agent_env_on_volume", "start_no_listener", "start_stop"}),
 ])
 def test_a_fault_fails_its_check_and_only_it_and_every_container_is_still_removed(fake, fault, failing):
     code, out, err = fake.run(fault)

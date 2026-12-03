@@ -43,11 +43,11 @@ jobs:
     name: box image (build on the pinned base, check; pushes nothing)
     runs-on: ubuntu-latest
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    # Unmeasured until the first run. The build pulls a base of about 3 GB, installs the distribution's compilers,
-    # downloads Bun and Node, compiles approval-md's native module from source, byte-compiles the Hermes checkout,
-    # and walks the whole root filesystem twice for the hygiene check (the image check walks it once more). 45
-    # minutes bounds a hung step without cutting a slow first build short; lower it once a run has been timed.
-    timeout-minutes: 45
+    # The first run took 3 minutes: under 3 for the build (it pulls a base of about 3 GB, installs the
+    # distribution's compilers, downloads Bun and Node, compiles approval-md's native module from source,
+    # byte-compiles the Hermes checkout and walks the root filesystem for the hygiene check) and 14 s for the image
+    # check. 15 minutes bounds a hung step and leaves room for a slow pull.
+    timeout-minutes: 15
     steps:
       # The exact commit: a pull request's head (not GitHub's merge commit, which no one can check out later), else
       # the pushed or dispatched commit. The image records it as OVERLAY_REF.
