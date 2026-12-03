@@ -21,10 +21,10 @@ filesystem, before this build changes anything, and prints `image_hygiene_baseli
   capability    a file capability the base did not have (the same).
   missing       an installed tree or file that is not there.
   owner, writable, setid-installed, dangling-link
-                in every tree this build installs (/opt/av-box, /opt/approvald, /opt/node, approval-md, the
-                node/npm/npx/approval links, the patched Hermes files) and in every folder above each one: not
-                root's, writable by group or other, setuid or setgid, or a link that leads nowhere. A link is
-                judged by what it points at.
+                in every tree this build installs (/opt/av-box, /opt/approvald, /opt/node with approval-md in
+                it, the /usr/local/bin/approval wrapper, the patched Hermes files): not root's, writable by group
+                or other, setuid or setgid, or a link that leads nowhere; and in every folder above each one: not
+                root's or writable by group or other. A link is judged by what it points at.
   sudoers       a sudo rule naming hermes or approvald, or one for ALL users.
   group         hermes or approvald in a group that hands out root, the disk, logs or the shadow file.
 
@@ -46,8 +46,10 @@ STORE_ABSENT = ["/home/hermes/.approvald", "/home/hermes/.hermes/approval"]
 STORE_NAMES_DIR = {".approvald"}
 STORE_NAMES_FILE = {"agent-token"}
 TOKEN_TREES = ["/opt/av-box", "/opt/approvald"]
-INSTALLED_TREES = ["/opt/av-box", "/opt/approvald", "/opt/node", "/usr/local/lib/node_modules/approval-md"]
-INSTALLED_PATHS = ["/usr/local/bin/node", "/usr/local/bin/npm", "/usr/local/bin/npx", "/usr/local/bin/approval"]
+#: approval-md is installed under /opt/node; /usr/local/bin/approval is the wrapper the build writes. The node, npm
+#: and npx links the build makes point into /opt/node; a name the base already had is the base's and kept as it is.
+INSTALLED_TREES = ["/opt/av-box", "/opt/approvald", "/opt/node"]
+INSTALLED_PATHS = ["/usr/local/bin/approval"]
 SUDOERS = ["/etc/sudoers", "/etc/sudoers.d"]
 USERS = ("hermes", "approvald")
 PRIVILEGED_GROUPS = {"root", "sudo", "wheel", "adm", "disk", "shadow", "staff", "docker", "lxd", "kvm"}

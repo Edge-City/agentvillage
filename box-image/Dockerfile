@@ -23,7 +23,7 @@ ARG HERMES_IMAGE
 
 # The build's own check scripts and the pins, root's (/opt/av-box/build is read by nothing at run time).
 COPY --chown=root:root --chmod=0644 box-image/pins.env /opt/av-box/pins.env
-COPY --chown=root:root --chmod=0644 box-image/check_pins.py box-image/image_hygiene.py box-image/check_approval_help.py /opt/av-box/build/
+COPY --chown=root:root --chmod=0644 box-image/check_pins.py box-image/image_hygiene.py box-image/check_approval_help.py box-image/write_approval_wrapper.py /opt/av-box/build/
 
 # The first step, before this build changes anything: /opt/av-box is root's and 0755; the supervisor's interpreter
 # is checked (below); the pins and HERMES_IMAGE's digest are checked; and the base's setuid, setgid and
@@ -175,9 +175,11 @@ RUN set -eu; \
 
 # Node for approval-md, as the control plane's checkpoint build installs it (nodeInstallCmd): exactly NODE_VERSION
 # from nodejs.org, refused unless the tarball's sha256 is NODE_SHA256, unpacked root-owned into /opt/node (every
-# folder above it root's and not group- or other-writable), no setuid or setgid bit, linked into /usr/local/bin
-# (node, npm, npx: where the approvald loop's PATH and the hook's shim find it). A node the base already has at
-# /usr/local/bin is replaced, and its version is logged. x86_64 only.
+# folder above it root's and not group- or other-writable; a base that already has /opt/node is refused), no
+# setuid or setgid bit. The image's Node never replaces or repoints a Node the base already has: node, npm and npx
+# are linked into /usr/local/bin (where the hook's shim looks for node) only for a name that is not there yet; a
+# name the base has is kept untouched and logged. approval-md runs on /opt/node/bin/node by absolute path whatever
+# PATH says (next step). x86_64 only.
 RUN set -eu; \
     umask 022; \
     /usr/bin/python3 -I /opt/av-box/build/check_pins.py /opt/av-box/pins.env >&2; \
@@ -190,53 +192,62 @@ RUN set -eu; \
     for dir in / /opt; do \
       [ -n "$(find "$dir" -maxdepth 0 -user root ! -perm -0020 ! -perm -0002 -print)" ] || { echo "node_install=unsafe-perms $dir"; exit 1; }; \
     done; \
-    if [ -e /usr/local/bin/node ] || [ -L /usr/local/bin/node ]; then \
-      was="$(/usr/local/bin/node --version 2>/dev/null)" || was="not runnable"; \
-      echo "node_install: the base's /usr/local/bin/node ($was) is replaced" >&2; \
-    fi; \
+    [ ! -e /opt/node ] && [ ! -L /opt/node ] || { echo node_install=opt-node-exists; exit 1; }; \
     rm -rf /opt/node.new; \
     mkdir -p /opt/node.new; \
     tar -xJf "$d/$f" -C /opt/node.new --strip-components=1 --no-same-owner --no-same-permissions; \
-    rm -rf /opt/node; \
     mv /opt/node.new /opt/node; \
     chown -R root:root /opt/node; \
     chmod -R go-w,u-s,g-s /opt/node; \
-    for b in node npm npx; do ln -sfn "/opt/node/bin/$b" "/usr/local/bin/$b"; done; \
+    for b in node npm npx; do \
+      if [ -e "/usr/local/bin/$b" ] || [ -L "/usr/local/bin/$b" ]; then \
+        echo "node_install: the base's /usr/local/bin/$b is kept" >&2; \
+      else \
+        ln -s "/opt/node/bin/$b" "/usr/local/bin/$b"; \
+      fi; \
+    done; \
     rm -rf "$d"; \
-    got="$(/usr/local/bin/node --version)"; \
+    got="$(/opt/node/bin/node --version)"; \
     [ "$got" = "v$NODE_VERSION" ] || { echo node_install=version-mismatch; exit 1; }; \
     echo node_install=installed
 
-# approval-md, as the control plane's checkpoint build installs it (approvalMdInstallCmd), with the Node just
-# installed: `npm pack` fetches exactly APPROVAL_MD_VERSION's registry tarball, refused unless its sha512 equals the
-# written APPROVAL_MD_INTEGRITY; only that checked file is installed, `npm install -g --prefix /usr/local`, root's
-# (CLI /usr/local/bin/approval). No user npmrc, and the native module (better-sqlite3) compiled here from its
-# published source rather than an unpinned prebuilt binary; npm's cache and node-gyp's headers go to a temp folder
-# that is removed. Refused: a CLI of another version, and any installed file that is not root's, is group- or
-# other-writable, setuid or setgid, or a link that leads nowhere.
+# approval-md, as the control plane's checkpoint build installs it (approvalMdInstallCmd), but under the image's own
+# Node: `npm pack` fetches exactly APPROVAL_MD_VERSION's registry tarball, refused unless its sha512 equals the
+# written APPROVAL_MD_INTEGRITY; only that checked file is installed, `npm install -g --prefix /opt/node`, root's
+# (/opt/node/lib/node_modules/approval-md; nothing of it is written beside a Node the base may have). npm is
+# /opt/node/bin/npm with /opt/node/bin first on PATH for this step only, so node-gyp and npm's children use this
+# Node too. No user npmrc, and the native module (better-sqlite3) compiled here from its published source rather
+# than an unpinned prebuilt binary; npm's cache and node-gyp's headers go to a temp folder that is removed. Then
+# /usr/local/bin/approval (the approvald loop's PATH and the hook look there) is written by
+# write_approval_wrapper.py: a root-owned 0755 sh wrapper that execs /opt/node/bin/node on the package's own bin
+# script by absolute path, whatever PATH says (no `env`). The version check and the capability check below run
+# through it. Refused: a command the base already has at that path, a CLI of another version, and any installed
+# file that is not root's, is group- or other-writable, setuid or setgid, or a link that leads nowhere.
 RUN set -eu; \
     umask 022; \
     /usr/bin/python3 -I /opt/av-box/build/check_pins.py /opt/av-box/pins.env >&2; \
     . /opt/av-box/pins.env; \
+    export PATH="/opt/node/bin:$PATH"; \
     export npm_config_update_notifier=false npm_config_fund=false npm_config_audit=false; \
     export npm_config_userconfig=/dev/null npm_config_build_from_source=true; \
     d="$(mktemp -d)"; \
     export npm_config_cache="$d/npm-cache" npm_config_devdir="$d/node-gyp"; \
-    (cd "$d" && /usr/local/bin/npm pack --silent "approval-md@$APPROVAL_MD_VERSION" >/dev/null); \
+    (cd "$d" && /opt/node/bin/npm pack --silent "approval-md@$APPROVAL_MD_VERSION" >/dev/null); \
     f="$d/approval-md-$APPROVAL_MD_VERSION.tgz"; \
     [ -f "$f" ] || { echo approval_md_install=pack-failed; exit 1; }; \
-    got="$(/usr/local/bin/node -e 'const c=require("crypto"),f=require("fs");process.stdout.write("sha512-"+c.createHash("sha512").update(f.readFileSync(process.argv[1])).digest("base64"))' "$f")"; \
+    got="$(/opt/node/bin/node -e 'const c=require("crypto"),f=require("fs");process.stdout.write("sha512-"+c.createHash("sha512").update(f.readFileSync(process.argv[1])).digest("base64"))' "$f")"; \
     [ "$got" = "$APPROVAL_MD_INTEGRITY" ] || { echo approval_md_install=integrity-mismatch; exit 1; }; \
-    for dir in / /usr /usr/local /usr/local/lib; do \
+    for dir in / /opt /opt/node /opt/node/lib; do \
       [ -n "$(find "$dir" -maxdepth 0 -user root ! -perm -0020 ! -perm -0002 -print)" ] || { echo "approval_md_install=unsafe-perms $dir"; exit 1; }; \
     done; \
-    /usr/local/bin/npm install -g --prefix /usr/local "$f"; \
-    chown -R root:root /usr/local/lib/node_modules/approval-md; \
-    chmod -R go-w,u-s,g-s /usr/local/lib/node_modules/approval-md; \
-    [ -x /usr/local/bin/approval ] || { echo approval_md_install=no-cli; exit 1; }; \
+    /opt/node/bin/npm install -g --prefix /opt/node "$f"; \
+    chown -R root:root /opt/node/lib/node_modules/approval-md; \
+    chmod -R go-w,u-s,g-s /opt/node/lib/node_modules/approval-md; \
+    /usr/bin/python3 -I /opt/av-box/build/write_approval_wrapper.py /opt/node/lib/node_modules/approval-md /opt/node/bin/node /usr/local/bin/approval >&2; \
+    [ -n "$(find /usr/local/bin/approval -maxdepth 0 -type f -user root -group root -perm 0755 -print)" ] || { echo approval_md_install=wrapper-unsafe; exit 1; }; \
     v="$(/usr/local/bin/approval --version)"; \
     [ "$v" = "$APPROVAL_MD_VERSION" ] || { echo approval_md_install=version-mismatch; exit 1; }; \
-    w="$(find -L /usr/local/lib/node_modules/approval-md /opt/node /usr/local/bin/approval \( -type l -o ! -user root -o -perm -0020 -o -perm -0002 -o -perm -4000 -o -perm -2000 \) -print -quit)"; \
+    w="$(find -L /opt/node /usr/local/bin/approval \( -type l -o ! -user root -o -perm -0020 -o -perm -0002 -o -perm -4000 -o -perm -2000 \) -print -quit)"; \
     [ -z "$w" ] || { echo "approval_md_install=not-root-owned $w"; exit 1; }; \
     rm -rf "$d"; \
     echo approval_md_install=installed
@@ -282,7 +293,8 @@ RUN set -eu; \
 
 # approval-md offers every flag the launcher passes, and `serve` takes a unix socket (the image's approvald always
 # listens on one): `approval up --help` and `approval serve --help` run AS approvald from an empty environment with
-# the PATH the supervisor gives approvald, which also proves that uid can run the CLI (the checkpoint build's
+# the PATH the supervisor gives approvald, through the /usr/local/bin/approval wrapper (so on /opt/node's Node),
+# which also proves that uid can run the CLI (the checkpoint build's
 # approvalMdCapabilitiesCmd; check_approval_help.py holds its flag list). Needs no store.
 RUN set -eu; \
     d="$(mktemp -d)"; \

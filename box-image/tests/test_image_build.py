@@ -141,9 +141,53 @@ def test_bun_and_node_are_x86_64_only_and_checked_before_use():
 
 def test_approval_md_is_checked_against_the_written_integrity_before_install():
     _, args = the_run("npm pack")
-    assert args.index('= "$APPROVAL_MD_INTEGRITY" ]') < args.index("npm install -g --prefix /usr/local")
+    assert args.index('= "$APPROVAL_MD_INTEGRITY" ]') < args.index("/opt/node/bin/npm install -g --prefix /opt/node")
     assert "npm_config_build_from_source=true" in args and "npm_config_userconfig=/dev/null" in args
     assert args.index("npm install -g") < args.index('[ "$v" = "$APPROVAL_MD_VERSION" ]')
+
+
+# ---- the image's Node never replaces the base's; approval runs on it by absolute path ---------------------------
+
+def test_the_node_step_links_only_a_name_the_base_does_not_have():
+    _, args = the_run("https://nodejs.org/dist/")
+    guard = ('for b in node npm npx; do if [ -e "/usr/local/bin/$b" ] || [ -L "/usr/local/bin/$b" ]; then '
+             'echo "node_install: the base\'s /usr/local/bin/$b is kept" >&2; else '
+             'ln -s "/opt/node/bin/$b" "/usr/local/bin/$b"; fi; done;')
+    assert guard in args
+    assert args.count("ln -s") == 1 and args.endswith("echo node_install=installed")
+    assert '[ ! -e /opt/node ] && [ ! -L /opt/node ] || { echo node_install=opt-node-exists; exit 1; }' in args
+    assert 'got="$(/opt/node/bin/node --version)"' in args
+    text = DOCKERFILE.read_text()
+    for never in ("ln -sf", "ln -fs", "rm -rf /opt/node;", "is replaced\" >&2", "/usr/local/bin/node --version"):
+        assert never not in text, never
+
+
+def test_approval_md_is_installed_under_the_images_node_with_its_npm():
+    _, args = the_run("npm pack")
+    assert '--prefix /opt/node "$f"' in args and "--prefix /usr/local" not in args
+    path = args.index('export PATH="/opt/node/bin:$PATH";')
+    assert path < args.index("npm pack") and path < args.index("npm install")
+    for prefix, _ in re.findall(r"(\S*)npm (pack|install)", args):
+        assert prefix == "/opt/node/bin/", prefix
+    assert "/opt/node/bin/node -e " in args
+    assert "/usr/local/lib" not in DOCKERFILE.read_text()
+
+
+def test_approval_runs_through_the_wrapper_on_the_images_node():
+    _, args = the_run("npm pack")
+    write = ("/usr/bin/python3 -I /opt/av-box/build/write_approval_wrapper.py /opt/node/lib/node_modules/approval-md "
+             "/opt/node/bin/node /usr/local/bin/approval >&2;")
+    assert args.index("npm install -g") < args.index(write) < args.index('v="$(/usr/local/bin/approval --version)"')
+    assert "-type f -user root -group root -perm 0755" in args
+    assert "find -L /opt/node /usr/local/bin/approval " in args
+    capability, _ = the_run("check_approval_help.py")
+    assert the_run("npm pack")[0] < capability
+    text = DOCKERFILE.read_text()
+    assert "env node" not in text and "/usr/bin/env" not in text
+    # The approvald loop's PATH reaches the wrapper, and the wrapper names its Node by absolute path.
+    assert "/usr/local/bin" in supervisor.APPROVALD_PATH.split(":")
+    source = (BOX / "write_approval_wrapper.py").read_text()
+    assert "f'#!/bin/sh\\nexec {node} {script} \"$@\"\\n'" in source
 
 
 def test_the_approvald_user_is_uid_10001_not_hermes():

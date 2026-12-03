@@ -11,6 +11,7 @@ the overlay install, and no build job or installer reads this folder.
 | `check_pins.py` | The pins check the build runs before each step that reads the pins, and the tests run on the same file. |
 | `image_hygiene.py` | The build's first step (a record of the base's setuid, setgid and capability files) and its last (the hygiene check). |
 | `check_approval_help.py` | The build's check that approval-md offers every flag the launcher passes, and a unix socket. |
+| `write_approval_wrapper.py` | Writes `/usr/local/bin/approval`, the wrapper that runs approval-md on the image's own Node by absolute path. |
 | `vendor/` | Byte copies of two control plane scripts, each pinned by sha256: `approvald-launcher.sh` (approvald's launcher) and `hermes-shell-hooks-fail-closed.py` (the shell_hooks patch). |
 | `supervisor.py` | The root first process. Checks the box is ready to run (else HOLD), starts approvald, waits for its endpoint, then starts `hermes gateway run --external-supervisor` as the user `hermes` with only the named variables; stops both, gateway first, on SIGINT and SIGTERM. Standard library only. |
 | `hermes-env.names` | The named list: the only variables Hermes may see (box agent design 2.1). |
@@ -19,8 +20,11 @@ the overlay install, and no build job or installer reads this folder.
 ## The image
 
 **No image has been built from this Dockerfile yet**, and nothing builds or reads it: Railway boxes are a
-checkpoint, and no CI job builds the image (that is the next change). Build it from the repo root, on the host's
-own builder, for linux/amd64 only:
+checkpoint, and no CI job builds the image (that is the next change). **An image built from this change stays in
+HOLD with `install-ref-missing`** at every start, even after the control plane's install: the install's lock,
+attempt record and receipt (`~/.hermes/av-events/installed-overlay-ref`) are another change, and the image leaves
+HOLD only once that change is in the overlay commit the image is built from. Build it from the repo root, on the
+host's own builder, for linux/amd64 only:
 
 ```
 docker build -f box-image/Dockerfile \
@@ -43,8 +47,8 @@ whatever the image put there):
 | Bytecode | the same checkout and Hermes's venv | `compileall` at build, after both patches; `hermes` cannot write `__pycache__` there |
 | Bun | `/opt/av-box/bin/bun` | `BUN_VERSION`, `BUN_SHA256` (the x64 zip) |
 | The overlay | `/opt/av-box/overlay`, read-only for `hermes`, with its `node_modules` from `bun.lock` | the commit being built, recorded in `/opt/av-box/OVERLAY_REF`; an image is built from a release tag |
-| Node | `/opt/node`, linked as `/usr/local/bin/node`, `npm`, `npx` | `NODE_VERSION`, `NODE_SHA256` (the x64 tarball) |
-| approval-md | `/usr/local/lib/node_modules/approval-md`, CLI `/usr/local/bin/approval` | `APPROVAL_MD_VERSION`, `APPROVAL_MD_INTEGRITY` (the tarball's sha512) |
+| Node | `/opt/node`; linked as `/usr/local/bin/node`, `npm`, `npx` only for a name the base does not have (a Node the base ships is never replaced or repointed) | `NODE_VERSION`, `NODE_SHA256` (the x64 tarball) |
+| approval-md | `/opt/node/lib/node_modules/approval-md` (installed with `--prefix /opt/node`); CLI `/usr/local/bin/approval`, a root-owned wrapper that runs `/opt/node/bin/node` on the package's bin script by absolute path, whatever PATH says | `APPROVAL_MD_VERSION`, `APPROVAL_MD_INTEGRITY` (the tarball's sha512) |
 | approvald | user `approvald`, uid 10001, its own group, no home, nologin; launcher `/opt/approvald/bin/approvald` | the control plane's launcher, `vendor/approvald-launcher.sh`, sha256 pinned (`APPROVALD_LAUNCHER_SHA256`, from `CP_COMMIT`) |
 | Build tools | the distribution's `build-essential`, `curl`, `ca-certificates`, `xz-utils` | the base's package sources; `curl` is needed at run time (the approval hook's shim calls it) |
 | Hygiene check | the last build step | no store, no token, no new setuid, setgid or capability, installed trees root's |
@@ -84,7 +88,13 @@ build on anything unexpected. In order:
    `gateway` and `hermes_cli` packages and both patched files must compile.
 6. `build_packages`: the distribution packages above.
 7. `bun_install`, `node_install`, `approval_md_install`, as the checkpoint build installs each: checksum before
-   use, root-owned trees, versions read back. x86_64 only (`arch-unsupported` otherwise).
+   use, root-owned trees, versions read back. x86_64 only (`arch-unsupported` otherwise). Unlike the checkpoint
+   build, the image's Node never replaces the base's: a base with `/opt/node` is refused, and a
+   `/usr/local/bin/node`, `npm` or `npx` the base has is kept (`node_install: the base's /usr/local/bin/<name> is
+   kept` on stderr). approval-md is installed with `/opt/node/bin/npm --prefix /opt/node` (with `/opt/node/bin`
+   first on PATH for that step, so node-gyp builds against the same Node), and `/usr/local/bin/approval` is
+   written as a wrapper (`#!/bin/sh`, then `exec /opt/node/bin/node <the bin script> "$@"`): no PATH lookup, no
+   `env node`. The build refuses an `approval` command the base already has.
 8. `approvald_user`: uid 10001 exactly; refused if that uid is someone else's, if `hermes` holds it, or if an
    existing `approvald` has another uid, group or shell.
 9. `approvald_launcher`, then `approval_md_capabilities`: `approval up --help` and `serve --help`, run as
@@ -307,7 +317,9 @@ starts; the literal `"/"` in the image, set by no env variable) at their own fol
 temp folder lives: CI's `/tmp` is 1777, which the walk from `/` refuses, and one test holds exactly that.
 
 `test_image_build.py` reads the Dockerfile as text: the steps in order (the record, the user, runuser and bash,
-both patches before the bytecode, the packages, Bun, Node before approval-md, the approvald user at uid 10001, the
+both patches before the bytecode, the packages, Bun, Node before approval-md (Node's links guarded so a base's Node is
+kept, approval-md under `/opt/node` by its own npm, the wrapper naming `/opt/node/bin/node` with no `env`), the
+approvald user at uid 10001, the
 launcher, the capability check, the overlay and `OVERLAY_REF`, hygiene last, `STOPSIGNAL` and the unchanged
 `ENTRYPOINT`); every step `set -eu` with nothing swallowed; each step that sources the pins checks them first; no
 pin value in the Dockerfile; each vendored file's sha256 equal to its pin, and checked by the build before use; the
@@ -315,7 +327,10 @@ supervisor's own paths (`APPROVALD_BIN`, `APPROVALD_UID`, `OVERLAY_REF_FILE`, `A
 what the Dockerfile makes; every `COPY` source present in the repo root; `.dockerignore` keeping out git and
 packages and keeping what the installer reads; and nothing in the build context token-shaped (the hygiene step
 would refuse it). `test_build_scripts.py` runs `check_pins.py` (the real file passes; `PENDING`, empty, missing,
-misshapen, unknown, duplicate and unquoted-shell lines fail, each with its word), `check_approval_help.py` on help
+misshapen, unknown, duplicate and unquoted-shell lines fail, each with its word), `write_approval_wrapper.py` on a
+fake Node and package (bin as a string and as an object; a bin that is missing, not a file, or escapes the
+package, a link included, refused; an existing command, a missing node or an unsafe path refused; the wrapper
+runs the bin script on the given node with no PATH), `check_approval_help.py` on help
 texts, and `image_hygiene.py` on a fake image in the test's folder (this uid standing in for root): a clean tree
 passes; a setuid file the build added, one inside an installed tree, a group- or other-writable file or folder (a
 link judged by its target), a file not root's, a dangling link, a missing tree, token-shaped content or names, an
@@ -335,8 +350,12 @@ the image's own build files are not token-shaped.
   compilers can be removed after approval-md's build without breaking it (they are kept for now).
 - better-sqlite3 compiling from source under `npm install -g` with the pinned Node, and `approval --version`
   answering the pinned version.
-- A Node the base may already carry at `/usr/local/bin/node`: the build replaces its links with the pinned Node
-  and logs the old version. Whether anything in Hermes needs the base's Node is not known here.
+- Whether the base ships its own Node (at `/usr/local/bin` or elsewhere): the build keeps it and logs each kept
+  name, and refuses a base with `/opt/node`. Hermes's tools still find the Node they did before (the image adds
+  `node`, `npm` and `npx` to `/usr/local/bin` only where the base had none).
+- approval-md running on `/opt/node`'s Node through the wrapper: `approval --version` and both helps, as root and
+  as `approvald`, and the hook's shim (which looks up `node` itself) working with whichever Node `/usr/local/bin`
+  then holds.
 - approval-md 0.4.8's help naming every launcher flag and `unix:<path>` (the build refuses it otherwise).
 - The uid: that 10001 is free on the base, and `hermes` keeps 10000.
 - Bun running the installer from the read-only `/opt/av-box/overlay` as `hermes` (no write into the tree; Bun's

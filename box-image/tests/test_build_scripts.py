@@ -8,6 +8,7 @@ which the hygiene step sweeps, so its source must not look like a token itself.
 import importlib.util
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -184,11 +185,13 @@ def image(tmp_path, monkeypatch):
     put(root, "/opt/node/bin/node", mode=0o755)
     put(root, "/opt/node/bin/npm", mode=0o755)
     put(root, "/opt/node/bin/npx", mode=0o755)
-    put(root, "/usr/local/lib/node_modules/approval-md/dist/cli.js", mode=0o755)
-    (root / "usr/local/bin").mkdir(parents=True)
-    for b in ("node", "npm", "npx"):
+    put(root, "/opt/node/lib/node_modules/approval-md/dist/cli.js", mode=0o755)
+    os.symlink("../lib/node_modules/approval-md/dist/cli.js", root / "opt/node/bin/approval")  # npm's own bin link
+    put(root, "/usr/local/bin/node", "the base's own node\n", mode=0o755)  # kept: the build links npm and npx only
+    for b in ("npm", "npx"):
         os.symlink(f"../../../opt/node/bin/{b}", root / "usr/local/bin" / b)
-    os.symlink("../lib/node_modules/approval-md/dist/cli.js", root / "usr/local/bin/approval")
+    put(root, "/usr/local/bin/approval", "#!/bin/sh\nexec /opt/node/bin/node /opt/node/lib/node_modules/approval-md/"
+                                         "dist/cli.js \"$@\"\n", mode=0o755)
     put(root, "/opt/hermes/agent/shell_hooks.py")
     put(root, "/opt/hermes/plugins/platforms/telegram/adapter.py")
     put(root, "/etc/passwd", "root:x:0:0::/root:/bin/sh\nhermes:x:10000:10000::/home/hermes:/bin/bash\n"
@@ -251,15 +254,15 @@ def test_a_setuid_file_inside_an_installed_tree_is_found_even_in_the_baseline(im
 
 @pytest.mark.parametrize("path", ["/opt/av-box/overlay/install/install.ts", "/opt/approvald/bin/approvald",
                                   "/opt/av-box/overlay", "/opt", "/opt/hermes/agent/shell_hooks.py",
-                                  "/usr/local/lib/node_modules/approval-md/dist/cli.js"])
+                                  "/opt/node/lib/node_modules/approval-md/dist/cli.js", "/usr/local/bin/approval"])
 def test_a_group_writable_file_or_folder_is_found(image, path):
     before = hygiene.baseline()
     real = image / path.lstrip("/")
     real.chmod(real.stat().st_mode | 0o020)
     found = hygiene.check(before, EXTRA)
     assert ("writable", path) in found and {kind for kind, _ in found} == {"writable"}
-    if path.endswith("cli.js"):  # and the CLI's link, judged by what it points at
-        assert ("writable", "/usr/local/bin/approval") in found
+    if path.endswith("cli.js"):  # and npm's own bin link to it, judged by what it points at
+        assert ("writable", "/opt/node/bin/approval") in found
 
 
 def test_a_setgid_folder_above_the_trees_passes_and_one_inside_a_tree_is_found(image):
@@ -275,11 +278,14 @@ def test_a_setgid_folder_above_the_trees_passes_and_one_inside_a_tree_is_found(i
     assert ("writable", "/usr/local") in hygiene.check(before, EXTRA)
 
 
-def test_an_other_writable_link_target_is_found_through_the_link(image):
+def test_the_images_node_is_judged_and_a_node_the_base_kept_is_not(image):
+    """The build never touches a /usr/local/bin/node the base has, so it is not the build's to judge; the image's
+    own Node tree is."""
     before = hygiene.baseline()
+    (image / "usr/local/bin/node").chmod(0o777)
+    assert hygiene.check(before, EXTRA) == []
     (image / "opt/node/bin/npx").chmod(0o757)
-    assert ("writable", "/usr/local/bin/npx") in hygiene.check(before, EXTRA)
-    assert ("writable", "/opt/node/bin/npx") in hygiene.check(before, EXTRA)
+    assert hygiene.check(before, EXTRA) == [("writable", "/opt/node/bin/npx")]
 
 
 def test_a_file_not_roots_is_found(image, monkeypatch):
@@ -293,11 +299,11 @@ def test_a_file_not_roots_is_found(image, monkeypatch):
 def test_a_dangling_link_and_a_missing_tree_are_found(image):
     before = hygiene.baseline()
     os.symlink("/nowhere/at/all", image / "opt/av-box/overlay/stale")
-    (image / "opt/node/bin/npm").unlink()
+    (image / "opt/node/lib/node_modules/approval-md/dist/cli.js").unlink()
     found = kinds(hygiene.check(before, EXTRA))
-    assert ("dangling-link", "/opt/av-box/overlay/stale") in found
-    assert ("dangling-link", "/usr/local/bin/npm") in found
-    assert ("missing", "/opt/node/bin/npm") not in found  # the tree is there; its link's target is not
+    assert found == [("dangling-link", "/opt/av-box/overlay/stale"), ("dangling-link", "/opt/node/bin/approval")]
+    (image / "usr/local/bin/approval").unlink()
+    assert ("missing", "/usr/local/bin/approval") in hygiene.check(before, EXTRA)
 
 
 def test_a_missing_installed_tree_is_found(image):
@@ -391,3 +397,94 @@ def test_the_images_own_build_files_are_not_token_shaped(image):
     put(image, "/opt/approvald/bin/approvald", (BOX / "vendor/approvald-launcher.sh").read_text(), mode=0o755)
     put(image, "/opt/av-box/build/baseline.json", json.dumps(before))
     assert hygiene.check(before, EXTRA) == []
+
+
+# ---- write_approval_wrapper.py --------------------------------------------------------------------------------------
+
+wrapper = _load("box_write_approval_wrapper", BOX / "write_approval_wrapper.py")
+
+
+@pytest.fixture
+def node_tree(tmp_path):
+    """A fake /opt/node: a `node` that prints its argv, and approval-md with its bin script."""
+    node = tmp_path / "node" / "bin" / "node"
+    node.parent.mkdir(parents=True)
+    node.write_text('#!/bin/sh\nprintf "node:%s\\n" "$*"\n')
+    node.chmod(0o755)
+    package = tmp_path / "node" / "lib" / "node_modules" / "approval-md"
+    (package / "dist").mkdir(parents=True)
+    (package / "dist" / "cli.js").write_text("// the CLI\n")
+    (package / "package.json").write_text(json.dumps({"name": "approval-md", "bin": {"approval": "./dist/cli.js"}}))
+    out = tmp_path / "usr" / "local" / "bin"
+    out.mkdir(parents=True)
+    return package, node, out / "approval"
+
+
+def test_the_wrapper_runs_the_bin_script_on_the_given_node_by_absolute_path(node_tree):
+    package, node, out = node_tree
+    assert wrapper.write(str(package), str(node), str(out)) == "written"
+    script = os.path.realpath(package / "dist" / "cli.js")
+    assert out.read_text() == f'#!/bin/sh\nexec {node} {script} "$@"\n'
+    assert stat.S_IMODE(out.stat().st_mode) == 0o755
+    assert "env" not in out.read_text().split("\n", 1)[1]
+    proc = subprocess.run([str(out), "--version", "x"], capture_output=True, text=True, timeout=30,
+                          env={"PATH": "/nonexistent"})  # no PATH lookup: the wrapper still runs
+    assert (proc.returncode, proc.stdout.strip()) == (0, f"node:{script} --version x")
+    assert sorted(os.listdir(out.parent)) == ["approval"]
+
+
+def test_a_bin_given_as_a_string_is_read_too(node_tree):
+    package, node, out = node_tree
+    (package / "package.json").write_text(json.dumps({"bin": "dist/cli.js"}))
+    assert wrapper.write(str(package), str(node), str(out)) == "written"
+    assert os.path.realpath(package / "dist" / "cli.js") in out.read_text()
+
+
+@pytest.mark.parametrize("meta, word", [
+    ({"bin": {"other": "./dist/cli.js"}}, "no-bin"),
+    ({"name": "approval-md"}, "no-bin"),
+    ({"bin": ""}, "no-bin"),
+    ({"bin": "../../outside.js"}, "bin-escapes"),
+    ({"bin": "/etc/passwd"}, "bin-escapes"),
+    ({"bin": "dist"}, "bin-not-file"),
+    ({"bin": "dist/none.js"}, "bin-not-file"),
+])
+def test_a_bin_that_is_missing_escapes_or_is_not_a_file_is_refused(node_tree, meta, word):
+    package, node, out = node_tree
+    (package.parent / "outside.js").write_text("// not approval-md's\n")
+    (package / "package.json").write_text(json.dumps(meta))
+    assert wrapper.write(str(package), str(node), str(out)) == word
+    assert not os.path.lexists(out)
+
+
+def test_a_bin_link_that_leads_out_of_the_package_is_refused(node_tree, tmp_path):
+    package, node, out = node_tree
+    (tmp_path / "elsewhere.js").write_text("// elsewhere\n")
+    os.symlink(tmp_path / "elsewhere.js", package / "dist" / "link.js")
+    (package / "package.json").write_text(json.dumps({"bin": {"approval": "dist/link.js"}}))
+    assert wrapper.write(str(package), str(node), str(out)) == "bin-escapes"
+
+
+def test_no_package_json_no_node_an_existing_command_or_an_unsafe_path_is_refused(node_tree, tmp_path):
+    package, node, out = node_tree
+    assert wrapper.write(str(tmp_path / "none"), str(node), str(out)) == "no-package-json"
+    assert wrapper.write(str(package), str(tmp_path / "no-node"), str(out)) == "node-missing"
+    out.write_text("the base's own approval\n")
+    assert wrapper.write(str(package), str(node), str(out)) == "exists"
+    assert out.read_text() == "the base's own approval\n"
+    out.unlink()
+    spaced = tmp_path / "a b"
+    shutil.copytree(package, spaced)
+    assert wrapper.write(str(spaced), str(node), str(out)) == "path-unsafe"
+    assert not os.path.lexists(out)
+
+
+def test_the_wrapper_script_prints_one_word(node_tree):
+    package, node, out = node_tree
+    script = str(BOX / "write_approval_wrapper.py")
+    proc = subprocess.run([sys.executable, "-I", script, str(package), str(node), str(out)],
+                          capture_output=True, text=True, timeout=30)
+    assert (proc.returncode, proc.stdout.strip()) == (0, "approval_wrapper=written")
+    proc = subprocess.run([sys.executable, "-I", script, str(package), str(node), str(out)],
+                          capture_output=True, text=True, timeout=30)
+    assert (proc.returncode, proc.stdout.strip()) == (1, "approval_wrapper=exists")
