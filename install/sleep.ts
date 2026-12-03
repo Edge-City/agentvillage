@@ -6,16 +6,20 @@
  * install/jobs.ts is:
  *
  *   bun install/sleep.ts wake               at box start or resume: the knowledge sync, when stale
+ *   bun install/sleep.ts quiesce            before suspend or stop: the last backup and events, bounded
  *
  * Every command prints exactly one line of JSON on stdout; everything else
  * goes to stderr. Exit codes: 0 done; 1 a step failed; 2 refused before
  * anything changed; 4 `busy` (another job command holds the jobs lock).
- * `wake` always exits 0: it may not hold up a wake.
+ * `wake` and `quiesce` always exit 0: neither may hold up a wake or a sleep.
  */
 
-import { readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
+import { resolveHermesPython } from "./install_approval";
 import { hermesHome } from "./paths";
 import { type SyncResult, runKnowledgeSync } from "../skills/edge-india/scripts/knowledge-sync";
 
@@ -78,15 +82,60 @@ export async function wakeCommand(
   }
 }
 
+// ── quiesce ─────────────────────────────────────────────────────────────────
+
+/** quiesce's budget: the Python step's own (`--budget`), and this process kills it QUIESCE_KILL_GRACE_MS later. */
+export const QUIESCE_BUDGET_S = 20;
+export const QUIESCE_KILL_GRACE_MS = 5_000;
+
+const QUIESCE_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "plugins", "av-events", "quiesce.py");
+
+/**
+ * Before a suspend or stop: the av-events plugin's last memory backup and its
+ * pending events, through `plugins/av-events/quiesce.py` in Hermes's Python.
+ * Always exit 0 within QUIESCE_BUDGET_S plus QUIESCE_KILL_GRACE_MS: a hung
+ * Python is killed (SIGKILL) and reported `timeout`. Whatever is not sent
+ * stays on disk for the next process, so a skipped quiesce loses nothing that
+ * is not lost today.
+ */
+export function quiesceCommand(
+  home: string,
+  python: string | null = process.env.AV_QUIESCE_PYTHON?.trim() || resolveHermesPython() || "python3",
+  budgetS: number = QUIESCE_BUDGET_S,
+  script: string = QUIESCE_SCRIPT,
+): Result {
+  if (!python) return ok({ quiesce: "no-python" });
+  if (!existsSync(script)) return ok({ quiesce: "no-script" });
+  const child = spawnSync(python, [script, "--budget", String(budgetS)], {
+    env: { ...process.env, HERMES_HOME: home },
+    stdio: ["ignore", "pipe", "inherit"],
+    encoding: "utf8",
+    timeout: budgetS * 1000 + QUIESCE_KILL_GRACE_MS,
+    killSignal: "SIGKILL",
+    maxBuffer: 64 * 1024,
+  });
+  if (child.error && (child.error as NodeJS.ErrnoException).code === "ETIMEDOUT") return ok({ quiesce: "timeout" });
+  if (child.error) return ok({ quiesce: "no-python" });
+  const last = (child.stdout ?? "").trim().split("\n").at(-1) ?? "";
+  try {
+    const parsed = JSON.parse(last) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return ok({ quiesce: "done", ...(parsed as Record<string, unknown>), ok: true });
+  } catch {
+    // fall through
+  }
+  return ok({ quiesce: "unknown", exit: child.status });
+}
+
 // ── main ────────────────────────────────────────────────────────────────────
 
 /** Commands that always exit 0: a fault is reported as `{"<command>": "fault"}`. */
-const NEVER_FAIL = new Set(["wake"]);
+const NEVER_FAIL = new Set(["wake", "quiesce"]);
 
 export async function runSleepCommand(argv: string[], home: string = hermesHome()): Promise<Result> {
   const [command, ...rest] = argv;
   try {
     if (command === "wake" && rest.length === 0) return await wakeCommand(home);
+    if (command === "quiesce" && rest.length === 0) return quiesceCommand(home);
     return refused("unknown-command");
   } catch {
     return NEVER_FAIL.has(command ?? "") ? ok({ [command!]: "fault" }) : failed("fault");
