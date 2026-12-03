@@ -455,9 +455,13 @@ from the checked-out commit, and does not rerun these suites; the check script i
 container with `--network none` and a recorded id, removes them by id in a trap and nothing else, runs the
 Dockerfile's own hygiene line, and its markers, start values, expected bytes, PATH and exit codes are read from the
 patch scripts and the supervisor; and the script and the workflow stay out of the image's context. Then the script
-runs end to end against a fake `docker` on PATH that answers as the built image would: every check passes; each of
-thirteen faults fails its own check and no other; a base without `ss` skips that check only; a bad call exits 2 and
-starts nothing; and a SIGTERM mid-run still removes every container it started, by id.
+runs end to end against a fake `docker` on PATH that answers as the built image would: every check passes; every
+check has a fault that fails it and no other (`start_running` alone cannot fail alone: a supervisor that is not
+running takes the checks that exec into it with it), and a test holds that a new check without such a fault fails
+the suite; each check prints exactly one line, also when THE START's own `docker run` fails; a base without `ss`
+has its listeners read from `/proc/net` (that read also runs here, on stand-in files); a bad call (an image name
+that is empty or starts with `-` included) exits 2 and starts nothing; and a SIGTERM mid-run still removes every
+container it started, by id.
 
 `test_policy.py` holds the job policy: each row of its table, called directly and end to end through the supervisor
 in the stand-in box (the file's exact bytes, or no file; 78 with nothing started; the box starting with one line), the

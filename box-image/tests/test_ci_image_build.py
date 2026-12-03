@@ -384,36 +384,49 @@ def inside(user, workdir, rest):
         good = rest[4] == commit and user == "0:0" and "overlay_ref" not in faults
         out("ok\n" if good else "its bytes are not the expected ones: b'0'\n")
     if entry == "/usr/bin/test" and rest == ["-f", "/opt/av-box/overlay/install/install.ts"]:
-        sys.exit(0)
+        sys.exit(1 if "no_installer" in faults else 0)
     if entry == "/usr/bin/find" and rest[0] == "/opt/av-box/overlay" and user == "0:0":
         out("/opt/av-box/overlay/install\n" if "overlay_rw" in faults else "")
     if entry == "/usr/bin/getent" and rest == ["passwd", "hermes", "approvald"]:
-        out("hermes:x:10000:10000::/home/hermes:/bin/sh\napprovald:x:10001:999::/nonexistent:/usr/sbin/nologin\n")
+        h_uid = "0" if "hermes_root" in faults else "10000"
+        h_gid = "999" if "shared_group" in faults else "10000"
+        h_home = "/opt/data" if "hermes_passwd_home" in faults else "/home/hermes"
+        out("hermes:x:%s:%s::%s:/bin/sh\napprovald:x:10001:999::/nonexistent:/usr/sbin/nologin\n" % (h_uid, h_gid, h_home))
     if entry == "/usr/bin/getent" and rest == ["group", "approvald"]:
         out("approvald:x:999:%s\n" % ("hermes" if "group_member" in faults else ""))
     if entry == "/opt/av-box/bin/bun" and rest == ["--version"]:
-        out(pins["BUN_VERSION"] + "\n")
+        if user == "hermes" and "bun_as_hermes" in faults:
+            fail(126, "permission denied")
+        out(("1.0.0" if user == "0:0" and "bun" in faults else pins["BUN_VERSION"]) + "\n")
     if entry == "/opt/av-box/bin/bun" and rest == ["--no-env-file", "install/config.ts"]:
-        if user == "hermes" and workdir == "/opt/av-box/overlay":
+        if user == "hermes" and workdir == "/opt/av-box/overlay" and "installer" not in faults:
             sys.exit(0)
-        fail(1, "error: wrong user or folder")
+        fail(1, "error: Cannot find package 'yaml'")
     if entry == "/opt/node/bin/node" and rest == ["--version"]:
-        out("v" + pins["NODE_VERSION"] + "\n")
+        out("v" + ("20.0.0" if "node" in faults else pins["NODE_VERSION"]) + "\n")
     if (entry == "/usr/bin/env" and user == "approvald"
             and rest == ["-i", "PATH=/usr/local/bin:/usr/bin:/bin", "/usr/local/bin/approval", "--version"]):
-        out(pins["APPROVAL_MD_VERSION"] + "\n")
+        out(("0.0.1" if "approval" in faults else pins["APPROVAL_MD_VERSION"]) + "\n")
     if entry == "/usr/bin/stat" and rest == ["-c", "%U:%G %a %F", "/opt/approvald/bin/approvald"]:
-        out("root:root 755 regular file\n")
+        out("root:root %s regular file\n" % ("775" if "launcher_mode" in faults else "755"))
     if entry == "/usr/bin/sha256sum" and rest == ["/opt/approvald/bin/approvald"]:
-        out(pins["APPROVALD_LAUNCHER_SHA256"] + "  /opt/approvald/bin/approvald\n")
+        sha = "0" * 64 if "launcher_sha" in faults else pins["APPROVALD_LAUNCHER_SHA256"]
+        out(sha + "  /opt/approvald/bin/approvald\n")
     if entry == "/bin/bash" and rest == ["-n", "/opt/approvald/bin/approvald"]:
+        if "launcher_syntax" in faults:
+            fail(2, "/opt/approvald/bin/approvald: line 3: syntax error")
         sys.exit(0)
     if entry == "/usr/bin/python3" and rest == ["-I", "/opt/av-box/build/image_hygiene.py", "hermes-patched"]:
+        if "patched_files" in faults:
+            fail(1, "ModuleNotFoundError: No module named 'hermes_cli'")
         out(SHELL_HOOKS + "\n" + ADAPTER + "\n")
     if entry == "/bin/grep" and rest[:3] == ["-c", "-F", "--"]:
         marker, path = rest[3], rest[4]
         want = {SHELL_HOOKS: os.environ["FAKE_SHELL_HOOKS_MARKER"], ADAPTER: os.environ["FAKE_TELEGRAM_MARKER"]}
-        if want.get(path) == marker and not (path == ADAPTER and "telegram" in faults):
+        if path == SHELL_HOOKS and want[path] == marker and "shell_hooks_twice" in faults:
+            out("2\n")
+        if want.get(path) == marker and not (path == ADAPTER and "telegram" in faults) and not (
+                path == SHELL_HOOKS and "shell_hooks" in faults):
             out("1\n")
         out("0\n", 1)
     if entry == "/bin/sh" and rest[0] == "-c" and user == "hermes":
@@ -462,12 +475,17 @@ def run(argv):
     with open(cidfile, "w") as handle:
         handle.write(cid)
     if "-d" in flags:
+        said = HOME_LINE if box["handed_over"] and "home_kept" not in faults else ""
         if "AV_COMMUNITY_AUDIENCE_ID" not in env:
-            box.update(exit=78, stderr="[supervisor] refused to start: neither pair is set\n")
+            refused = "" if "refuse_line" in faults else "[supervisor] refused to start: neither pair is set\n"
+            box.update(exit=1 if "refuse_exit" in faults else 78, stderr=refused)
         elif "hold" in faults:
             box.update(exit=1, stderr="Traceback (most recent call last): boom\n")
+        elif "hold_then_exit" in faults:  # says HOLD, then is gone: every docker exec after it fails with it
+            box.update(exit=0, stderr=said + "av-box: hold reason=store-missing\n")
+        elif "hold_word" in faults:  # stays up but never says HOLD: the wait runs out (START_WAIT_S)
+            box.update(running=True, stderr=said + "av-box: hold reason=store-swapped\n")
         else:
-            said = HOME_LINE if box["handed_over"] and "home_kept" not in faults else ""
             box.update(running=True, stderr=said + "av-box: hold reason=store-missing\n")
         save(cid, box)
         out(cid + "\n")
@@ -511,7 +529,10 @@ def main():
         if rest[:3] == ["/usr/bin/python3", "-I", "-c"]:
             want = {"/opt/av-box/community.json": os.environ["FAKE_COMMUNITY_JSON"],
                     "/opt/av-box/post-village-policy.json": os.environ["FAKE_POLICY_JSON"]}
-            out("ok\n" if want.get(rest[4]) == rest[5] else "its bytes are not the expected ones\n")
+            broken = {"/opt/av-box/community.json": "community", "/opt/av-box/post-village-policy.json": "policy"}
+            if want.get(rest[4]) == rest[5] and broken.get(rest[4]) not in faults:
+                out("ok\n")
+            out("mode 664, not 644\n")
         if rest == ["/usr/bin/stat", "-c", "%U %a", "/home/hermes"]:
             out("%s %s\n" % ("root" if "home_owner" in faults else "hermes", "755" if "home_mode" in faults else "700"))
         if rest[:8] == ["runuser", "-u", "hermes", "--", "bash", "--noprofile", "--norc", "-c"] and len(rest) == 9:
@@ -626,28 +647,69 @@ def test_a_good_image_passes_every_check(fake):
     assert all("--cap-add" not in " ".join(c) for c in fake.calls())
 
 
-@pytest.mark.parametrize("fault, failing", [
-    ("overlay_ref", {"overlay_ref"}),
+#: Each fault the fake can break, and the checks it must fail: every other check must pass. Every check has a fault
+#: that fails it alone, except where the script itself makes one failure take others with it (below).
+FAULTS = [
     ("pins", {"pins"}),
+    ("overlay_ref", {"overlay_ref"}),
+    ("no_installer", {"overlay_installer"}),
     ("overlay_rw", {"overlay_read_only"}),
+    ("hermes_root", {"user_hermes"}),
+    ("hermes_passwd_home", {"user_hermes"}),
     ("group_member", {"user_approvald"}),
+    ("shared_group", {"users_differ"}),
+    ("bun", {"bun_version"}),
+    ("node", {"node_version"}),
+    ("approval", {"approval_version"}),
+    ("launcher_mode", {"launcher"}),
+    ("launcher_sha", {"launcher"}),
+    ("launcher_syntax", {"launcher"}),
+    ("shell_hooks", {"shell_hooks_patch"}),  # its marker missing
+    ("shell_hooks_twice", {"shell_hooks_patch"}),  # its marker twice
     ("telegram", {"telegram_patch"}),
+    # Hermes's interpreter names no patched file: both patch checks, and the write check misses their folders.
+    ("patched_files", {"shell_hooks_patch", "telegram_patch", "hermes_cannot_write"}),
     ("writable", {"hermes_cannot_write"}),
+    ("bun_as_hermes", {"bun_as_hermes"}),
+    ("installer", {"installer_import_as_hermes"}),
     ("hygiene", {"hygiene"}),
-    ("listener", {"start_no_listener"}),  # ss reports one
-    ("proc_listener", {"start_no_listener"}),  # no ss; the /proc/net read reports one
-    ("proc_fail", {"start_no_listener"}),  # no ss, and the /proc/net read fails
-    ("hermes_home", {"start_agent_env_on_volume"}),  # the pinned base's own ENV, were it left
-    ("passwd_home", {"start_agent_env_on_volume"}),
-    ("no_volume", {"start_agent_env_on_volume"}),
-    ("stop", {"start_stop"}),
+    ("hold_word", {"start_hold"}),  # up, but never the HOLD line: the wait runs out (30 s)
+    # Says HOLD, then is gone: not running, and every docker exec into it and its stop's exit code go with it.
+    ("hold_then_exit", set(START_CHECKS) - {"start_hold"}),
+    ("community", {"start_community_file"}),
+    ("policy", {"start_policy_file"}),
     ("home_owner", {"start_home"}),  # the hand-over did not happen: root's
     ("home_mode", {"start_home"}),  # handed over with its mode kept: 0755
     ("home_kept", {"start_home"}),  # right owner and mode, but no hand-over said: not the path this check names
+    ("hermes_home", {"start_agent_env_on_volume"}),  # the pinned base's own ENV, were it left
+    ("passwd_home", {"start_agent_env_on_volume"}),
+    ("no_volume", {"start_agent_env_on_volume"}),
+    ("listener", {"start_no_listener"}),  # ss reports one
+    ("proc_listener", {"start_no_listener"}),  # no ss; the /proc/net read reports one
+    ("proc_fail", {"start_no_listener"}),  # no ss, and the /proc/net read fails
+    ("stop", {"start_stop"}),
+    ("refuse_exit", {"start_without_community"}),  # its refusal line, but not 78
+    ("refuse_line", {"start_without_community"}),  # 78, but no refusal line
     ("hold", {"start_hold", "start_running", "start_community_file", "start_policy_file", "start_home",
               "start_agent_env_on_volume", "start_no_listener", "start_stop"}),
     ("start_run", set(START_CHECKS)),  # THE START's docker run itself fails: no container, every start check FAILED
-])
+]
+#: The checks the script cannot fail alone, and why: a supervisor that is not running takes every check after it
+#: that execs into the container with it.
+ONLY_WITH_OTHERS = {"start_running"}
+
+
+def test_every_check_has_a_fault_that_fails_it_and_only_it():
+    """A new check without a fault (or a fault that no longer breaks what it names) fails here."""
+    assert len({fault for fault, _ in FAULTS}) == len(FAULTS)
+    for _, failing in FAULTS:
+        assert failing and failing <= set(CHECKS), failing
+    alone = {next(iter(failing)) for _, failing in FAULTS if len(failing) == 1}
+    assert alone == set(CHECKS) - ONLY_WITH_OTHERS
+    assert all(any(name in failing for _, failing in FAULTS) for name in ONLY_WITH_OTHERS)
+
+
+@pytest.mark.parametrize("fault, failing", FAULTS)
 def test_a_fault_fails_its_check_and_only_it_and_every_container_is_still_removed(fake, fault, failing):
     code, out, err = fake.run(fault)
     assert code == 1, out + err
