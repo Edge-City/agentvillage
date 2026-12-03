@@ -262,6 +262,19 @@ def test_a_group_writable_file_or_folder_is_found(image, path):
         assert ("writable", "/usr/local/bin/approval") in found
 
 
+def test_a_setgid_folder_above_the_trees_passes_and_one_inside_a_tree_is_found(image):
+    """Debian's /usr/local may be setgid staff (not writable by the group): a distribution folder above the trees is
+    judged on owner and write bits only, as the control plane judges it. Inside a tree a setgid folder is found."""
+    before = hygiene.baseline()
+    (image / "usr/local").chmod(0o2755)
+    (image / "opt/av-box/overlay").chmod(0o2755)
+    if not (image / "usr/local").stat().st_mode & stat.S_ISGID:
+        pytest.skip("this filesystem does not let the owner set a folder's setgid bit")
+    assert hygiene.check(before, EXTRA) == [("setid-installed", "/opt/av-box/overlay")]
+    (image / "usr/local").chmod(0o2775)
+    assert ("writable", "/usr/local") in hygiene.check(before, EXTRA)
+
+
 def test_an_other_writable_link_target_is_found_through_the_link(image):
     before = hygiene.baseline()
     (image / "opt/node/bin/npx").chmod(0o757)

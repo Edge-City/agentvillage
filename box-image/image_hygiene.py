@@ -187,8 +187,10 @@ def token_findings():
     return out
 
 
-def judge(path, out):
-    """One installed entry: a link by what it points at; root's, not group- or other-writable, no setid bit."""
+def judge(path, out, setid=True):
+    """One installed entry: a link by what it points at; root's, not group- or other-writable, and (inside a tree,
+    `setid`) no setid bit. A folder above a tree is judged on its owner and write bits only, as the control plane's
+    checkpoint build judges them: a distribution's setgid /usr/local (group staff, not writable) is not this build's."""
     try:
         st = os.stat(path)
     except OSError:
@@ -198,7 +200,7 @@ def judge(path, out):
         out.append(("owner", shown(path)))
     if st.st_mode & 0o022:
         out.append(("writable", shown(path)))
-    if st.st_mode & SETID:
+    if setid and st.st_mode & SETID:
         out.append(("setid-installed", shown(path)))
 
 
@@ -210,15 +212,21 @@ def chain(path):
 
 def installed_findings(extra=()):
     out, seen = [], set()
+    above = set()
 
     def once(image_path):
         if image_path not in seen:
             seen.add(image_path)
             judge(at(image_path), out)
 
+    def ancestor(image_path):
+        if image_path not in seen and image_path not in above:
+            above.add(image_path)
+            judge(at(image_path), out, setid=False)
+
     for tree in INSTALLED_TREES:
         for folder in chain(tree):
-            once(folder)
+            ancestor(folder)
         real = at(tree)
         if not os.path.lexists(real):
             out.append(("missing", tree))
@@ -230,7 +238,7 @@ def installed_findings(extra=()):
                 once(shown(os.path.join(current, name)))
     for path in list(INSTALLED_PATHS) + list(extra):
         for folder in chain(path):
-            once(folder)
+            ancestor(folder)
         if not os.path.lexists(at(path)):
             out.append(("missing", path))
             continue
