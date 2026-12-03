@@ -1,29 +1,46 @@
+#!/usr/bin/env bun
 /**
  * The archive pusher's read of Hermes's session store (Discord spec v2.2 D15 "Reading the session store", slice 7
- * item 7.0). The pusher reads `$HERMES_HOME/state.db` beside a running gateway, so the open must never write and
- * never take a lock the gateway waits on. Read at Hermes v2026.9.24 (f97608f):
+ * item 7.0). The pusher reads `$HERMES_HOME/state.db` beside a running gateway, so the read must never write, never
+ * take a lock the gateway waits on, and never be pointed at another file or made unbounded by the agent, which owns
+ * the home and the store. Read at Hermes v2026.9.24 (f97608f):
  *
  * - The store is SQLite in WAL mode on the box: the image's Hermes links SQLite 3.53.4 (its Dockerfile), outside the
  *   WAL-reset range, so `apply_wal_with_fallback` (hermes_state_wal.py) keeps or enables WAL; a store left in DELETE
- *   mode by `database.journal_mode: delete`, a cross-VM filesystem or a vulnerable SQLite is refused here
- *   (`store_not_wal`): in DELETE mode a reader's shared lock does block the writer's commit.
+ *   mode (`database.journal_mode: delete`, a cross-VM filesystem, a vulnerable SQLite) is refused (`store_not_wal`):
+ *   in DELETE mode a reader's shared lock does block the writer's commit.
  * - In WAL mode a reader never blocks the writer and the writer never blocks a reader (sqlite.org/wal.html). The open
- *   is SQLITE_OPEN_READONLY (bun:sqlite `readonly: true`), so no statement can write and no checkpoint is run, not
- *   even at close; `PRAGMA query_only` is set as a second guard. A store whose `-wal` and `-shm` are absent (no
- *   gateway has it open and the last close removed them) cannot be opened read-only, and nothing is created:
- *   `store_unopenable`, tried again at the next trigger.
- * - Each read is one SELECT, so the read snapshot lives for one statement; no transaction is held across calls and
- *   the handle is closed after the batch is read.
- * - Hermes's own read-only openers (dashboard routers, `collect_state_db_stats`, hermes_state_readpool.py) open the
- *   live store the same way and retry a transient IOERR or BUSY a few times; so does this one (READ_RETRIES).
- * - `messages.id` is `INTEGER PRIMARY KEY AUTOINCREMENT` (hermes_state_common.py SCHEMA_SQL): it only grows and is
- *   never reused, so it is the mark (7.5b). `sessions` holds the platform (`source`), the chat type (`chat_type`) and
- *   the start time (`started_at`). Content in list or dict form is stored as `"\x00json:" + JSON`
- *   (hermes_state.py `_CONTENT_JSON_PREFIX`); it is decoded here.
+ *   is SQLITE_OPEN_READONLY with SQLITE_OPEN_NOFOLLOW (bun:sqlite passes open flags through), so no statement can
+ *   write, no checkpoint runs (not even at close) and a link at the store's path is refused by SQLite itself
+ *   (SQLITE_CANTOPEN_SYMLINK); `PRAGMA query_only` is a second guard. The `-shm` is mapped as every WAL reader maps
+ *   it, as Hermes's own read-only openers do (`readonly_shm` is not used: it is the less-travelled path for a reader
+ *   beside a live writer). A store whose `-wal` and `-shm` are absent (no gateway has it open) cannot be opened
+ *   read-only, and nothing is created: `store_unopenable`.
+ * - The files are the ones checked. Before the open: the store, its `-wal` and its `-shm` are each a regular file
+ *   (by lstat, never through a link), with one link, owned by this process's user; the store is also opened once
+ *   O_NOFOLLOW and its fstat compared with the lstat (then that descriptor is closed BEFORE SQLite opens the file: a
+ *   second descriptor of ours closed later would drop SQLite's POSIX locks). After the first statement: every
+ *   descriptor SQLite opened is one of the three files checked (device and inode), the store's among them, and a
+ *   second lstat of each matches the first. Any difference: `store_swapped`. Run as root: `store_as_root` (the
+ *   pusher runs as the agent; a root reader is the case where a swapped link could reach another user's file).
+ * - The tables are Hermes's. `messages` and `sessions` must be plain tables (not views, not virtual tables) whose
+ *   columns are exactly v2026.9.24's (name, declared type, primary key), `sessions.id` with its primary-key index;
+ *   otherwise `store_schema`. A Hermes that changes either table stops the pusher here until the lists are updated.
+ * - Bounded. Each read runs in a child process (`bun install/archive_store.ts read|max`) with a fixed time limit
+ *   (READ_TIMEOUT_MS; killed past it: `store_timeout`) and an output limit; bun:sqlite has no progress handler or
+ *   interrupt, so the bound is the process. Text is read only for `user` and `assistant` rows, each cut in SQL to
+ *   CONTENT_CAP characters (a longer one is marked `too_large` and never sent), and a read stops once the rows'
+ *   text passes CONTENT_CAP in all (the wire's 1 MiB a batch); at most `limit` rows (the wire's 500). The child gets
+ *   only HERMES_HOME and PATH: never the relay key.
+ * - `messages.id` is `INTEGER PRIMARY KEY AUTOINCREMENT`: it only grows and is never reused, so it is the mark
+ *   (7.5b). `sessions` holds the platform (`source`), the chat type and the start time. Content in list or dict form
+ *   is stored as `"\x00json:" + JSON` (hermes_state.py `_CONTENT_JSON_PREFIX`); it is decoded here.
  */
-import { Database } from "bun:sqlite";
-import { lstatSync } from "node:fs";
+import { Database, constants as SQL } from "bun:sqlite";
+import { spawnSync } from "node:child_process";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, type Stats } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const STORE_FILE = "state.db";
 export const storePath = (home: string): string => join(home, STORE_FILE);
@@ -32,20 +49,57 @@ export const CONTENT_JSON_PREFIX = "\x00json:";
 /** A busy or transient I/O error on the open or a read is tried this many times in all, READ_RETRY_MS apart. */
 export const READ_RETRIES = 5;
 export const READ_RETRY_MS = 50;
-/** SQLite's own wait on a lock, per statement: short, and a read-only WAL reader takes none the writer holds. */
+/** SQLite's own wait on a lock, per statement: short, and a read-only WAL reader waits on none the writer holds. */
 export const BUSY_TIMEOUT_MS = 200;
+/** A read's child process is killed past this (process start included). */
+export const READ_TIMEOUT_MS = 10_000;
+/** Text cap, in characters: per row (longer: `too_large`), and a read stops once its rows' text passes it. The wire's 1 MiB a batch. */
+export const CONTENT_CAP = 1024 * 1024;
+/** The child's output is refused past this. */
+export const READ_MAX_OUTPUT = 32 * 1024 * 1024;
 
-/** The columns the pusher reads; a store without any of them is refused (`store_schema`). */
-export const MESSAGE_COLUMNS = ["id", "session_id", "role", "content", "timestamp", "observed", "active", "compacted", "_compressed_summary", "display_kind"] as const;
-export const SESSION_COLUMNS = ["id", "source", "chat_type", "started_at"] as const;
+/**
+ * Hermes v2026.9.24's two tables, column by column (name, declared type, primary key), as `PRAGMA table_info` reads
+ * them on a store its SessionDB made (hermes_state_common.py SCHEMA_SQL, schema version 30).
+ */
+export const HERMES_MESSAGES_COLUMNS: readonly (readonly [string, string, number])[] = [
+  ["id", "INTEGER", 1], ["session_id", "TEXT", 0], ["role", "TEXT", 0], ["content", "TEXT", 0], ["tool_call_id", "TEXT", 0],
+  ["tool_calls", "TEXT", 0], ["tool_name", "TEXT", 0], ["effect_disposition", "TEXT", 0], ["timestamp", "REAL", 0],
+  ["token_count", "INTEGER", 0], ["finish_reason", "TEXT", 0], ["reasoning", "TEXT", 0], ["reasoning_content", "TEXT", 0],
+  ["reasoning_details", "TEXT", 0], ["codex_reasoning_items", "TEXT", 0], ["codex_message_items", "TEXT", 0],
+  ["platform_message_id", "TEXT", 0], ["observed", "INTEGER", 0], ["_compressed_summary", "INTEGER", 0], ["active", "INTEGER", 0],
+  ["compacted", "INTEGER", 0], ["api_content", "TEXT", 0], ["display_kind", "TEXT", 0], ["display_metadata", "TEXT", 0],
+  ["display_identity", "BLOB", 0], ["display_order", "INTEGER", 0],
+];
+export const HERMES_SESSIONS_COLUMNS: readonly (readonly [string, string, number])[] = [
+  ["id", "TEXT", 1], ["source", "TEXT", 0], ["user_id", "TEXT", 0], ["session_key", "TEXT", 0], ["chat_id", "TEXT", 0],
+  ["chat_type", "TEXT", 0], ["thread_id", "TEXT", 0], ["display_name", "TEXT", 0], ["origin_json", "TEXT", 0],
+  ["expiry_finalized", "INTEGER", 0], ["model", "TEXT", 0], ["model_config", "TEXT", 0], ["system_prompt", "TEXT", 0],
+  ["system_prompt_hash", "TEXT", 0], ["parent_session_id", "TEXT", 0], ["started_at", "REAL", 0], ["ended_at", "REAL", 0],
+  ["end_reason", "TEXT", 0], ["message_count", "INTEGER", 0], ["tool_call_count", "INTEGER", 0], ["input_tokens", "INTEGER", 0],
+  ["output_tokens", "INTEGER", 0], ["cache_read_tokens", "INTEGER", 0], ["cache_write_tokens", "INTEGER", 0],
+  ["reasoning_tokens", "INTEGER", 0], ["cwd", "TEXT", 0], ["git_branch", "TEXT", 0], ["git_repo_root", "TEXT", 0],
+  ["git_metadata_generation", "INTEGER", 0], ["billing_provider", "TEXT", 0], ["billing_base_url", "TEXT", 0],
+  ["billing_mode", "TEXT", 0], ["estimated_cost_usd", "REAL", 0], ["actual_cost_usd", "REAL", 0], ["cost_status", "TEXT", 0],
+  ["cost_source", "TEXT", 0], ["pricing_version", "TEXT", 0], ["title", "TEXT", 0], ["title_source", "TEXT", 0],
+  ["last_activity_at", "REAL", 0], ["last_activity_description", "TEXT", 0], ["last_activity_provenance", "TEXT", 0],
+  ["api_call_count", "INTEGER", 0], ["handoff_state", "TEXT", 0], ["handoff_platform", "TEXT", 0], ["handoff_error", "TEXT", 0],
+  ["compression_failure_cooldown_until", "REAL", 0], ["compression_failure_error", "TEXT", 0],
+  ["compression_fallback_streak", "INTEGER", 0], ["compression_ineffective_count", "INTEGER", 0],
+  ["compression_recovery_deadline", "REAL", 0], ["profile_name", "TEXT", 0], ["transport_profile", "TEXT", 0],
+  ["rewind_count", "INTEGER", 0], ["archived", "INTEGER", 0], ["pinned", "INTEGER", 0], ["hidden", "INTEGER", 0],
+  ["last_read_at", "REAL", 0], ["tool_names", "TEXT", 0],
+];
 
 /** One message row with its session's fields, as the pusher needs them. Nothing else is read. */
 export interface StoreRow {
   id: number;
   session_id: string;
   role: string;
-  /** Decoded: a string, a list or dict of content parts, or null. */
+  /** Decoded: a string, a list or dict of content parts, or null (always null for a role other than user and assistant). */
   content: unknown;
+  /** The text was longer than CONTENT_CAP characters: cut, never sent. */
+  too_large: boolean;
   timestamp: number;
   observed: boolean;
   /** Hermes's display rule: shown when active, or compacted into a summary (`_DISPLAY_ACTIVE_CLAUSE`). */
@@ -58,7 +112,9 @@ export interface StoreRow {
   started_at: number | null;
 }
 
-export type StoreError = "store_missing" | "store_not_file" | "store_unopenable" | "store_not_wal" | "store_schema" | "store_busy";
+export type StoreError =
+  | "store_missing" | "store_not_file" | "store_unopenable" | "store_not_wal" | "store_schema" | "store_busy"
+  | "store_swapped" | "store_as_root" | "store_timeout" | "store_read_failed";
 
 export class StoreReadError extends Error {
   constructor(readonly code: StoreError) {
@@ -100,41 +156,107 @@ export function decodeContent(raw: unknown): unknown {
 export interface StoreHandle {
   /** The highest `messages.id`, or 0 for an empty store. */
   maxId(): number;
-  /** Up to `limit` rows with `id > mark`, in id order, every role, each with its session's fields. */
+  /** Up to `limit` rows with `id > mark`, in id order, every role, each with its session's fields; stops once the text passes CONTENT_CAP. */
   rowsAfter(mark: number, limit: number): StoreRow[];
   /** The handle itself, for the test that a write through it is refused. */
   readonly db: Database;
   close(): void;
 }
 
-function columns(db: Database, table: string): Set<string> {
-  return new Set((db.query(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name));
+const euid = (): number => (typeof process.geteuid === "function" ? process.geteuid() : -1);
+type Ident = { dev: number; ino: number };
+const same = (a: Ident, b: Ident): boolean => a.dev === b.dev && a.ino === b.ino;
+
+/** lstat one of the three files: a regular file, one link, this user's. Absent: null. Anything else: the code. */
+function checkFile(path: string, uid: number): Stats | null {
+  let meta: Stats;
+  try {
+    meta = lstatSync(path);
+  } catch {
+    return null;
+  }
+  if (!meta.isFile() || meta.nlink !== 1 || (uid >= 0 && meta.uid !== uid)) throw new StoreReadError("store_not_file");
+  return meta;
 }
 
-const ROWS_SQL = `SELECT m.id AS id, m.session_id AS session_id, m.role AS role, m.content AS content, m.timestamp AS timestamp,
+/** The device and inode of every descriptor this process holds that is a regular file. */
+function openFiles(): Ident[] {
+  const dir = process.platform === "linux" ? "/proc/self/fd" : "/dev/fd";
+  const out: Ident[] = [];
+  for (const entry of readdirSync(dir)) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      const st = fstatSync(Number(entry)); // fstat: a stat of /dev/fd/<n> gives another device number on macOS
+      if (st.isFile()) out.push({ dev: st.dev, ino: st.ino });
+    } catch {
+      // the directory's own descriptor, or one closed meanwhile
+    }
+  }
+  return out;
+}
+
+function checkSchema(db: Database): void {
+  const kinds = db.query("SELECT name, type, sql FROM sqlite_master WHERE name IN ('messages', 'sessions')").all() as { name: string; type: string; sql: string | null }[];
+  for (const table of ["messages", "sessions"]) {
+    const found = kinds.filter((k) => k.name === table);
+    if (found.length !== 1 || found[0]!.type !== "table" || /^\s*CREATE\s+VIRTUAL/i.test(found[0]!.sql ?? "")) throw new StoreReadError("store_schema");
+  }
+  const columns = (table: string) => (db.query(`PRAGMA table_info(${table})`).all() as { name: string; type: string; pk: number }[])
+    .map((c) => [c.name, c.type.toUpperCase(), c.pk]);
+  const equal = (a: unknown[][], b: readonly (readonly unknown[])[]) => a.length === b.length && a.every((c, i) => c.every((v, j) => v === b[i]![j]));
+  if (!equal(columns("messages"), HERMES_MESSAGES_COLUMNS) || !equal(columns("sessions"), HERMES_SESSIONS_COLUMNS)) throw new StoreReadError("store_schema");
+  const pk = (db.query("PRAGMA index_list(sessions)").all() as { origin: string }[]).some((i) => i.origin === "pk");
+  if (!pk) throw new StoreReadError("store_schema");
+}
+
+const ROWS_SQL = `SELECT m.id AS id, m.session_id AS session_id, m.role AS role,
+  CASE WHEN m.role IN ('user', 'assistant') THEN substr(CAST(m.content AS BLOB), 1, ${CONTENT_CAP + 1}) END AS content, m.timestamp AS timestamp,
   m.observed AS observed, m.active AS active, m.compacted AS compacted, m._compressed_summary AS compressed,
   m.display_kind AS display_kind, s.source AS platform, s.chat_type AS chat_type, s.started_at AS started_at
   FROM messages m LEFT JOIN sessions s ON s.id = m.session_id WHERE m.id > ? ORDER BY m.id LIMIT ?`;
 
 /**
- * Open `$HERMES_HOME/state.db` read-only, or throw a StoreReadError with its code. The path is not followed through
- * a link (the agent owns the home; a link could point the pusher at another file).
+ * Open `$HERMES_HOME/state.db` read-only, or throw a StoreReadError with its code (the checks in the header).
  */
-export function openStore(home: string): StoreHandle {
+export function openStore(home: string, hooks: { beforeOpen?: () => void } = {}): StoreHandle {
+  const uid = euid();
+  if (uid === 0) throw new StoreReadError("store_as_root");
   const path = storePath(home);
-  let meta;
+  const first = checkFile(path, uid);
+  if (first === null) throw new StoreReadError("store_missing");
+  const wal = checkFile(`${path}-wal`, uid);
+  const shm = checkFile(`${path}-shm`, uid);
+  if (wal === null || shm === null) throw new StoreReadError("store_unopenable");
+  let fd: number;
   try {
-    meta = lstatSync(path);
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
-    throw new StoreReadError("store_missing");
+    throw new StoreReadError("store_not_file");
   }
-  if (!meta.isFile()) throw new StoreReadError("store_not_file");
+  try {
+    if (!same(fstatSync(fd), first)) throw new StoreReadError("store_swapped");
+  } finally {
+    closeSync(fd); // before SQLite opens the file: closing it later would drop SQLite's own POSIX locks on it
+  }
+  hooks.beforeOpen?.(); // tests: a swap between the check and the open
+  const before = openFiles();
   let db: Database;
   try {
-    db = retrying(() => new Database(path, { readonly: true, create: false }));
+    db = retrying(() => new Database(path, SQL.SQLITE_OPEN_READONLY | SQL.SQLITE_OPEN_NOFOLLOW));
   } catch (err) {
-    throw new StoreReadError(transient(err) ? "store_busy" : "store_unopenable");
+    const again = [checkFile(path, uid), checkFile(`${path}-wal`, uid), checkFile(`${path}-shm`, uid)];
+    if (!again.every((a, i) => a !== null && same(a, [first, wal, shm][i]!))) throw new StoreReadError("store_swapped");
+    throw new StoreReadError(transient(err) ? "store_busy" : (err as { code?: string })?.code === "SQLITE_CANTOPEN_SYMLINK" ? "store_not_file" : "store_unopenable");
   }
+  const checked = [first, wal, shm];
+  const moved = (): boolean => {
+    try {
+      const again = [checkFile(path, uid), checkFile(`${path}-wal`, uid), checkFile(`${path}-shm`, uid)];
+      return !again.every((a, i) => a !== null && same(a, checked[i]!));
+    } catch {
+      return true;
+    }
+  };
   const fail = (code: StoreError): never => {
     db.close();
     throw new StoreReadError(code);
@@ -143,34 +265,54 @@ export function openStore(home: string): StoreHandle {
     db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
     db.exec("PRAGMA query_only = 1");
     const mode = retrying(() => (db.query("PRAGMA journal_mode").get() as { journal_mode?: string } | null)?.journal_mode);
+    // The files SQLite opened (the store, and with the first read its -wal and -shm) are the ones checked, and the
+    // paths still name them.
+    const now = openFiles();
+    const opened = now.filter((f) => !before.some((b) => same(b, f)));
+    if (!now.some((f) => same(f, first)) || !opened.every((f) => checked.some((c) => same(c, f)))) fail("store_swapped");
+    if (moved()) fail("store_swapped");
     if (String(mode).toLowerCase() !== "wal") fail("store_not_wal");
-    const m = retrying(() => columns(db, "messages"));
-    const s = retrying(() => columns(db, "sessions"));
-    if (!MESSAGE_COLUMNS.every((c) => m.has(c)) || !SESSION_COLUMNS.every((c) => s.has(c))) fail("store_schema");
+    retrying(() => checkSchema(db));
   } catch (err) {
-    if (err instanceof StoreReadError) throw err;
-    fail(transient(err) ? "store_busy" : "store_unopenable");
+    if (err instanceof StoreReadError) {
+      try { db.close(); } catch { /* closed by fail */ }
+      throw err;
+    }
+    fail(moved() ? "store_swapped" : transient(err) ? "store_busy" : "store_unopenable");
   }
   const rows = db.query(ROWS_SQL);
   const max = db.query("SELECT COALESCE(MAX(id), 0) AS n FROM messages");
   return {
     db,
     maxId: () => Number((retrying(() => max.get()) as { n: number }).n),
-    rowsAfter: (mark: number, limit: number) =>
-      (retrying(() => rows.all(mark, limit)) as Record<string, unknown>[]).map((r) => ({
-        id: Number(r.id),
-        session_id: String(r.session_id),
-        role: String(r.role),
-        content: decodeContent(r.content),
-        timestamp: Number(r.timestamp),
-        observed: Number(r.observed ?? 0) !== 0,
-        shown: Number(r.active ?? 1) === 1 || Number(r.compacted ?? 0) === 1,
-        compressed_summary: Number(r.compressed ?? 0) !== 0,
-        display_kind: typeof r.display_kind === "string" ? r.display_kind : null,
-        platform: typeof r.platform === "string" ? r.platform : null,
-        chat_type: typeof r.chat_type === "string" ? r.chat_type : null,
-        started_at: typeof r.started_at === "number" ? r.started_at : null,
-      })),
+    rowsAfter: (mark: number, limit: number) => retrying(() => {
+      const out: StoreRow[] = [];
+      let text = 0;
+      for (const r of rows.iterate(mark, limit) as IterableIterator<Record<string, unknown>>) {
+        // Bytes, cut in SQL (a text function would stop at the NUL of Hermes's JSON prefix); UTF-8 as Hermes wrote it.
+        const bytes = r.content instanceof Uint8Array ? r.content : null;
+        const tooLarge = bytes !== null && bytes.length > CONTENT_CAP;
+        const raw = bytes === null ? null : tooLarge ? "" : new TextDecoder().decode(bytes);
+        out.push({
+          id: Number(r.id),
+          session_id: String(r.session_id),
+          role: String(r.role),
+          content: tooLarge ? null : decodeContent(raw),
+          too_large: tooLarge,
+          timestamp: Number(r.timestamp),
+          observed: Number(r.observed ?? 0) !== 0,
+          shown: Number(r.active ?? 1) === 1 || Number(r.compacted ?? 0) === 1,
+          compressed_summary: Number(r.compressed ?? 0) !== 0,
+          display_kind: typeof r.display_kind === "string" ? r.display_kind : null,
+          platform: typeof r.platform === "string" ? r.platform : null,
+          chat_type: typeof r.chat_type === "string" ? r.chat_type : null,
+          started_at: typeof r.started_at === "number" ? r.started_at : null,
+        });
+        text += bytes === null ? 0 : bytes.length;
+        if (text > CONTENT_CAP) break; // the wire's 1 MiB a batch: rows past it are the next batch's
+      }
+      return out;
+    }),
     close: () => {
       rows.finalize();
       max.finalize();
@@ -187,4 +329,46 @@ export function withStore<T>(home: string, fn: (store: StoreHandle) => T): T {
   } finally {
     store.close();
   }
+}
+
+const SELF = fileURLToPath(import.meta.url);
+
+export type StoreRead = { max: number } | { rows: StoreRow[] };
+
+/**
+ * One bounded read in a child process: `max` (the highest id) or `read` (rows after `mark`). The child has only
+ * HERMES_HOME and PATH, is killed past `timeoutMs`, and its output is refused past READ_MAX_OUTPUT.
+ */
+export function readStore(home: string, op: { max: true } | { mark: number; limit: number }, timeoutMs: number = READ_TIMEOUT_MS): StoreRead {
+  const args = "max" in op ? ["max"] : ["read", String(op.mark), String(op.limit)];
+  const child = spawnSync(process.execPath, ["--no-env-file", SELF, ...args], {
+    env: { HERMES_HOME: home, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+    timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: READ_MAX_OUTPUT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (child.error && (child.error as NodeJS.ErrnoException).code === "ETIMEDOUT") throw new StoreReadError("store_timeout");
+  if (child.signal === "SIGKILL") throw new StoreReadError("store_timeout");
+  if (child.error || typeof child.stdout !== "string") throw new StoreReadError("store_read_failed");
+  let out: { ok?: boolean; error?: string; max?: number; rows?: StoreRow[] };
+  try {
+    out = JSON.parse(child.stdout) as typeof out;
+  } catch {
+    throw new StoreReadError("store_read_failed");
+  }
+  if (!out.ok) throw new StoreReadError((typeof out.error === "string" ? out.error : "store_read_failed") as StoreError);
+  return "max" in op ? { max: Number(out.max) } : { rows: out.rows ?? [] };
+}
+
+if (import.meta.main) {
+  const [op, mark, limit] = process.argv.slice(2);
+  const home = process.env.HERMES_HOME ?? "";
+  let out: Record<string, unknown>;
+  try {
+    if (!home) throw new StoreReadError("store_missing");
+    if (op === "max") out = { ok: true, max: withStore(home, (s) => s.maxId()) };
+    else if (op === "read" && /^\d{1,15}$/.test(mark ?? "") && /^[1-9]\d{0,3}$/.test(limit ?? "")) out = { ok: true, rows: withStore(home, (s) => s.rowsAfter(Number(mark), Number(limit))) };
+    else out = { ok: false, error: "store_read_failed" };
+  } catch (err) {
+    out = { ok: false, error: err instanceof StoreReadError ? err.code : "store_read_failed" };
+  }
+  process.stdout.write(JSON.stringify(out), () => process.exit(0));
 }

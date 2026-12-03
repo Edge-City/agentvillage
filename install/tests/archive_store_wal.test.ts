@@ -10,11 +10,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { openStore, StoreReadError, storePath, withStore } from "../archive_store";
+import { CONTENT_CAP, openStore, readStore, StoreReadError, storePath, withStore } from "../archive_store";
+import { FakeStore, hermesDdl } from "./archive_fixtures";
 
 const ref = process.env.AV_HERMES_JOBAPI_TEST_DIR ?? "/Users/carter/dev/hermes-agent-ref-v2026.9.24";
 const HERMES = existsSync(join(ref, "hermes_state.py"));
@@ -47,15 +48,13 @@ if mode == "hermes":
 else:
     conn = sqlite3.connect(os.path.join(home, "state.db"), isolation_level=None, timeout=5)
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, user_id TEXT, chat_type TEXT, started_at REAL NOT NULL)")
-    conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT, "
-                 "timestamp REAL NOT NULL, observed INTEGER DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, compacted INTEGER NOT NULL DEFAULT 0, "
-                 "_compressed_summary INTEGER NOT NULL DEFAULT 0, display_kind TEXT)")
+    for ddl in json.loads(sys.argv[5]):
+        conn.execute(ddl)
     now = time.time()
-    conn.execute("INSERT INTO sessions VALUES ('sess-dm', 'discord', 'u-1', 'dm', ?), ('sess-group', 'telegram', 'u-2', 'group', ?)", (now, now))
+    conn.execute("INSERT INTO sessions (id, source, user_id, chat_type, started_at) VALUES ('sess-dm', 'discord', 'u-1', 'dm', ?), ('sess-group', 'telegram', 'u-2', 'group', ?)", (now, now))
     def append(sid, role, text):
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)", (sid, role, text, time.time()))
+        conn.execute("INSERT INTO messages (session_id, role, content, timestamp, observed, active, compacted, _compressed_summary) VALUES (?, ?, ?, ?, 0, 1, 0, 0)", (sid, role, text, time.time()))
         conn.execute("COMMIT")
 print(json.dumps({"ready": True}), flush=True)
 sys.stdin.readline()
@@ -79,7 +78,7 @@ async function startWriter(home: string, count: number) {
   const env: Record<string, string> = { ...(process.env as Record<string, string>), HERMES_HOME: home, HOME: home };
   delete env.PYTHONHOME;
   delete env.PYTHONPATH;
-  const proc = Bun.spawn(["python3", "-I", script, HERMES ? "hermes" : "plain", home, String(count), ref], {
+  const proc = Bun.spawn(["python3", "-I", script, HERMES ? "hermes" : "plain", home, String(count), ref, JSON.stringify(hermesDdl())], {
     env, stdin: "pipe", stdout: "pipe", stderr: "pipe",
   });
   const reader = proc.stdout.getReader();
@@ -169,30 +168,23 @@ test("7.0: read-only reads beside a live writer return every row past the mark a
   expect(await writer.stop()).toBe(0);
 }, 60_000);
 
-/** A plain WAL store with the columns the pusher reads, written by bun:sqlite. */
-function plainStore(home: string, journal: "wal" | "delete" = "wal"): Database {
-  const db = new Database(storePath(home), { create: true });
-  db.exec(`PRAGMA journal_mode=${journal}`);
-  db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, chat_type TEXT, started_at REAL NOT NULL)");
-  db.exec("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT, timestamp REAL NOT NULL, "
-    + "observed INTEGER DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, compacted INTEGER NOT NULL DEFAULT 0, _compressed_summary INTEGER NOT NULL DEFAULT 0, display_kind TEXT)");
-  db.exec("INSERT INTO sessions VALUES ('s-1', 'discord', 'dm', 1000)");
-  const add = db.query("INSERT INTO messages (session_id, role, content, timestamp) VALUES ('s-1', ?, ?, ?)");
-  add.run("user", "synthetic", 1001);
-  add.run("assistant", `\u0000json:${JSON.stringify([{ type: "text", text: "parts" }])}`, 1002);
-  add.finalize();
-  return db;
+/** A live store with two rows (one in list form), its writer connection held open as the gateway holds it. */
+function liveStore(home: string, journal: "wal" | "delete" = "wal"): FakeStore {
+  const store = new FakeStore(home, journal).session({ id: "s-1", source: "discord" });
+  store.add({ session_id: "s-1", role: "user", content: "synthetic", timestamp: 1001 });
+  store.add({ session_id: "s-1", role: "assistant", content: [{ type: "text", text: "parts" }], timestamp: 1002 });
+  return store;
 }
 
 const digest = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
 
-test("7.0: the open never writes: a write through the handle is refused and the store's bytes are unchanged", () => {
+test("7.0: the open never writes: a write and a checkpoint through the handle are refused, the store's bytes unchanged", () => {
   const home = scratch();
-  const writer = plainStore(home); // held open, as the gateway holds it
+  const writer = liveStore(home);
   const before = { db: digest(storePath(home)), wal: digest(`${storePath(home)}-wal`) };
   const store = openStore(home);
   expect(() => store.db.exec("INSERT INTO messages (session_id, role, content, timestamp) VALUES ('s-1', 'user', 'x', 1)")).toThrow(/readonly|read-only|query_only|attempt to write/i);
-  expect(() => store.db.exec("PRAGMA wal_checkpoint(TRUNCATE)")).toThrow(); // nor may it run a checkpoint
+  expect(() => store.db.exec("PRAGMA wal_checkpoint(TRUNCATE)")).toThrow();
   const rows = store.rowsAfter(0, 10);
   expect(rows.map((r) => [r.id, r.role, r.content])).toEqual([[1, "user", "synthetic"], [2, "assistant", [{ type: "text", text: "parts" }]]]);
   store.close();
@@ -202,14 +194,18 @@ test("7.0: the open never writes: a write through the handle is refused and the 
 
 test("7.0: a store not in WAL mode is refused before any read (a reader's lock would block the writer there)", () => {
   const home = scratch();
-  plainStore(home, "delete").close();
+  const writer = liveStore(home, "delete");
+  // DELETE mode has no sidecars; give it empty ones so the refusal is the journal mode's.
+  writeFileSync(`${storePath(home)}-wal`, "");
+  writeFileSync(`${storePath(home)}-shm`, "");
   expect(() => openStore(home)).toThrow(new StoreReadError("store_not_wal"));
+  writer.close();
 });
 
 test("7.0: a WAL store with no -wal and -shm (no gateway has it open) is not opened, and nothing is created", () => {
   const home = scratch();
-  const db = plainStore(home);
-  db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  const db = liveStore(home);
+  db.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   db.close();
   for (const side of ["-wal", "-shm"]) rmSync(`${storePath(home)}${side}`, { force: true });
   const before = readdirSync(home).sort();
@@ -217,18 +213,95 @@ test("7.0: a WAL store with no -wal and -shm (no gateway has it open) is not ope
   expect(readdirSync(home).sort()).toEqual(before);
 });
 
-test("7.0: no store, a link at the store's path, and a store without the columns are refused", () => {
+test("7.0: no store, and a link at the store's path, are refused", () => {
   const home = scratch();
   expect(() => openStore(home)).toThrow(new StoreReadError("store_missing"));
   const other = scratch();
-  plainStore(other).close();
+  const writer = liveStore(other);
   symlinkSync(storePath(other), storePath(home));
+  symlinkSync(`${storePath(other)}-wal`, `${storePath(home)}-wal`);
+  symlinkSync(`${storePath(other)}-shm`, `${storePath(home)}-shm`);
   expect(() => openStore(home)).toThrow(new StoreReadError("store_not_file"));
-  const bare = scratch();
-  const db = new Database(storePath(bare), { create: true });
-  db.exec("PRAGMA journal_mode=wal");
-  db.exec("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT, timestamp REAL)");
-  db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT)");
-  expect(() => openStore(bare)).toThrow(new StoreReadError("store_schema"));
-  db.close();
+  writer.close();
+});
+
+test("7.0: a link at the -wal or the -shm, and a second hard link to the store, are refused", () => {
+  for (const side of ["-wal", "-shm"]) {
+    const home = scratch();
+    const writer = liveStore(home);
+    const elsewhere = join(scratch(), "moved");
+    renameSync(`${storePath(home)}${side}`, elsewhere);
+    symlinkSync(elsewhere, `${storePath(home)}${side}`);
+    expect(() => openStore(home)).toThrow(new StoreReadError("store_not_file"));
+    writer.close();
+  }
+  const home = scratch();
+  const writer = liveStore(home);
+  linkSync(storePath(home), join(home, "second-name.db"));
+  expect(() => openStore(home)).toThrow(new StoreReadError("store_not_file"));
+  writer.close();
+});
+
+test("7.0: a store swapped for another between the check and the open is detected", () => {
+  const home = scratch();
+  const writer = liveStore(home);
+  const other = scratch();
+  const otherWriter = liveStore(other);
+  otherWriter.add({ session_id: "s-1", role: "user", content: "another store", timestamp: 1003 });
+  expect(() => openStore(home, {
+    beforeOpen: () => {
+      // The agent renames another store, with its sidecars, over the one just checked.
+      for (const side of ["", "-wal", "-shm"]) renameSync(`${storePath(other)}${side}`, `${storePath(home)}${side}`);
+    },
+  })).toThrow(new StoreReadError("store_swapped"));
+  writer.close();
+  otherWriter.close();
+});
+
+test("7.0: messages or sessions as a view, a virtual table, or with columns that are not Hermes's, are refused", () => {
+  const cases: [string, (db: FakeStore) => void][] = [
+    ["a view named messages", (s) => { s.db.exec("ALTER TABLE messages RENAME TO m2"); s.db.exec("CREATE VIEW messages AS SELECT * FROM m2"); }],
+    ["a view named sessions", (s) => { s.db.exec("ALTER TABLE sessions RENAME TO s2"); s.db.exec("CREATE VIEW sessions AS SELECT * FROM s2"); }],
+    ["an extra column", (s) => s.db.exec("ALTER TABLE messages ADD COLUMN extra TEXT")],
+    ["a missing column", (s) => s.db.exec("ALTER TABLE sessions DROP COLUMN tool_names")],
+    ["a column of another type", (s) => {
+      s.db.exec("ALTER TABLE messages RENAME TO m2");
+      s.db.exec(hermesDdl()[1]!.replace("timestamp REAL", "timestamp TEXT"));
+    }],
+    ["a sessions table with no primary key", (s) => {
+      s.db.exec("ALTER TABLE sessions RENAME TO s2");
+      s.db.exec(hermesDdl()[0]!.replace("id TEXT PRIMARY KEY", "id TEXT"));
+    }],
+  ];
+  for (const [name, change] of cases) {
+    const home = scratch();
+    const store = liveStore(home);
+    change(store);
+    let code = "opened";
+    try {
+      openStore(home).close();
+    } catch (err) {
+      code = (err as StoreReadError).code;
+    }
+    expect([name, code]).toEqual([name, "store_schema"]);
+    store.close();
+  }
+});
+
+test("7.0: the bounded read: a child process gives the same rows, text is cut at the cap, and a read past its time is killed", () => {
+  const home = scratch();
+  const writer = liveStore(home);
+  writer.add({ session_id: "s-1", role: "user", content: "x".repeat(CONTENT_CAP + 5), timestamp: 1004 });
+  writer.add({ session_id: "s-1", role: "tool", content: "tool output, never read", timestamp: 1005 });
+  writer.add({ session_id: "s-1", role: "user", content: "after the cap", timestamp: 1006 });
+  const inProcess = withStore(home, (s) => s.rowsAfter(0, 500));
+  const child = readStore(home, { mark: 0, limit: 500 });
+  expect("rows" in child && child.rows).toEqual(inProcess);
+  expect(inProcess.map((r) => [r.id, r.too_large, r.content === null])).toEqual([[1, false, false], [2, false, false], [3, true, true]]);
+  // The read stopped at the row that passed the cap: rows 4 and 5 are the next batch's. A tool row's text is never read.
+  expect(withStore(home, (s) => s.rowsAfter(3, 500)).map((r) => [r.id, r.role, r.content])).toEqual([[4, "tool", null], [5, "user", "after the cap"]]);
+  expect(readStore(home, { max: true })).toEqual({ max: 5 });
+  expect(() => readStore(home, { max: true }, 1)).toThrow(new StoreReadError("store_timeout"));
+  expect(() => readStore(scratch(), { max: true })).toThrow(new StoreReadError("store_missing"));
+  writer.close();
 });
