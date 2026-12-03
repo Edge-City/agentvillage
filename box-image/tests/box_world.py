@@ -44,7 +44,7 @@ spec = importlib.util.spec_from_file_location("av_box_supervisor", sys.argv[1])
 sup = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sup)
 for name, value in cfg["set"].items():
-    setattr(sup, name, Path(value) if name == "COMMUNITY_FILE" else value)
+    setattr(sup, name, Path(value) if name in ("COMMUNITY_FILE", "POLICY_FILE") else value)
 users = cfg["users"]
 real_getpwnam = pwd.getpwnam
 def getpwnam(name):
@@ -286,6 +286,7 @@ class World:
         self.events_log = self.stubs / "events.log"
         self.err_file = self.root / "supervisor.err"
         self.community_file = self.root / "community.json"
+        self.policy_file = self.root / "post-village-policy.json"
         self.approvald_uid = os.getuid() if approvald_uid is None else approvald_uid
         self.approvald_user = APPROVALD_NAME
         self.clock_file = None
@@ -326,6 +327,7 @@ class World:
             "APPROVALD_BIN": str(self.approvald_bin), "STORE_DIR": str(self.store), "ENV_FILE": str(self.env_file),
             "SOCKET_DIR": str(self.socket_dir), "SOCKET": str(self.socket), "STORE_PIN": str(self.pin),
             "OVERLAY_REF_FILE": str(self.image_ref), "INSTALLED_REF_FILE": str(self.installed_ref),
+            "POLICY_FILE": str(self.policy_file),
         }
         cfg = {"set": settings, "users": users,
                "pin": {"store": str(self.store), "log": str(self.mounts_log), "mode": self.pin_mode}}

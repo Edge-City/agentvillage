@@ -23,7 +23,7 @@ It owns two children, started in this order: **approvald** (the approval daemon,
 launcher) and the **Hermes gateway**. In order, at each start:
 
 1. **One-time checks** (exit 78 on any refusal, nothing started): the named list, the user, the stop settings,
-   the community record, the home. They run once; a SIGUSR1 never runs them again.
+   the community record, the job policy, the home. They run once; a SIGUSR1 never runs them again.
 2. **Is the box ready to run?** As root, through open descriptors (each path below the agent's home opened
    from the directory above it without following a link, and judged by `fstat`, so the agent cannot swap a link
    in). In this order, the first that fails gives the HOLD word:
@@ -154,11 +154,39 @@ launcher) and the **Hermes gateway**. In order, at each start:
     reads as India).
   - Half set, the Private id or label, or a misshapen value: the supervisor refuses to start (exit 78), and
     writes nothing.
+- **Job policy** (v3 O4). The control plane sets `AV_COMMUNITY_JOBS` in the host env: the post-village jobs
+  that are on for this box's community, as a comma list of the overlay's policy keys with no spaces
+  (`daily_digest`, `opportunity_midday`, `opportunity_evening`, `negotiation_summary`, `pending_alert`,
+  `zzz_pairs`, `zzz_event_autonomy`, `zzz_owner_repeating`, `welcome_seed`). Before Hermes starts, the
+  supervisor writes it to `/opt/av-box/post-village-policy.json` (root's, mode 0644, replaced whole, beside the
+  community record) as `{"version": 1, "enabled": [<keys>]}`, the keys in that order. That is the overlay's own
+  policy shape: its parser (`parsePostVillagePolicy`, `skills/index-network/scripts/post-village-policy.ts`)
+  takes it, and a test holds the nine keys equal to its `POST_VILLAGE_KEYS`. The policy file the overlay reads
+  today is in the agent's home, so the agent can open its own gate; this one it cannot write. `AV_COMMUNITY_JOBS`
+  is not on the named list, so Hermes never sees it.
+  - A list is malformed when an item is not one of the nine keys (an empty item, so a leading, trailing or
+    doubled comma; a space; a capital; any other character) or names a key twice.
+  - What the supervisor does turns on `AV_SLEEP_MODE`, read from the host env exactly as the overlay's switch
+    reads it (`install/config.ts` `sleepModeOn`: `1`, `true`, `yes` or `on`, in any case, with whitespace
+    trimmed; anything else is off), and never from the agent's `.env`:
+
+    | `AV_SLEEP_MODE` | `AV_COMMUNITY_JOBS` | The supervisor |
+    |---|---|---|
+    | on | a valid list | writes the file, with those keys enabled |
+    | on | unset or empty | writes the file with an empty `enabled` list: every covered job is refused |
+    | on | malformed | refuses to start (exit 78) and writes nothing; the line names the variable, never its value |
+    | off | unset or empty | writes no file and touches nothing: the box as it was before this change |
+    | off | malformed | ignores it and writes no file; one line names the variable, never its value; the box starts |
+    | off | a valid list | writes the file (the list is the control plane's word either way) |
+
+  - The root filesystem is fresh after every stop, so the file is written at every start. A refusal leaves a
+    file from an earlier start as it was. The reader of this path in the overlay is a separate change; Railway
+    boxes have no `/opt/av-box`, and nothing changes for them.
 - **Exit codes.** The host's restart policy decides what happens after any of them.
 
   | What happened | Exit |
   |---|---|
-  | A refusal: the named list, the user, a malformed setting or graces over the stop timeout, the community record, the home, no `approvald` user or the wrong uid, no image ref, a bad run folder, the store's pin (`av-box: refuse reason=store-pin`) | 78 |
+  | A refusal: the named list, the user, a malformed setting or graces over the stop timeout, the community record, a malformed job list with sleep mode on, the home, no `approvald` user or the wrong uid, no image ref, a bad run folder, the store's pin (`av-box: refuse reason=store-pin`) | 78 |
   | approvald not ready in time, or it exits before ready | 69 |
   | approvald exits while running, with any status, 0 included (or just before the gateway's start) | 69 |
   | The gateway's restart limit | 69 |
@@ -215,6 +243,12 @@ listener. `test_telegram_patch.py` holds the build step (it exists, root's, befo
 starts; the literal `"/"` in the image, set by no env variable) at their own folder, so they pass wherever pytest's
 temp folder lives: CI's `/tmp` is 1777, which the walk from `/` refuses, and one test holds exactly that.
 
+`test_policy.py` holds the job policy: each row of its table, called directly and end to end through the supervisor
+in the stand-in box (the file's exact bytes, or no file; 78 with nothing started; the box starting with one line), the
+malformed lists, a refusal that leaves an earlier file as it was, the list's value in no line and in neither child's
+environment, and the keys and the sleep switch held equal to the overlay's own (`post-village-policy.ts`,
+`install/config.ts`).
+
 ## What needs a built image to check
 
 - The build itself, on a real pinned Hermes image (`HERMES_IMAGE`).
@@ -235,6 +269,10 @@ temp folder lives: CI's `/tmp` is 1777, which the walk from `/` refuses, and one
   mounted there is `hermes`'s after the first start, its contents untouched. A stand-in for both (a
   `python:3.11-slim` user given the home `/opt/data`, then the Dockerfile's step) was run for ov#647; the
   real image was not.
+- The job policy as root: after a start with sleep mode on, `/opt/av-box/post-village-policy.json` is owned by
+  root (uid 0, gid 0), mode 0644, in the root-owned `/opt/av-box`, and the overlay's reader of that path passes
+  its ownership check on it (a regular file, owner 0, no write bit for group or other, at most 4 KB) and reads
+  the enabled keys. The tests here run unprivileged, so their file is the test user's.
 - `/proc/<hermes pid>/environ` in the container holds only the named variables.
 - `docker stop` (and Fly's SIGINT, then SIGTERM) ends the container inside the limit, gateway first, then
   approvald, and both have flushed their files. The flush time is measured in B3 of the plan; the graces are
