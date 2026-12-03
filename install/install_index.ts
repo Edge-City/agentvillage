@@ -101,6 +101,7 @@ import { type HoldsRead, readHolds } from "../skills/index-network/scripts/pause
 import { CRON_NAME_PREFIX, hermesHome } from "./paths";
 import { TEMPLATE_NAMES, type TemplateName, adminScheduleKeys, prunePreviewFiles, readJobSettings, scheduleAdminManaged } from "../skills/index-network/scripts/job-settings";
 import { isExactZzzManagedJob, readJobRegistry, writeJobRegistry } from "./zzz_job_registry";
+import { zzzSleepOptIn } from "./zzz_sleep_gate";
 
 // Shared with the skill scripts that run on a box without install/ (DATA-376): one definition each.
 export { hermesAvailable, installedJobsPath, storedJobEnabled };
@@ -1188,6 +1189,9 @@ export function reconcileDigestCronJobs(
     const reservedKey = postVillageKeyForJob(job.name);
     if (reservedKey === "zzz_pairs" || reservedKey === "zzz_event_autonomy") {
       if (policyOff(job.name)) settlePolicyOff(job);
+      // Sleep mode: ZZZ is opted into, never on the ticker by default (install/zzz_sleep_gate.ts). Paused, not listed:
+      // resuming it is its reconciler's alone.
+      else if (sleep && !zzzSleepOptIn(home, reservedKey)) settlePolicyOff(job, "sleep mode");
       continue;
     }
     if (!job.name.startsWith(CRON_NAME_PREFIX) || specNames.has(job.name) || templateNames.has(job.name)) continue;

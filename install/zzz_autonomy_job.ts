@@ -1,4 +1,4 @@
-import { postVillageRuntimeAllowed } from "../skills/index-network/scripts/post-village-policy";
+import { zzzTickerAllowed } from "./zzz_sleep_gate";
 /** Separate, projection-gated no-agent ZZZ event job. No pair-gate dependency. */
 import { constants, lstatSync, mkdirSync, openSync, readFileSync, closeSync, fstatSync, rmdirSync, unlinkSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -209,7 +209,7 @@ export function verifyAutonomyJob(home: string, installed: boolean, script: Buff
     return;
   }
   const prompt = source(AUTONOMY_FILES[1]).toString("utf8").trimEnd();
-  if (jobs.length !== 1 || !confirmed(jobs[0], prompt, postVillageRuntimeAllowed(home, "zzz_event_autonomy")) ||
+  if (jobs.length !== 1 || !confirmed(jobs[0], prompt, zzzTickerAllowed(home, "zzz_event_autonomy")) ||
       !shim || !script || ownedFile(shim, AUTONOMY_FILES[0]) !== "ours" || !readFileSync(shim).equals(script))
     throw new Error("zzz_autonomy_job_not_confirmed");
 }
@@ -256,8 +256,8 @@ export function reconcileAutonomyJob(home: string, installed: boolean): void {
   if (id !== undefined && (typeof id !== "string" || !ID.test(id))) throw new Error("zzz_autonomy_job_invalid");
   // A confirmed job on any phase is left as it is (lead L41427): no Hermes call, no re-phase. Only an absent or
   // unconfirmed job is installed, on the current token's phase.
-  if (!(jobs.length === 1 && confirmed(jobs[0], prompt, postVillageRuntimeAllowed(home, "zzz_event_autonomy"))))
+  if (!(jobs.length === 1 && confirmed(jobs[0], prompt, zzzTickerAllowed(home, "zzz_event_autonomy"))))
     jobApi(python, home, {action:"install",...(id?{id}:{}),name:AUTONOMY_JOB_NAME,prompt,
-      script:AUTONOMY_JOB_SCRIPT,schedule,toolsets:["no_mcp"],post_village:true,accepted_schedules:[0,1,2,3,4].map((phase)=>`${phase}-59/5 * * * *`),keep_paused:!postVillageRuntimeAllowed(home,"zzz_event_autonomy") || jobs[0]?.enabled !== true});
+      script:AUTONOMY_JOB_SCRIPT,schedule,toolsets:["no_mcp"],post_village:true,accepted_schedules:[0,1,2,3,4].map((phase)=>`${phase}-59/5 * * * *`),keep_paused:!zzzTickerAllowed(home,"zzz_event_autonomy") || jobs[0]?.enabled !== true});
   verifyAutonomyJob(home,true,script);
 }

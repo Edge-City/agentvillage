@@ -7,11 +7,9 @@ import { DIGEST_CRON_SPECS, KNOWLEDGE_SYNC_JOB, reconcileDigestCronJobs, storedJ
 import {
   EXIT,
   KNOWLEDGE_STALE_MS,
-  QUIESCE_KILL_GRACE_MS,
   dailyTimes,
   defaultFireContext,
   fireCommand,
-  quiesceCommand,
   runOutcome,
   runSleepCommand,
   sleepJobKey,
@@ -280,32 +278,7 @@ test("wake, sleep mode off: the real sync, switched off by an empty KNOWLEDGE_SN
   expect((await wakeCommand(home)).out).toMatchObject({ knowledgeSync: "fresh" });
 });
 
-// ── quiesce (the wrapper; plugins/av-events/tests/test_quiesce.py tests the Python step) ──
-
-test("quiesce: a Python step that hangs is killed at budget + grace and reported, exit 0", () => {
-  const script = join(home, "hang.py");
-  writeFileSync(script, "import time\ntime.sleep(60)\n");
-  const started = Date.now();
-  const result = quiesceCommand(home, "python3", 1, script);
-  const took = Date.now() - started;
-  expect(result).toEqual({ code: 0, out: { ok: true, quiesce: "timeout" } });
-  expect(took).toBeGreaterThanOrEqual(1000);
-  expect(took).toBeLessThan(1000 + QUIESCE_KILL_GRACE_MS + 3000);
-}, 20_000);
-
-test("quiesce: the step's JSON line is passed on; no Python or no script is reported, exit 0", () => {
-  const script = join(home, "ok.py");
-  writeFileSync(script, "import json, sys\nprint('noise')\nprint(json.dumps({'backup': 'unchanged', 'budget': sys.argv[2]}))\n");
-  expect(quiesceCommand(home, "python3", 7, script)).toEqual({ code: 0, out: { ok: true, quiesce: "done", backup: "unchanged", budget: "7" } });
-  expect(quiesceCommand(home, join(home, "no-python"), 1, script).out).toEqual({ ok: true, quiesce: "no-python" });
-  expect(quiesceCommand(home, "python3", 1, join(home, "absent.py")).out).toEqual({ ok: true, quiesce: "no-script" });
-});
-
-test("quiesce: the real plugins/av-events/quiesce.py on a box with no events token is inactive, exit 0", () => {
-  const result = quiesceCommand(home, "python3", 5);
-  expect(result.code).toBe(0);
-  expect(result.out).toMatchObject({ ok: true, quiesce: "done", events: "inactive", backup: "unconfigured", timedOut: false });
-}, 30_000);
+// ── quiesce: install/tests/sleep_quiesce.test.ts (the busy check and the exits); plugins/av-events/tests/test_quiesce.py (the Python step) ──
 
 // ── the command line ──
 
