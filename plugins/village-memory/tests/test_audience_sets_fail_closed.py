@@ -304,3 +304,72 @@ def test_profile_the_shared_block_of_a_group_holds_no_two_label_line_old_box_can
     write_profile(h.profile_text(profile(label, "\n".join(probes))))
     block = session(chat_type="group").system_prompt_block()
     assert "Control line" in block and "Probe" not in block
+
+
+# ---- a community file that is there but unusable: a wholly unmarked entry shares nothing (review S1) -----------------
+
+#: Files that are there but unusable: community_audience() reads None. "a v2 record" is the shape a later box record
+#: takes (several communities): an old reader reads it as None, so the box must share nothing, not fall back to India.
+UNUSABLE = {
+    "group-writable": (json.dumps({"version": 1, "audience_id": MOX[0], "share_label": MOX[1]}), 0o666),
+    "bad JSON": ("{", 0o644),
+    "an extra key": (json.dumps({"version": 1, "audience_id": MOX[0], "share_label": MOX[1], "x": 1}), 0o644),
+    "a v2 record": (json.dumps({"version": 2, "communities": [{"audience_id": MOX[0], "share_label": MOX[1]}]}), 0o644),
+}
+#: An entry with no mark on any line and no sections note (VISIBILITY B3: unmarked, shared as on main on a box whose
+#: community is known): stated items, a plain line Index takes as stated, and a gift line under "Can offer:".
+UNMARKED = "\n".join([CONSTANTS["tags_mark"], CONSTANTS["entry_header"], "Here to:", "- Secret unmarked goal (you)",
+                      "- Setup goal (setup)", "- Plain goal", "Can offer:", "- Soldering help (gift 3c6438)"])
+UNMARKED_WORDS = ("Secret unmarked goal", "Setup goal", "Plain goal", "Soldering help")
+
+
+@pytest.fixture()
+def on_unusable(tmp_path, monkeypatch):
+    """Put each module on a box whose community file is there but unusable (`how`, a key of UNUSABLE)."""
+
+    def _on(how, *modules):
+        body, mode = UNUSABLE[how]
+        path = tmp_path / "av-box" / "community.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(body)
+        os.chmod(path, mode)
+        for module in modules:
+            monkeypatch.setattr(module, "COMMUNITY_FILE", str(path))
+            monkeypatch.setattr(module, "COMMUNITY_FILE_OWNER", os.getuid())
+            assert module.community_audience() is None
+
+    return _on
+
+
+@pytest.mark.parametrize("box", BOXES)
+@pytest.mark.parametrize("copy", ["village-memory", "av-events"])
+def test_gate_an_unmarked_entry_on_a_known_box_keeps_its_stated_items_as_on_main(vm, gate, on_box, copy, box):
+    """The control: with no file (India) or a usable one, Shape U keeps the stated items and the gift line."""
+    g = vm if copy == "village-memory" else gate
+    on_box(box, g)
+    kept = g.tags_entry_shared(UNMARKED)
+    assert "Secret unmarked goal" in kept and "Setup goal" in kept and "Soldering help" in kept
+
+
+@pytest.mark.parametrize("how", sorted(UNUSABLE))
+@pytest.mark.parametrize("copy", ["village-memory", "av-events"])
+def test_gate_an_unusable_community_file_shares_no_item_of_a_wholly_unmarked_entry(vm, gate, on_unusable, copy, how):
+    g = vm if copy == "village-memory" else gate
+    on_unusable(how, g)
+    kept = g.tags_entry_shared(UNMARKED)
+    block = g.shared_user_block(user_block(UNMARKED))
+    for words in UNMARKED_WORDS:
+        assert (how, words, words in kept, words in block) == (how, words, False, False)
+    assert CONSTANTS["tags_mark"] in kept  # the structure lines stay; only the items go
+
+
+@pytest.mark.parametrize("box", BOXES)
+def test_index_python_an_unmarked_entry_on_a_known_box_gives_its_stated_goals_as_on_main(index, on_box, box):
+    on_box(box, index)
+    assert goals(index, UNMARKED) == ["Secret unmarked goal", "Setup goal", "Plain goal"]
+
+
+@pytest.mark.parametrize("how", sorted(UNUSABLE))
+def test_index_python_an_unusable_community_file_states_no_goal_of_a_wholly_unmarked_entry(index, on_unusable, how):
+    on_unusable(how, index)
+    assert (how, goals(index, UNMARKED)) == (how, [])

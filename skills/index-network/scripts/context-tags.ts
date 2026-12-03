@@ -328,7 +328,8 @@ function itemKey(text: string): string {
  * resident removed, and (VISIBILITY B3) in an entry with marks only those whose
  * visibility is the box's community's (boxAudienceId: Edge City India 2026 unless the community file
  * names another) (an allowlist: a `private` /
- * `agentvillage/private` line, an unmarked one and anything else are skipped). The app keeps a removal cut to 80 characters with an ellipsis, so an
+ * `agentvillage/private` line, an unmarked one and anything else are skipped). With a community file that is
+ * there but unusable, none at all: an entry with no marks states nothing either (review S1). The app keeps a removal cut to 80 characters with an ellipsis, so an
  * item that starts with a cut removal counts as removed too. Reads the community file.
  */
 export function statedItems(tags: ContextTags, group: ContextGroup): string[] {
@@ -336,9 +337,10 @@ export function statedItems(tags: ContextTags, group: ContextGroup): string[] {
   const audienceId = boxAudienceId();
   return tags.groups[group]
     .filter((item) => item.marker !== "guess" && item.marker !== "chat")
-    // An allowlist, failing closed: no visibility (an entry with no marks: as on main) or the box's community's
-    // only (Edge City India 2026 unless the community file names another; none when that file is unusable).
-    .filter((item) => item.visibility === undefined || item.visibility === audienceId)
+    // An allowlist, failing closed: no visibility (an entry with no marks: as on main) while the box's community is
+    // known, or the box's community's only (Edge City India 2026 unless the community file names another; nothing
+    // when that file is unusable, an entry with no marks included).
+    .filter((item) => (item.visibility === undefined && audienceId !== null) || item.visibility === audienceId)
     .map((item) => item.text)
     .filter((text) => !removed(itemKey(text)));
 }

@@ -49,7 +49,9 @@ plugins/village-memory/
   write, unlike `.env`). When it names another community, that community's sharing label and audience id
   take their place: in the shared lines, both notes, and the tags entry's Shape I mark. With no file (every
   Railway box) nothing changes. If the file is there but unusable (not root's regular file, writable by
-  others, or misshapen), nothing is shared: no block outside a private session, and no share rule.
+  others, or misshapen), nothing is shared: no block outside a private session, no share rule, no item of
+  the USER.md tags entry outside a private session (an entry with no marks included), and no stated goal,
+  interest or preference to Index (`stated_goals`, `statedItems`).
 - **The built-in USER.md** (review-b L32588, ov#558 S1/S2, the context seat on N3): Hermes core puts
   `memories/USER.md` into every session's prompt. Two of its entries are Private (`PRIVATE_ENTRY_MARKS`, cp
   memory-entry.js CP_ENTRY_MARKS): the app's raw setup profile `[Edge City profile, written at setup]`

@@ -104,3 +104,42 @@ describe.each(BOXES)("context-tags.ts on the %s box", (box) => {
     expect(parseContextTags(entry).groups.here.every((item) => item.visibility === undefined)).toBe(true);
   });
 });
+
+/**
+ * A community file that is there but unusable (review S1): communityAudience() is null, and a wholly unmarked
+ * entry (shared as on main on a box whose community is known) states nothing either. "a v2 record" is the shape a
+ * later box record takes (several communities): an old reader reads it as null, so the box shares nothing.
+ */
+const UNUSABLE: [string, string, number][] = [
+  ["group-writable", JSON.stringify({ version: 1, audience_id: MOX[0], share_label: MOX[1] }), 0o666],
+  ["bad JSON", "{", 0o644],
+  ["an extra key", JSON.stringify({ version: 1, audience_id: MOX[0], share_label: MOX[1], x: 1 }), 0o644],
+  ["a v2 record", JSON.stringify({ version: 2, communities: [{ audience_id: MOX[0], share_label: MOX[1] }] }), 0o644],
+];
+const UNMARKED = [CONTEXT_TAGS_MARK, "Kept by the Agent Village app from what the person shared.", "Here to:",
+  "- Secret unmarked goal (you)", "- Setup goal (setup)", "- Plain goal", "Preferences:", "- Short replies (you)",
+  "Can offer:", "- Soldering help (gift 3c6438)"].join("\n");
+const UNMARKED_WORDS = ["Secret unmarked goal", "Setup goal", "Plain goal", "Short replies", "Soldering help"];
+
+describe.each(BOXES)("context-tags.ts, a wholly unmarked entry on the %s box", (box) => {
+  test("reads as on main: its items are stated", () => {
+    onBox(box);
+    const got = stated(UNMARKED);
+    for (const words of ["Secret unmarked goal", "Setup goal", "Plain goal", "Short replies"]) expect([words, got.includes(words)]).toEqual([words, true]);
+  });
+});
+
+describe.each(UNUSABLE)("context-tags.ts on a box whose community file is unusable (%s)", (_how, body, mode) => {
+  test("a wholly unmarked entry states nothing: no stated item, interest or preference", () => {
+    const dir = mkdtempSync(join(tmpdir(), "av-sets-"));
+    dirs.push(dir);
+    const path = join(dir, "community.json");
+    writeFileSync(path, body);
+    chmodSync(path, mode);
+    useCommunityFileForTests(path, process.getuid!());
+    expect(communityAudience()).toBeNull();
+    const got = stated(UNMARKED);
+    for (const words of UNMARKED_WORDS) expect([words, got.some((s) => s.includes(words))]).toEqual([words, false]);
+    expect(got).toEqual([]);
+  });
+});

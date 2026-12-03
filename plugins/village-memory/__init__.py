@@ -768,7 +768,8 @@ def _norm(value: Any) -> str:
 #   the box's community (Edge City India 2026 unless the community file names another: COMMUNITY AUDIENCE
 #   below) on the resident's own marker (Shape I); an entry wholly in a second allowlist (no
 #   mark on any line, no sections note; gift, group and Summary lines allowed) keeps its stated unmarked
-#   items (Shape U) and its gift lines under "Can offer:", as Index's B3 reads it. Words may hold any
+#   items (Shape U) and its gift lines under "Can offer:", as Index's B3 reads it; with a community file that
+#   is there but unusable, no item of any entry stays, an unmarked one's included. Words may hold any
 #   character but a parenthesis, a line break or a control character; the tail is printable ASCII.
 #   An item stays only under a card heading and never beside its own removal, so nothing kept is wider
 #   than Index's `statedItems` on the same entry. What it keeps depends on the entry alone, never on the
@@ -980,7 +981,8 @@ def community_audience():
     return audience, label
 
 
-#: Shape I on a box whose community file is unusable: no marked item is shared.
+#: Shape I on a box whose community file is unusable: no item is shared (`tags_entry_shared` reads every entry as
+#: marked there, so an unmarked entry's Shape U never applies).
 _TAGS_NONE_SHARED = re.compile(r"(?!)")
 
 
@@ -1283,15 +1285,19 @@ def tags_entry_shared(entry: str) -> str:
     shapes, never a list of what to drop. Lines are split as the Index readers split them (`\\r\\n`, `\\r`
     folded to `\\n`). An entry made only of Shape S lines, Shape U lines and a Summary line, with no sections
     note, is unmarked: its `setup` / `you` / `telegram` items with no `, guess` stay. Any other entry is
-    marked: only its Shape I items stay. An unmarked entry also keeps its gift lines under "Can offer:" (Index
+    marked: only its Shape I items stay. With a community file that is there but unusable every entry is
+    marked, and no item stays. An unmarked entry also keeps its gift lines under "Can offer:" (Index
     takes them there). Either way an item stays only under a card heading, never beside a
     removal of it; the structure lines stay, a heading only over a kept item. The keep decision is the
     entry's shape alone, never the fingerprint set (what other sessions saw marked: no cross-session
     oracle, security review of 00a03e01). Every other line goes and is fingerprinted (FINGERPRINT_MIN_CHARS
     or longer), so a memory result quoting it is judged as one quoting a Private entry."""
     lines = entry.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    unmarked = _tags_unmarked(lines)
-    shape = TAGS_UNMARKED_ITEM if unmarked else tags_shared_item(community_audience())
+    # A community file that is there but unusable (None) shares nothing (review S1): an unmarked entry is then read
+    # as a marked one, and Shape I for None matches no line, so no item of it stays, its gift lines included.
+    audience = community_audience()
+    unmarked = audience is not None and _tags_unmarked(lines)
+    shape = TAGS_UNMARKED_ITEM if unmarked else tags_shared_item(audience)
     section: Optional[str] = None
     removals: List[Tuple[str, bool]] = []
     reads: List[Tuple[str, str, Any]] = []  # (stripped line, kind, item key or heading) per line

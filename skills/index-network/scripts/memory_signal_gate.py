@@ -800,7 +800,8 @@ def stated_goals(groups: dict[str, list[tuple[str, ...]]], removed: list[str]) -
     """The items the resident stated under the goal headings, in heading order, none removed, no repeats;
     VISIBILITY B3: in an entry with marks, only those whose visibility is Edge City India 2026, or the
     community the box's community file names (an allowlist: a `private` or `agentvillage/private` line, an
-    unmarked one and anything else are skipped; with an unusable community file, every marked one)."""
+    unmarked one and anything else are skipped). With a community file that is there but unusable, none at all:
+    an entry with no marks gives no goal either (review S1)."""
     audience_id = box_audience_id()
     out: list[str] = []
     seen: set[str] = set()
@@ -809,8 +810,9 @@ def stated_goals(groups: dict[str, list[tuple[str, ...]]], removed: list[str]) -
             text, marker = item[0], item[1]
             if marker in ("guess", "chat") or is_removed(text, removed):
                 continue
-            # An allowlist, failing closed: a marked entry's item is a goal only when the box's community's.
-            if len(item) > 2 and item[2] != audience_id:
+            # An allowlist, failing closed: a marked entry's item is a goal only when the box's community's; an
+            # unmarked entry's (no visibility) only when the box's community is known (not None: unusable file).
+            if (len(item) > 2 and item[2] != audience_id) or (len(item) <= 2 and audience_id is None):
                 continue
             key = item_key(text)
             if key and key not in seen:
