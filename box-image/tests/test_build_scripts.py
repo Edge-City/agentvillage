@@ -96,11 +96,77 @@ def test_a_crlf_file_stops_the_build(tmp_path):
     assert run_check(tmp_path, PINS.read_text().replace("\n", "\r\n"))[:2] == (1, "pins=bad-line")
 
 
+def pinned_image():
+    values = check_pins.check_text(PINS.read_text())[2]
+    return values["HERMES_IMAGE_REPO"], values["HERMES_IMAGE_DIGEST"]
+
+
 def test_the_image_must_be_named_by_digest(tmp_path):
-    good = "nousresearch/hermes-agent:v2026.9.24@sha256:" + "a" * 64
-    assert run_check(tmp_path, PINS.read_text(), "--image", good)[:2] == (0, "pins=ok")
-    for bad in ("", "nousresearch/hermes-agent:v2026.9.24", "x@sha256:" + "a" * 63, "x@sha256:" + "A" * 64):
+    for bad in ("", "nousresearch/hermes-agent:v2026.9.24", "nousresearch/hermes-agent", "x@sha256:" + "a" * 63,
+                "x@sha256:" + "A" * 64, "nousresearch/hermes-agent@" + "a" * 64):
         assert run_check(tmp_path, PINS.read_text(), "--image", bad)[:2] == (1, "pins=image-not-by-digest"), bad
+
+
+def test_the_image_matching_both_pins_passes():
+    repo, digest = pinned_image()
+    assert (repo, digest) == ("nousresearch/hermes-agent",
+                              "sha256:fca358f12efd65bfaaca05884166f15c0e2788375ca30d77061ac1ebc96452b7")
+    assert check_pins.check(PINS.read_text(), f"{repo}@{digest}")[:2] == ("ok", "")
+
+
+def test_a_tag_only_image_is_refused_even_the_pinned_release(tmp_path):
+    repo, _ = pinned_image()
+    for tag in (f"{repo}:v2026.9.24", f"{repo}:latest", repo):
+        assert run_check(tmp_path, PINS.read_text(), "--image", tag)[:2] == (1, "pins=image-not-by-digest"), tag
+
+
+def test_another_digest_is_refused(tmp_path):
+    repo, digest = pinned_image()
+    # The amd64 manifest's digest, read the same day, is not the pinned index digest: refused too.
+    for other in ("sha256:" + "a" * 64, "sha256:2fd023efbb8d3d2b0ce1a73d028b07370cff34f567cfe0e999553e8c327ea283"):
+        assert other != digest
+        code, word, err = run_check(tmp_path, PINS.read_text(), "--image", f"{repo}@{other}")
+        assert (code, word) == (1, "pins=image-digest-mismatch") and "HERMES_IMAGE_DIGEST" in err
+
+
+def test_another_repository_or_a_tag_beside_the_digest_is_refused(tmp_path):
+    repo, digest = pinned_image()
+    for other in ("nousresearch/hermes-agent-fork", "evil/hermes-agent", "docker.io/nousresearch/hermes-agent",
+                  "ghcr.io/nousresearch/hermes-agent", f"{repo}:v2026.9.24", "NousResearch/hermes-agent"):
+        code, word, err = run_check(tmp_path, PINS.read_text(), "--image", f"{other}@{digest}")
+        assert (code, word) == (1, "pins=image-repo-mismatch"), other
+        assert "HERMES_IMAGE_REPO" in err
+
+
+def test_the_image_check_uses_the_file_it_was_given(tmp_path):
+    """A pins file naming another base accepts that base and refuses the repo's: the check reads the file, nothing
+    else (so the Dockerfile's first step holds the argument to the pins file the image carries)."""
+    other = "sha256:" + "b" * 64
+    text = with_value("HERMES_IMAGE_DIGEST", other)
+    assert run_check(tmp_path, text, "--image", f"nousresearch/hermes-agent@{other}")[:2] == (0, "pins=ok")
+    repo, digest = pinned_image()
+    assert run_check(tmp_path, text, "--image", f"{repo}@{digest}")[:2] == (1, "pins=image-digest-mismatch")
+
+
+@pytest.mark.parametrize("name, value", [
+    ("HERMES_IMAGE_REPO", "NousResearch/hermes-agent"), ("HERMES_IMAGE_REPO", "nousresearch/hermes-agent:v2026.9.24"),
+    ("HERMES_IMAGE_REPO", "/hermes-agent"), ("HERMES_IMAGE_REPO", "hermes-agent/"), ("HERMES_IMAGE_REPO", "a//b"),
+    ("HERMES_IMAGE_REPO", "-a/b"),
+    ("HERMES_IMAGE_DIGEST", "fca358f12efd65bfaaca05884166f15c0e2788375ca30d77061ac1ebc96452b7"),
+    ("HERMES_IMAGE_DIGEST", "sha256:" + "a" * 63), ("HERMES_IMAGE_DIGEST", "sha256:" + "A" * 64),
+    ("HERMES_IMAGE_DIGEST", "sha512:" + "a" * 64), ("HERMES_IMAGE_DIGEST", "v2026.9.24"),
+])
+def test_a_misshapen_base_pin_stops_the_build(tmp_path, name, value):
+    assert run_check(tmp_path, with_value(name, value))[:2] == (1, "pins=misshapen"), value
+
+
+def test_a_colon_is_the_only_new_character_a_pin_line_may_hold(tmp_path):
+    """The digest needs `:`; it stays inert in sh (no `~` may follow it). Nothing else the shell reads is let in."""
+    assert check_pins.LINE.fullmatch("HERMES_IMAGE_DIGEST=sha256:" + "a" * 64)
+    for line in ("HERMES_IMAGE_DIGEST=sha256:~/x", "HERMES_IMAGE_REPO=a/b;id", "HERMES_IMAGE_REPO=a/b c",
+                 "HERMES_IMAGE_DIGEST=sha256:$x", "HERMES_IMAGE_REPO=a/b`id`", "HERMES_IMAGE_REPO=a/b*"):
+        assert not check_pins.LINE.fullmatch(line), line
+        assert run_check(tmp_path, PINS.read_text() + line + "\n")[:2] == (1, "pins=bad-line"), line
 
 
 def test_the_overlay_ref_must_be_a_full_commit(tmp_path):
@@ -445,6 +511,55 @@ def test_the_images_own_build_files_are_not_token_shaped(image):
     put(image, "/opt/approvald/bin/approvald", (BOX / "vendor/approvald-launcher.sh").read_text(), mode=0o755)
     put(image, "/opt/av-box/build/baseline.json", json.dumps(before))
     assert hygiene.check(before, EXTRA) == []
+
+
+def fake_hermes_python(image, lines, code=0):
+    """The image's Hermes interpreter, faked: a script that prints `lines` (as the real one prints the two patched
+    files' image paths) and exits `code`; it records that it was run with -I."""
+    put(image, hygiene.HERMES_PYTHON, "#!/bin/sh\n"
+        f"[ \"$1\" = -I ] && [ \"$2\" = -c ] || exit 9\nprintf '%s' '{''.join(l + chr(10) for l in lines)}'\nexit {code}\n",
+        mode=0o755)
+
+
+def test_hermes_patched_finds_the_two_files_by_hermes_own_interpreter(image, capsys, tmp_path):
+    """`check <baseline> --hermes-patched` (the build's last step and the image check) judges what Hermes's own
+    interpreter names: the same files as listing them by hand."""
+    fake_hermes_python(image, list(EXTRA))
+    base = tmp_path / "baseline.json"
+    assert hygiene.main(["image_hygiene.py", "baseline", str(base)]) == 0
+    capsys.readouterr()
+    assert hygiene.hermes_patched_files() == list(EXTRA)
+    assert hygiene.main(["image_hygiene.py", "hermes-patched"]) == 0
+    assert capsys.readouterr().out.splitlines() == list(EXTRA)
+    assert hygiene.main(["image_hygiene.py", "check", str(base), "--hermes-patched"]) == 0
+    assert capsys.readouterr().out.strip() == "image_hygiene=clean"
+    (image / "opt/hermes/plugins/platforms/telegram/adapter.py").chmod(0o666)
+    assert hygiene.main(["image_hygiene.py", "check", str(base), "--hermes-patched"]) == 1
+    out = capsys.readouterr()
+    assert out.out.strip() == "image_hygiene=dirty"
+    assert "dirty writable /opt/hermes/plugins/platforms/telegram/adapter.py" in out.err
+
+
+@pytest.mark.parametrize("lines, code", [
+    ([], 0), (list(EXTRA[:1]), 0), (list(EXTRA) + ["/a/third"], 0), (["agent/shell_hooks.py", EXTRA[1]], 0),
+    (list(EXTRA), 1),
+])
+def test_hermes_patched_refuses_an_interpreter_that_cannot_name_both(image, capsys, tmp_path, lines, code):
+    fake_hermes_python(image, lines, code)
+    base = tmp_path / "baseline.json"
+    assert hygiene.main(["image_hygiene.py", "baseline", str(base)]) == 0
+    capsys.readouterr()
+    assert hygiene.main(["image_hygiene.py", "check", str(base), "--hermes-patched"]) == 1
+    assert capsys.readouterr().out.strip() == "image_hygiene=no-hermes"
+    assert hygiene.main(["image_hygiene.py", "hermes-patched"]) == 1
+
+
+def test_hermes_patched_without_an_interpreter_is_no_hermes(image, capsys, tmp_path):
+    base = tmp_path / "baseline.json"
+    assert hygiene.main(["image_hygiene.py", "baseline", str(base)]) == 0
+    capsys.readouterr()
+    assert hygiene.main(["image_hygiene.py", "check", str(base), "--hermes-patched"]) == 1
+    assert capsys.readouterr().out.strip() == "image_hygiene=no-hermes"
 
 
 # ---- write_approval_wrapper.py --------------------------------------------------------------------------------------

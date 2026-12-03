@@ -130,14 +130,15 @@ JS_TRIM = ("\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2
 #: The Dockerfile makes it the user's passwd home (the pinned base had /opt/data). The child's HOME is that passwd
 #: home whatever the host env says (HOME is not on hermes-env.names), and so is its cwd. The control plane mounts the
 #: box's volume directly at /home/hermes, so at start it may be a fresh, root-owned mount hiding the image's
-#: directory: ensure_home hands its top to the user, as root, before the drop.
+#: directory: ensure_home closes its top (HOME_MODE) and hands it to the user, as root, before the drop.
 #: HERMES'S DATA FOLDER (F-37 run 1c C24): <home>/.hermes, given to the child whatever the host env says, as HOME is.
 #: The pinned base's image config sets HERMES_HOME=/opt/data, a folder off the box's volume, and a container's
 #: processes inherit an image's ENV: passed on as it came, Hermes would read /opt/data/.env, never the
 #: $HOME/.hermes/.env the control plane's setEnv writes, and keep its state where a stop loses it. The Dockerfile sets
 #: the same value for the processes this supervisor does not start (the control plane's host exec).
 HERMES_DIR = ".hermes"
-HOME_MODE = 0o700  # a home made here: useradd -m's on Debian trixie, the base's distribution (Railway's, by cp notes)
+#: A home made or handed over here: useradd -m's on Debian trixie, the base's distribution (Railway's, by cp notes).
+HOME_MODE = 0o700
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 #: A file opened for a look (fstat) or a short read: no link followed, and a fifo the agent planted never blocks.
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -404,8 +405,9 @@ def ensure_home(home, uid, gid):
     """Make sure `home` is a real directory that the user (uid, gid) owns. It runs as root before the drop (the
     volume is mounted directly on the home, so a fresh one is root's):
       - missing: made, HOME_MODE, and given to the user;
-      - owned by root (or by this process, which is root in the image): its top directory given to the user;
-      - owned by the user: left as it is;
+      - owned by root (or by this process, which is root in the image): its top directory set to HOME_MODE and given
+        to the user (a fresh volume's top is root's 0755: handed over as it is, the home would be open to all);
+      - owned by the user: left as it is, its mode too;
       - a link, not a directory, or anyone else's: ValueError, and the box does not start.
     Nothing inside the home is ever read, followed, chowned or chmodded: no recursion.
 
@@ -414,7 +416,8 @@ def ensure_home(home, uid, gid):
     replace or plant the entries the home is reached through (/ and /home in the image; /home/hermes is a mount point
     or an image directory under them). Each is opened from the one above with O_NOFOLLOW, never by path, so a link
     is refused, not followed; the home itself is opened the same way, and checked and changed through that one
-    descriptor (fstat, fchown), so what is checked is what is changed. No agent process runs yet at this point."""
+    descriptor (fstat, fchmod, fchown), so what is checked is what is changed. No agent process runs yet at this
+    point."""
     fd, name = _open_parent(home, "the home")
     try:
         made = False
@@ -428,13 +431,16 @@ def ensure_home(home, uid, gid):
             st = os.fstat(top)
             if not stat.S_ISDIR(st.st_mode):
                 raise ValueError(f"the home {home} is not a directory")
-            if made:
-                os.fchmod(top, HOME_MODE)  # whatever the umask
             if st.st_uid == uid:
+                if made:
+                    os.fchmod(top, HOME_MODE)  # whatever the umask
                 return "made" if made else "kept"
             if st.st_uid not in {0, os.geteuid()}:
                 raise ValueError(f"the home {home} is owned by uid {st.st_uid}, neither root nor the user's {uid}")
-            os.fchown(top, uid, gid)  # the top only: a fresh volume (or the directory just made) becomes the user's
+            # The top only, through the descriptor checked above: a fresh volume (or the directory just made) is
+            # closed to everyone else (whatever its mode or the umask), then becomes the user's.
+            os.fchmod(top, HOME_MODE)
+            os.fchown(top, uid, gid)
             return "made" if made else "handed over"
         finally:
             os.close(top)

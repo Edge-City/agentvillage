@@ -621,8 +621,61 @@ def test_the_readme_gives_the_repo_root_build_line():
     assert re.search(r"OVERLAY_REF=<[^>]*> \.\n", header)
 
 
+def test_the_readme_build_line_reads_the_base_and_the_commit_from_the_checkout():
+    """The command a person runs takes HERMES_IMAGE from the two pins and OVERLAY_REF from the checkout's commit,
+    after the pins check and on a clean tree: nothing typed by hand."""
+    readme = (BOX / "README.md").read_text()
+    block = readme.split("python3 -I box-image/check_pins.py box-image/pins.env &&\n", 1)[1].split("```", 1)[0]
+    assert 'test -z "$(git status --porcelain)" &&' in block
+    assert ("--build-arg HERMES_IMAGE=\"$(sed -n 's/^HERMES_IMAGE_REPO=//p' box-image/pins.env)@"
+            "$(sed -n 's/^HERMES_IMAGE_DIGEST=//p' box-image/pins.env)\"") in block
+    assert '--build-arg OVERLAY_REF="$(git rev-parse HEAD)"' in block
+    assert block.rstrip().endswith("-t av-box:local .")
+
+
 def test_the_last_step_reads_the_baseline_the_first_step_wrote():
     _, first = the_run("image_hygiene.py baseline")
     _, last = the_run("image_hygiene.py check")
     assert first.rstrip().endswith("image_hygiene.py baseline /opt/av-box/build/baseline.json")
-    assert 'image_hygiene.py check /opt/av-box/build/baseline.json "$root/agent/shell_hooks.py" "$adapter"' in last
+    assert last == ("set -eu; /usr/bin/python3 -I /opt/av-box/build/image_hygiene.py check "
+                    "/opt/av-box/build/baseline.json --hermes-patched")
+
+
+def _snippets():
+    """Every `python -I -c '<code>'` the Dockerfile runs on hermes_cli to find the checkout or the adapter."""
+    text = DOCKERFILE.read_text()
+    found = set(re.findall(r"-I -c '(import os, hermes_cli;[^']*)'", text))
+    roots = {s for s in found if "adapter.py" not in s}
+    adapters = {s for s in found if "adapter.py" in s}
+    assert roots and adapters, found
+    return roots, adapters
+
+
+@pytest.mark.parametrize("bundled", [None, "/elsewhere/bundled-plugins"])
+def test_the_hygiene_finds_the_files_the_patch_steps_patched(tmp_path, bundled):
+    """image_hygiene.PATCHED_FILES_CODE (the build's last step and the image check) gives the same two files as
+    every snippet the Dockerfile's patch and bytecode steps run, with and without HERMES_BUNDLED_PLUGINS: run here
+    on a fake hermes_cli in a fake checkout, reached through a link as an installed package may be."""
+    checkout = tmp_path / "hermes"
+    (checkout / "hermes_cli").mkdir(parents=True)
+    (checkout / "hermes_cli" / "__init__.py").write_text("")
+    (tmp_path / "site").mkdir()
+    os.symlink(checkout / "hermes_cli", tmp_path / "site" / "hermes_cli")
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONPATH": str(tmp_path / "site")}
+    if bundled:
+        env["HERMES_BUNDLED_PLUGINS"] = bundled
+
+    def run(code):
+        proc = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 0, proc.stderr
+        return proc.stdout.splitlines()
+
+    roots, adapters = _snippets()
+    shell_hooks, adapter = run(hygiene.PATCHED_FILES_CODE)
+    for code in roots:
+        assert [os.path.join(run(code)[0], "agent", "shell_hooks.py")] == [shell_hooks]
+    for code in adapters:
+        assert run(code) == [adapter]
+    plugins = bundled or str(checkout.resolve() / "plugins")
+    assert adapter == os.path.join(plugins, "platforms", "telegram", "adapter.py")
+    assert shell_hooks == str(checkout.resolve() / "agent" / "shell_hooks.py")

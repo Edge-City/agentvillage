@@ -5,8 +5,8 @@ the control plane).
 Run directly, not as root. The user the supervisor drops to is faked: `pwd.getpwnam` answers for AV_BOX_USER with this
 process's own uid and gid (so no uid switch happens, as when the supervisor runs as the user) and a home in the test's
 folder. The hand-over of a root-owned home cannot happen unprivileged, so that one is called directly with another
-uid and with `os.fchown` recorded; this process stands in for root (in the image the supervisor is root, and a fresh
-volume's top is root's). The real chown is shown in a container (box-image/README.md).
+uid and with `os.fchown` recorded (its `os.fchmod` to 0700 is real); this process stands in for root (in the image the supervisor is root, and a fresh
+volume's top is root's). The real chown and chmod are shown by CI's image check, start_home (box-image/README.md, "CI").
 
 The walk that checks the directories above the home starts at the supervisor's WALK_ROOT, "/" in the image. These
 tests point it at their own tmp_path (in the launcher, and by load_supervisor), so they pass wherever pytest's temp
@@ -191,12 +191,17 @@ def snapshot(root):
     return out
 
 
-def test_a_root_owned_home_has_its_top_handed_to_the_user_and_nothing_inside_is_touched(tmp_path, monkeypatch):
-    """A fresh volume mounted at the home is root's: the top directory is given to the user, through the descriptor
-    it was checked on, once, and nothing inside it is read for a chown, followed or changed."""
+@pytest.mark.parametrize("mode", [0o755, 0o777])
+def test_a_root_owned_home_has_its_top_closed_and_handed_to_the_user_and_nothing_inside_is_touched(
+        tmp_path, monkeypatch, mode):
+    """A fresh volume mounted at the home is root's, 0755 (Docker's empty volume; a Fly volume's top is taken to be
+    the same): the top directory is set to 0700 and given to the user, each through the descriptor it was checked on,
+    once, and nothing inside it is read for a chown, followed or changed."""
     sup = load_supervisor(tmp_path)
     home = a_home(tmp_path)
-    home.mkdir(mode=0o755)
+    home.mkdir()
+    os.chmod(home, mode)  # whatever the umask
+    assert stat.S_IMODE(os.lstat(home).st_mode) == mode
     (home / "lost+found").mkdir(mode=0o700)
     (home / "lost+found" / "f").write_text("x")
     (home / ".hermes").mkdir()
@@ -211,24 +216,36 @@ def test_a_root_owned_home_has_its_top_handed_to_the_user_and_nothing_inside_is_
         st = os.fstat(fd)
         calls.append(((st.st_dev, st.st_ino), uid, gid))
 
+    real_fchmod = os.fchmod
+
+    def fchmod(fd, new_mode):
+        st = os.fstat(fd)
+        calls.append(("fchmod", (st.st_dev, st.st_ino), new_mode))
+        real_fchmod(fd, new_mode)
+
     monkeypatch.setattr(sup.os, "fchown", fchown)
-    monkeypatch.setattr(sup.os, "chown", lambda *a, **k: calls.append(("chown", a)))
-    monkeypatch.setattr(sup.os, "lchown", lambda *a, **k: calls.append(("lchown", a)))
-    sup.ensure_home(str(home), OTHER_UID, OTHER_GID)
+    monkeypatch.setattr(sup.os, "fchmod", fchmod)
+    for name in ("chown", "lchown", "chmod", "lchmod"):
+        monkeypatch.setattr(sup.os, name, lambda *a, _name=name, **k: calls.append((_name, a)), raising=False)
+    assert sup.ensure_home(str(home), OTHER_UID, OTHER_GID) == "handed over"
     top = os.lstat(home)
-    assert calls == [((top.st_dev, top.st_ino), OTHER_UID, OTHER_GID)]
+    assert calls == [("fchmod", (top.st_dev, top.st_ino), 0o700), ((top.st_dev, top.st_ino), OTHER_UID, OTHER_GID)]
+    assert stat.S_IMODE(top.st_mode) == 0o700
     assert snapshot(home) == before
     assert os.lstat(outside) == outside_before
 
 
-def test_a_home_the_user_already_owns_is_left_as_it_is(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", [0o750, 0o755])
+def test_a_home_the_user_already_owns_is_left_as_it_is_its_mode_too(tmp_path, monkeypatch, mode):
     sup = load_supervisor(tmp_path)
     home = a_home(tmp_path)
-    home.mkdir(mode=0o750)
+    home.mkdir()
+    os.chmod(home, mode)
     calls = []
     monkeypatch.setattr(sup.os, "fchown", lambda *a: calls.append(a))
-    sup.ensure_home(str(home), os.getuid(), os.getgid())
-    assert calls == [] and stat.S_IMODE(os.lstat(home).st_mode) == 0o750
+    monkeypatch.setattr(sup.os, "fchmod", lambda *a: calls.append(a))
+    assert sup.ensure_home(str(home), os.getuid(), os.getgid()) == "kept"
+    assert calls == [] and stat.S_IMODE(os.lstat(home).st_mode) == mode
 
 
 def as_owned_by_someone_else(monkeypatch, sup, path):
@@ -254,9 +271,11 @@ def test_a_home_owned_by_anyone_else_is_refused(tmp_path, monkeypatch):
     as_owned_by_someone_else(monkeypatch, sup, home)
     calls = []
     monkeypatch.setattr(sup.os, "fchown", lambda *a: calls.append(a))
+    monkeypatch.setattr(sup.os, "fchmod", lambda *a: calls.append(a))
     with pytest.raises(ValueError) as err:
         sup.ensure_home(str(home), OTHER_UID, OTHER_GID)
     assert "owned by" in str(err.value) and calls == []
+    assert stat.S_IMODE(os.lstat(home).st_mode) == 0o700
 
 
 def linked(tmp_path, kind):
