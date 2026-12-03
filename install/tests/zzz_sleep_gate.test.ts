@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 
 import { DIGEST_CRON_SPECS, reconcileDigestCronJobs } from "../install_index";
-import { defaultFireContext, pauseRunningJobs } from "../sleep";
+import { defaultFireContext, pauseRunningJobs, quiesceCommand, runSleepCommand, wakeCommand } from "../sleep";
 import { zzzJobKey, zzzSleepOptIn, zzzTickerAllowed, type ZzzKey } from "../zzz_sleep_gate";
 import { INDIA_END_MS, postVillageRuntimeAllowed } from "../../skills/index-network/scripts/post-village-policy";
 
@@ -170,3 +170,42 @@ test("the sweep (wake, quiesce), sleep mode on: a ZZZ job found running without 
   expect(quiet(() => pauseRunningJobs(defaultFireContext(home)))).toEqual({ repaused: 0, leftRunning: 0, unconfirmed: 0, notReached: 0 });
   expect(enabledOf("c3c3c3c3c3c3")).toBe(true);
 });
+
+// Spec v2 2.10, the review's case (ov#652, from the reviewer's probe): a ZZZ job enabled BEFORE sleep mode came on,
+// on a box whose policy does not name its key, reads paused after the install, after `wake` and after `quiesce`, and
+// `fire` refuses it. Switching AV_SLEEP_MODE on runs nothing by itself: the job stays on the ticker until the first
+// install, wake or quiesce (every cp wake runs `wake`).
+for (const [label, clock] of [["before the village's end", BEFORE_END], ["after it, a policy naming another key", AFTER_END]] as const) {
+  test(`a ZZZ job enabled before sleep mode came on (${label}): fire refuses it; wake, quiesce and the install pause it`, async () => {
+    setSystemTime(clock);
+    expect(reconcile()).toEqual([]);
+    let ids = zzzRunning();
+    if (clock === AFTER_END) policy("daily_digest");
+    process.env.AV_SLEEP_MODE = "1";
+    expect(zzzTickerAllowed(home, "zzz_pairs")).toBe(false);
+    expect([enabledOf(ids.pairs), enabledOf(ids.autonomy)]).toEqual([true, true]);
+    // fire by any of its names: refused before any Hermes call, the rows untouched.
+    const before = calls().length;
+    for (const job of [PAIRS, AUTONOMY, "zzz_pairs", "zzz-pairs", "zzz_event_autonomy"]) {
+      const r = await runSleepCommand(["fire", "--job", job], home);
+      expect([r.code, r.out.error]).toEqual([2, "invalid-job"]);
+    }
+    expect(calls().length).toBe(before);
+    // wake: both paused (with the Edge jobs the sleep-off install left running).
+    const w = await quiet(() => wakeCommand(home));
+    expect(w.code).toBe(0);
+    expect(w.out.repaused).toBeGreaterThanOrEqual(2);
+    expect([enabledOf(ids.pairs), enabledOf(ids.autonomy)]).toEqual([false, false]);
+    // quiesce on the rows enabled again: both paused, exit 0, busy false.
+    ids = zzzRunning();
+    const flush = join(home, "ok_flush.py");
+    writeFileSync(flush, "import json,sys\nsys.stdout.write(json.dumps({'backup':'unconfigured','events':'inactive','sent':0,'left':0,'timedOut':False})+'\\n')\n");
+    const q = quiet(() => quiesceCommand(home, "python3", 5, flush, undefined, Date.now, () => []));
+    expect([q.code, q.out.repaused, q.out.busy]).toEqual([0, 2, false]);
+    expect([enabledOf(ids.pairs), enabledOf(ids.autonomy)]).toEqual([false, false]);
+    // The install under sleep mode, on the rows enabled again: both paused.
+    ids = zzzRunning();
+    expect(reconcile()).toEqual([]);
+    expect([enabledOf(ids.pairs), enabledOf(ids.autonomy)]).toEqual([false, false]);
+  }, 60_000);
+}
