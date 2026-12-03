@@ -5,8 +5,10 @@ Usage: python3 -I telegram_conflict_patch_check.py <upstream excerpt> <patched e
 Both files are the Hermes adapter excerpt (fixtures/hermes_telegram_adapter.v2026.9.24.py.fixture), before and after
 install/hermes_runtime_patches.ts patched it. Each is executed with stand-ins for the adapter module's globals, and
 the real `_handle_polling_conflict` is driven once per scenario on a fake adapter and bot, with the retry sleep made
-instant. Prints one JSON object (scenario -> what the restart was given and which bot calls were made) and exits 0
-when every rule holds, 1 with the failures listed otherwise. Standard library only (run with -I).
+instant. The fake bot records any getWebhookInfo or deleteWebhook call: the handler itself makes none
+(python-telegram-bot deletes a webhook inside the restart, which is faked here). Prints one JSON object (scenario ->
+what the restart was given and which bot calls were made) and exits 0 when every rule holds, 1 with the failures
+listed otherwise. Standard library only (run with -I).
 """
 
 import asyncio
@@ -151,21 +153,12 @@ def main(argv):
         if got["starts"] != want_starts or got["bot"] != want_bot:
             failures.append(f"{name}: starts {got['starts']} bot {got['bot']}; want {want_starts} {want_bot}")
 
-    info_only = [["get_webhook_info"]]
-    deleted_keep = [["get_webhook_info"], ["delete_webhook", False]]
-
-    # Rule 1: sleep mode on, webhook set -> deleted keeping the backlog, restart with False.
-    check("webhook-set", run(patched, "1", "set"), [False], deleted_keep)
-    check("webhook-set-true-word", run(patched, " TRUE ", "set"), [False], deleted_keep)
-    # Rule 2: sleep mode on, no webhook -> True as upstream (a competing getUpdates session), nothing deleted.
-    check("no-webhook", run(patched, "on", "none"), [True], info_only)
-    # Rule 3: getWebhookInfo raises or hangs -> True as upstream, nothing deleted.
-    check("info-raises", run(patched, "yes", "raise"), [True], info_only)
-    check("info-hangs", run(patched, "1", "hang"), [True], info_only)
-    # Rule 4: the delete fails (an API error, a network error) -> True as upstream.
-    check("delete-raises", run(patched, "1", "set", delete="raise"), [True], deleted_keep)
-    check("delete-network", run(patched, "1", "set", delete="network"), [True], deleted_keep)
-    # Rule 5: sleep mode off -> True and no bot call, with the same steps as the upstream handler.
+    # Rule 1: sleep mode on -> the restart keeps the queue (False), webhook set or not, and no bot call is made here
+    # (PTB's own bootstrap deletes a webhook at the restart; upstream PR #150983).
+    for value in ("1", " TRUE ", "on", "yes"):
+        for info in ("set", "none"):
+            check(f"sleep-on-{value.strip().lower()}-webhook-{info}", run(patched, value, info), [False], [])
+    # Rule 2: sleep mode off -> True and no bot call, with the same steps as the pinned upstream handler.
     for label, value in (("unset", None), ("blank", ""), ("zero", "0"), ("false", "false"), ("word", "sleep")):
         name = f"sleep-off-{label}"
         check(name, run(patched, value, "set"), [True], [])
@@ -173,8 +166,8 @@ def main(argv):
         results[f"upstream-{label}"] = reference
         if results[name]["trace"] != reference["trace"]:
             failures.append(f"{name}: trace {results[name]['trace']} differs from upstream {reference['trace']}")
-    # Control: the unpatched handler drops the backlog on a webhook 409 under sleep mode (what the patch fixes).
-    check("upstream-webhook-set", run(upstream, "1", "set"), [True], [])
+    # Control: the unpatched handler drops the queue under sleep mode too (what the patch fixes).
+    check("upstream-sleep-on", run(upstream, "1", "set"), [True], [])
 
     print(json.dumps({"ok": not failures, "failures": failures, "results": results}))
     return 0 if not failures else 1
