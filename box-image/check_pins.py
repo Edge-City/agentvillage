@@ -36,6 +36,7 @@ SHAPES = {
     "NODE_SHA256": (r"[0-9a-f]{64}", None),
     "APPROVAL_MD_VERSION": (r"\d{1,4}\.\d{1,4}\.\d{1,6}(-[0-9A-Za-z.]{1,40})?", None),
     "APPROVAL_MD_INTEGRITY": (r"sha512-[A-Za-z0-9+/]{86}==", None),
+    "APPROVAL_MD_LOCK_SHA256": (r"[0-9a-f]{64}", None),
     "CP_COMMIT": (r"[0-9a-f]{40}", None),
     "APPROVALD_LAUNCHER_SHA256": (r"[0-9a-f]{64}", None),
     "SHELL_HOOKS_PATCH_SHA256": (r"[0-9a-f]{64}", None),
