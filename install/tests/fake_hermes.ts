@@ -38,8 +38,10 @@
  * hangs before acting on the nth `cron <sub>` call this home has seen (the
  * calls log counts), and FAKE_HERMES_FAIL_AFTER=<sub> saves and then exits 1.
  * - `cron run <id>` (install/sleep.ts fire) refuses a paused job with Hermes's
- *   line and exit 0, else appends `{id}` to `$HERMES_HOME/hermes-runs.jsonl` and
- *   prints `Ran now: succeeded.` (`failed.` with FAKE_HERMES_RUN_OUTCOME=failed).
+ *   line and exit 0, else appends `{id}` to `$HERMES_HOME/hermes-runs.jsonl`,
+ *   stamps `last_run_at` (now, at the end) and `last_status` (`ok`, or `error`)
+ *   as mark_job_run does (cron/jobs.py:2342-2380), and prints `Ran now:
+ *   succeeded.` (`failed.` with FAKE_HERMES_RUN_OUTCOME=failed).
  * What it does not do: fire anything (there is no ticker), or apply the
  * late / catch-up policy. Tests read `next_run_at` to see what a tick would do.
  *
@@ -208,9 +210,14 @@ if (sub === "edit") {
     process.exit(0);
   }
   appendFileSync(join(home, "hermes-runs.jsonl"), `${JSON.stringify({ id: job.id })}\n`);
-  job.next_run_at = parseSchedule((job.schedule as { expr?: string } | undefined)?.expr ?? "").next;
+  const runFailed = process.env.FAKE_HERMES_RUN_OUTCOME === "failed";
+  Object.assign(job, {
+    next_run_at: parseSchedule((job.schedule as { expr?: string } | undefined)?.expr ?? "").next,
+    last_run_at: new Date().toISOString(),
+    last_status: runFailed ? "error" : "ok",
+  });
   save(jobs);
-  process.stdout.write(`  ${process.env.FAKE_HERMES_RUN_OUTCOME === "failed" ? "Ran now: failed." : "Ran now: succeeded."}\n`);
+  process.stdout.write(`  ${runFailed ? "Ran now: failed." : "Ran now: succeeded."}\n`);
   process.exit(0);
 } else if (sub === "remove") {
   jobs.splice(jobs.indexOf(job), 1);
