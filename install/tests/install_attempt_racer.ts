@@ -8,9 +8,14 @@
  * It writes `<base>/ready-<index>` and waits for `<base>/go`, which holds the start time. Round r starts
  * at that time plus r periods, plus 0 to 3 ms of jitter, in folder `<base>/<r>`. A racer that takes the
  * lock keeps it (it is never released), so every other racer in that round must see a live holder. One
- * line per round on stdout: `<r> 1` held, `<r> 0` not held, or `<r> E <code>` for a throw.
+ * line per round, `<r> 1` held, `<r> 0` not held, or `<r> E <code>` for a throw, all written at the end
+ * to `<base>/out-<index>` (temp, then rename).
+ *
+ * Then it stays alive until the test writes `<base>/done`, which it does only after it has read every
+ * racer's lines (at most 170 s, the test's own bound). A racer that exited after its last round would be a
+ * dead holder there, rightly taken over by a racer still in that round: two holders the code never made.
  */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { takeLock } from "../install_attempt";
@@ -44,4 +49,7 @@ for (let r = 0; r < rounds; r++) {
     lines.push(`${r} E ${(err as NodeJS.ErrnoException)?.code ?? (err as Error)?.name ?? "error"}`);
   }
 }
-process.stdout.write(`${lines.join("\n")}\n`);
+writeFileSync(join(base, `out-${index}.tmp`), `${lines.join("\n")}\n`);
+renameSync(join(base, `out-${index}.tmp`), join(base, `out-${index}`));
+const until = Date.now() + 170_000;
+while (!existsSync(join(base, "done")) && Date.now() < until) nap(10);

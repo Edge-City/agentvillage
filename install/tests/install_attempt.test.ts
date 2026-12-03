@@ -758,22 +758,31 @@ test("racers: 4 processes over 240 folders (a dead lock, an unreadable lock, a d
   const env = installEnv();
   const racers = Array.from({ length: RACERS }, (_, i) => {
     const proc = Bun.spawn(["bun", "--preload", PRELOAD, RACER, race, String(ROUNDS), String(PERIOD_MS), String(i)], {
-      cwd: REPO, env, stdout: "pipe", stderr: "pipe",
+      cwd: REPO, env, stdout: "ignore", stderr: "pipe",
     });
-    const out = new Response(proc.stdout).text();
     const err = new Response(proc.stderr).text();
     children.push({ pid: proc.pid, exited: proc.exited });
-    return { proc, out, err };
+    return { proc, err };
   });
   await waitFor("every racer ready", () => Array.from({ length: RACERS }, (_, i) => existsSync(join(race, `ready-${i}`))).every(Boolean), 60_000);
   writeFileSync(join(race, "go.tmp"), String(Date.now() + 200));
   renameSync(join(race, "go.tmp"), join(race, "go"));
+  // Every racer stays alive, holding what it won, until all their lines are read: a racer reaped after its
+  // last round would be a dead holder that a late racer in that round rightly takes over.
+  const outs: string[] = [];
+  try {
+    const outPath = (i: number) => join(race, `out-${i}`);
+    await waitFor("every racer's lines", () => Array.from({ length: RACERS }, (_, i) => existsSync(outPath(i))).every(Boolean), 150_000);
+    for (let i = 0; i < RACERS; i++) outs.push(readFileSync(outPath(i), "utf8"));
+  } finally {
+    writeFileSync(join(race, "done"), "");
+  }
   const codes = await Promise.all(racers.map((r) => r.proc.exited));
   expect({ codes, stderr: (await Promise.all(racers.map((r) => r.err))).join("") }).toEqual({ codes: Array(RACERS).fill(0), stderr: "" });
 
   const holders = new Array<number>(ROUNDS).fill(0);
   const faults: string[] = [];
-  for (const out of await Promise.all(racers.map((r) => r.out))) {
+  for (const out of outs) {
     const lines = out.split("\n").filter(Boolean);
     expect(lines.length).toBe(ROUNDS);
     for (const line of lines) {

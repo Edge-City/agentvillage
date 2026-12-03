@@ -28,8 +28,11 @@
  *   - success (main() ran to its end, no promise rejection went unhandled, the exit code is 0): FIRST the receipt `av-events/installed-overlay-ref`
  *     (the image's ref and a newline, 0644), THEN the record's state `succeeded`, then the lock is
  *     released. A receipt that cannot be written makes the install fail (state `failed`, exit 1, one
- *     line on stderr);
- *   - any other end: state `failed`, the lock released, no receipt (step 5 removed any earlier one);
+ *     line on stderr). A record that cannot then be set `succeeded` gives exit 1 and one line on stderr,
+ *     the lock released and this install's own receipt kept (the install itself completed); the record
+ *     keeps what it last held;
+ *   - any other end (the install itself did not complete): state `failed`, the lock released, no receipt
+ *     (step 5 removed any earlier one);
  *   - killed outright: nothing. The record stays `running` with a dead pid, the lock stays with a
  *     dead holder and there is no receipt, so the box stays in HOLD. The control plane's read tells this
  *     apart, and the next attempt takes the lock over.
