@@ -1,6 +1,7 @@
 /**
  * The keep-awake lease (install/sleep_lease.ts) and `bun install/sleep.ts hold --for <s>` (docs/sleep-mode.md, "The
- * keep-awake lease"): touch Hermes's dashboard heartbeat, then read the gateway's state; `draining` answers exit 4.
+ * keep-awake lease"): touch Hermes's dashboard heartbeat, then read the gateway's state; a `draining` read is settled
+ * (a live heartbeat goes on, else a 20 s wait and a second touch), never answered.
  * `fire`'s use of the lease is in sleep_fire_lease.test.ts.
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
@@ -12,16 +13,19 @@ import { Worker } from "node:worker_threads";
 import * as leaseModule from "../sleep_lease";
 import { EXIT, holdCommand, runSleepCommand } from "../sleep";
 import {
+  DRAIN_SETTLE_MS,
   FIRE_LEASE_MS,
   GATEWAY_STATE_FILE,
   GATEWAY_STATE_RETRY_MS,
   HEARTBEAT_REL,
+  LEASE_LIVE_MS,
   LEASE_LOCK_POLL_MS,
   LEASE_LOCK_REL,
   LEASE_LOCK_STALE_MS,
   LEASE_LOCK_WAIT_MS,
   LEASE_TOUCH_MS,
   LeaseError,
+  heartbeatLive,
   heartbeatPath,
   keepLease,
   leaseLockPath,
@@ -402,22 +406,118 @@ test("hold: a second hold with a smaller s does not move the time back", async (
   expect(mtime()).toBe(far);
 });
 
-test("hold on a draining box: exit 4 with exactly the draining line, and the touch stays", async () => {
+// ── a `draining` read is settled by the lease, never answered ──
+
+/** A fake clock from a whole millisecond, and a pause that records its wait, the heartbeat's time then, and advances the clock. */
+function timing() {
+  const t0 = Date.now();
+  let t = t0;
+  const pauses: { ms: number; mtimeThen: number | null }[] = [];
+  return {
+    t0,
+    pauses,
+    clock: () => t,
+    pause: (ms: number) => {
+      pauses.push({ ms, mtimeThen: existsSync(heartbeatPath(home)) ? mtime() : null });
+      t += ms;
+    },
+  };
+}
+const setHeartbeat = (atMs: number) => {
+  if (!existsSync(heartbeatPath(home))) touchLease(home, 0);
+  utimesSync(heartbeatPath(home), new Date(atMs), new Date(atMs));
+};
+
+test("the draining rule's constants: live within 40 s, a settle wait of 20 s", () => {
+  expect(LEASE_LIVE_MS).toBe(40_000);
+  expect(DRAIN_SETTLE_MS).toBe(20_000);
+});
+
+test("touch answers the heartbeat's time before it, read in the same step: null when there was none", () => {
+  expect(touchLease(home, Date.now() + 60_000)).toBeNull();
+  const earlier = Date.now() - 600_000;
+  setHeartbeat(earlier);
+  expect(Math.round(touchLease(home, Date.now() + 60_000)!)).toBe(earlier);
+  const far = Date.now() + 3_600_000;
+  setHeartbeat(far);
+  expect(Math.round(touchLease(home, Date.now())!)).toBe(far);
+  expect(Math.abs(mtime() - far)).toBeLessThan(1);
+});
+
+test("heartbeatLive: at or after now - 40 s, or ahead of now, is live; none, or 40 s + 1 ms old, is not", () => {
+  const now = 1_800_000_000_000;
+  expect(heartbeatLive(null, now)).toBe(false);
+  expect(heartbeatLive(now - 40_000, now)).toBe(true);
+  expect(heartbeatLive(now - 40_001, now)).toBe(false);
+  expect(heartbeatLive(now + 3_600_000, now)).toBe(true);
+  expect(heartbeatLive(now, now)).toBe(true);
+});
+
+test("hold on a stale draining with a live heartbeat goes on at once: no wait, no settled, one touch", () => {
   gateway(JSON.stringify({ pid: 7, gateway_state: "draining", active_agents: 0 }));
-  const before = Date.now();
+  for (const priorAgo of [0, 39_999, 40_000, -3_600_000]) {
+    rmSync(heartbeatPath(home), { force: true });
+    const time = timing();
+    setHeartbeat(time.t0 - priorAgo);
+    const result = holdCommand(home, 60, time);
+    expect({ priorAgo, code: result.code, out: result.out }).toEqual({
+      priorAgo,
+      code: EXIT.done,
+      out: { ok: true, held_s: 60, until: new Date(time.t0 + 60_000).toISOString() },
+    });
+    expect(time.pauses).toEqual([]);
+    expect(Math.abs(mtime() - Math.max(time.t0 + 60_000, time.t0 - priorAgo))).toBeLessThan(1);
+  }
+});
+
+test("hold on draining with no heartbeat, or one older than 40 s: waits 20 s once, then a second touch from the clock after the wait; settled", () => {
+  gateway(JSON.stringify({ pid: 7, gateway_state: "draining", active_agents: 0 }));
+  for (const priorAgo of [null, 40_001, 600_000]) {
+    rmSync(heartbeatPath(home), { force: true });
+    const time = timing();
+    if (priorAgo !== null) setHeartbeat(time.t0 - priorAgo);
+    const result = holdCommand(home, 60, time);
+    const second = time.t0 + DRAIN_SETTLE_MS + 60_000;
+    expect({ priorAgo, code: result.code, out: result.out }).toEqual({
+      priorAgo,
+      code: EXIT.done,
+      out: { ok: true, held_s: 60, until: new Date(second).toISOString(), settled: true },
+    });
+    // One wait, after the first touch (to the clock before it plus 60 s) ...
+    expect(time.pauses.map((p) => p.ms)).toEqual([DRAIN_SETTLE_MS]);
+    expect(Math.abs(time.pauses[0]!.mtimeThen! - (time.t0 + 60_000))).toBeLessThan(1);
+    // ... and a second touch, from the clock after it.
+    expect(Math.abs(mtime() - second)).toBeLessThan(1);
+  }
+});
+
+test("hold for 1 s on a cold draining box: the second touch is what holds it after the wait (the first has run out)", () => {
+  gateway(JSON.stringify({ gateway_state: "draining" }));
+  const time = timing();
+  const result = holdCommand(home, 1, time);
+  expect(result.out).toEqual({ ok: true, held_s: 1, until: new Date(time.t0 + DRAIN_SETTLE_MS + 1_000).toISOString(), settled: true });
+  expect(Math.abs(mtime() - (time.t0 + DRAIN_SETTLE_MS + 1_000))).toBeLessThan(1);
+});
+
+test("hold through the command line on a stale draining with a live heartbeat: exit 0 at once, no settled", async () => {
+  gateway(JSON.stringify({ gateway_state: "draining" }));
+  touchLease(home, Date.now());
+  const started = Date.now();
   const result = await hold("--for", "60");
-  expect(result.code).toBe(EXIT.busy);
-  expect(JSON.stringify(result.out)).toBe('{"ok":false,"busy":true,"reason":"draining"}');
-  expect(mtime()).toBeGreaterThanOrEqual(before + 60_000 - 5);
+  expect(result.code).toBe(EXIT.done);
+  expect(Object.keys(result.out).sort()).toEqual(["held_s", "ok", "until"]);
+  expect(Date.now() - started).toBeLessThan(1_000);
 });
 
 /**
  * The lease's order (touch, THEN read the gateway's state) seen from outside: another holder keeps the lease's lock, and
  * a helper process writes `draining` and only then frees the lock. The touch cannot finish before that, so a read after
- * the touch sees `draining`; a read before the touch would see the `running` that was there when the command started.
+ * the touch sees `draining` (and, the heartbeat not live, settles); a read before the touch would see the `running`
+ * that was there when the command started, and go on at once.
  */
-async function drainingDuringTheTouch(run: () => { code: number; out: Record<string, unknown> }): Promise<{ code: number; out: Record<string, unknown>; tookMs: number }> {
+async function drainingDuringTheTouch<R>(run: () => R): Promise<R> {
   touchLease(home, Date.now());
+  setHeartbeat(Date.now() - 600_000);
   gateway(JSON.stringify({ gateway_state: "running" }));
   const ready = join(home, "helper-ready");
   const script = `import { rmSync, writeFileSync } from "node:fs";
@@ -435,19 +535,18 @@ rmSync(${JSON.stringify(lockPath())});`;
     }
     const now = new Date();
     utimesSync(lockPath(), now, now);
-    const started = Date.now();
-    const result = run();
-    return { ...result, tookMs: Date.now() - started };
+    return run();
   } finally {
     await child.exited;
   }
 }
 
-test("hold reads the gateway's state AFTER its touch: a draining written while the touch waits for the lock is seen", async () => {
-  const result = await drainingDuringTheTouch(() => holdCommand(home, 60));
-  expect(JSON.stringify(result.out)).toBe('{"ok":false,"busy":true,"reason":"draining"}');
-  expect(result.code).toBe(EXIT.busy);
-  expect(result.tookMs).toBeGreaterThanOrEqual(150);
+test("hold reads the gateway's state AFTER its touch: a draining written while the touch waits for the lock is seen (and settled)", async () => {
+  const pauses: number[] = [];
+  const result = await drainingDuringTheTouch(() => holdCommand(home, 60, { pause: (ms) => void pauses.push(ms) }));
+  expect(result.code).toBe(EXIT.done);
+  expect(result.out).toMatchObject({ ok: true, held_s: 60, settled: true });
+  expect(pauses).toEqual([DRAIN_SETTLE_MS]);
   expect(mtime()).toBeGreaterThan(Date.now() + 55_000);
 });
 

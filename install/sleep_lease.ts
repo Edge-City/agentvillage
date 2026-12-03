@@ -9,15 +9,18 @@
  *   (`dashboard_client_last_seen`: `min(st_mtime, current)`), so a time set ahead holds the box awake until that
  *   time plus the idle timeout, with no process of ours alive.
  * - `gateway_state: "draining"` in `$HERMES_HOME/gateway_state.json` (gateway/status.py `_RUNTIME_STATUS_FILE`),
- *   written before it starts to go down, and its normal word written back if it abandons the sleep.
+ *   written before it starts to go down, and its normal word written back if it abandons the sleep. After a suspend
+ *   it accepted, and the wake that follows, Hermes leaves `draining` on disk until a resident's message arrives
+ *   (gateway/run_shutdown.py), so the word alone cannot tell a drain under way from one long over.
  *
- * The lease is: set the heartbeat's time to now plus the lease's length, never moving it back, then read the gateway's
- * state; `draining` means "going down", and nothing runs. A lease cannot be given back early: another holder (a
- * control-plane command that took its own, longer hold) may rely on the later time, so nothing here ever moves it back.
- * "Never back" is a read then a set, so it is done under a lock file beside the heartbeat (withLeaseLock): two holders
- * racing would otherwise leave the earlier time. A touch that lands before Hermes's last idle check makes it abandon the sleep; one that lands after finds
- * `draining` already on disk. Whether the touch holds a real Hermes awake, and how soon `draining` reaches the disk,
- * only a run on a real box shows.
+ * The lease is: read the heartbeat's prior time and set it to now plus the lease's length, never moving it back, then
+ * read the gateway's state. A lease cannot be given back early: another holder (a control-plane command that took its
+ * own, longer hold) may rely on the later time, so nothing here ever moves it back. "Never back" is a read then a set,
+ * so it is done under a lock file beside the heartbeat (withLeaseLock): two holders racing would otherwise leave the
+ * earlier time. A `draining` read is settled by the lease itself (sleep.ts takeLease): a prior time within
+ * LEASE_LIVE_MS means Hermes was not idle, so no drain can be under way and the word is stale; otherwise wait
+ * DRAIN_SETTLE_MS and touch again. Whether the touch holds a real Hermes awake, that it stops a new drain, and that a
+ * drain freezes the box within the settle wait, only a run on a real box shows.
  */
 import { randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, futimesSync, lstatSync, mkdirSync, openSync, readSync, unlinkSync, writeSync, type Stats } from "node:fs";
@@ -50,6 +53,16 @@ export const FIRE_LEASE_MS = 60_000;
 export const GATEWAY_STATE_MAX_BYTES = 64 * 1024;
 /** An unreadable gateway state file is read once more after this (Hermes replaces it whole, temp file then rename). */
 export const GATEWAY_STATE_RETRY_MS = 200;
+/**
+ * A heartbeat whose prior time is at or after now minus this (or ahead of now) is live: Hermes was not idle that long,
+ * and it starts a drain only after at least a minute idle, so a `draining` read then is stale and the lease goes on.
+ */
+export const LEASE_LIVE_MS = 40_000;
+/**
+ * A `draining` read with no live heartbeat waits this long, then touches again and goes on: a real drain freezes the
+ * box within 15 s of starting (the process resumes after the wake that follows), and the first touch stops a new one.
+ */
+export const DRAIN_SETTLE_MS = 20_000;
 
 /**
  * A lease step that refused: `lease-as-root` (the process runs as root; nothing was made or opened), `lease-not-file`
@@ -226,21 +239,33 @@ export function withLeaseLock<T>(home: string, fn: () => T): T {
   }
 }
 
-/** The heartbeat's time becomes the later of its current time and `untilMs`. Run only under withLeaseLock. */
-function setLater(home: string, untilMs: number): void {
-  let fd: number;
+/** Open the heartbeat without following a link (`create`: make it when missing, 0600); null when missing and not `create`. */
+function openHeartbeat(path: string, create: boolean): number | null {
   try {
-    fd = openSync(heartbeatPath(home), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | constants.O_CREAT, 0o600);
+    return openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | (create ? constants.O_CREAT : 0), 0o600);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" && !create) return null;
     // O_NOFOLLOW on a link: ELOOP (Linux, macOS), EMLINK (FreeBSD); O_CREAT on a folder: EISDIR.
     if (code === "ELOOP" || code === "EMLINK" || code === "EISDIR") throw new LeaseError("lease-not-file");
     throw err;
   }
+}
+
+/**
+ * The heartbeat's time becomes the later of its current time and `untilMs`. Answers the time it had before (epoch ms),
+ * or null when there was no heartbeat (made now). Run only under withLeaseLock.
+ */
+function setLater(home: string, untilMs: number): number | null {
+  const path = heartbeatPath(home);
+  const existing = openHeartbeat(path, false);
+  const fd = existing ?? openHeartbeat(path, true)!;
   try {
     const meta = fstatSync(fd);
     if (!meta.isFile()) throw new LeaseError("lease-not-file");
+    const prior = existing === null ? null : meta.mtimeMs;
     futimesSync(fd, new Date(), new Date(Math.max(meta.mtimeMs, untilMs)));
+    return prior;
   } finally {
     closeSync(fd);
   }
@@ -255,12 +280,21 @@ function setLater(home: string, untilMs: number): void {
  * `lease-as-root` before it makes or opens anything, since any path under the agent's home can be swapped under a root
  * call; the files are then the agent's by construction, and ownership is never changed. Throws LeaseError for a link or
  * a non-regular file at the path (the link's target is not touched), `lease-locked` when the lock stayed held for
- * LEASE_LOCK_WAIT_MS (nothing set), or the filesystem's error.
+ * LEASE_LOCK_WAIT_MS (nothing set), or the filesystem's error. Answers the heartbeat's time before this touch, read in
+ * the same locked step (epoch ms; null when there was no heartbeat), for the `draining` rule (heartbeatLive).
  */
-export function touchLease(home: string, untilMs: number): void {
+export function touchLease(home: string, untilMs: number): number | null {
   if (effectiveUid() === 0) throw new LeaseError("lease-as-root");
   stateFolder(home);
-  withLeaseLock(home, () => setLater(home, untilMs));
+  return withLeaseLock(home, () => setLater(home, untilMs));
+}
+
+/**
+ * Whether a heartbeat's prior time (touchLease's answer) is live at `now`: at or after `now - LEASE_LIVE_MS`, a time
+ * ahead of now included; none is not live. Rounded to the millisecond, as the times are set.
+ */
+export function heartbeatLive(prior: number | null, now: number): boolean {
+  return prior !== null && Math.round(prior) >= now - LEASE_LIVE_MS;
 }
 
 /** What the gateway's state file says: `draining` (going down), `not-draining`, or `state-unreadable` (callers treat it as busy). */

@@ -1,9 +1,10 @@
 /**
  * `fire` under sleep mode holds the keep-awake lease (install/sleep_lease.ts; docs/sleep-mode.md, "The keep-awake
  * lease"): it sets the heartbeat to now plus 60 s and reads the gateway's state before the jobs lock and before any
- * Hermes step, answers exit 4 `draining` with nothing run, renews to now plus 60 s while it lives, and on every way out
- * stops renewing and moves nothing back. With sleep mode off it is today's `fire`. Hermes is the fake one (install/tests/fake_hermes.ts) behind the real FireContext, as
- * in sleep_commands.test.ts.
+ * Hermes step, settles a stale `draining` (a live heartbeat goes on, else a 20 s wait and a second touch) and answers
+ * exit 4 only when the state cannot be read, renews to now plus 60 s while it lives, and on every way out stops
+ * renewing and moves nothing back. With sleep mode off it is today's `fire`. Hermes is the fake one
+ * (install/tests/fake_hermes.ts) behind the real FireContext, as in sleep_commands.test.ts.
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -11,8 +12,9 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 
 import { DIGEST_CRON_SPECS, reconcileDigestCronJobs, storedJobEnabled } from "../install_index";
-import { EXIT, type FireContext, defaultFireContext, fireCommand, runSleepCommand } from "../sleep";
+import { EXIT, type FireContext, defaultFireContext, fireCommand, holdCommand, runSleepCommand } from "../sleep";
 import {
+  DRAIN_SETTLE_MS,
   FIRE_LEASE_MS,
   GATEWAY_STATE_FILE,
   LEASE_TOUCH_MS,
@@ -106,35 +108,99 @@ function counted(ctx: FireContext): { ctx: FireContext; started: number; stopped
   return out;
 }
 
-test("fire on a draining box: exit 4 with exactly the draining line; no lock, no Hermes step, jobs.json unchanged", () => {
+/** The lease's fake clock from now, and a pause that records its wait and what stood at that moment, and advances the clock. */
+function leaseTiming(observe: () => Record<string, unknown> = () => ({})) {
+  const t0 = Date.now();
+  let t = t0;
+  const pauses: Record<string, unknown>[] = [];
+  return {
+    t0,
+    pauses,
+    timing: {
+      clock: () => t,
+      pause: (ms: number) => {
+        pauses.push({ ms, ...observe() });
+        t += ms;
+      },
+    },
+  };
+}
+
+test("fire on a stale draining with no heartbeat: waits 20 s once before the jobs lock, any Hermes step and the deadline's clock, touches again, then runs; its answer adds nothing", () => {
   setUp(true);
   gateway({ pid: 9, gateway_state: "draining", active_agents: 0 });
-  const store = jobsBytes();
   const calls = callsText();
-  const before = Date.now();
-  const tally = counted(defaultFireContext(home));
-  const result = fire(tally.ctx, "evening-questions");
-  expect(result.code).toBe(EXIT.busy);
-  expect(JSON.stringify(result.out)).toBe('{"ok":false,"busy":true,"reason":"draining"}');
-  expect(jobsBytes()).toBe(store);
-  expect(callsText()).toBe(calls);
-  expect(runs()).toEqual([]);
-  expect(existsSync(jobsLockPath(home))).toBe(false);
-  expect(tally.started).toBe(0);
-  // The touch is the lease's first step (now plus 60 s) and stays, as `hold`'s does.
-  expect(mtime()).toBeGreaterThanOrEqual(before + FIRE_LEASE_MS - 5);
-  expect(mtime()).toBeLessThanOrEqual(Date.now() + FIRE_LEASE_MS + 5);
+  let deadlineClockCalls = 0;
+  const base = defaultFireContext(home);
+  const tally = counted({ ...base, clock: () => (deadlineClockCalls++, Date.now()) });
+  const lease = leaseTiming(() => ({
+    mtime: mtime(),
+    jobsLock: existsSync(jobsLockPath(home)),
+    hermesCalls: callsText() !== calls,
+    keepers: tally.started,
+    deadlineClockCalls,
+  }));
+  const result = fire({ ...tally.ctx, lease: lease.timing }, "evening-questions");
+  expect(lease.pauses.length).toBe(1);
+  const at = lease.pauses[0]!;
+  expect(at).toMatchObject({ ms: DRAIN_SETTLE_MS, jobsLock: false, hermesCalls: false, keepers: 0, deadlineClockCalls: 0 });
+  // The first touch, from the clock before the wait; the second, from the clock after it.
+  expect(Math.abs((at.mtime as number) - (lease.t0 + FIRE_LEASE_MS))).toBeLessThan(1);
+  expect(Math.abs(mtime() - (lease.t0 + DRAIN_SETTLE_MS + FIRE_LEASE_MS))).toBeLessThan(1);
+  expect(result.code).toBe(EXIT.done);
+  expect(result.out).toMatchObject({ ok: true, outcome: "succeeded", paused: true });
+  expect(result.out).not.toHaveProperty("settled");
+  expect(runs()).toEqual([byName(EVENING).id]);
+  expect([tally.started, tally.stopped]).toEqual([1, 1]);
 });
 
-test("the lease comes before the jobs lock: with the lock held by another command, a draining box answers draining, not busy", () => {
+test("fire on a stale draining with a live heartbeat (within 40 s, or ahead) runs at once: no wait", () => {
   setUp(true);
   gateway({ gateway_state: "draining" });
+  for (const priorAgo of [40_000, 1_000, -600_000]) {
+    const lease = leaseTiming();
+    if (!existsSync(heartbeatPath(home))) touchLease(home, 0);
+    const prior = new Date(lease.t0 - priorAgo);
+    utimesSync(heartbeatPath(home), prior, prior);
+    const result = fire({ ...defaultFireContext(home), lease: lease.timing }, "evening-questions");
+    expect({ priorAgo, code: result.code, pauses: lease.pauses }).toEqual({ priorAgo, code: EXIT.done, pauses: [] });
+    expect(result.out).not.toHaveProperty("settled");
+  }
+  expect(runs().length).toBe(3);
+});
+
+test("fire on a stale draining with a heartbeat 40 s + 1 ms old waits", () => {
+  setUp(true);
+  gateway({ gateway_state: "draining" });
+  const lease = leaseTiming();
+  touchLease(home, 0);
+  const prior = new Date(lease.t0 - 40_001);
+  utimesSync(heartbeatPath(home), prior, prior);
+  expect(fire({ ...defaultFireContext(home), lease: lease.timing }, "evening-questions").code).toBe(EXIT.done);
+  expect(lease.pauses.map((p) => p.ms)).toEqual([DRAIN_SETTLE_MS]);
+});
+
+test("fire right after a settled hold does not wait: the hold left the heartbeat live", () => {
+  setUp(true);
+  gateway({ gateway_state: "draining" });
+  const holding = leaseTiming();
+  expect(holdCommand(home, 900, holding.timing).out).toMatchObject({ ok: true, settled: true });
+  expect(holding.pauses.length).toBe(1);
+  const firing = leaseTiming();
+  const result = fire({ ...defaultFireContext(home), lease: firing.timing }, "evening-questions");
+  expect(result.code).toBe(EXIT.done);
+  expect(firing.pauses).toEqual([]);
+});
+
+test("the lease comes before the jobs lock: with the lock held by another command, an unreadable state answers state-unreadable, not busy", () => {
+  setUp(true);
+  gateway("{\"gateway_state\":");
   const lock = tryAcquireLock(jobsLockPath(home));
   expect(lock).not.toBeNull();
   try {
     const result = fire(defaultFireContext(home), "evening-questions");
     expect(result.code).toBe(EXIT.busy);
-    expect(JSON.stringify(result.out)).toBe('{"ok":false,"busy":true,"reason":"draining"}');
+    expect(JSON.stringify(result.out)).toBe('{"ok":false,"busy":true,"reason":"state-unreadable"}');
   } finally {
     lock!.release();
   }
@@ -184,12 +250,24 @@ test("fire whose first touch fails: exit 1 lease-failed, nothing run, no lock", 
   expect(existsSync(jobsLockPath(home))).toBe(false);
 });
 
-test("fire through the command line on a draining box answers the same line", async () => {
+test("fire through the command line on a stale draining with a live heartbeat runs at once", async () => {
   setUp(true);
   gateway({ gateway_state: "draining" });
+  touchLease(home, Date.now());
+  const started = Date.now();
+  const result = await quiet(() => runSleepCommand(["fire", "--job", "evening-questions"], home));
+  expect(result.code).toBe(EXIT.done);
+  expect(result.out).toMatchObject({ ok: true, outcome: "succeeded" });
+  expect(Date.now() - started).toBeLessThan(DRAIN_SETTLE_MS);
+});
+
+test("fire through the command line on an unreadable state answers the busy line, nothing run", async () => {
+  setUp(true);
+  gateway("{\"gateway_state\":");
   const result = await quiet(() => runSleepCommand(["fire", "--job", "evening-questions"], home));
   expect(result.code).toBe(EXIT.busy);
-  expect(JSON.stringify(result.out)).toBe('{"ok":false,"busy":true,"reason":"draining"}');
+  expect(JSON.stringify(result.out)).toBe('{"ok":false,"busy":true,"reason":"state-unreadable"}');
+  expect(runs()).toEqual([]);
 });
 
 test("fire renews to now + 60 s while the run blocks this thread, and stops renewing at its end", () => {
@@ -305,14 +383,16 @@ test("fire's renewals run every 20 s (LEASE_TOUCH_MS) to now plus 60 s when the 
   expect(LEASE_TOUCH_MS).toBe(20_000);
 });
 
-test("fire reads the gateway's state AFTER its touch: a draining written while the touch waits for the lock is seen, nothing run", async () => {
+test("fire reads the gateway's state AFTER its touch: a draining written while the touch waits for the lock is seen (and settled)", async () => {
   setUp(true);
   touchLease(home, Date.now());
+  const old = new Date(Date.now() - 600_000);
+  utimesSync(heartbeatPath(home), old, old);
   gateway({ gateway_state: "running" });
   const lock = leaseLockPath(home);
   const ready = join(home, "helper-ready");
   // Another holder keeps the lease's lock; the helper writes draining, and only then frees the lock. A read before the
-  // touch would see `running` and run the job.
+  // touch would see `running` and go on at once; after it, the stale `draining` (no live heartbeat) is settled.
   writeFileSync(lock, `${process.pid} helper\n`);
   const child = Bun.spawn([process.execPath, "-e", `import { rmSync, writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(ready)}, "");
@@ -327,11 +407,10 @@ rmSync(${JSON.stringify(lock)});`], { stdout: "ignore", stderr: "ignore" });
     }
     const now = new Date();
     utimesSync(lock, now, now);
-    const calls = callsText();
-    const result = fire(defaultFireContext(home), "evening-questions");
-    expect(JSON.stringify(result.out)).toBe('{"ok":false,"busy":true,"reason":"draining"}');
-    expect(callsText()).toBe(calls);
-    expect(runs()).toEqual([]);
+    const lease = leaseTiming();
+    const result = fire({ ...defaultFireContext(home), lease: lease.timing }, "evening-questions");
+    expect(lease.pauses.map((p) => p.ms)).toEqual([DRAIN_SETTLE_MS]);
+    expect(result.code).toBe(EXIT.done);
   } finally {
     await child.exited;
   }
@@ -362,15 +441,17 @@ test("refusals before the lease (a bad job or slot) touch nothing", () => {
   expect(existsSync(join(home, "state"))).toBe(false);
 });
 
-test("sleep mode off: fire is today's, with no lease: no heartbeat, and a draining word is not read", () => {
+test("sleep mode off: fire is today's, with no lease: no heartbeat, a draining word is not read, no settle wait", () => {
   setUp(false);
   expect(storedJobEnabled(byName(EVENING))).toBe(true);
   gateway({ gateway_state: "draining" });
-  const tally = counted(defaultFireContext(home));
+  const lease = leaseTiming();
+  const tally = counted({ ...defaultFireContext(home), lease: lease.timing });
   const result = fire(tally.ctx, "evening-questions");
   expect(result.code).toBe(EXIT.done);
   expect(result.out).toMatchObject({ ok: true, outcome: "succeeded", paused: false });
   expect(runs()).toEqual([byName(EVENING).id]);
   expect(existsSync(join(home, "state"))).toBe(false);
   expect(tally.started).toBe(0);
+  expect(lease.pauses).toEqual([]);
 });
