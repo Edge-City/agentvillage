@@ -1,10 +1,13 @@
 /**
- * v3 sleep mode: Hermes's Telegram conflict restart keeps the backlog when the 409 was the control plane's doorbell
- * webhook (install/hermes_runtime_patches.ts, docs/sleep-mode.md). Four parts:
- *   - the source patch on a byte-for-byte excerpt of Hermes v2026.9.24's adapter.py (fixtures/), all or nothing;
+ * v3 sleep mode: Hermes's Telegram conflict restart keeps the backlog (install/hermes_runtime_patches.ts,
+ * docs/sleep-mode.md): upstream's fix (NousResearch/hermes-agent PR #150983, first in v0.23.1) carried early, under
+ * AV_SLEEP_MODE only. Five parts:
+ *   - the source patch on byte-for-byte excerpts of Hermes's adapter.py (fixtures/): v2026.9.24 (patched), v0.23.1
+ *     (upstream-fixed) and v2026.9.24 as overlay #650 patched it (rewritten to the current form), all or nothing;
+ *   - the image build's Python port (box-image/patch_telegram_conflict.py), byte-equal on every case;
  *   - the patched logic itself, run by telegram_conflict_patch_check.py (python3 -I) on a fake bot;
  *   - the excerpt and the patch against the pinned Hermes checkout, when it is there (CI checks it out);
- *   - the real install entry point: adapter.py untouched with sleep mode off, patched with it on.
+ *   - the install step, and the real install entry point: adapter.py untouched with sleep mode off, patched with it on.
  */
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -13,14 +16,23 @@ import { join } from "node:path";
 
 import { patchHermesTelegramConflict, patchTelegramConflictSource, telegramConflictPatchLine } from "../hermes_runtime_patches";
 
-const FIXTURE = join(import.meta.dir, "fixtures", "hermes_telegram_adapter.v2026.9.24.py.fixture");
+const FIXTURES = join(import.meta.dir, "fixtures");
+const FIXTURE = join(FIXTURES, "hermes_telegram_adapter.v2026.9.24.py.fixture");
 const CHECK = join(import.meta.dir, "telegram_conflict_patch_check.py");
 const REPO = join(import.meta.dir, "..", "..");
 const upstream = readFileSync(FIXTURE, "utf8");
+/** v0.23.1: upstream's fix is in (the restart passes False). */
+const fixedUpstream = readFileSync(join(FIXTURES, "hermes_telegram_adapter.v0.23.1.py.fixture"), "utf8");
+/** v2026.9.24 as overlay #650 patched it (getWebhookInfo helper); its first five header lines differ from `upstream`'s. */
+const ov650 = readFileSync(join(FIXTURES, "hermes_telegram_adapter.v2026.9.24.ov650-patched.py.fixture"), "utf8");
+const belowHeader = (text: string) => text.split("\n").slice(5).join("\n");
 
 const HEAD = "    async def _handle_polling_conflict(self, error: Exception) -> None:\n";
 const RESTART =
   "                await self._start_polling_once(app, drop_pending_updates=True, error_callback=self._polling_error_callback_ref)\n";
+const FIXED =
+  "                await self._start_polling_once(app, drop_pending_updates=False, error_callback=self._polling_error_callback_ref)\n";
+const SLEEP_EXPR = 'drop_pending_updates=str(os.environ.get("AV_SLEEP_MODE") or "").strip().lower() not in ("1", "true", "yes", "on")';
 
 const dirs: string[] = [];
 function scratch(prefix: string): string {
@@ -35,30 +47,44 @@ afterEach(() => {
 const count = (text: string, needle: string) => text.split(needle).length - 1;
 
 describe("patchTelegramConflictSource", () => {
-  test("the excerpt: applied; the restart asks the helper, which sits right before the handler", () => {
+  test("the v2026.9.24 excerpt: applied; only the restart line changes, to upstream's False under sleep mode", () => {
     expect(count(upstream, HEAD)).toBe(1);
     expect(count(upstream, RESTART)).toBe(1);
     const { source, status } = patchTelegramConflictSource(upstream);
     expect(status).toBe("applied");
     expect(source).not.toContain(RESTART);
-    expect(source).toContain(
-      "await self._start_polling_once(app, drop_pending_updates=await self._av_conflict_drop_pending(), error_callback=self._polling_error_callback_ref)\n",
-    );
-    expect(source).toContain(`        return False\n\n${HEAD}`);
-    expect(source).toContain('if str(os.environ.get("AV_SLEEP_MODE") or "").strip().lower() not in ("1", "true", "yes", "on"):');
-    // Everything else is upstream's, in order: removing the two insertions gives the excerpt back.
-    const helperStart = source.indexOf("    async def _av_conflict_drop_pending(self) -> bool:\n");
-    const withoutHelper = source.slice(0, helperStart) + source.slice(source.indexOf(HEAD));
-    const call = withoutHelper.indexOf("                # agentvillage overlay patch");
-    const callEnd = withoutHelper.indexOf("\n", withoutHelper.indexOf("_av_conflict_drop_pending()", call)) + 1;
-    expect(withoutHelper.slice(0, call) + RESTART + withoutHelper.slice(callEnd)).toBe(upstream);
+    expect(count(source, `await self._start_polling_once(app, ${SLEEP_EXPR}, error_callback=self._polling_error_callback_ref)\n`)).toBe(1);
+    expect(source).toContain("PR #150983 (merge commit 369e7d66e9a4d99979efbc4519bc48ee24921526, first in v0.23.1)");
+    expect(source).not.toContain("get_webhook_info");
+    expect(source).not.toContain("_av_conflict_drop_pending");
+    // Everything else is upstream's: putting the one restart line back gives the excerpt.
+    const start = source.indexOf("                # agentvillage overlay patch");
+    const end = source.indexOf("error_callback=self._polling_error_callback_ref)\n", start) + "error_callback=self._polling_error_callback_ref)\n".length;
+    expect(source.slice(0, start) + RESTART + source.slice(end)).toBe(upstream);
   });
 
   test("idempotent: a second run changes nothing and answers already-applied", () => {
     const once = patchTelegramConflictSource(upstream);
-    const twice = patchTelegramConflictSource(once.source);
-    expect(twice).toEqual({ source: once.source, status: "already-applied" });
-    expect(count(twice.source, "async def _av_conflict_drop_pending")).toBe(1);
+    expect(patchTelegramConflictSource(once.source)).toEqual({ source: once.source, status: "already-applied" });
+  });
+
+  test("v0.23.1, which has upstream's fix: upstream-fixed, nothing written", () => {
+    expect(count(fixedUpstream, FIXED)).toBe(1);
+    expect(fixedUpstream).not.toContain(RESTART);
+    expect(patchTelegramConflictSource(fixedUpstream)).toEqual({ source: fixedUpstream, status: "upstream-fixed" });
+    // The False line outside the handler (as v2026.9.24 has one at :2142, 12 spaces in) does not count.
+    const outside = upstream.replace(RESTART, "").replace(HEAD, `    async def _other(self, app) -> None:\n${FIXED}\n${HEAD}`);
+    expect(patchTelegramConflictSource(outside).status).toBe("anchor-missing");
+  });
+
+  test("#650's form: rewritten to the current form (as if patched fresh), then already-applied", () => {
+    expect(ov650).toContain("async def _av_conflict_drop_pending(self) -> bool:");
+    const once = patchTelegramConflictSource(ov650);
+    expect(once.status).toBe("rewritten");
+    expect(once.source).not.toContain("_av_conflict_drop_pending");
+    expect(once.source).not.toContain("get_webhook_info()");
+    expect(belowHeader(once.source)).toBe(belowHeader(patchTelegramConflictSource(upstream).source));
+    expect(patchTelegramConflictSource(once.source)).toEqual({ source: once.source, status: "already-applied" });
   });
 
   test("anchor missing: the restart reworded, the handler renamed, or the restart outside the handler; nothing written", () => {
@@ -81,12 +107,15 @@ describe("patchTelegramConflictSource", () => {
     for (const text of cases) expect(patchTelegramConflictSource(text)).toEqual({ source: text, status: "anchor-twice" });
   });
 
-  test("a helper of the name that is not this patch's: foreign-patch, nothing written", () => {
+  test("a line of ours not in a form this overlay writes: foreign-patch, nothing written", () => {
     const patched = patchTelegramConflictSource(upstream).source;
-    const edited = patched.replace("timeout=10.0", "timeout=60.0");
-    expect(patchTelegramConflictSource(edited)).toEqual({ source: edited, status: "foreign-patch" });
-    const callOnly = upstream.replace(RESTART, RESTART.replace("drop_pending_updates=True", "drop_pending_updates=await self._av_conflict_drop_pending()"));
-    expect(patchTelegramConflictSource(callOnly)).toEqual({ source: callOnly, status: "foreign-patch" });
+    const cases = [
+      patched.replace('("1", "true", "yes", "on")', '("1", "true")'), // the current form, edited
+      ov650.replace("timeout=10.0", "timeout=60.0"), // #650's form, edited
+      upstream.replace(RESTART, RESTART.replace("drop_pending_updates=True", "drop_pending_updates=await self._av_conflict_drop_pending()")),
+      patched + patched.slice(patched.indexOf("                # agentvillage overlay patch")), // two of ours
+    ];
+    for (const text of cases) expect(patchTelegramConflictSource(text)).toEqual({ source: text, status: "foreign-patch" });
   });
 });
 
@@ -116,14 +145,21 @@ function patchCases(): string[] {
   return [
     upstream,
     patched,
+    fixedUpstream,
+    ov650,
+    patchTelegramConflictSource(ov650).source,
     upstream.replace(RESTART, RESTART.replace("drop_pending_updates=True", "drop_pending_updates=drop")),
     upstream.replace(HEAD, HEAD.replace("_handle_polling_conflict", "_recover_polling_conflict")),
     upstream.replace(RESTART, `    async def _elsewhere(self, app) -> None:\n${RESTART}`),
     upstream.replace(RESTART, "").replace(HEAD, `${RESTART}${HEAD}`),
+    upstream.replace(RESTART, "").replace(HEAD, `    async def _other(self, app) -> None:\n${FIXED}\n${HEAD}`),
     upstream.replace(RESTART, RESTART + RESTART),
     upstream.replace(HEAD, `${HEAD}        pass\n\n${HEAD}`),
-    patched.replace("timeout=10.0", "timeout=60.0"),
+    patched.replace('("1", "true", "yes", "on")', '("1", "true")'),
+    ov650.replace("timeout=10.0", "timeout=60.0"),
     upstream.replace(RESTART, RESTART.replace("drop_pending_updates=True", "drop_pending_updates=await self._av_conflict_drop_pending()")),
+    patched + patched.slice(patched.indexOf("                # agentvillage overlay patch")),
+    fixedUpstream.replace(FIXED, FIXED + FIXED),
     upstream.replaceAll("\n", "\r\n"),
     `# é ☤ 🛰 non-ASCII before the anchors\n${upstream}`,
     "",
@@ -136,8 +172,11 @@ describe("the image build's Python port (box-image/patch_telegram_conflict.py)",
     const port = portResults(cases);
     const words = cases.map((text) => patchTelegramConflictSource(text).status);
     expect(words).toEqual([
-      "applied", "already-applied", "anchor-missing", "anchor-missing", "anchor-missing", "anchor-missing",
-      "anchor-twice", "anchor-twice", "foreign-patch", "foreign-patch", "anchor-missing", "applied", "anchor-missing",
+      "applied", "already-applied", "upstream-fixed", "rewritten", "already-applied",
+      "anchor-missing", "anchor-missing", "anchor-missing", "anchor-missing", "anchor-missing",
+      "anchor-twice", "anchor-twice",
+      "foreign-patch", "foreign-patch", "foreign-patch", "foreign-patch",
+      "anchor-missing", "anchor-missing", "applied", "anchor-missing",
     ]);
     cases.forEach((text, i) => {
       const ts = patchTelegramConflictSource(text);
@@ -146,7 +185,7 @@ describe("the image build's Python port (box-image/patch_telegram_conflict.py)",
     });
   }, 60_000);
 
-  test("as the build runs it: the file it writes is byte-equal to the TS patch, exit 0; a second run exits 1", () => {
+  test("as the build runs it: applied (exit 0, byte-equal to the TS), then already-applied (exit 1)", () => {
     const dir = scratch("tg-conflict-port-cli-");
     const path = join(dir, "adapter.py");
     writeFileSync(path, upstream);
@@ -156,30 +195,53 @@ describe("the image build's Python port (box-image/patch_telegram_conflict.py)",
     const second = Bun.spawnSync(["python3", "-I", PORT, path], { stdout: "pipe", stderr: "pipe" });
     expect({ code: second.exitCode, out: second.stdout.toString() }).toEqual({ code: 1, out: "telegram_conflict_patch=already-applied\n" });
   }, 60_000);
+
+  test("as the build runs it: a Hermes with upstream's fix is success (exit 0) and is not written", () => {
+    const dir = scratch("tg-conflict-port-fixed-");
+    const path = join(dir, "adapter.py");
+    writeFileSync(path, fixedUpstream);
+    const run = Bun.spawnSync(["python3", "-I", PORT, path], { stdout: "pipe", stderr: "pipe" });
+    expect({ code: run.exitCode, out: run.stdout.toString() }).toEqual({ code: 0, out: "telegram_conflict_patch=upstream-fixed\n" });
+    expect(run.stderr.toString()).toContain("no longer needed");
+    expect(readFileSync(path, "utf8")).toBe(fixedUpstream);
+  }, 60_000);
+
+  test("as the build runs it: a base with #650's form is rewritten but fails the build (a fresh image is never pre-patched)", () => {
+    const dir = scratch("tg-conflict-port-ov650-");
+    const path = join(dir, "adapter.py");
+    writeFileSync(path, ov650);
+    const run = Bun.spawnSync(["python3", "-I", PORT, path], { stdout: "pipe", stderr: "pipe" });
+    expect({ code: run.exitCode, out: run.stdout.toString() }).toEqual({ code: 1, out: "telegram_conflict_patch=rewritten\n" });
+    expect(readFileSync(path, "utf8")).toBe(patchTelegramConflictSource(ov650).source);
+  }, 60_000);
 });
 
 describe("the patched logic on a fake bot (python3 -I)", () => {
-  test("webhook set: deleted keeping the backlog, restart False; no webhook, an error or sleep mode off: True as upstream", () => {
-    const dir = scratch("tg-conflict-py-");
-    const before = join(dir, "upstream.py");
-    const after = join(dir, "patched.py");
-    writeFileSync(before, upstream);
-    writeFileSync(after, patchTelegramConflictSource(upstream).source);
-    const env: Record<string, string | undefined> = { ...process.env };
-    delete env.AV_SLEEP_MODE;
-    const run = Bun.spawnSync(["python3", "-I", CHECK, before, after], { env, stdout: "pipe", stderr: "pipe" });
-    const out = run.stdout.toString();
-    expect({ code: run.exitCode, stderr: run.stderr.toString(), failures: out ? JSON.parse(out).failures : out }).toEqual({
-      code: 0, stderr: "", failures: [],
-    });
-    const { results } = JSON.parse(out);
-    expect(results["webhook-set"].bot).toEqual([["get_webhook_info"], ["delete_webhook", false]]);
-    expect(results["webhook-set"].starts).toEqual([false]);
-    expect(results["no-webhook"]).toMatchObject({ starts: [true], bot: [["get_webhook_info"]] });
-    expect(results["info-raises"]).toMatchObject({ starts: [true], bot: [["get_webhook_info"]] });
-    expect(results["sleep-off-unset"]).toMatchObject({ starts: [true], bot: [] });
-    expect(results["sleep-off-unset"].trace).toEqual(results["upstream-unset"].trace);
-    expect(results["upstream-webhook-set"].starts).toEqual([true]);
+  test("sleep mode on: the restart keeps the queue (False), webhook set or not, no getWebhookInfo; off: True as upstream", () => {
+    const run = (patched: string) => {
+      const dir = scratch("tg-conflict-py-");
+      const before = join(dir, "upstream.py");
+      const after = join(dir, "patched.py");
+      writeFileSync(before, upstream);
+      writeFileSync(after, patched);
+      const env: Record<string, string | undefined> = { ...process.env };
+      delete env.AV_SLEEP_MODE;
+      const done = Bun.spawnSync(["python3", "-I", CHECK, before, after], { env, stdout: "pipe", stderr: "pipe" });
+      const out = done.stdout.toString();
+      expect({ code: done.exitCode, stderr: done.stderr.toString(), failures: out ? JSON.parse(out).failures : out }).toEqual({
+        code: 0, stderr: "", failures: [],
+      });
+      return JSON.parse(out).results;
+    };
+    // The fresh patch, and #650's form rewritten, behave the same.
+    for (const patched of [patchTelegramConflictSource(upstream).source, patchTelegramConflictSource(ov650).source]) {
+      const results = run(patched);
+      expect(results["sleep-on-1-webhook-set"]).toMatchObject({ starts: [false], bot: [] });
+      expect(results["sleep-on-1-webhook-none"]).toMatchObject({ starts: [false], bot: [] });
+      expect(results["sleep-off-unset"]).toMatchObject({ starts: [true], bot: [] });
+      expect(results["sleep-off-unset"].trace).toEqual(results["upstream-unset"].trace);
+      expect(results["upstream-sleep-on"].starts).toEqual([true]);
+    }
   }, 60_000);
 });
 
@@ -298,6 +360,46 @@ describe("patchHermesTelegramConflict (the install step)", () => {
     }
   });
 
+  test("read-only Hermes with upstream's fix (v0.23.1): upstream-fixed, no warning, nothing written", () => {
+    const path = setup(fixedUpstream);
+    const dir = join(path, "..");
+    chmodSync(path, 0o444);
+    chmodSync(dir, 0o555);
+    try {
+      const run = quiet(() => patchHermesTelegramConflict(() => path));
+      expect(run.value).toBe("upstream-fixed");
+      expect(run.out.split("\n")).toContain("agentvillage-install: telegram_conflict_patch=upstream-fixed");
+      expect(run.err).toBe("");
+      expect(readFileSync(path, "utf8")).toBe(fixedUpstream);
+    } finally {
+      chmodSync(dir, 0o755);
+      chmodSync(path, 0o644);
+    }
+  });
+
+  test("#650's form: rewritten in place (no warning), then already-applied; read-only, write-failed and loud", () => {
+    const path = setup(ov650);
+    const first = quiet(() => patchHermesTelegramConflict(() => path));
+    expect(first.value).toBe("rewritten");
+    expect(first.err).toBe("");
+    expect(readFileSync(path, "utf8")).toBe(patchTelegramConflictSource(ov650).source);
+    expect(statSync(path).mode & 0o777).toBe(0o644);
+    const second = quiet(() => patchHermesTelegramConflict(() => path));
+    expect(second.value).toBe("already-applied");
+    expect(second.err).toBe("");
+
+    const locked = setup(ov650);
+    chmodSync(join(locked, ".."), 0o555);
+    try {
+      const run = quiet(() => patchHermesTelegramConflict(() => locked));
+      expect(run.value).toBe("write-failed");
+      expect(run.err).toContain("WARNING: Hermes Telegram conflict patch not in place (write-failed");
+      expect(readFileSync(locked, "utf8")).toBe(ov650);
+    } finally {
+      chmodSync(join(locked, ".."), 0o755);
+    }
+  });
+
   test("no adapter found: adapter-not-found, loud", () => {
     const run = quiet(() => patchHermesTelegramConflict(() => null));
     expect(run.value).toBe("adapter-not-found");
@@ -384,6 +486,24 @@ describe("install.ts: the step runs only under sleep mode", () => {
       }
     }
   }, 240_000);
+
+  test("sleep mode on, a Hermes with upstream's fix (read-only): upstream-fixed twice, recorded, no warning, untouched", () => {
+    const b = box(fixedUpstream);
+    const dir = join(b.adapter, "..");
+    chmodSync(b.adapter, 0o444);
+    chmodSync(dir, 0o555);
+    try {
+      const run = install(b, "1");
+      expect({ code: run.code, stderr: run.code === 0 ? "" : run.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(readFileSync(b.adapter, "utf8")).toBe(fixedUpstream);
+      expect(run.stdout.split("\n").filter((l) => l === "agentvillage-install: telegram_conflict_patch=upstream-fixed").length).toBe(2);
+      expect(run.status.telegram_conflict_patch).toBe("upstream-fixed");
+      expect(run.stderr).not.toContain("conflict patch");
+    } finally {
+      chmodSync(dir, 0o755);
+      chmodSync(b.adapter, 0o644);
+    }
+  }, 120_000);
 
   test("sleep mode on, anchor missing: the install goes on (exit 0), adapter untouched, the warning is loud", () => {
     const moved = upstream.replace(RESTART, RESTART.replace("drop_pending_updates=True", "drop_pending_updates=drop"));

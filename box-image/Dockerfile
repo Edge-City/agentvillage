@@ -49,13 +49,15 @@ RUN set -eu; \
     done; \
     /usr/bin/python3 -I -c 'import sys; assert sys.flags.isolated'
 
-# The Telegram conflict patch (docs/sleep-mode.md): under AV_SLEEP_MODE, Hermes's 409 recovery keeps the updates
-# Telegram holds when the 409 was the doorbell webhook, instead of discarding them. Applied here, as root, because
-# /opt/hermes is root's and read-only for hermes (the base copies it --chmod=a+rX,go-w), so the overlay install, run as
-# hermes, cannot write it. patch_telegram_conflict.py is the Python port of install/hermes_runtime_patches.ts (the base
-# has no bun, and this build's context is box-image/ alone). The build fails on any word but `applied`: anchors Hermes
-# moved, a base already patched, a failed write. The adapter is found as Hermes finds it (HERMES_BUNDLED_PLUGINS, else
-# plugins/ beside hermes_cli) by the base's own Python; the patch runs under the root interpreter checked above, -I.
+# The Telegram conflict patch (docs/sleep-mode.md): upstream's fix carried early (NousResearch/hermes-agent PR #150983,
+# first in v0.23.1). Under AV_SLEEP_MODE, Hermes's 409 restart keeps the updates Telegram holds instead of discarding
+# them. Applied here, as root, because /opt/hermes is root's and read-only for hermes (the base copies it
+# --chmod=a+rX,go-w), so the overlay install, run as hermes, cannot write it. patch_telegram_conflict.py is the Python
+# port of install/hermes_runtime_patches.ts (the base has no bun, and this build's context is box-image/ alone). The
+# build passes on `applied`, or `upstream-fixed` (a base at v0.23.1 or later: nothing to patch, and the patch can be
+# deleted), and fails on any other word: anchors Hermes moved, a base already patched, a failed write. The adapter is
+# found as Hermes finds it (HERMES_BUNDLED_PLUGINS, else plugins/ beside hermes_cli) by the base's own Python; the patch
+# runs under the root interpreter checked above, -I.
 COPY --chown=root:root --chmod=0644 patch_telegram_conflict.py /opt/av-box/patch_telegram_conflict.py
 RUN set -eu; \
     adapter="$(/opt/hermes/.venv/bin/python -I -c 'import os, hermes_cli; d = os.environ.get("HERMES_BUNDLED_PLUGINS") or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))), "plugins"); print(os.path.join(d, "platforms", "telegram", "adapter.py"))')"; \

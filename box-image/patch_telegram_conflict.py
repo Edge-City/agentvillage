@@ -5,35 +5,57 @@ Usage: /usr/bin/python3 -I patch_telegram_conflict.py <adapter.py>
 The Python port of install/hermes_runtime_patches.ts patchTelegramConflictSource: the same anchors, the same edit, the
 same words, byte for byte (install/tests/telegram_conflict_patch.test.ts runs this file on every case the TS test holds
 and compares). The image cannot run the TS: the Hermes base has no bun, and the build context is box-image/ alone.
-Under AV_SLEEP_MODE at run time, Hermes's conflict restart then keeps the updates Telegram holds when the 409 was the
-doorbell webhook; otherwise it behaves as upstream (docs/sleep-mode.md, "The Telegram conflict patch").
 
-Prints one line, telegram_conflict_patch=<word>. Exit 0 only for `applied`: a build fails on anything else, so a
-Hermes whose anchors moved (anchor-missing, anchor-twice), a base already patched (already-applied: a fresh image is
-never pre-patched), a foreign patch, a missing file or a failed write never yields an image. The patched text must
-compile before it is written (compile-failed otherwise). The file is replaced whole (a temp file beside it, then a
-rename) and keeps its mode and owner. Standard library only.
+The patch is upstream's own fix carried early (NousResearch/hermes-agent issue #143871, PR #150983, merge commit
+369e7d66e9a4d99979efbc4519bc48ee24921526, first released in v0.23.1): Hermes's conflict restart passes
+drop_pending_updates=False, so the updates Telegram holds survive a 409 (python-telegram-bot 22.8 deletes any webhook
+at that restart either way). Here only under AV_SLEEP_MODE at run time; off, the restart passes True as the pinned
+Hermes does (docs/sleep-mode.md, "The Telegram conflict patch").
+
+Prints one line, telegram_conflict_patch=<word>. Exit 0 only for `applied`, or `upstream-fixed` (the base Hermes has
+the fix already: nothing to do, and the patch can be deleted). A build fails on anything else, so a Hermes whose
+anchors moved (anchor-missing, anchor-twice), a base already patched (already-applied, or #650's form, rewritten: a
+fresh image is never pre-patched), a foreign patch, a missing file or a failed write never yields an image. The
+patched text must compile before it is written (compile-failed otherwise). The file is replaced whole (a temp file
+beside it, then a rename) and keeps its mode and owner. Standard library only.
 """
 
 import os
 import re
 import sys
 
-HELPER_NAME = "_av_conflict_drop_pending"
+#: In every line this overlay writes into adapter.py, this one's and #650's: what marks a file as ours.
+PATCH_MARKER = "agentvillage overlay patch"
 
 HANDLER_ANCHOR = "    async def _handle_polling_conflict(self, error: Exception) -> None:\n"
 
+#: The conflict restart before the fix (adapter.py:2490 at v2026.9.24).
 RESTART_ANCHOR = (
     "                await self._start_polling_once(app, drop_pending_updates=True, error_callback=self._polling_error_callback_ref)\n"
 )
 
+#: The same restart after upstream's fix (adapter.py:2299 at v0.23.1).
+UPSTREAM_FIXED_RESTART = (
+    "                await self._start_polling_once(app, drop_pending_updates=False, error_callback=self._polling_error_callback_ref)\n"
+)
+
 PATCHED_RESTART = (
+    "                # " + PATCH_MARKER + " (docs/sleep-mode.md): upstream's fix carried early, NousResearch/hermes-agent\n"
+    "                # PR #150983 (merge commit 369e7d66e9a4d99979efbc4519bc48ee24921526, first in v0.23.1): keep Telegram's\n"
+    "                # queue on a conflict restart (PTB deletes a webhook either way). Only under AV_SLEEP_MODE; off, True.\n"
+    "                await self._start_polling_once(app, drop_pending_updates=str(os.environ.get(\"AV_SLEEP_MODE\") or \"\").strip().lower() not in (\"1\", \"true\", \"yes\", \"on\"), error_callback=self._polling_error_callback_ref)\n"
+)
+
+#: #650's form (a getWebhookInfo check, then an explicit delete): recognised exactly and rewritten to the form above.
+OV650_HELPER_NAME = "_av_conflict_drop_pending"
+
+OV650_PATCHED_RESTART = (
     "                # agentvillage overlay patch (docs/sleep-mode.md): False only when sleep mode is on and the 409 was a webhook.\n"
-    + "                await self._start_polling_once(app, drop_pending_updates=await self." + HELPER_NAME
+    + "                await self._start_polling_once(app, drop_pending_updates=await self." + OV650_HELPER_NAME
     + "(), error_callback=self._polling_error_callback_ref)\n"
 )
 
-HELPER = '''    async def _av_conflict_drop_pending(self) -> bool:
+OV650_HELPER = '''    async def _av_conflict_drop_pending(self) -> bool:
         """agentvillage overlay patch (box-image/patch_telegram_conflict.py, install/hermes_runtime_patches.ts), not upstream.
 
         drop_pending_updates for the conflict restart. Upstream passes True: it ends a competing getUpdates session
@@ -67,28 +89,41 @@ HELPER = '''    async def _av_conflict_drop_pending(self) -> bool:
 _METHOD_HEAD = re.compile(r"^ {4}(?:async )?def ", re.M)
 
 
+def _handler_body(source):
+    start = source.find(HANDLER_ANCHOR) + len(HANDLER_ANCHOR)
+    rest = source[start:]
+    found = _METHOD_HEAD.search(rest)
+    return rest[:found.start()] if found else rest
+
+
 def patch_source(source):
     """(new source, word): all or nothing, as patchTelegramConflictSource."""
-    if HELPER_NAME in source:
-        exact = (source.count(HELPER) == 1 and source.count(PATCHED_RESTART) == 1
-                 and source.count(HELPER_NAME) == 2 and source.count(HELPER + HANDLER_ANCHOR) == 1)
-        return source, ("already-applied" if exact else "foreign-patch")
     heads = source.count(HANDLER_ANCHOR)
     restarts = source.count(RESTART_ANCHOR)
+    if PATCH_MARKER in source or OV650_HELPER_NAME in source:
+        if heads != 1 or restarts != 0:
+            return source, "foreign-patch"
+        body = _handler_body(source)
+        if (source.count(PATCH_MARKER) == 1 and source.count(PATCHED_RESTART) == 1
+                and body.count(PATCHED_RESTART) == 1 and OV650_HELPER_NAME not in source):
+            return source, "already-applied"
+        if (source.count(PATCH_MARKER) == 2 and source.count(OV650_HELPER_NAME) == 2
+                and source.count(OV650_HELPER + HANDLER_ANCHOR) == 1 and source.count(OV650_PATCHED_RESTART) == 1
+                and body.count(OV650_PATCHED_RESTART) == 1):
+            rewritten = (source.replace(OV650_HELPER + HANDLER_ANCHOR, HANDLER_ANCHOR, 1)
+                         .replace(OV650_PATCHED_RESTART, PATCHED_RESTART, 1))
+            return rewritten, "rewritten"
+        return source, "foreign-patch"
     if heads > 1 or restarts > 1:
         return source, "anchor-twice"
-    if heads == 0 or restarts == 0:
+    if heads == 0:
         return source, "anchor-missing"
-    head = source.find(HANDLER_ANCHOR)
-    restart = source.find(RESTART_ANCHOR)
-    if restart < head:
+    body = _handler_body(source)
+    if restarts == 0:
+        return source, ("upstream-fixed" if body.count(UPSTREAM_FIXED_RESTART) == 1 else "anchor-missing")
+    if body.count(RESTART_ANCHOR) != 1:
         return source, "anchor-missing"
-    between = source[head + len(HANDLER_ANCHOR):restart]
-    if _METHOD_HEAD.search(between):
-        return source, "anchor-missing"
-    patched = (source[:head] + HELPER + HANDLER_ANCHOR + between + PATCHED_RESTART
-               + source[restart + len(RESTART_ANCHOR):])
-    return patched, "applied"
+    return source.replace(RESTART_ANCHOR, PATCHED_RESTART, 1), "applied"
 
 
 def patch_file(path):
@@ -102,7 +137,7 @@ def patch_file(path):
     except (OSError, UnicodeDecodeError):
         return "write-failed"
     patched, word = patch_source(source)
-    if word != "applied":
+    if word not in ("applied", "rewritten"):
         return word
     try:
         compile(patched, path, "exec", dont_inherit=True)
@@ -123,7 +158,11 @@ def patch_file(path):
         except OSError:
             pass
         return "write-failed"
-    return "applied"
+    return word
+
+
+#: The words a build accepts: patched now, or a Hermes with upstream's fix (nothing to patch).
+BUILD_OK = ("applied", "upstream-fixed")
 
 
 def main(argv):
@@ -132,7 +171,9 @@ def main(argv):
         return 64
     word = patch_file(argv[1])
     print("telegram_conflict_patch=" + word)
-    if word != "applied":
+    if word == "upstream-fixed":
+        print("note: this Hermes has upstream's fix (PR #150983); the patch is no longer needed", file=sys.stderr)
+    if word not in BUILD_OK:
         print("error: the Telegram conflict patch was not applied (" + word + "); see docs/sleep-mode.md",
               file=sys.stderr)
         return 1
