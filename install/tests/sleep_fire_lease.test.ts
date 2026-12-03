@@ -12,7 +12,18 @@ import { tmpdir } from "node:os";
 
 import { DIGEST_CRON_SPECS, reconcileDigestCronJobs, storedJobEnabled } from "../install_index";
 import { EXIT, type FireContext, defaultFireContext, fireCommand, runSleepCommand } from "../sleep";
-import { FIRE_LEASE_MS, GATEWAY_STATE_FILE, type LeaseKeeper, heartbeatPath, keepLease, pauseMs, touchLease, useEffectiveUidForTests } from "../sleep_lease";
+import {
+  FIRE_LEASE_MS,
+  GATEWAY_STATE_FILE,
+  LEASE_TOUCH_MS,
+  type LeaseKeeper,
+  heartbeatPath,
+  keepLease,
+  leaseLockPath,
+  pauseMs,
+  touchLease,
+  useEffectiveUidForTests,
+} from "../sleep_lease";
 import { jobsLockPath } from "../../skills/index-network/scripts/message-labels";
 import { tryAcquireLock } from "../../skills/index-network/scripts/state-lock";
 
@@ -276,6 +287,72 @@ test("no way out of a fire moves the time back, and every one stops the renewals
   kept();
   expect([tally.started, tally.stopped]).toEqual([1, 1]);
   noRenewAfter();
+});
+
+test("fire's renewals run every 20 s (LEASE_TOUCH_MS) to now plus 60 s when the context sets no interval", () => {
+  setUp(true);
+  const asked: number[][] = [];
+  const ctx: FireContext = {
+    ...defaultFireContext(home),
+    keepLease: (_h, everyMs, aheadMs) => {
+      asked.push([everyMs, aheadMs]);
+      return { stop() {} };
+    },
+  };
+  expect(ctx.leaseTouchMs).toBeUndefined();
+  expect(fire(ctx, "evening-questions").code).toBe(EXIT.done);
+  expect(asked).toEqual([[LEASE_TOUCH_MS, FIRE_LEASE_MS]]);
+  expect(LEASE_TOUCH_MS).toBe(20_000);
+});
+
+test("fire reads the gateway's state AFTER its touch: a draining written while the touch waits for the lock is seen, nothing run", async () => {
+  setUp(true);
+  touchLease(home, Date.now());
+  gateway({ gateway_state: "running" });
+  const lock = leaseLockPath(home);
+  const ready = join(home, "helper-ready");
+  // Another holder keeps the lease's lock; the helper writes draining, and only then frees the lock. A read before the
+  // touch would see `running` and run the job.
+  writeFileSync(lock, `${process.pid} helper\n`);
+  const child = Bun.spawn([process.execPath, "-e", `import { rmSync, writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(ready)}, "");
+await Bun.sleep(300);
+writeFileSync(${JSON.stringify(join(home, GATEWAY_STATE_FILE))}, JSON.stringify({ gateway_state: "draining" }));
+rmSync(${JSON.stringify(lock)});`], { stdout: "ignore", stderr: "ignore" });
+  try {
+    const quit = Date.now() + 10_000;
+    while (!existsSync(ready)) {
+      if (Date.now() > quit) throw new Error("helper did not start");
+      await Bun.sleep(5);
+    }
+    const now = new Date();
+    utimesSync(lock, now, now);
+    const calls = callsText();
+    const result = fire(defaultFireContext(home), "evening-questions");
+    expect(JSON.stringify(result.out)).toBe('{"ok":false,"busy":true,"reason":"draining"}');
+    expect(callsText()).toBe(calls);
+    expect(runs()).toEqual([]);
+  } finally {
+    await child.exited;
+  }
+});
+
+test("fire whose lease lock stays held: exit 1 lease-failed lease-locked after about 2 s, nothing run, no jobs lock", () => {
+  setUp(true);
+  touchLease(home, Date.now());
+  writeFileSync(leaseLockPath(home), `${process.pid} another-holder\n`);
+  const calls = callsText();
+  const store = jobsBytes();
+  const tally = counted(defaultFireContext(home));
+  const started = Date.now();
+  const result = fire(tally.ctx, "evening-questions");
+  expect(result).toEqual({ code: EXIT.failed, out: { ok: false, error: "lease-failed", reason: "lease-locked" } });
+  expect(Date.now() - started).toBeLessThan(3_000);
+  expect(callsText()).toBe(calls);
+  expect(jobsBytes()).toBe(store);
+  expect(runs()).toEqual([]);
+  expect(existsSync(jobsLockPath(home))).toBe(false);
+  expect(tally.started).toBe(0);
 });
 
 test("refusals before the lease (a bad job or slot) touch nothing", () => {

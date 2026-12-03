@@ -14,17 +14,32 @@
  * The lease is: set the heartbeat's time to now plus the lease's length, never moving it back, then read the gateway's
  * state; `draining` means "going down", and nothing runs. A lease cannot be given back early: another holder (a
  * control-plane command that took its own, longer hold) may rely on the later time, so nothing here ever moves it back.
- * A touch that lands before Hermes's last idle check makes it abandon the sleep; one that lands after finds
+ * "Never back" is a read then a set, so it is done under a lock file beside the heartbeat (withLeaseLock): two holders
+ * racing would otherwise leave the earlier time. A touch that lands before Hermes's last idle check makes it abandon the sleep; one that lands after finds
  * `draining` already on disk. Whether the touch holds a real Hermes awake, and how soon `draining` reaches the disk,
  * only a run on a real box shows.
  */
-import { closeSync, constants, fstatSync, futimesSync, lstatSync, mkdirSync, openSync, readSync, type Stats } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { closeSync, constants, fstatSync, futimesSync, lstatSync, mkdirSync, openSync, readSync, unlinkSync, writeSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { Worker, isMainThread, workerData } from "node:worker_threads";
 
 /** The heartbeat, relative to HERMES_HOME (Hermes's DASHBOARD_CLIENT_HEARTBEAT_REL). The control plane's lease prefix pairs with it. */
 export const HEARTBEAT_REL = "state/dashboard_clients.heartbeat";
 export const heartbeatPath = (home: string): string => join(home, HEARTBEAT_REL);
+/**
+ * The lock that makes a touch's read-compare-set one step across processes (withLeaseLock), beside the heartbeat. A
+ * regular file made with O_CREAT|O_EXCL (never through a link), mode 0600, holding `<pid> <token>`; removed at the
+ * step's end. Anyone else who sets the heartbeat's time must take it the same way (docs/sleep-mode.md).
+ */
+export const LEASE_LOCK_REL = "state/dashboard_clients.heartbeat.lock";
+export const leaseLockPath = (home: string): string => join(home, LEASE_LOCK_REL);
+/** A touch waits at most this long for the lock, in all; then it fails `lease-locked` and sets nothing. */
+export const LEASE_LOCK_WAIT_MS = 2_000;
+/** A lock this old (or dated this far ahead), or whose holder's pid is not alive, is taken over. The step it guards is a few system calls. */
+export const LEASE_LOCK_STALE_MS = 3_000;
+/** The wait between tries for a held lock. */
+export const LEASE_LOCK_POLL_MS = 1;
 /** The gateway's runtime status file, directly under HERMES_HOME (gateway/status.py `_RUNTIME_STATUS_FILE`). */
 export const GATEWAY_STATE_FILE = "gateway_state.json";
 /** How often a command that holds the lease renews it while it lives. */
@@ -38,10 +53,11 @@ export const GATEWAY_STATE_RETRY_MS = 200;
 
 /**
  * A lease step that refused: `lease-as-root` (the process runs as root; nothing was made or opened), `lease-not-file`
- * (the heartbeat is a link or not a regular file) or `lease-not-dir` (`state` is not a real folder).
+ * (the heartbeat is a link or not a regular file), `lease-not-dir` (`state` is not a real folder) or `lease-locked`
+ * (another holder kept the lease's lock for LEASE_LOCK_WAIT_MS; nothing was set).
  */
 export class LeaseError extends Error {
-  constructor(readonly code: "lease-as-root" | "lease-not-file" | "lease-not-dir") {
+  constructor(readonly code: "lease-as-root" | "lease-not-file" | "lease-not-dir" | "lease-locked") {
     super(code);
   }
 }
@@ -75,17 +91,8 @@ function lstatOrNull(path: string): Stats | null {
   }
 }
 
-/**
- * Hold the box awake until `untilMs` (epoch ms) plus Hermes's idle timeout: the heartbeat's modified time becomes the
- * later of its current time and `untilMs`, never earlier. `state/` and the file are made when missing; `state/` must
- * be a real folder (not followed when a link) and the file is opened without following a link. Run as the agent: as
- * root (effective uid 0) it throws `lease-as-root` before it makes or opens anything, since any path under the agent's
- * home can be swapped under a root call; the file is then the agent's by construction, and ownership is never changed.
- * Throws LeaseError for a link or a non-regular file at the path (the link's target is not touched), or the
- * filesystem's error.
- */
-export function touchLease(home: string, untilMs: number): void {
-  if (effectiveUid() === 0) throw new LeaseError("lease-as-root");
+/** `state/` under `home`, made (0700) when missing; LeaseError `lease-not-dir` when it is not a real folder (a link is not followed). */
+function stateFolder(home: string): void {
   const dir = join(home, "state");
   let folder = lstatOrNull(dir);
   if (!folder) {
@@ -97,6 +104,130 @@ export function touchLease(home: string, untilMs: number): void {
     folder = lstatSync(dir);
   }
   if (!folder.isDirectory()) throw new LeaseError("lease-not-dir");
+}
+
+/** The lock file's first bytes (at most 128), read without following a link; null when it cannot be read as a regular file. */
+function readLockBody(path: string): string | null {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return null;
+    const bytes = Buffer.alloc(128);
+    const n = readSync(fd, bytes, 0, bytes.length, 0);
+    return bytes.subarray(0, n).toString("latin1");
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** `<pid>` or `<pid> <token>` (a newline after is allowed); anything else names no holder. */
+function parseLockBody(body: string | null): { pid: number | null; token: string | null } {
+  const match = /^([1-9][0-9]{0,9})(?: ([0-9A-Za-z_.-]{1,64}))?\n?$/.exec(body ?? "");
+  return match ? { pid: Number(match[1]), token: match[2] ?? null } : { pid: null, token: null };
+}
+
+/** Whether a process with this pid is alive on this host (signal 0 sends nothing; EPERM is another user's, alive). */
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+type LockSeen = { dev: number; ino: number; mtimeMs: number; token: string | null; stale: boolean };
+
+/**
+ * The lock at `path` as it is now (lstat: a link is looked at, never followed); null when there is none. Stale: older
+ * than LEASE_LOCK_STALE_MS, dated more than that ahead, or naming a holder pid (not this process's) that is not alive.
+ */
+function inspectLock(path: string, now: number): LockSeen | null {
+  const meta = lstatOrNull(path);
+  if (!meta) return null;
+  const age = now - meta.mtimeMs;
+  const { pid, token } = parseLockBody(readLockBody(path));
+  const dead = pid !== null && pid !== process.pid && !pidAlive(pid);
+  return { dev: meta.dev, ino: meta.ino, mtimeMs: meta.mtimeMs, token, stale: dead || age > LEASE_LOCK_STALE_MS || age < -LEASE_LOCK_STALE_MS };
+}
+
+/** Remove the stale lock `seen`, only when the file at the path is still that one (same file, time and token). True when removed. */
+function takeOverLock(path: string, seen: LockSeen): boolean {
+  const meta = lstatOrNull(path);
+  if (!meta || meta.dev !== seen.dev || meta.ino !== seen.ino || meta.mtimeMs !== seen.mtimeMs) return false;
+  if (parseLockBody(readLockBody(path)).token !== seen.token) return false;
+  try {
+    unlinkSync(path);
+    return true;
+  } catch {
+    // Gone already, or it cannot be removed (a folder at the path): the wait's deadline ends it.
+    return false;
+  }
+}
+
+/** Make the lock file with `body`: true when made, false when something is at the path already (a link included: O_EXCL never follows one). */
+function createLock(path: string, body: string): boolean {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw err;
+  }
+  try {
+    writeSync(fd, body);
+  } catch (err) {
+    closeSync(fd);
+    try {
+      unlinkSync(path);
+    } catch {
+      // the stale rule takes it over
+    }
+    throw err;
+  }
+  closeSync(fd);
+  return true;
+}
+
+/**
+ * Run `fn` holding the lease's lock (LEASE_LOCK_REL), so that a read-compare-set of the heartbeat's time is one step
+ * against every other holder, in this process or another. A held lock is waited for, LEASE_LOCK_POLL_MS between
+ * tries, at most LEASE_LOCK_WAIT_MS in all, then LeaseError `lease-locked` and `fn` is not run. A stale lock (see
+ * inspectLock) is taken over. The lock is removed at the end, only while it still holds this call's token. Refused as
+ * root, as touchLease is; `state/` must exist (touchLease makes it).
+ */
+export function withLeaseLock<T>(home: string, fn: () => T): T {
+  if (effectiveUid() === 0) throw new LeaseError("lease-as-root");
+  const path = leaseLockPath(home);
+  const token = randomBytes(9).toString("hex");
+  const deadline = Date.now() + LEASE_LOCK_WAIT_MS;
+  while (!createLock(path, `${process.pid} ${token}\n`)) {
+    const seen = inspectLock(path, Date.now());
+    const removed = seen !== null && seen.stale && takeOverLock(path, seen);
+    if (Date.now() >= deadline) throw new LeaseError("lease-locked");
+    if (seen !== null && !removed) pauseMs(LEASE_LOCK_POLL_MS);
+  }
+  try {
+    return fn();
+  } finally {
+    if (parseLockBody(readLockBody(path)).token === token) {
+      try {
+        unlinkSync(path);
+      } catch {
+        // already gone
+      }
+    }
+  }
+}
+
+/** The heartbeat's time becomes the later of its current time and `untilMs`. Run only under withLeaseLock. */
+function setLater(home: string, untilMs: number): void {
   let fd: number;
   try {
     fd = openSync(heartbeatPath(home), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | constants.O_CREAT, 0o600);
@@ -113,6 +244,23 @@ export function touchLease(home: string, untilMs: number): void {
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * Hold the box awake until `untilMs` (epoch ms) plus Hermes's idle timeout: the heartbeat's modified time becomes the
+ * later of its current time and `untilMs`, never earlier. The read of the current time and the set are one step under
+ * the lease's lock (withLeaseLock), so two holders racing (a `fire` renewing and a `hold`) cannot leave the earlier of
+ * their times. `state/` and the file are made when missing; `state/` must be a real folder (not followed when a link)
+ * and the file is opened without following a link. Run as the agent: as root (effective uid 0) it throws
+ * `lease-as-root` before it makes or opens anything, since any path under the agent's home can be swapped under a root
+ * call; the files are then the agent's by construction, and ownership is never changed. Throws LeaseError for a link or
+ * a non-regular file at the path (the link's target is not touched), `lease-locked` when the lock stayed held for
+ * LEASE_LOCK_WAIT_MS (nothing set), or the filesystem's error.
+ */
+export function touchLease(home: string, untilMs: number): void {
+  if (effectiveUid() === 0) throw new LeaseError("lease-as-root");
+  stateFolder(home);
+  withLeaseLock(home, () => setLater(home, untilMs));
 }
 
 /** What the gateway's state file says: `draining` (going down), `not-draining`, or `state-unreadable` (callers treat it as busy). */

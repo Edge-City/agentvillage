@@ -324,8 +324,8 @@ const leaseBusy = (reason: "draining" | "state-unreadable"): Result => ({ code: 
 /**
  * The lease, as `hold` and `fire` take it: set the heartbeat's time to `untilMs` (never back), THEN read the gateway's
  * state. null when the command may go on; else its answer: exit 2 `lease-as-root` (run as the agent; nothing made or
- * opened), exit 1 `lease-failed` (the touch failed), or exit 4 leaseBusy. The touch stays: if Hermes abandons its
- * sleep, the hold is already in place.
+ * opened), exit 1 `lease-failed` (the touch failed; `lease-locked` when the lease's lock stayed held for 2 s), or exit 4
+ * leaseBusy. The touch stays: if Hermes abandons its sleep, the hold is already in place.
  */
 function takeLease(home: string, untilMs: number): Result | null {
   try {

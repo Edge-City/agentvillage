@@ -4,25 +4,32 @@
  * `fire`'s use of the lease is in sleep_fire_lease.test.ts.
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { Worker } from "node:worker_threads";
 
 import * as leaseModule from "../sleep_lease";
-import { EXIT, runSleepCommand } from "../sleep";
+import { EXIT, holdCommand, runSleepCommand } from "../sleep";
 import {
   FIRE_LEASE_MS,
   GATEWAY_STATE_FILE,
   GATEWAY_STATE_RETRY_MS,
   HEARTBEAT_REL,
+  LEASE_LOCK_POLL_MS,
+  LEASE_LOCK_REL,
+  LEASE_LOCK_STALE_MS,
+  LEASE_LOCK_WAIT_MS,
   LEASE_TOUCH_MS,
   LeaseError,
   heartbeatPath,
   keepLease,
+  leaseLockPath,
   pauseMs,
   readDraining,
   touchLease,
   useEffectiveUidForTests,
+  withLeaseLock,
 } from "../sleep_lease";
 
 const keys = ["HERMES_HOME", "AV_SLEEP_MODE"];
@@ -109,6 +116,198 @@ test("a folder at the heartbeat path, or a link for state/, is refused", () => {
   symlinkSync(other, join(home, "state"));
   expect(() => touchLease(home, Date.now())).toThrow("lease-not-dir");
   expect(existsSync(join(other, "dashboard_clients.heartbeat"))).toBe(false);
+});
+
+// ── the lease's lock: the read of the time and the set are one step ──
+
+const LEASE = join(import.meta.dir, "../sleep_lease.ts");
+const lockPath = () => leaseLockPath(home);
+/** A lock file as another holder leaves it: `body`, its time `ageMs` ago (negative: ahead). */
+function plantLock(body: string, ageMs = 0): void {
+  mkdirSync(join(home, "state"), { recursive: true });
+  writeFileSync(lockPath(), body);
+  const at = new Date(Date.now() - ageMs);
+  utimesSync(lockPath(), at, at);
+}
+/** The pid of a process that has exited. */
+async function deadPid(): Promise<number> {
+  const child = Bun.spawn([process.execPath, "-e", ""], { stdout: "ignore", stderr: "ignore" });
+  await child.exited;
+  return child.pid;
+}
+
+test("the lock: its path beside the heartbeat, waits at most 2 s, stale after 3 s", () => {
+  expect(LEASE_LOCK_REL).toBe("state/dashboard_clients.heartbeat.lock");
+  expect(leaseLockPath("/h")).toBe("/h/state/dashboard_clients.heartbeat.lock");
+  expect(LEASE_LOCK_WAIT_MS).toBe(2_000);
+  expect(LEASE_LOCK_STALE_MS).toBe(3_000);
+  expect(LEASE_LOCK_POLL_MS).toBe(1);
+});
+
+test("touch holds the lock while it sets the time: a regular 0600 file with this pid, removed after", () => {
+  touchLease(home, Date.now());
+  expect(existsSync(lockPath())).toBe(false);
+  const inside = withLeaseLock(home, () => {
+    const meta = lstatSync(lockPath());
+    return { file: meta.isFile(), mode: meta.mode & 0o777, uid: meta.uid, body: readFileSync(lockPath(), "utf8") };
+  });
+  expect(inside).toMatchObject({ file: true, mode: 0o600, uid: process.geteuid!() });
+  expect(inside.body).toMatch(new RegExp(`^${process.pid} [0-9a-f]{18}\\n$`));
+  expect(existsSync(lockPath())).toBe(false);
+  // A throw inside still removes it.
+  expect(() => withLeaseLock(home, () => { throw new Error("synthetic"); })).toThrow("synthetic");
+  expect(existsSync(lockPath())).toBe(false);
+});
+
+test("a lock a live holder keeps: hold waits about 2 s, then exit 1 lease-failed lease-locked; nothing set, the holder's lock kept", async () => {
+  touchLease(home, Date.now());
+  const past = new Date(Date.now() - 1_000_000);
+  utimesSync(heartbeatPath(home), past, past);
+  plantLock(`${process.pid} another-holder\n`);
+  const started = Date.now();
+  const result = await hold("--for", "60");
+  const took = Date.now() - started;
+  expect(result).toEqual({ code: EXIT.failed, out: { ok: false, error: "lease-failed", reason: "lease-locked" } });
+  expect(took).toBeGreaterThanOrEqual(LEASE_LOCK_WAIT_MS - 50);
+  expect(took).toBeLessThan(LEASE_LOCK_WAIT_MS + 1_000);
+  expect(mtime()).toBe(past.getTime());
+  expect(readFileSync(lockPath(), "utf8")).toBe(`${process.pid} another-holder\n`);
+});
+
+test("a stale lock is taken over at once: older than 3 s, dated more than 3 s ahead, or its holder's pid dead", async () => {
+  const dead = await deadPid();
+  for (const [body, ageMs] of [[`${process.pid} old\n`, LEASE_LOCK_STALE_MS + 1_000], [`${process.pid} ahead\n`, -(LEASE_LOCK_STALE_MS + 1_000)], [`${dead} dead\n`, 0], [`${dead}\n`, 0]] as const) {
+    plantLock(body, ageMs);
+    const until = Date.now() + 600_000;
+    const started = Date.now();
+    touchLease(home, until);
+    expect({ body, took: Date.now() - started < 1_000 }).toEqual({ body, took: true });
+    expect(Math.abs(mtime() - until)).toBeLessThan(5);
+    expect(existsSync(lockPath())).toBe(false);
+    rmSync(heartbeatPath(home));
+  }
+});
+
+test("a link at the lock path is never followed: when stale the link itself is removed, its target untouched", () => {
+  mkdirSync(join(home, "state"));
+  const target = join(home, "elsewhere.txt");
+  writeFileSync(target, `${process.pid} not-a-lock\n`);
+  const old = new Date(Date.now() - 86_400_000);
+  utimesSync(target, old, old);
+  symlinkSync(target, lockPath());
+  const aged = new Date(Date.now() - LEASE_LOCK_STALE_MS - 1_000);
+  lutimesSync(lockPath(), aged, aged);
+  const until = Date.now() + 600_000;
+  touchLease(home, until);
+  expect(Math.abs(mtime() - until)).toBeLessThan(5);
+  expect(existsSync(lockPath())).toBe(false);
+  expect(readFileSync(target, "utf8")).toBe(`${process.pid} not-a-lock\n`);
+  expect(statSync(target).mtimeMs).toBe(old.getTime());
+});
+
+test("a stale lock that cannot be removed (a folder) still ends the wait at about 2 s: lease-locked, nothing set", () => {
+  touchLease(home, Date.now());
+  const past = new Date(Date.now() - 1_000_000);
+  utimesSync(heartbeatPath(home), past, past);
+  mkdirSync(join(lockPath(), "inner"), { recursive: true });
+  const aged = new Date(Date.now() - LEASE_LOCK_STALE_MS - 1_000);
+  utimesSync(lockPath(), aged, aged);
+  const started = Date.now();
+  expect(() => touchLease(home, Date.now() + 60_000)).toThrow("lease-locked");
+  expect(Date.now() - started).toBeLessThan(LEASE_LOCK_WAIT_MS + 1_000);
+  expect(mtime()).toBe(past.getTime());
+  expect(lstatSync(lockPath()).isDirectory()).toBe(true);
+});
+
+test("race, processes: 4 processes each set their own time 5 times a round; every one of 200 rounds ends at the largest", async () => {
+  const sync = mkdtempSync(join(tmpdir(), "av-test-sleep-lease-race-"));
+  const N = 4, ROUNDS = 200, REPS = 5;
+  const script = join(sync, "racer.ts");
+  writeFileSync(script, `import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { touchLease } from ${JSON.stringify(LEASE)};
+const [home, sync, index, rounds, reps] = process.argv.slice(2);
+const quit = Date.now() + 60_000;
+writeFileSync(sync + "/ready-" + index, "");
+for (let r = 1; r <= Number(rounds); r++) {
+  const go = sync + "/go-" + r;
+  while (!existsSync(go)) if (Date.now() > quit) process.exit(3);
+  const base = Number(readFileSync(go, "utf8"));
+  for (let k = 0; k < Number(reps); k++) touchLease(home, base + (Number(index) + 1) * 1000);
+  writeFileSync(sync + "/done-" + r + "-" + index, "");
+}
+`);
+  touchLease(home, Date.now());
+  const children = Array.from({ length: N }, (_, i) =>
+    Bun.spawn([process.execPath, script, home, sync, String(i), String(ROUNDS), String(REPS)], { stdout: "ignore", stderr: "pipe" }));
+  try {
+    const until = (paths: string[]) => {
+      const quit = Date.now() + 30_000;
+      while (!paths.every((p) => existsSync(p))) if (Date.now() > quit) throw new Error("race: a racer stopped");
+    };
+    until(children.map((_, i) => join(sync, `ready-${i}`)));
+    const wrong: number[] = [];
+    const past = new Date(Date.now() - 1_000_000);
+    for (let r = 1; r <= ROUNDS; r++) {
+      utimesSync(heartbeatPath(home), past, past);
+      const base = Date.now() + 100_000;
+      writeFileSync(join(sync, "go.tmp"), String(base));
+      renameSync(join(sync, "go.tmp"), join(sync, `go-${r}`));
+      until(children.map((_, i) => join(sync, `done-${r}-${i}`)));
+      if (Math.abs(mtime() - (base + N * 1000)) >= 1) wrong.push(r);
+    }
+    expect(await Promise.all(children.map((c) => c.exited))).toEqual(Array(N).fill(0));
+    expect({ rounds: ROUNDS, wrong }).toEqual({ rounds: ROUNDS, wrong: [] });
+    expect(existsSync(lockPath())).toBe(false);
+  } finally {
+    for (const child of children) if (child.exitCode === null) child.kill("SIGTERM");
+    await Promise.all(children.map((c) => c.exited));
+    rmSync(sync, { recursive: true, force: true });
+  }
+});
+
+test("race, the review's reproduction: a 3600 s hold and a 60 s renewal from two threads at once; the 3600 s time stays, 1000 rounds", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "av-test-sleep-lease-threads-"));
+  const script = join(dir, "racer.ts");
+  writeFileSync(script, `import { workerData } from "node:worker_threads";
+import { touchLease } from ${JSON.stringify(LEASE)};
+const { home, role, sab } = workerData;
+let seen = 0;
+for (;;) {
+  while (Atomics.load(sab, 0) === seen) Atomics.wait(sab, 0, seen, 50);
+  seen = Atomics.load(sab, 0);
+  if (seen < 0) break;
+  touchLease(home, Date.now() + (role === "long" ? 3_600_000 : 60_000));
+  Atomics.store(sab, role === "long" ? 1 : 2, seen);
+  Atomics.notify(sab, 1);
+}
+`);
+  touchLease(home, Date.now());
+  const sab = new Int32Array(new SharedArrayBuffer(16));
+  const workers = ["long", "short"].map((role) => new Worker(script, { workerData: { home, role, sab } }));
+  try {
+    let back = 0;
+    const past = new Date(Date.now() - 1_000_000);
+    const ROUNDS = 1000;
+    for (let i = 1; i <= ROUNDS; i++) {
+      utimesSync(heartbeatPath(home), past, past);
+      Atomics.store(sab, 1, 0);
+      Atomics.store(sab, 2, 0);
+      Atomics.store(sab, 0, i);
+      Atomics.notify(sab, 0);
+      const quit = Date.now() + 10_000;
+      while (Atomics.load(sab, 1) !== i || Atomics.load(sab, 2) !== i) {
+        if (Date.now() > quit) throw new Error("race: a thread stopped");
+        Atomics.wait(sab, 1, Atomics.load(sab, 1), 5);
+      }
+      if (mtime() < Date.now() + 3_000_000) back++;
+    }
+    expect({ rounds: ROUNDS, moved_back: back }).toEqual({ rounds: ROUNDS, moved_back: 0 });
+  } finally {
+    Atomics.store(sab, 0, -1);
+    Atomics.notify(sab, 0);
+    await Promise.all(workers.map((w) => w.terminate()));
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ── readDraining ──
@@ -210,6 +409,46 @@ test("hold on a draining box: exit 4 with exactly the draining line, and the tou
   expect(result.code).toBe(EXIT.busy);
   expect(JSON.stringify(result.out)).toBe('{"ok":false,"busy":true,"reason":"draining"}');
   expect(mtime()).toBeGreaterThanOrEqual(before + 60_000 - 5);
+});
+
+/**
+ * The lease's order (touch, THEN read the gateway's state) seen from outside: another holder keeps the lease's lock, and
+ * a helper process writes `draining` and only then frees the lock. The touch cannot finish before that, so a read after
+ * the touch sees `draining`; a read before the touch would see the `running` that was there when the command started.
+ */
+async function drainingDuringTheTouch(run: () => { code: number; out: Record<string, unknown> }): Promise<{ code: number; out: Record<string, unknown>; tookMs: number }> {
+  touchLease(home, Date.now());
+  gateway(JSON.stringify({ gateway_state: "running" }));
+  const ready = join(home, "helper-ready");
+  const script = `import { rmSync, writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(ready)}, "");
+await Bun.sleep(300);
+writeFileSync(${JSON.stringify(join(home, GATEWAY_STATE_FILE))}, JSON.stringify({ gateway_state: "draining" }));
+rmSync(${JSON.stringify(lockPath())});`;
+  plantLock(`${process.pid} helper\n`);
+  const child = Bun.spawn([process.execPath, "-e", script], { stdout: "ignore", stderr: "ignore" });
+  try {
+    const quit = Date.now() + 10_000;
+    while (!existsSync(ready)) {
+      if (Date.now() > quit) throw new Error("helper did not start");
+      await Bun.sleep(5);
+    }
+    const now = new Date();
+    utimesSync(lockPath(), now, now);
+    const started = Date.now();
+    const result = run();
+    return { ...result, tookMs: Date.now() - started };
+  } finally {
+    await child.exited;
+  }
+}
+
+test("hold reads the gateway's state AFTER its touch: a draining written while the touch waits for the lock is seen", async () => {
+  const result = await drainingDuringTheTouch(() => holdCommand(home, 60));
+  expect(JSON.stringify(result.out)).toBe('{"ok":false,"busy":true,"reason":"draining"}');
+  expect(result.code).toBe(EXIT.busy);
+  expect(result.tookMs).toBeGreaterThanOrEqual(150);
+  expect(mtime()).toBeGreaterThan(Date.now() + 55_000);
 });
 
 test("hold on an unreadable gateway file: exit 4 state-unreadable (busy), touched", async () => {
