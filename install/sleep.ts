@@ -15,11 +15,14 @@
  *                                           the same, when the community has no pack: the set is switched off
  *   bun install/sleep.ts wake               no pack: jobs found running paused; under sleep mode no knowledge sync at all
  *   bun install/sleep.ts quiesce            before suspend or stop: busy while a job runs, else the last backup and events, bounded
+ *   bun install/sleep.ts hold --for <s>     under sleep mode, the keep-awake lease: hold the box awake s seconds (1 to 3600)
+ *                                           past now plus Hermes's idle timeout; settles a stale draining (up to 20 s); exit 4 state-unreadable
  *
  * Every command prints exactly one line of JSON on stdout; everything else
  * goes to stderr. Exit codes: 0 done; 1 a step failed; 2 refused before
  * anything changed (for `fire`, also `run-paused`); 4 `busy` (another job
- * command holds the jobs lock; for quiesce, also work running). `fire`'s codes
+ * command holds the jobs lock; for quiesce, also work running; for hold and, under
+ * sleep mode, fire, also Hermes going down: `draining`). `fire`'s codes
  * per run outcome: RUN_EXIT and docs/sleep-mode.md; quiesce's: quiesceCommand.
  * `wake` always exits 0: it may not hold up a wake.
  *
@@ -61,6 +64,19 @@ import { readHolds } from "../skills/index-network/scripts/job-holds";
 import { TEMPLATE_NAMES, isTemplateName, parseStoredCron } from "../skills/index-network/scripts/job-settings";
 import { HERMES_JOB_ID_RE, jobsLockPath, missedSlot, rawSchedule, readJobsStore } from "../skills/index-network/scripts/message-labels";
 import { postVillageKeyForAction, postVillageRuntimeAllowed } from "../skills/index-network/scripts/post-village-policy";
+import {
+  DRAIN_SETTLE_MS,
+  FIRE_LEASE_MS,
+  LEASE_TOUCH_MS,
+  LeaseError,
+  type LeaseKeeper,
+  heartbeatLive,
+  keepLease,
+  leaseErrorCode,
+  pauseMs,
+  readDraining,
+  touchLease,
+} from "./sleep_lease";
 import { type HeldLock, LOCK_STALE_MS, holdsLock, tryAcquireLock } from "../skills/index-network/scripts/state-lock";
 import {
   PIN_SHA256_RE,
@@ -229,6 +245,9 @@ export function sleepJobs(home: string, env: NodeJS.ProcessEnv = process.env): R
  * attempts). So a fire answers within FIRE_WORST_CASE_MS plus its own start, under the control
  * plane's 600 s exec limit (wake-slots WAKE_SLOTS_JOB_TIMEOUT_S), and the exec is never cut between
  * the resume and the pause. A step with under FIRE_MIN_STEP_MS left is not started (`fire-deadline`).
+ * Under sleep mode the lease comes before this deadline starts, and adds at most 2 s waiting for its
+ * lock, 200 ms for a state re-read, DRAIN_SETTLE_MS (20 s) settling a stale `draining`, and 2 s for
+ * the second touch's lock: about 24 s, so 540 s plus 24 s stays under the 600 s.
  */
 export const FIRE_RUN_TIMEOUT_MS = 360_000;
 export const FIRE_WORST_CASE_MS = 540_000;
@@ -303,6 +322,82 @@ export interface FireContext {
   env: NodeJS.ProcessEnv;
   /** Epoch ms, for the deadlines (Date.now when absent). */
   clock?: () => number;
+  /** Under sleep mode, what renews the lease while the fire lives (keepLease when absent; tests count it). */
+  keepLease?: (home: string, everyMs: number, aheadMs: number) => LeaseKeeper;
+  /** How often it renews (LEASE_TOUCH_MS when absent; tests shorten it). */
+  leaseTouchMs?: number;
+  /** The lease's clock and settle wait (takeLease; Date.now and pauseMs when absent). Not `clock`, which is the deadline's. */
+  lease?: LeaseTiming;
+}
+
+// ── the keep-awake lease (install/sleep_lease.ts) ──
+
+/** `hold --for`'s upper bound, in seconds. */
+export const HOLD_MAX_S = 3600;
+
+/** The lease's busy answer: the gateway's state file cannot be read (`state-unreadable`), so the lease cannot tell. Nothing ran. */
+const leaseBusy = (reason: "state-unreadable"): Result => ({ code: EXIT.busy, out: { ok: false, busy: true, reason } });
+
+/** The lease's clock and its settle wait (Date.now and pauseMs when absent; tests inject both). */
+export interface LeaseTiming {
+  clock?: () => number;
+  pause?: (ms: number) => void;
+}
+
+/** takeLease's answer: `refusal` the command's answer when it must stop; else it goes on, `untilMs` its lease's end, `settled` when it waited DRAIN_SETTLE_MS. */
+type LeaseTaken = { refusal: Result } | { refusal: null; untilMs: number; settled: boolean };
+
+function leaseRefusal(err: unknown): Result {
+  if (err instanceof LeaseError && err.code === "lease-as-root") return refused("lease-as-root");
+  return failed("lease-failed", { reason: leaseErrorCode(err) });
+}
+
+/**
+ * The lease, as `hold` and `fire` take it, `leaseMs` long. In one locked step, read the heartbeat's prior time and set
+ * it to now plus `leaseMs` (never back); THEN read the gateway's state. Its answers: exit 2 `lease-as-root` (run as
+ * the agent; nothing made or opened), exit 1 `lease-failed` (a touch failed; `lease-locked` when the lease's lock
+ * stayed held for 2 s), exit 4 `state-unreadable` (the state cannot be read twice: it cannot tell, so fail closed);
+ * else go on. `draining` is settled here and never answered (spec errata row 9): after a suspend and its wake Hermes
+ * leaves the word on disk until a resident's message, and the word gates no work inside Hermes. A prior heartbeat
+ * within LEASE_LIVE_MS (heartbeatLive) means Hermes was not idle, so no drain can be under way: go on at once.
+ * Otherwise wait DRAIN_SETTLE_MS, touch again to the clock's now after the wait plus `leaseMs` (if the box froze in
+ * the wait, this process resumes after the wake and the first touch may have run out), and go on, with no second
+ * read: a real drain would have frozen the box within the wait, and the first touch stops a new one starting.
+ */
+function takeLease(home: string, leaseMs: number, timing: LeaseTiming = {}): LeaseTaken {
+  const clock = timing.clock ?? Date.now;
+  const now = clock();
+  let prior: number | null;
+  try {
+    prior = touchLease(home, now + leaseMs);
+  } catch (err) {
+    return { refusal: leaseRefusal(err) };
+  }
+  const state = readDraining(home);
+  if (state === "state-unreadable") return { refusal: leaseBusy(state) };
+  if (state === "not-draining") return { refusal: null, untilMs: now + leaseMs, settled: false };
+  const live = heartbeatLive(prior, now);
+  if (live) return { refusal: null, untilMs: now + leaseMs, settled: false };
+  (timing.pause ?? pauseMs)(DRAIN_SETTLE_MS);
+  const after = clock() + leaseMs;
+  try {
+    touchLease(home, after);
+  } catch (err) {
+    return { refusal: leaseRefusal(err) };
+  }
+  return { refusal: null, untilMs: after, settled: true };
+}
+
+/**
+ * `hold --for <seconds>` (sleep mode only; runSleepCommand checks the switch and the argument): the box stays awake
+ * until now plus `seconds` plus Hermes's idle timeout. A longer hold already in place is kept: a lease is never moved
+ * back, so it cannot be given back early. A stale `draining` is settled (takeLease): `"settled":true` is added when it
+ * waited DRAIN_SETTLE_MS, and `until` is then counted from the second touch. Runs nothing else.
+ */
+export function holdCommand(home: string, seconds: number, timing: LeaseTiming = {}): Result {
+  const taken = takeLease(home, seconds * 1000, timing);
+  if (taken.refusal) return taken.refusal;
+  return ok({ held_s: seconds, until: new Date(taken.untilMs).toISOString(), ...(taken.settled ? { settled: true } : {}) });
 }
 
 /** A job as `cron/jobs.json` holds it now: the record, `missing` (no such id), or `unreadable` (the store). */
@@ -526,12 +621,40 @@ function notPaused(state: PauseState, extra: Record<string, unknown>): Result {
  * last, just before the lock is released for the run, and every gate is applied to it again (finalRead). The run
  * itself holds no lock, and Hermes reads the row by id when `hermes cron run` starts: an edit in that last gap (the
  * release, the CLI's start) is not seen here.
+ *
+ * Under sleep mode, the keep-awake lease (install/sleep_lease.ts, takeLease) before anything else: the heartbeat set
+ * to now plus FIRE_LEASE_MS (never back), then the gateway's state read; unreadable answers exit 4
+ * `{"ok":false,"busy":true,"reason":"state-unreadable"}` with nothing run or changed, a failed touch exit 1
+ * `lease-failed`, and a fire run as root exit 2 `lease-as-root` (run it as the agent), nothing made, opened or run. A
+ * stale `draining` is settled, and nothing is added to the answer: with no live heartbeat the fire waits
+ * DRAIN_SETTLE_MS and touches again. That wait comes before the deadline's clock starts (fireJob), so a fire on a cold
+ * box answers up to DRAIN_SETTLE_MS later than FIRE_WORST_CASE_MS allows (see there); a `hold` just before it makes
+ * the heartbeat live and absorbs the wait. Then the lease is renewed every LEASE_TOUCH_MS while the fire lives, and
+ * the renewals stop on every way out. With sleep mode off there is no lease, as before.
  */
 export function fireCommand(ctx: FireContext, job: string, slot?: string): Result {
   const name = sleepJobName(job);
   if (!name) return refused("invalid-job");
   const slotMs = slot === undefined ? null : parseSlot(slot);
   if (slot !== undefined && slotMs === null) return refused("invalid-slot");
+  if (!sleepModeOn(ctx.env)) return fireJob(ctx, name, slotMs);
+  // Under sleep mode the lease comes first, before the jobs lock and any Hermes step (the Mox Fly path spec 2.1 A,
+  // 2.3): Hermes's idle rule does not see the run, a separate process. State unreadable: nothing runs, nothing
+  // changes. A stale `draining` may wait DRAIN_SETTLE_MS here, before fireJob starts its deadline's clock.
+  const taken = takeLease(ctx.home, FIRE_LEASE_MS, ctx.lease);
+  if (taken.refusal) return taken.refusal;
+  // Renewed to now plus FIRE_LEASE_MS while the fire lives; at its end the renewals stop and nothing else is done to
+  // the file, so a finished (or killed) fire leaves at most FIRE_LEASE_MS, and a longer hold set earlier stays.
+  const keeper = (ctx.keepLease ?? keepLease)(ctx.home, ctx.leaseTouchMs ?? LEASE_TOUCH_MS, FIRE_LEASE_MS);
+  try {
+    return fireJob(ctx, name, slotMs);
+  } finally {
+    keeper.stop();
+  }
+}
+
+/** fireCommand's run, after its arguments are checked and, under sleep mode, with the lease held. */
+function fireJob(ctx: FireContext, name: string, slotMs: number | null): Result {
   const key = sleepJobKey(name)!;
   const clock = ctx.clock ?? Date.now;
   const deadline = clock() + FIRE_WORST_CASE_MS;
@@ -1095,6 +1218,12 @@ export async function runSleepCommand(argv: string[], home: string = hermesHome(
     if (command === "jobs" && rest.length === 0) return ok(sleepJobs(home));
     if (command === "wake") return await wakeCommand(home, undefined, undefined, undefined, undefined, rest);
     if (command === "quiesce" && rest.length === 0) return quiesceCommand(home);
+    if (command === "hold") {
+      // Exactly `--for <seconds>`, 1 to HOLD_MAX_S, digits only; then sleep mode, read as `fire` reads it.
+      if (rest.length !== 2 || rest[0] !== "--for" || !/^[1-9][0-9]{0,3}$/.test(rest[1]!) || Number(rest[1]) > HOLD_MAX_S) return refused("usage");
+      if (!sleepModeOn()) return refused("sleep-mode-off");
+      return holdCommand(home, Number(rest[1]));
+    }
     if (command === "fire") {
       // `--job <name>` and an optional `--slot <ISO>`, in either order, each once.
       const flags = new Map<string, string>();

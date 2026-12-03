@@ -1,0 +1,41 @@
+# The box image's build context (box-image/Dockerfile, built from this repo's root) is an ALLOWLIST: everything is
+# left out, then only what the image reads is let back in. The overlay step copies the whole context to
+# /opt/av-box/overlay, a tree any user in the image can read, so anything not named here (a stray credentials file,
+# a local notes folder, a top-level folder added later) never reaches the image.
+#
+# A new top-level name gets in by one reviewed line here and one in box-image/tests/test_image_build.py
+# (CONTEXT_TOP_LEVEL). In Docker's rules the last matching line wins, so the exclusions come after the re-includes.
+*
+
+# What the overlay runs from /opt/av-box/overlay: the installer (install/install.ts reads ../workspace, ../skills
+# and ../plugins beside itself), the skills and plugins it copies into the home, the workspace files, and the
+# package files `bun install --frozen-lockfile` installs node_modules from. LICENSE travels with the code.
+!install
+!skills
+!plugins
+!workspace
+!package.json
+!bun.lock
+!LICENSE
+
+# What the Dockerfile copies by name from box-image/ (nothing else of it: not its tests, README or Dockerfile).
+!box-image/pins.env
+!box-image/check_pins.py
+!box-image/image_hygiene.py
+!box-image/check_approval_help.py
+!box-image/write_approval_wrapper.py
+!box-image/supervisor.py
+!box-image/fly_proxy.py
+!box-image/hermes-env.names
+!box-image/patch_telegram_conflict.py
+!box-image/vendor/hermes-shell-hooks-fail-closed.py
+!box-image/vendor/approvald-launcher.sh
+
+# Never in the image, even inside a folder let in above (and what .gitignore ignores that could sit there).
+**/node_modules
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.env*
+**/*.session
+**/*.session-journal

@@ -372,6 +372,11 @@ def test_the_image_makes_home_hermes_the_users_passwd_home_and_keeps_its_uid():
     assert 'install -d -o hermes -g "$(id -g hermes)" -m 0700 /home/hermes' in body
     assert "useradd --create-home --home-dir /home/hermes" in body
     assert "getent passwd hermes" in body  # the build checks the result
-    for word in ["usermod -u", "usermod -m", "usermod -d /home/hermes -m", "--move-home", "chown -R"]:
+    for word in ["usermod -u", "usermod -m", "usermod -d /home/hermes -m", "--move-home"]:
         assert word not in body
+    # B2 chowns its own installed trees to root recursively (/opt/node, approval-md, the overlay, as the control
+    # plane's checkpoint build does); no recursive chown ever names the home or hands anything to hermes.
+    for line in body.splitlines():
+        if "chown -R" in line:
+            assert "chown -R root:root " in line and "/home" not in line and "hermes" not in line, line
     assert body.index("USER root") < body.index("usermod -d /home/hermes hermes") < body.index("ENTRYPOINT")

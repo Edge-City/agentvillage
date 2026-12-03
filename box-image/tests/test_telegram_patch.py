@@ -46,7 +46,8 @@ def test_the_build_copies_the_patch_script_root_owned_before_running_it():
     found = steps()
     run = patch_run_index(found)
     copies = [i for i, (keyword, args) in enumerate(found)
-              if keyword == "COPY" and args.split()[-1] == IN_IMAGE and "patch_telegram_conflict.py" in args.split()]
+              if keyword == "COPY" and args.split()[-1] == IN_IMAGE
+              and "box-image/patch_telegram_conflict.py" in args.split()]  # the build context is the repo root
     assert len(copies) == 1 and copies[0] < run, copies
     assert "--chown=root:root" in found[copies[0]][1]
 

@@ -49,7 +49,7 @@ def load_supervisor(w=None, monkeypatch=None):
     if w is not None:
         cfg = w.config()
         for name, value in cfg["set"].items():
-            setattr(sup, name, Path(value) if name == "COMMUNITY_FILE" else value)
+            setattr(sup, name, Path(value) if name in ("COMMUNITY_FILE", "POLICY_FILE") else value)
         real = pwd.getpwnam
 
         def getpwnam(name):

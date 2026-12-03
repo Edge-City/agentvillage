@@ -1,18 +1,53 @@
 # The Village box image for hosts that take an image (Fly, Maritime): v3 hosting spec 3.1.
 # Railway boxes are a checkpoint, not an image, and never use this file.
 #
-# This is B1 of the v3 plan: Hermes under the root supervisor, and nothing else. The overlay at a pinned
-# tag, approvald and the box agent come in B2.
+# B2 of the v3 plan: Hermes under the root supervisor, which owns approvald and the gateway; the overlay at the
+# commit being built; Bun, Node and approval-md; the approvald user and the control plane's launcher; both Hermes
+# patches and its bytecode; and a hygiene check last. Every piece is built as root outside /home/hermes (the box's
+# volume mounts there and hides whatever the image put there). The box agent is not in B2.
 #
-# Build from the repo root, on the host's own builder (a push of the 3 GB image from a laptop failed, spec 3.1):
-#   docker build -f box-image/Dockerfile --build-arg HERMES_IMAGE=<a Hermes image, pinned by digest> box-image
+# Build from the repo root (the overlay tree goes into the image), on the host's own builder (a push of the 3 GB
+# image from a laptop failed, spec 3.1), linux/amd64 only:
+#   docker build -f box-image/Dockerfile --build-arg HERMES_IMAGE=<image>@sha256:<digest> \
+#     --build-arg OVERLAY_REF=<the 40-hex commit being built> .
 #
-# HERMES_IMAGE has no default on purpose: the base is a pinned Hermes image that has `hermes` and python3
-# on PATH, and a build without one fails here rather than pull something unpinned.
+# HERMES_IMAGE has no default on purpose: the base is a pinned Hermes image that has `hermes` and python3, and a
+# build without a digest fails at the first step rather than pull something unpinned. Every other version and
+# checksum is in box-image/pins.env, checked by check_pins.py before any step sources it; no pin's value is
+# repeated in this file. Each step prints one `<step>=<word>` line and fails the build on anything unexpected.
 ARG HERMES_IMAGE
 FROM ${HERMES_IMAGE}
 
 USER root
+ARG HERMES_IMAGE
+
+# The build's own check scripts and the pins, root's (/opt/av-box/build is read by nothing at run time).
+COPY --chown=root:root --chmod=0644 box-image/pins.env /opt/av-box/pins.env
+COPY --chown=root:root --chmod=0644 box-image/check_pins.py box-image/image_hygiene.py box-image/check_approval_help.py box-image/write_approval_wrapper.py /opt/av-box/build/
+
+# The first step, before this build changes anything: /opt/av-box is root's and 0755; the supervisor's interpreter
+# is checked (below); the pins and HERMES_IMAGE's digest are checked; and the base's setuid, setgid and
+# file-capability files are recorded, so the hygiene step can refuse any this build adds.
+#
+# The supervisor's interpreter, by absolute path (push security review on main d8c57c4b, item 2): never a PATH lookup.
+# The base's PATH lists /opt/data/.local/bin, a folder the agent can write, after /opt/hermes/bin and
+# /opt/hermes/.venv/bin; a bare `python3` resolves there to /opt/hermes/.venv/bin/python3, a link to Debian's
+# /usr/bin/python3, root's. Read by docker create and export (never started) of F-37's cached image of an earlier
+# Hermes release; the pin's own digest is not in this repo. /usr/bin/python3 is that interpreter without the venv's
+# site-packages: the supervisor and every build script here are standard library only. The build fails unless it
+# resolves to a file root owns, in root's directories, none writable by group or other, and runs with -I.
+RUN set -eu; \
+    install -d -o root -g root -m 0755 /opt/av-box /opt/av-box/build; \
+    chown root:root /opt/av-box /opt/av-box/build; \
+    chmod 0755 /opt/av-box /opt/av-box/build; \
+    real="$(readlink -f /usr/bin/python3)"; \
+    for path in "$real" "$(dirname "$real")" /usr/bin /usr /; do \
+      [ "$(stat -c %u "$path")" = 0 ] && [ -z "$(find "$path" -maxdepth 0 -perm /022)" ] \
+        || { echo "not root's alone: $path" >&2; exit 1; }; \
+    done; \
+    /usr/bin/python3 -I -c 'import sys; assert sys.flags.isolated'; \
+    /usr/bin/python3 -I /opt/av-box/build/check_pins.py /opt/av-box/pins.env --image "$HERMES_IMAGE"; \
+    /usr/bin/python3 -I /opt/av-box/build/image_hygiene.py baseline /opt/av-box/build/baseline.json
 
 # The non-root user Hermes runs as, and its home: /home/hermes on every host, as on Railway (lead ruling on ov#647
 # review N1). A base image that already has the user keeps its uid. The pinned Hermes base has
@@ -28,48 +63,311 @@ RUN set -eu; \
     install -d -o hermes -g "$(id -g hermes)" -m 0700 /home/hermes; \
     test "$(getent passwd hermes | cut -d: -f6)" = /home/hermes
 
+# The programs the control plane's host exec runs (`runuser -u hermes -- bash ...` as the agent, `bash` as root),
+# and /bin/sh, which the supervisor starts approvald's loop with: each must be on the base, and the file it
+# resolves to, and every folder above that, root's and not writable by group or other. Nobody had checked the
+# base carries runuser and bash; the build now does.
+RUN set -eu; \
+    for prog in /usr/sbin/runuser /bin/bash /bin/sh; do \
+      real="$(readlink -f "$prog")" && [ -f "$real" ] && [ -x "$real" ] || { echo "exec_programs=missing $prog"; exit 1; }; \
+      path="$real"; \
+      while :; do \
+        [ "$(stat -c %u "$path")" = 0 ] && [ -z "$(find "$path" -maxdepth 0 -perm /022)" ] \
+          || { echo "exec_programs=unsafe $path"; exit 1; }; \
+        [ "$path" = / ] && break; \
+        path="$(dirname "$path")"; \
+      done; \
+    done; \
+    echo exec_programs=ok
+
 # Root-owned and not writable by hermes: the agent cannot edit its own supervisor or the named list, nor the
 # community record the supervisor writes here at each start (community.json; the plugins insist on root's file).
-RUN install -d -o root -g root -m 0755 /opt/av-box
-COPY --chown=root:root --chmod=0755 supervisor.py /opt/av-box/supervisor.py
-COPY --chown=root:root --chmod=0755 fly_proxy.py /opt/av-box/fly_proxy.py
-COPY --chown=root:root --chmod=0644 hermes-env.names /opt/av-box/hermes-env.names
-
-# The supervisor's interpreter, by absolute path (push security review on main d8c57c4b, item 2): never a PATH lookup.
-# The base's PATH lists /opt/data/.local/bin, a folder the agent can write, after /opt/hermes/bin and
-# /opt/hermes/.venv/bin; a bare `python3` resolves there to /opt/hermes/.venv/bin/python3, a link to Debian's
-# /usr/bin/python3 (python3.13), root's. Read by docker create and export (never started) of F-37's cached image,
-# whose base label is nousresearch/hermes-agent:v2026.9.21; the pin's own digest is not in this repo. /usr/bin/python3
-# is that interpreter without the venv's site-packages: the supervisor is standard library only. The build fails
-# unless it resolves to a file root owns, in root's directories, none writable by group or other, and runs with -I.
-RUN set -eu; \
-    real="$(readlink -f /usr/bin/python3)"; \
-    for path in "$real" "$(dirname "$real")" /usr/bin /usr /; do \
-      [ "$(stat -c %u "$path")" = 0 ] && [ -z "$(find "$path" -maxdepth 0 -perm /022)" ] \
-        || { echo "not root's alone: $path" >&2; exit 1; }; \
-    done; \
-    /usr/bin/python3 -I -c 'import sys; assert sys.flags.isolated'
+COPY --chown=root:root --chmod=0755 box-image/supervisor.py /opt/av-box/supervisor.py
+COPY --chown=root:root --chmod=0755 box-image/fly_proxy.py /opt/av-box/fly_proxy.py
+COPY --chown=root:root --chmod=0644 box-image/hermes-env.names /opt/av-box/hermes-env.names
 
 # The Telegram conflict patch (docs/sleep-mode.md): upstream's fix carried early (NousResearch/hermes-agent PR #150983,
 # first in v0.23.1). Under AV_SLEEP_MODE, Hermes's 409 restart keeps the updates Telegram holds instead of discarding
 # them. Applied here, as root, because /opt/hermes is root's and read-only for hermes (the base copies it
 # --chmod=a+rX,go-w), so the overlay install, run as hermes, cannot write it. patch_telegram_conflict.py is the Python
-# port of install/hermes_runtime_patches.ts (the base has no bun, and this build's context is box-image/ alone). The
-# build passes on `applied`, or `upstream-fixed` (a base at v0.23.1 or later: nothing to patch, and the patch can be
-# deleted), and fails on any other word: anchors Hermes moved, a base already patched, a failed write. The adapter is
-# found as Hermes finds it (HERMES_BUNDLED_PLUGINS, else plugins/ beside hermes_cli) by the base's own Python; the patch
-# runs under the root interpreter checked above, -I.
-COPY --chown=root:root --chmod=0644 patch_telegram_conflict.py /opt/av-box/patch_telegram_conflict.py
+# port of install/hermes_runtime_patches.ts (Bun is installed later in this build, after the patches and the
+# bytecode). The build passes on `applied`, or `upstream-fixed` (a base at v0.23.1 or later: nothing to patch, and
+# the patch can be deleted), and fails on any other word: anchors Hermes moved, a base already patched, a failed
+# write. The adapter is found as Hermes finds it (HERMES_BUNDLED_PLUGINS, else plugins/ beside hermes_cli) by the
+# base's own Python; the patch runs under the root interpreter checked above, -I.
+COPY --chown=root:root --chmod=0644 box-image/patch_telegram_conflict.py /opt/av-box/patch_telegram_conflict.py
 RUN set -eu; \
     adapter="$(/opt/hermes/.venv/bin/python -I -c 'import os, hermes_cli; d = os.environ.get("HERMES_BUNDLED_PLUGINS") or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))), "plugins"); print(os.path.join(d, "platforms", "telegram", "adapter.py"))')"; \
     /usr/bin/python3 -I /opt/av-box/patch_telegram_conflict.py "$adapter"
 
-# No EXPOSE: the box has no listener. It polls; nothing dials in.
+# The shell_hooks fail-closed patch: under `fail_closed`, a pre_tool_call hook that exits non-zero without a block
+# directive blocks the call (upstream lets exit 1, 127 or a signal through as an allow). Without it the overlay's
+# approval step refuses to install. The control plane's own script, a byte copy in box-image/vendor/ whose sha256
+# is pinned (SHELL_HOOKS_PATCH_SHA256) and checked here before it runs. It takes the Hermes checkout's root (the
+# folder holding agent/shell_hooks.py), found as the Telegram step finds it (the folder above hermes_cli), and runs
+# under Hermes's own venv Python, as root, the checkout's owner: it patches, compiles, then fires real hooks through
+# Hermes's run_once and checks each verdict. It prints `shell_hooks_patch applied <file> sha256=<hex> <probe>` and
+# exits 1 on anything else; the build passes only on that line for that file.
+COPY --chown=root:root --chmod=0644 box-image/vendor/hermes-shell-hooks-fail-closed.py /opt/av-box/build/hermes-shell-hooks-fail-closed.py
+RUN set -eu; \
+    /usr/bin/python3 -I /opt/av-box/build/check_pins.py /opt/av-box/pins.env >&2; \
+    . /opt/av-box/pins.env; \
+    patch=/opt/av-box/build/hermes-shell-hooks-fail-closed.py; \
+    [ "$(sha256sum "$patch" | cut -d' ' -f1)" = "$SHELL_HOOKS_PATCH_SHA256" ] || { echo shell_hooks_patch=sha-mismatch; exit 1; }; \
+    root="$(/opt/hermes/.venv/bin/python -I -c 'import os, hermes_cli; print(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))))')"; \
+    out="$(/opt/hermes/.venv/bin/python -I "$patch" "$root")"; \
+    printf '%s\n' "$out" >&2; \
+    case "$out" in "shell_hooks_patch applied $root/agent/shell_hooks.py sha256="*) ;; *) echo shell_hooks_patch=not-applied; exit 1;; esac; \
+    echo shell_hooks_patch=applied
+
+# Bytecode, after both patches, as root: /opt/hermes is root's, so hermes could never write __pycache__ there, and
+# uv installs no bytecode (on Railway a cold first start compiled ~2,000 modules and took over two minutes). Two
+# passes. The first is the control plane's, as lenient as its checkpoint build: the whole checkout and Hermes's
+# venv, node_modules skipped, a file that does not compile (test fixtures, code for another Python) only noted. The
+# second is strict: Hermes's own packages (agent, gateway, hermes_cli) and both patched files must compile, or the
+# build fails.
+RUN set -eu; \
+    py=/opt/hermes/.venv/bin/python; \
+    root="$($py -I -c 'import os, hermes_cli; print(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))))')"; \
+    adapter="$($py -I -c 'import os, hermes_cli; d = os.environ.get("HERMES_BUNDLED_PLUGINS") or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))), "plugins"); print(os.path.join(d, "platforms", "telegram", "adapter.py"))')"; \
+    prefix="$($py -I -c 'import sys; print(sys.prefix)')"; \
+    $py -I -m compileall -q -j 0 -x '/node_modules/' "$root" "$prefix" >/dev/null 2>&1 \
+      || echo "hermes_bytecode: some files outside Hermes's own packages do not compile (as on Railway)" >&2; \
+    for pkg in agent gateway hermes_cli; do [ -d "$root/$pkg" ] || { echo "hermes_bytecode=no-package $pkg"; exit 1; }; done; \
+    $py -I -m compileall -q -j 0 "$root/agent" "$root/gateway" "$root/hermes_cli" "$root/agent/shell_hooks.py" "$adapter" \
+      || { echo hermes_bytecode=compile-failed; exit 1; }; \
+    echo hermes_bytecode=compiled
+
+# What the next steps need from the distribution: curl and ca-certificates for Bun's and Node's downloads (curl stays:
+# the approval hook's shim calls it at run time), xz-utils for Node's tarball, and build-essential for approval-md's
+# native module (better-sqlite3, compiled from its source). python3, which node-gyp also needs, is the base's own
+# /usr/bin/python3 (checked at the first step); it is not named here, so this step never upgrades the supervisor's
+# interpreter. The compilers stay in the image: removing them safely needs a built image to prove approval-md still
+# runs without them (README, "needs a built image").
+RUN set -eu; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends build-essential xz-utils ca-certificates curl; \
+    rm -rf /var/lib/apt/lists/*; \
+    for tool in curl sha256sum xz make g++ /usr/bin/python3; do \
+      command -v "$tool" >/dev/null || { echo "build_packages=missing $tool"; exit 1; }; \
+    done; \
+    echo build_packages=installed
+
+# Bun, exactly BUN_VERSION, at /opt/av-box/bin/bun (root's, 0755), outside the home: the control plane's install
+# runs `/opt/av-box/bin/bun` from the read-only checkout below. The release's bun-linux-x64.zip from GitHub, the
+# URL the control plane's checkpoint build uses, refused unless its sha256 is BUN_SHA256 (nothing the server sends
+# is trusted for its own hash), unpacked by the root interpreter's zipfile (no unzip package). x86_64 only.
+RUN set -eu; \
+    /usr/bin/python3 -I /opt/av-box/build/check_pins.py /opt/av-box/pins.env >&2; \
+    . /opt/av-box/pins.env; \
+    [ "$(uname -m)" = x86_64 ] || { echo "bun_install=arch-unsupported $(uname -m)"; exit 1; }; \
+    d="$(mktemp -d)"; \
+    curl -fsSL --retry 3 "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip" -o "$d/bun.zip"; \
+    [ "$(sha256sum "$d/bun.zip" | cut -d' ' -f1)" = "$BUN_SHA256" ] || { echo bun_install=sha-mismatch; exit 1; }; \
+    /usr/bin/python3 -I -c 'import sys, zipfile; open(sys.argv[2], "xb").write(zipfile.ZipFile(sys.argv[1]).read("bun-linux-x64/bun"))' "$d/bun.zip" "$d/bun" \
+      || { echo bun_install=unzip-failed; exit 1; }; \
+    install -d -o root -g root -m 0755 /opt/av-box/bin; \
+    install -o root -g root -m 0755 "$d/bun" /opt/av-box/bin/bun; \
+    rm -rf "$d"; \
+    got="$(/opt/av-box/bin/bun --version)" || { echo bun_install=not-runnable; exit 1; }; \
+    [ "$got" = "$BUN_VERSION" ] || { echo bun_install=version-mismatch; exit 1; }; \
+    echo bun_install=installed
+
+# Node for approval-md, as the control plane's checkpoint build installs it (nodeInstallCmd): exactly NODE_VERSION
+# from nodejs.org, refused unless the tarball's sha256 is NODE_SHA256, unpacked root-owned into /opt/node (every
+# folder above it root's and not group- or other-writable; a base that already has /opt/node is refused), no
+# setuid or setgid bit. The image's Node never replaces or repoints a Node the base already has: node, npm and npx
+# are linked into /usr/local/bin (where the hook's shim looks for node) only for a name that is not there yet; a
+# name the base has is kept untouched and logged, but only if it is safe: the entry and its fully resolved target
+# root's, the target a regular file not writable by group or other and not setuid or setgid, every folder on the
+# way to it root's and not writable by group or other (the walk the runuser and bash check does); else the build
+# fails, `node_install=base-node-unsafe <name>`. approval-md runs on /opt/node/bin/node by absolute path whatever
+# PATH says (next step). x86_64 only.
+RUN set -eu; \
+    umask 022; \
+    /usr/bin/python3 -I /opt/av-box/build/check_pins.py /opt/av-box/pins.env >&2; \
+    . /opt/av-box/pins.env; \
+    [ "$(uname -m)" = x86_64 ] || { echo "node_install=arch-unsupported $(uname -m)"; exit 1; }; \
+    d="$(mktemp -d)"; \
+    f="node-v${NODE_VERSION}-linux-x64.tar.xz"; \
+    curl -fsSL --retry 3 "https://nodejs.org/dist/v${NODE_VERSION}/$f" -o "$d/$f"; \
+    [ "$(sha256sum "$d/$f" | cut -d' ' -f1)" = "$NODE_SHA256" ] || { echo node_install=sha-mismatch; exit 1; }; \
+    for dir in / /opt; do \
+      [ -n "$(find "$dir" -maxdepth 0 -user root ! -perm -0020 ! -perm -0002 -print)" ] || { echo "node_install=unsafe-perms $dir"; exit 1; }; \
+    done; \
+    [ ! -e /opt/node ] && [ ! -L /opt/node ] || { echo node_install=opt-node-exists; exit 1; }; \
+    rm -rf /opt/node.new; \
+    mkdir -p /opt/node.new; \
+    tar -xJf "$d/$f" -C /opt/node.new --strip-components=1 --no-same-owner --no-same-permissions; \
+    mv /opt/node.new /opt/node; \
+    chown -R root:root /opt/node; \
+    chmod -R go-w,u-s,g-s /opt/node; \
+    for b in node npm npx; do \
+      if [ -e "/usr/local/bin/$b" ] || [ -L "/usr/local/bin/$b" ]; then \
+        echo "node_install: the base's /usr/local/bin/$b is kept" >&2; \
+        real="$(readlink -f "/usr/local/bin/$b")" && [ -f "$real" ] \
+          && [ "$(stat -c %u "/usr/local/bin/$b")" = 0 ] && [ "$(stat -c %u "$real")" = 0 ] \
+          && [ -z "$(find "$real" -maxdepth 0 -perm /6022)" ] \
+          || { echo "node_install=base-node-unsafe $b"; exit 1; }; \
+        path="$(dirname "$real")"; \
+        while :; do \
+          [ "$(stat -c %u "$path")" = 0 ] && [ -z "$(find "$path" -maxdepth 0 -perm /022)" ] \
+            || { echo "node_install=base-node-unsafe $b"; exit 1; }; \
+          [ "$path" = / ] && break; \
+          path="$(dirname "$path")"; \
+        done; \
+      else \
+        ln -s "/opt/node/bin/$b" "/usr/local/bin/$b"; \
+      fi; \
+    done; \
+    rm -rf "$d"; \
+    got="$(/opt/node/bin/node --version)"; \
+    [ "$got" = "v$NODE_VERSION" ] || { echo node_install=version-mismatch; exit 1; }; \
+    echo node_install=installed
+
+# approval-md, as the control plane's checkpoint build installs it (approvalMdInstallCmd), but under the image's own
+# Node: `npm pack` fetches exactly APPROVAL_MD_VERSION's registry tarball, refused unless its sha512 equals the
+# written APPROVAL_MD_INTEGRITY; only that checked file is installed, `npm install -g --prefix /opt/node`, root's
+# (/opt/node/lib/node_modules/approval-md; nothing of it is written beside a Node the base may have). npm is
+# /opt/node/bin/npm with /opt/node/bin first on PATH for this step only, so node-gyp and npm's children use this
+# Node too. No user npmrc, and the native module (better-sqlite3) compiled here from its published source rather
+# than an unpinned prebuilt binary; node-gyp builds against the headers the checked Node tarball carries
+# (npm_config_nodedir=/opt/node: no header download), and npm's cache goes to a temp folder that is removed. Then
+# /usr/local/bin/approval (the approvald loop's PATH and the hook look there) is written by
+# write_approval_wrapper.py: a root-owned 0755 sh wrapper that execs /opt/node/bin/node on the package's own bin
+# script by absolute path, whatever PATH says (no `env`). The version check and the capability check below run
+# through it. Refused: a command the base already has at that path, a CLI of another version, and any installed
+# file that is not root's, is group- or other-writable, setuid or setgid, or a link that leads nowhere.
+RUN set -eu; \
+    umask 022; \
+    /usr/bin/python3 -I /opt/av-box/build/check_pins.py /opt/av-box/pins.env >&2; \
+    . /opt/av-box/pins.env; \
+    export PATH="/opt/node/bin:$PATH"; \
+    export npm_config_update_notifier=false npm_config_fund=false npm_config_audit=false; \
+    export npm_config_userconfig=/dev/null npm_config_build_from_source=true; \
+    d="$(mktemp -d)"; \
+    [ -f /opt/node/include/node/node.h ] || { echo approval_md_install=no-headers; exit 1; }; \
+    export npm_config_cache="$d/npm-cache" npm_config_nodedir=/opt/node; \
+    (cd "$d" && /opt/node/bin/npm pack --silent "approval-md@$APPROVAL_MD_VERSION" >/dev/null); \
+    f="$d/approval-md-$APPROVAL_MD_VERSION.tgz"; \
+    [ -f "$f" ] || { echo approval_md_install=pack-failed; exit 1; }; \
+    got="$(/opt/node/bin/node -e 'const c=require("crypto"),f=require("fs");process.stdout.write("sha512-"+c.createHash("sha512").update(f.readFileSync(process.argv[1])).digest("base64"))' "$f")"; \
+    [ "$got" = "$APPROVAL_MD_INTEGRITY" ] || { echo approval_md_install=integrity-mismatch; exit 1; }; \
+    for dir in / /opt /opt/node /opt/node/lib; do \
+      [ -n "$(find "$dir" -maxdepth 0 -user root ! -perm -0020 ! -perm -0002 -print)" ] || { echo "approval_md_install=unsafe-perms $dir"; exit 1; }; \
+    done; \
+    /opt/node/bin/npm install -g --prefix /opt/node "$f"; \
+    chown -R root:root /opt/node/lib/node_modules/approval-md; \
+    chmod -R go-w,u-s,g-s /opt/node/lib/node_modules/approval-md; \
+    /usr/bin/python3 -I /opt/av-box/build/write_approval_wrapper.py /opt/node/lib/node_modules/approval-md /opt/node/bin/node /usr/local/bin/approval >&2; \
+    [ -n "$(find /usr/local/bin/approval -maxdepth 0 -type f -user root -group root -perm 0755 -print)" ] || { echo approval_md_install=wrapper-unsafe; exit 1; }; \
+    v="$(/usr/local/bin/approval --version)"; \
+    [ "$v" = "$APPROVAL_MD_VERSION" ] || { echo approval_md_install=version-mismatch; exit 1; }; \
+    w="$(find -L /opt/node /usr/local/bin/approval \( -type l -o ! -user root -o -perm -0020 -o -perm -0002 -o -perm -4000 -o -perm -2000 \) -print -quit)"; \
+    [ -z "$w" ] || { echo "approval_md_install=not-root-owned $w"; exit 1; }; \
+    rm -rf "$d"; \
+    echo approval_md_install=installed
+
+# The approvald system user: uid 10001 exactly (the supervisor's APPROVALD_UID, and the uid the hook checks the
+# socket's owner against), its own group, no home, no login shell. Refused: uid 10001 already someone else's (or
+# held twice), an approvald user of another uid, group or shell, a group named approvald with other members, and
+# hermes holding uid 10001 or approvald's group.
+RUN set -eu; \
+    if ! id -u approvald >/dev/null 2>&1; then \
+      if getent passwd 10001 >/dev/null; then echo "approvald_user=uid-taken $(getent passwd 10001 | cut -d: -f1)"; exit 1; fi; \
+      useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin -u 10001 approvald; \
+    fi; \
+    [ "$(id -u approvald)" = 10001 ] || { echo approvald_user=wrong-uid; exit 1; }; \
+    [ "$(cut -d: -f3 /etc/passwd | grep -cx 10001)" = 1 ] || { echo approvald_user=uid-shared; exit 1; }; \
+    [ "$(id -u hermes)" != 10001 ] || { echo approvald_user=user-is-hermes; exit 1; }; \
+    [ "$(id -gn approvald)" = approvald ] || { echo approvald_user=not-own-group; exit 1; }; \
+    [ "$(id -g approvald)" != "$(id -g hermes)" ] || { echo approvald_user=group-is-hermes; exit 1; }; \
+    [ -z "$(getent group approvald | cut -d: -f4)" ] || { echo approvald_user=group-has-members; exit 1; }; \
+    case "$(getent passwd approvald | cut -d: -f7)" in /usr/sbin/nologin|/sbin/nologin) ;; *) echo approvald_user=login-shell; exit 1;; esac; \
+    echo approvald_user=made
+
+# The control plane's launcher (`approval up` and `approval serve` under one process), a byte copy in
+# box-image/vendor/ whose sha256 is pinned (APPROVALD_LAUNCHER_SHA256) and checked before it is installed, as the
+# checkpoint build installs it (launcherInstallCmd): root:root 0755 at /opt/approvald/bin/approvald (the supervisor's
+# APPROVALD_BIN), each missing folder above it made root's 0755, the whole chain root's and not group- or
+# other-writable, the script's syntax checked by bash, no setuid bit.
+COPY --chown=root:root --chmod=0644 box-image/vendor/approvald-launcher.sh /opt/av-box/build/approvald-launcher.sh
+RUN set -eu; \
+    umask 022; \
+    /usr/bin/python3 -I /opt/av-box/build/check_pins.py /opt/av-box/pins.env >&2; \
+    . /opt/av-box/pins.env; \
+    src=/opt/av-box/build/approvald-launcher.sh; \
+    [ "$(sha256sum "$src" | cut -d' ' -f1)" = "$APPROVALD_LAUNCHER_SHA256" ] || { echo approvald_launcher=sha-mismatch; exit 1; }; \
+    for dir in /opt/approvald /opt/approvald/bin; do [ -d "$dir" ] || install -d -m 0755 -o root -g root "$dir"; done; \
+    for dir in / /opt /opt/approvald /opt/approvald/bin; do \
+      [ -n "$(find "$dir" -maxdepth 0 -user root ! -perm -0020 ! -perm -0002 -print)" ] || { echo "approvald_launcher=unsafe-perms $dir"; exit 1; }; \
+    done; \
+    /bin/bash -n "$src" || { echo approvald_launcher=syntax; exit 1; }; \
+    install -m 0755 -o root -g root "$src" /opt/approvald/bin/approvald; \
+    [ -n "$(find /opt/approvald/bin/approvald -maxdepth 0 -type f -user root -group root -perm 0755 -print)" ] || { echo approvald_launcher=unsafe-perms; exit 1; }; \
+    echo approvald_launcher=installed
+
+# approval-md offers every flag the launcher passes, and `serve` takes a unix socket (the image's approvald always
+# listens on one): `approval up --help` and `approval serve --help` run AS approvald from an empty environment with
+# the PATH the supervisor gives approvald, through the /usr/local/bin/approval wrapper (so on /opt/node's Node),
+# which also proves that uid can run the CLI (the checkpoint build's
+# approvalMdCapabilitiesCmd; check_approval_help.py holds its flag list). Needs no store.
+RUN set -eu; \
+    d="$(mktemp -d)"; \
+    /usr/sbin/runuser -u approvald -- env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 HOME=/nonexistent /usr/local/bin/approval up --help > "$d/up.txt"; \
+    /usr/sbin/runuser -u approvald -- env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 HOME=/nonexistent /usr/local/bin/approval serve --help > "$d/serve.txt"; \
+    /usr/bin/python3 -I /opt/av-box/build/check_approval_help.py "$d/up.txt" "$d/serve.txt"; \
+    rm -rf "$d"
+
+# The overlay: the build context (the repo root, less .dockerignore's list) at /opt/av-box/overlay, root's and
+# read-only for hermes. The control plane runs the install from here, as hermes (`cd /opt/av-box/overlay &&
+# /opt/av-box/bin/bun --no-env-file install/install.ts ...`). Its node_modules are installed here, at build, as root,
+# exactly as bun.lock pins them: without them Bun would fetch packages from the network on the install's first
+# import. OVERLAY_REF is the commit the context was checked out at (required, 40 hex; CI checks it equals the commit
+# it built) and goes to /opt/av-box/OVERLAY_REF (root's, 0644, one line), which the supervisor compares with the
+# ref the last install recorded on the volume.
+ARG OVERLAY_REF
+COPY --chown=root:root . /opt/av-box/overlay
+RUN set -eu; \
+    umask 022; \
+    /usr/bin/python3 -I /opt/av-box/build/check_pins.py /opt/av-box/pins.env --overlay-ref "$OVERLAY_REF" >&2; \
+    o=/opt/av-box/overlay; \
+    for need in package.json bun.lock install/install.ts workspace skills plugins; do \
+      [ -e "$o/$need" ] || { echo "overlay=incomplete $need"; exit 1; }; \
+    done; \
+    for never in .git node_modules; do \
+      [ ! -e "$o/$never" ] || { echo "overlay=context-has $never"; exit 1; }; \
+    done; \
+    d="$(mktemp -d)"; \
+    (cd "$o" && BUN_INSTALL_CACHE_DIR="$d" /opt/av-box/bin/bun install --frozen-lockfile --production --ignore-scripts --no-progress); \
+    rm -rf "$d"; \
+    [ -d "$o/node_modules" ] || { echo overlay=no-node-modules; exit 1; }; \
+    chown -R root:root "$o"; \
+    chmod -R go-w,u-s,g-s "$o"; \
+    printf '%s\n' "$OVERLAY_REF" > /opt/av-box/OVERLAY_REF; \
+    chown root:root /opt/av-box/OVERLAY_REF; \
+    chmod 0644 /opt/av-box/OVERLAY_REF; \
+    echo overlay=installed
+
+# Hygiene, the last step (the checkpoint build's rule, for an image; image_hygiene.py says what each finding means):
+# no approvald store, env file or token anywhere; no token-shaped file under /opt/av-box or /opt/approvald; no
+# setuid, setgid or file capability the base did not have (against the first step's record); and every tree this
+# build installs, the patched Hermes files with them, root's and not writable by group or other, with every folder
+# above each. No sudo rule and no privileged group for hermes or approvald.
+RUN set -eu; \
+    py=/opt/hermes/.venv/bin/python; \
+    root="$($py -I -c 'import os, hermes_cli; print(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))))')"; \
+    adapter="$($py -I -c 'import os, hermes_cli; d = os.environ.get("HERMES_BUNDLED_PLUGINS") or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))), "plugins"); print(os.path.join(d, "platforms", "telegram", "adapter.py"))')"; \
+    /usr/bin/python3 -I /opt/av-box/build/image_hygiene.py check /opt/av-box/build/baseline.json "$root/agent/shell_hooks.py" "$adapter"
+
+# No EXPOSE: the box has no listener. It polls; nothing dials in. approvald listens on a unix socket.
 # Fly sends SIGINT first; the supervisor handles SIGINT and SIGTERM alike (spec 4.1).
 STOPSIGNAL SIGINT
 
-# The supervisor is the first process, as root; it starts `hermes gateway run` as hermes with only
-# the variables named in hermes-env.names, HOME=/home/hermes (hermes's passwd home, whatever the runtime set)
-# and that home as its working directory. -I (isolated): no PYTHON* variable, no user site-packages, and not the
-# script's folder on sys.path; the supervisor imports only the standard library (box-image/tests/test_entrypoint.py).
+# The supervisor is the first process, as root; it starts approvald, then `hermes gateway run --external-supervisor`
+# as hermes with only the variables named in hermes-env.names, HOME=/home/hermes (hermes's passwd home, whatever the
+# runtime set) and that home as its working directory. -I (isolated): no PYTHON* variable, no user site-packages, and
+# not the script's folder on sys.path; the supervisor imports only the standard library (box-image/tests/
+# test_entrypoint.py).
 ENTRYPOINT ["/usr/bin/python3", "-I", "/opt/av-box/supervisor.py"]
