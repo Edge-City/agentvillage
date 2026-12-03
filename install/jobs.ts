@@ -40,11 +40,12 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import YAML from "yaml";
 
-import { dotenvValue } from "./config";
+import { dotenvValue, sleepModeOn } from "./config";
 import { hermesBin, hermesExecEnv } from "./hermes_cli";
 import {
   DIGEST_CRON_SPECS,
   PROACTIVE_SHIM,
+  SLEEP_PAUSED_REASON,
   type DigestCronSpec,
   type StoredCronJob,
   cronCreateArgs,
@@ -55,6 +56,7 @@ import {
   installedJobsPath,
   persistedEnvVar,
   readCronPromptBody,
+  recordSleepPaused,
   staleShapeFields,
   storedJobEnabled,
   templateCronSpec,
@@ -92,6 +94,8 @@ import {
   validateEntry,
 } from "../skills/index-network/scripts/job-settings";
 import { type HeldLock, LOCK_STALE_MS, holdsLock, tryAcquireLock } from "../skills/index-network/scripts/state-lock";
+import { readHolds } from "../skills/index-network/scripts/job-holds";
+import { writeHolds } from "../skills/index-network/scripts/pause-job";
 import { HERMES_TIMEOUT_MS, HermesTimeout, hermesRunner } from "../skills/index-network/scripts/hermes-cli";
 import {
   HERMES_JOB_ID_RE as HERMES_ID_RE,
@@ -694,6 +698,8 @@ function fleetDefaultCron(home: string, key: JobKey): ParsedCron {
 function setCommand(ctx: GuardedContext, req: SetRequest, applied: string[]): CommandResult {
   const { key, window, tz } = req;
   const policyKey = postVillageKeyForAction(key);
+  // v3 sleep mode (docs/sleep-mode.md): a running job would fire on Hermes's ticker; the control plane fires it.
+  if (req.enabled === true && sleepModeOn()) return refused("sleep-mode");
   if (req.enabled === true && policyKey && !postVillageAllowed(ctx.home, policyKey)) return refused("post-village-disabled");
   const job = theJob(ctx.home, key);
   if (isResult(job)) return job;
@@ -757,7 +763,28 @@ function setCommand(ctx: GuardedContext, req: SetRequest, applied: string[]): Co
       replaced = current.replaced;
     }
   }
-  // 3. Enabled is Hermes's pause state, the only place it is kept.
+  // 3. Enabled is Hermes's pause state, the only place it is kept, except under v3 sleep mode
+  // (docs/sleep-mode.md), where every job is paused on Hermes and that state no longer says what
+  // the admin wants: a disable is kept as an admin hold (`by: admin`), which `sleep.ts fire` refuses
+  // (`held`) and switching sleep mode off honours (install_index.ts resumeSleepPaused). Written
+  // first, so a pause that fails below still leaves the job held.
+  let held = false;
+  if (req.enabled === false && sleepModeOn()) {
+    const holds = readHolds(ctx.home);
+    if (holds.status !== "ok") return failed("holds-unreadable", { applied: [...applied] });
+    if (holds.holds.get(job.id)?.state !== "paused") {
+      holds.holds.set(job.id, { state: "paused", at: ctx.now.toISOString(), by: "admin" });
+      try {
+        ctx.guard(0);
+        writeHolds(ctx.home, holds.holds);
+      } catch (err) {
+        passUp(err);
+        return failed("hold-write-failed", { applied: [...applied] });
+      }
+      applied.push("hold");
+    }
+    held = true;
+  }
   let enabled = storedJobEnabled(job);
   const resume: Record<string, unknown> = {};
   if (req.enabled === true && policyKey && !postVillageAllowed(ctx.home, policyKey)) return failed("post-village-disabled", { applied: [...applied] });
@@ -808,6 +835,7 @@ function setCommand(ctx: GuardedContext, req: SetRequest, applied: string[]): Co
     changed: [...applied],
     ...(cron ? { schedule: cron.expr, adminSchedule: scheduleAdminManaged(key, readJobSettings(ctx.home)) } : scheduleOut(job)),
     enabled,
+    ...(held ? { held: true, sleepMode: true } : {}),
     window: delivery.window ? formatWindow(delivery.window) : null,
     tz: delivery.tz,
     ...(check ?? {}),
@@ -885,8 +913,12 @@ function addCommand(ctx: GuardedContext, req: AddRequest, applied: string[]): Co
     const promptBody = readCronPromptBody(spec, join(ctx.home, "skills")).trimEnd();
     if (found.jobs.length === 0) {
       const before = usableIds(ctx.home);
+      // v3 sleep mode (docs/sleep-mode.md): created paused, for the control plane to fire.
+      const sleep = sleepModeOn();
+      const createArgs = cronCreateArgs(spec, promptBody, ctx.home);
+      if (sleep && !createArgs.includes("--paused")) createArgs.push("--paused", "--paused-reason", SLEEP_PAUSED_REASON);
       try {
-        ctx.hermes(cronCreateArgs(spec, promptBody, ctx.home));
+        ctx.hermes(createArgs);
       } catch (err) {
         passUp(err);
         // A Hermes that created the job and then failed (or was killed) keeps its entry; otherwise none is left.
@@ -901,6 +933,9 @@ function addCommand(ctx: GuardedContext, req: AddRequest, applied: string[]): Co
       applied.push("create");
       id = created.id;
       if (postVillageKeyForAction(key) && storedJobEnabled(created)) return failed("post-village-paused-readback-mismatch", { applied: [...applied] });
+      if (sleep && storedJobEnabled(created)) return failed("sleep-paused-readback-mismatch", { applied: [...applied] });
+      // Listed so that switching sleep mode off runs it (install_index.ts resumeSleepPaused); a covered job keeps its own gate.
+      if (sleep && !postVillageKeyForAction(key)) recordSleepPaused(ctx.home, [created.id]);
       if (rawSchedule(created) !== cron.expr) return failed("schedule-readback-mismatch", { applied: [...applied] });
       writeIds(ctx, [...readInstalledIds(ctx.home), id]);
       result = "created";

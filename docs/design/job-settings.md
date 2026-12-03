@@ -240,6 +240,7 @@ worth retrying from one that is not. That is why exit 1 means "read back first",
 | `job-not-installed` | 2 | `job` | no Hermes job by that name: a default job needs a roll; a template job needs `add` | no |
 | `job-ambiguous` | 2 | `job`, `count` | two or more Hermes jobs carry the name | no; a person removes the extra one |
 | `job-unreadable` | 2 | `job` | a job by that name has an id that is not Hermes's (`^[0-9a-f]{12}$`). Nothing is acted on, and the id is never passed to Hermes or printed. For `preview` the job is `"preview"`. | no; a person looks (a roll removes a retired or preview name) |
+| `sleep-mode` | 2 | | `set --enabled true` on a box under `AV_SLEEP_MODE` (docs/sleep-mode.md): a running job would fire on Hermes's ticker, so jobs stay paused and the control plane runs one with `bun install/sleep.ts fire`. Nothing changed | no |
 | `not-team-tenant` | 3 | | `preview` on a tenant without `AV_TEAM_TENANT=1` (§5) | no |
 | `busy` | 4 | | the jobs lock is held | **yes** |
 | `hermes-failed` | 1 | `step`, `applied`; `removed` (remove), `resumeMayFire` (reanchor, or `enabled` when Hermes saved a resume over a missed slot) | a Hermes command exited non-zero. `step` is one of `schedule`, `enabled`, `reanchor`, `create`, `edit`, `remove`, `remove-previous`. | read back, then once |
@@ -250,6 +251,9 @@ worth retrying from one that is not. That is why exit 1 means "read back first",
 | `settings-write-failed` | 1 | `applied` | the settings file could not be written | read back, then once |
 | `prompt-missing`, `shim-missing` | 1 | `applied: []` | the overlay's prompt or shim is not installed. Nothing changed. | after a roll |
 | `job-not-found-after-create` | 1 | `applied` | Hermes said it created the job, but no new job with a valid id is in `jobs.json` | no; alert |
+| `holds-unreadable` | 1 | `applied: []` | `set --enabled false` under `AV_SLEEP_MODE`: the admin hold it places (docs/sleep-mode.md) could not be read first. Nothing changed | read back, then once |
+| `hold-write-failed` | 1 | `applied` | `set --enabled false` under `AV_SLEEP_MODE`: the admin hold could not be written | read back, then once |
+| `sleep-paused-readback-mismatch` | 1 | `applied` | under `AV_SLEEP_MODE`, `add` created the template job with `--paused` and Hermes holds it running | no; alert (the next roll pauses it) |
 | `schedule-readback-mismatch` | 1 | `applied` | after the edit or create, Hermes holds a schedule other than the canonical form sent | no; alert |
 | `fault` | 1 | `applied` | an unexpected error (a bug) | no; alert |
 

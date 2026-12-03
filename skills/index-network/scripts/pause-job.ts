@@ -270,8 +270,8 @@ export function holdsFileText(holds: Map<string, Hold>): string {
   return `${JSON.stringify(body)}\n`;
 }
 
-/** Replace the holds file whole: a temp file beside it, then a rename. */
-function writeHolds(home: string, holds: Map<string, Hold>): void {
+/** Replace the holds file whole: a temp file beside it, then a rename. Callers hold the jobs lock. */
+export function writeHolds(home: string, holds: Map<string, Hold>): void {
   const path = jobHoldsPath(home);
   const text = holdsFileText(holds);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -425,7 +425,10 @@ function changeCommand(
   const policyError = resumePolicyError();
   if (policyError) return refused(policyError, { label });
 
-  const wantEnabled = action === "resume";
+  // v3 sleep mode (docs/sleep-mode.md): every job stays paused on Hermes and the control plane fires it
+  // (install/sleep.ts fire, which honours the holds). A resume clears the hold only, and leaves the job paused.
+  const sleepResume = action === "resume" && sleepModeOnFor(home);
+  const wantEnabled = action === "resume" && !sleepResume;
   const willChange = (job: LabelJob): boolean => storedJobEnabled(job.raw) !== wantEnabled;
   // A resume also re-anchors a running job whose next run is already due: an
   // earlier run that resumed it and was cut off before its re-anchor (B1).
@@ -482,7 +485,7 @@ function changeCommand(
     const result: JobResult = { id: job.id, changed: false };
     if (willChange(job)) {
       try {
-        hermes(["cron", action, job.id]);
+        hermes(["cron", wantEnabled ? "resume" : "pause", job.id]);
       } catch (err) {
         // A Hermes that saved and then failed (or was killed) still changed the job: read back, and say so.
         if (enabledIs(home, job.id, wantEnabled)) {
@@ -585,7 +588,26 @@ function changeCommand(
     const { error, step } = failure;
     return failed(error, { ...(step ? { step } : {}), label, applied, ...tail, ...(holdError ? { holdError } : {}) });
   }
-  return ok({ action, label, jobs: results, ...tail });
+  return ok({ action, label, jobs: results, ...tail, ...(sleepResume ? { sleepMode: true } : {}) });
+}
+
+/**
+ * `AV_SLEEP_MODE` as install/config.ts sleepModeOn reads it: the process environment when present
+ * there (even blank), else `$HERMES_HOME/.env`; on only for 1, true, yes or on.
+ */
+export function sleepModeOnFor(home: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  let raw = env.AV_SLEEP_MODE;
+  if (raw === undefined) {
+    try {
+      for (const line of readFileSync(join(home, ".env"), "utf8").split("\n")) {
+        const match = line.match(/^\s*(?:export\s+)?AV_SLEEP_MODE\s*=\s*(.*)$/);
+        if (match) raw = match[1]!.trim().replace(/^["']|["']$/g, "");
+      }
+    } catch {
+      // no .env: off
+    }
+  }
+  return ["1", "true", "yes", "on"].includes((raw ?? "").trim().toLowerCase());
 }
 
 /** Each label (or the one asked for): whether it is installed, and each job's state and hold. Read-only: no lock, no Hermes. */
