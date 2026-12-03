@@ -17,6 +17,7 @@ In Agent Village v3 a resident's box is suspended or stopped when idle and woken
 | A resident's resume (`pause-job.ts resume`) | Clears the hold and resumes the job | Clears the hold only (`sleepMode: true` in the reply); the job stays paused and `fire` runs it |
 | `platforms.telegram.extra.drop_pending_on_cold_boot` | Written `false` only when absent | Forced `false`, over a hand-set value too, and in a top-level `telegram:` block, which Hermes reads first; a YAML merge key (`<<`) on that path is first folded into plain keys as Hermes's PyYAML merges it: the message that woke a stopped box is pending at its cold start. No router `base_url` is written: Hermes keeps polling Telegram |
 | The two zzz.bot jobs (`Edge — zzz pairs`, `Edge — zzz event autonomy`) | Their reconcilers' rules: paused when the post-village policy does not allow them, a previously enabled one kept when it does (`docs/past-village-scheduled-jobs.md`) | Opted into, never a default (spec v8 section 5): on the ticker only when the box's post-village policy names the job's own key (`zzz_pairs`, `zzz_event_autonomy`; the village-date default does not count, and a hold still binds), so `fire` never runs them and an opted-in one runs on Hermes's ticker while the box is awake. Otherwise paused by the install, kept paused by their reconcilers, and paused by `wake`'s and `quiesce`'s sweep when found running (`install/zzz_sleep_gate.ts`). Not listed in `sleep-paused.json`: only their reconcilers resume them |
+| `gateway.scale_to_zero.idle_timeout_minutes` (Hermes's idle tail before it suspends its own box) | Not read or written | Written from `AV_IDLE_TAIL_MIN` in the install's own environment (not `.env`): a whole number from 1 to 120; unset or empty writes 2; anything else writes 2 with one warning line. The other keys of `gateway` and `gateway.scale_to_zero` are kept (below, "The keep-awake lease") |
 | Hermes's Telegram adapter (`plugins/platforms/telegram/adapter.py`) | Not read or written | Patched so a 409 from the doorbell webhook keeps the backlog: by the box image's build, or at install where Hermes is writable (below) |
 
 ## The Telegram conflict patch
@@ -49,12 +50,13 @@ Run from the overlay checkout as the hermes user, with `HERMES_HOME` set, as for
 cd "$HOME/.hermes/edge-src" && bun install/sleep.ts <command>
 ```
 
-Each prints one JSON line. Exit codes: 0 done, 1 a step failed, 2 refused before anything changed, 4 busy (another job command holds the jobs lock; for `quiesce`, also work running).
+Each prints one JSON line. Exit codes: 0 done, 1 a step failed, 2 refused before anything changed, 4 busy (another job command holds the jobs lock; for `quiesce`, also work running; for `hold`, and `fire` under sleep mode, also Hermes going down, below).
 
 | Command | When | What |
 |---|---|---|
 | `jobs` | Any time | The jobs `fire` can run, read from `cron/jobs.json` now (below) |
-| `fire --job <name>` | At a wake slot | Runs one job once (below) |
+| `hold --for <s>` | Under sleep mode, as the first command after a wake, before `fire` | The keep-awake lease (below): holds the box awake for `s` seconds (1 to 3600) plus Hermes's idle timeout, or answers exit 4 when Hermes is already going down |
+| `fire --job <name>` | At a wake slot | Runs one job once (below); under sleep mode it holds its own lease while it runs |
 | `wake [pack arguments]` | Right after a box starts or resumes | First, every job `fire` can run that is found running on Hermes's ticker is paused and read back (a fire killed mid-run, a resume from outside the overlay), and so is a zzz.bot job found running that the policy does not opt into (above): `repaused` / `leftRunning` / `unconfirmed` (the store unreadable at the read back) / `notReached` (no time left, or the jobs lock no longer its own) in the reply when there were any, `pauseRunning: "busy"` when another job command held the lock, `"store-unreadable"` when `cron/jobs.json` could not be read. The sweep takes at most 45 s, under the lock's 150 s stale time. Under sleep mode it runs at every wake, with pack arguments or without. Then the knowledge step, with what is left of the wake's 120 s (at most the sync's own 90 s). With pack arguments: the community knowledge pack they name, whatever the sleep-mode switch says, and never the Edge City India sync (below). With none: nothing under sleep mode, where only a pack syncs; with sleep mode off, the Edge City India sync as before, when its last run (the newer of `knowledge/edge-india/_sync.json` `checked_at` and the `av-events/knowledge/sync.jsonl` time) is over 30 minutes old, or more than a minute in the future (an empty `KNOWLEDGE_SNAPSHOT_URL=` makes it a no-op, `unconfigured`). The whole wake ends within 120 s. Always exit 0 |
 | `quiesce` | Right before a suspend or stop, and at the end of each wake slot | First, whether work runs: busy, exit 4, and nothing flushed (below). Under sleep mode the wake's pause sweep runs first (at most 10 s), so no fireable job is left on Hermes's ticker under the suspend. Then `plugins/av-events/quiesce.py` in Hermes's Python: one memory snapshot pass now (content-addressed, so an unchanged workspace uploads nothing), then the buffered events sent until none waits, within what is left of 20 s; the wrapper kills the Python step 5 s later. Then the busy check once more. Safe twice. Run it no sooner than about 10 s after the last turn: it does not wait for Hermes's background memory review |
 
@@ -97,6 +99,8 @@ cd "$HOME/.hermes/edge-src" && export HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}
 | 2 | false | `changed-under-fire` | Nothing ran: the job's row, read last before the run under the jobs lock, failed a gate the first read passed, or is no longer the one row with the job's name and id (below). `reason` names the rule. The job is paused again |
 | 2 | false | `post-village-disabled`, `post-village-gates-unverified`, `held`, `holds-unreadable`, `pending-alert-off`, `job-not-installed`, `job-ambiguous` (two rows with the name, or a second row Hermes's `cron run` could take for the id: the same id, or a name equal to it), `job-unreadable`, `invalid-job`, `usage` | Refused before anything changed |
 | 4 | false | `busy` | Another job command holds the jobs lock; retry shortly |
+| 4 | false | (`busy: true`, `reason`: `draining` or `state-unreadable`) | Under sleep mode only: Hermes is going down, or its state cannot be read (the keep-awake lease, above). Nothing ran, nothing changed. Wake the box and fire again |
+| 1 | false | `lease-failed` | Under sleep mode only: the lease's touch failed (above). Nothing ran |
 
 Each reply with a job also carries `job` (its key), `id`, `outcome` and `paused` (the job's state at the end, read back: true under sleep mode unless the error says otherwise), and `ranBy` / `lastStatus` when the scheduler had the occurrence.
 
@@ -110,6 +114,32 @@ Each reply with a job also carries `job` (its key), `id`, `outcome` and `paused`
 - A pause reads back paused only when every row with the job's id is paused, so a second running row with the id is `left-running`.
 - A resume Hermes saved and then failed on, or that does not read back, is paused again before `fire` answers.
 - Run `fire` with `AV_COMMUNITY_TIMEZONE` and the box's other variables as Hermes has them (`.env` is read for the zone, `docs/deployment.md`).
+
+### The keep-awake lease
+
+Under sleep mode Hermes suspends its own box when it is idle (its scale-to-zero). Its idle rule does not see a job run by `fire`: `hermes cron run` is a separate process. Hermes does read two files, and the lease uses both (read at Hermes v2026.9.24):
+
+- `$HERMES_HOME/state/dashboard_clients.heartbeat`: its modified time counts as inbound activity. Hermes clamps a time in the future to its own "now" at every idle check, so a time set ahead holds the box awake until that time plus the idle timeout, with no process of ours alive. `install/sleep_lease.ts` exports the path (`HEARTBEAT_REL`).
+- `$HERMES_HOME/gateway_state.json`: Hermes writes `gateway_state: "draining"` before it starts to go down, and its normal word back if it abandons the sleep.
+
+**The lease:** set the heartbeat's time to now plus the lease's length, never moving it back, THEN read `gateway_state`. A touch that lands before Hermes's last idle check makes it abandon the sleep; one that lands after finds `draining` already on disk. **A lease is never moved back, by anyone, so it cannot be given back early:** another holder (a control-plane command that took its own, longer hold) may rely on the later time. A shorter lease over a longer one changes nothing.
+
+```sh
+bun install/sleep.ts hold --for 900
+```
+
+| Exit | Line | Meaning |
+|---|---|---|
+| 0 | `{"ok":true,"held_s":900,"until":"<ISO>"}` | The box stays awake until `until` plus the idle timeout (or a later time already set) |
+| 4 | `{"ok":false,"busy":true,"reason":"draining"}` | Hermes is going down: nothing may run. Wait, read the host, wake it and hold again. The touch stays: if Hermes abandons its sleep, the hold is in place |
+| 4 | `{"ok":false,"busy":true,"reason":"state-unreadable"}` | `gateway_state.json` could not be read or is not a JSON object (a link, over 64 KB), twice, 200 ms apart: treated as busy. A missing file is not draining (no gateway has run) |
+| 1 | `{"ok":false,"error":"lease-failed","reason":<word>}` | The touch failed: `lease-not-file` (a link, or not a regular file, at the heartbeat path; a link's target is never touched), `lease-not-dir` (`state` is not a real folder), or the filesystem's code |
+| 2 | `{"ok":false,"error":"usage"}` / `"sleep-mode-off"` | Not exactly `--for <s>` with `s` a whole number from 1 to 3600; or sleep mode is off. Nothing touched |
+
+- **`fire` holds its own lease under sleep mode,** before the jobs lock and before any Hermes step: the heartbeat set to now plus 60 s (`FIRE_LEASE_MS`), then the `draining` read, with the same exit 4 lines (nothing run, nothing changed, no lock taken) and exit 1 `lease-failed` (nothing run). While it lives it renews to now plus 60 s every 20 s, from a thread of its own process. At its end it stops renewing and does nothing else to the file. So `fire` holds 60 s at a time while it runs: a finished `fire` leaves at most 60 s, and a `fire` killed outright stops renewing, so its own lease ends at most 60 s later. A longer `hold` set before it stays. With sleep mode off `fire` takes no lease, as before.
+- **The file stays the agent's.** It is made with this process's owner; a lease taken as root gives the file (and a `state` folder it made) to the owner of `$HERMES_HOME`.
+- **The idle tail** is `gateway.scale_to_zero.idle_timeout_minutes`, written by the install under sleep mode from `AV_IDLE_TAIL_MIN` (default 2; above). A box is then awake for its lease plus that tail after its last work.
+- **What only a real box proves.** That the heartbeat holds a real Hermes awake, and that `draining` reaches the disk in time for the read after a touch, are proven only by a run on a real box: these tests use files, not a running Hermes.
 
 ### `jobs`
 
