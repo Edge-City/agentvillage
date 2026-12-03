@@ -231,7 +231,8 @@ RUN set -eu; \
 # (/opt/node/lib/node_modules/approval-md; nothing of it is written beside a Node the base may have). npm is
 # /opt/node/bin/npm with /opt/node/bin first on PATH for this step only, so node-gyp and npm's children use this
 # Node too. No user npmrc, and the native module (better-sqlite3) compiled here from its published source rather
-# than an unpinned prebuilt binary; npm's cache and node-gyp's headers go to a temp folder that is removed. Then
+# than an unpinned prebuilt binary; node-gyp builds against the headers the checked Node tarball carries
+# (npm_config_nodedir=/opt/node: no header download), and npm's cache goes to a temp folder that is removed. Then
 # /usr/local/bin/approval (the approvald loop's PATH and the hook look there) is written by
 # write_approval_wrapper.py: a root-owned 0755 sh wrapper that execs /opt/node/bin/node on the package's own bin
 # script by absolute path, whatever PATH says (no `env`). The version check and the capability check below run
@@ -245,7 +246,8 @@ RUN set -eu; \
     export npm_config_update_notifier=false npm_config_fund=false npm_config_audit=false; \
     export npm_config_userconfig=/dev/null npm_config_build_from_source=true; \
     d="$(mktemp -d)"; \
-    export npm_config_cache="$d/npm-cache" npm_config_devdir="$d/node-gyp"; \
+    [ -f /opt/node/include/node/node.h ] || { echo approval_md_install=no-headers; exit 1; }; \
+    export npm_config_cache="$d/npm-cache" npm_config_nodedir=/opt/node; \
     (cd "$d" && /opt/node/bin/npm pack --silent "approval-md@$APPROVAL_MD_VERSION" >/dev/null); \
     f="$d/approval-md-$APPROVAL_MD_VERSION.tgz"; \
     [ -f "$f" ] || { echo approval_md_install=pack-failed; exit 1; }; \

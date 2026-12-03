@@ -110,7 +110,8 @@ build on anything unexpected. In order:
    target a regular file not writable by group or other and not setuid or setgid, and every folder on the way to it
    root's and not writable by group or other. Otherwise the build fails, `node_install=base-node-unsafe <name>`. The
    hygiene step judges the three names again, whoever put them there (present: judged; absent: fine). approval-md is installed with `/opt/node/bin/npm --prefix /opt/node` (with `/opt/node/bin`
-   first on PATH for that step, so node-gyp builds against the same Node), and `/usr/local/bin/approval` is
+   first on PATH for that step, and `npm_config_nodedir=/opt/node`, so node-gyp builds against the same Node and the
+   headers its checked tarball carries, with no header download), and `/usr/local/bin/approval` is
    written as a wrapper (`#!/bin/sh`, then `exec /opt/node/bin/node <the bin script> "$@"`): no PATH lookup, no
    `env node`. The build refuses an `approval` command the base already has.
 8. `approvald_user`: uid 10001 exactly; refused if that uid is someone else's, if `hermes` holds it, or if an

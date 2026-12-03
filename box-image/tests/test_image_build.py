@@ -118,6 +118,8 @@ def test_the_shell_hooks_patch_is_judged_by_its_own_success_line():
     _, args = the_run("/opt/av-box/build/hermes-shell-hooks-fail-closed.py")
     assert 'out="$(/opt/hermes/.venv/bin/python -I "$patch" "$root")"' in args
     assert 'case "$out" in "shell_hooks_patch applied $root/agent/shell_hooks.py sha256="*) ;;' in args
+    # Anything else the script printed, with exit 0, fails the build: the other arm of the case.
+    assert '*) echo shell_hooks_patch=not-applied; exit 1;; esac' in args
     assert args.rstrip().endswith("echo shell_hooks_patch=applied")
 
 
@@ -181,6 +183,16 @@ def test_approval_md_is_installed_under_the_images_node_with_its_npm():
         assert prefix == "/opt/node/bin/", prefix
     assert "/opt/node/bin/node -e " in args
     assert "/usr/local/lib" not in DOCKERFILE.read_text()
+
+
+def test_the_native_module_builds_against_the_checked_nodes_own_headers():
+    """node-gyp takes Node's headers from /opt/node, the tarball whose sha256 the build checked, and downloads
+    none: nodedir is set before npm runs, the headers must be there, and no devdir (a download folder) is named."""
+    _, args = the_run("npm install -g --prefix /opt/node")
+    assert "npm_config_nodedir=/opt/node" in args and "npm_config_devdir" not in args
+    assert "[ -f /opt/node/include/node/node.h ] || { echo approval_md_install=no-headers; exit 1; }" in args
+    assert args.index("npm_config_nodedir=/opt/node") < args.index("/opt/node/bin/npm pack")
+    assert args.index("npm_config_nodedir=/opt/node") < args.index("/opt/node/bin/npm install -g")
 
 
 def test_approval_runs_through_the_wrapper_on_the_images_node():
