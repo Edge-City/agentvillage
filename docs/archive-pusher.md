@@ -144,7 +144,10 @@ message), each agent row inside a session so tied. The box's part:
   any role; rows of a session Hermes kept no chat id for (`dm_no_chat_id`); a resident row Hermes kept no relay id for
   (`dm_no_relay_id`: a message merged into another's turn or steered into a running one), and with it that batch's
   rows of its session; a resident row the relay did not deliver there, or whose id another row already used
-  (`dm_untied`); a label the control plane does not know (`row_label_unknown`). Owed rows of a closed interval are not
+  (`dm_untied`); a resident row whose stored text is not the text the relay delivered (`dm_content_mismatch`: Hermes
+  merged queued messages, stripped a leading timestamp, put a placeholder for an attachment, or the redaction cut a URL
+  or a span), or whose time is not from the delivery on (`dm_time_mismatch`); a label the control plane does not know
+  (`row_label_unknown`). Owed rows of a closed interval are not
   served again: a new grant's rewind re-sends them and they are owed again under it.
 
 ## Reading the store (7.0)

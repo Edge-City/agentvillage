@@ -15,6 +15,8 @@ import { createHash, createHmac } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 
 const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
+/** cp relay-outbound.js normalizeDmText: line ends as LF, NFC, outer white space trimmed. */
+const normalizeDmText = (t: string) => String(t ?? "").replace(/\r\n?/g, "\n").normalize("NFC").trim();
 const LINE_KEYS = new Set(["id", "session_id", "role", "content", "timestamp", "platform", "chat_type", "session_started_at", "lineage_root", "lineage_cut"]);
 const SESSION = /^[A-Za-z0-9_.:@-]{1,128}$/;
 
@@ -64,7 +66,7 @@ export class FakeIntake {
    * session tied (now, or in `tied`) to that conversation. Refused per row, counted in the fresh receipt (left_out), not
    * stored; agent rows of an untied session are OWED (below). null: no proof (a cp without it: every line kept).
    */
-  dmProof: { provable: string[]; delivered: Set<string>; bound: Map<string, string>; tied: Map<string, string> } | null = null;
+  dmProof: { provable: string[]; delivered: Map<string, { content: string; at: number }>; bound: Map<string, string>; tied: Map<string, string> } | null = null;
   /** What the cp owes the box (lead RULED L74751), by "<from>-<to>-<grant>": the sessions, the next supplement, the turn. */
   owed = new Map<string, { from: number; to: number; grant: string; sessions: Set<string>; next: number; owedAt: number; triedAt: number | null }>();
   /** OWED_PER_ANSWER as the cp has it. */
@@ -91,13 +93,16 @@ export class FakeIntake {
 
   /** The per-row proof on (the cp at #738 round 2). */
   proofOn(): NonNullable<FakeIntake["dmProof"]> {
-    this.dmProof ??= { provable: ["discord"], delivered: new Set(), bound: new Map(), tied: new Map() };
+    this.dmProof ??= { provable: ["discord"], delivered: new Map(), bound: new Map(), tied: new Map() };
     return this.dmProof;
   }
 
-  /** The relay delivered message `relayId` to the box in that DM (relay-outbound.js note writes relay_dm_deliveries). */
-  recordDelivery(platform: string, chat: string, relayId: string): void {
-    this.proofOn().delivered.add(`${platform}\n${chat}\n${relayId}`);
+  /**
+   * The relay delivered message `relayId`, with `text`, to the box in that DM at `atMs` (relay-outbound.js note writes
+   * relay_dm_deliveries: the id, a keyed hash of the text normalized as relay-outbound.js normalizeDmText does, the time).
+   */
+  recordDelivery(platform: string, chat: string, relayId: string, text: string, atMs: number = this.clock()): void {
+    this.proofOn().delivered.set(`${platform}\n${chat}\n${relayId}`, { content: normalizeDmText(text), at: atMs });
   }
 
   /** Every line the estate holds, in object order. */
@@ -287,7 +292,11 @@ export class FakeIntake {
         const d = `${conv}\n${relayId}`;
         const bind = `${sid}\n${m.id}`;
         const bound = proof.bound.get(d);
-        if (!proof.delivered.has(d) || (bound !== undefined && bound !== bind) || (proof.tied.has(sid) && proof.tied.get(sid) !== conv)) { untied.add(sid); out("dm_untied"); continue; }
+        const rec = proof.delivered.get(d);
+        if (!rec || (bound !== undefined && bound !== bind) || (proof.tied.has(sid) && proof.tied.get(sid) !== conv)) { untied.add(sid); out("dm_untied"); continue; }
+        if (rec.content !== normalizeDmText(String(m.content))) { untied.add(sid); out("dm_content_mismatch"); continue; }
+        const ts = (m.timestamp as number) * 1000;
+        if (!(ts >= rec.at - 5 * 60_000 && ts <= rec.at + 48 * 3600_000)) { untied.add(sid); out("dm_time_mismatch"); continue; }
         keep.add(i);
         tiedNow.set(sid, conv);
         if (bound === undefined) binds.push([d, bind]);

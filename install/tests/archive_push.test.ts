@@ -996,7 +996,7 @@ let relayNext = 7_000_000;
 /** A resident's DM row the relay delivered: its relay id kept by Hermes (platform_message_id), and the relay's record of it. */
 const delivered = (b: ReturnType<typeof box>, session: string, chat: string, t: number, content = words(session)) => {
   const relayId = String((relayNext += 1));
-  b.intake.recordDelivery("discord", chat, relayId);
+  b.intake.recordDelivery("discord", chat, relayId, content, t * 1000);
   return b.store.add({ session_id: session, role: "user", content, timestamp: t, platform_message_id: relayId });
 };
 
@@ -1201,4 +1201,22 @@ test("an owed entry the box no longer holds (Hermes deleted the session) is sent
   expect([empty.plain, empty.status]).toEqual(["", 200]);
   expect([...b.intake.owed.keys()].sort()).toEqual(["0-1-1", "1-2-1", "2-3-1"]);
   expect(statusOf(b).left_out.dm_platform_unprovable).toBe(1);
+});
+
+test("the security fold: a resident row whose stored text is not what the relay delivered under its id is refused (dm_content_mismatch) and never owed; the text the relay delivered, as Hermes stores it, is admitted", async () => {
+  const b = box();
+  b.intake.proofOn();
+  const t = sec(NOW) - 60;
+  const chat = chatId();
+  b.store.session({ id: "disc-dm", source: "discord", chat_type: "dm", chat_id: chat });
+  const ok = delivered(b, "disc-dm", chat, t);
+  const relayId = String((relayNext += 1));
+  b.intake.recordDelivery("discord", chat, relayId, "the words the relay delivered", t * 1000);
+  b.store.add({ session_id: "disc-dm", role: "user", content: "other words under that id", timestamp: t, platform_message_id: relayId });
+  b.intake.grant("1");
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect(statusOf(b).left_out.dm_content_mismatch).toBe(1);
+  expect(b.intake.lines().map((l) => l.id)).toEqual([]); // all or none of the session's batch rows
+  expect(b.intake.owed.size).toBe(0);
+  expect(ok).toBe(1);
 });
