@@ -64,7 +64,8 @@ export class FakeIntake {
    * `provable`, typed exactly `dm`, its session's chat id sent (dm_chats); each resident row's relay id (dm_msgs) among
    * `delivered` ("<platform>\n<chat>\n<relay id>", the relay's record) and unbound or bound to this row; each agent row in a
    * session tied (now, or in `tied`) to that conversation. Refused per row, counted in the fresh receipt (left_out), not
-   * stored; agent rows of an untied session are OWED (below). null: no proof (a cp without it: every line kept).
+   * stored; an untied resident row refuses itself only (cp lead RULED L75100 (1)); agent rows of a session not tied are
+   * OWED (below). null: no proof (a cp without it: every line kept).
    */
   dmProof: { provable: string[]; delivered: Map<string, { content: string; at: number }>; bound: Map<string, string>; tied: Map<string, string> } | null = null;
   /** What the cp owes the box (lead RULED L74751), by "<from>-<to>-<grant>": the sessions, the next supplement, the turn. */
@@ -284,7 +285,6 @@ export class FakeIntake {
       const out = (code: string) => { left[code] = (left[code] ?? 0) + 1; };
       const chatOf = (m: Record<string, unknown>) => (chats as Record<string, string>)[m.session_id as string];
       const keep = new Set<number>();
-      const untied = new Set<string>();
       const tiedNow = new Map<string, string>();
       const pending: number[] = [];
       lines.forEach((m, i) => {
@@ -300,16 +300,16 @@ export class FakeIntake {
         const sid = m.session_id as string;
         const conv = `${m.platform}\n${chatOf(m)}`;
         const relayId = (msgs as Record<string, string>)[String(m.id)];
-        if (relayId === undefined) { untied.add(sid); out("dm_no_relay_id"); continue; }
+        if (relayId === undefined) { out("dm_no_relay_id"); continue; }
         const d = `${conv}\n${relayId}`;
         const bind = `${sid}\n${m.id}`;
         const bound = proof.bound.get(d);
         const rec = proof.delivered.get(d);
-        if (!rec || (bound !== undefined && bound !== bind) || (proof.tied.has(sid) && proof.tied.get(sid) !== conv)) { untied.add(sid); out("dm_untied"); continue; }
-        if (rec.content !== normalizeDmText(String(m.content))) { untied.add(sid); out("dm_content_mismatch"); continue; }
+        if (!rec || (bound !== undefined && bound !== bind) || (proof.tied.has(sid) && proof.tied.get(sid) !== conv)) { out("dm_untied"); continue; }
+        if (rec.content !== normalizeDmText(String(m.content))) { out("dm_content_mismatch"); continue; }
         // no time window on the tie (cp lead ANSWER L74805 (3)); the consent limits on the relay's own delivery time
-        if (reach !== null && !(rec.at >= reach)) { untied.add(sid); out("dm_delivered_before_reach"); continue; }
-        if ((answer.take.withdrawn_gaps ?? []).some((g) => rec.at >= Date.parse(g.from) && rec.at < Date.parse(g.to))) { untied.add(sid); out("dm_delivered_in_gap"); continue; }
+        if (reach !== null && !(rec.at >= reach)) { out("dm_delivered_before_reach"); continue; }
+        if ((answer.take.withdrawn_gaps ?? []).some((g) => rec.at >= Date.parse(g.from) && rec.at < Date.parse(g.to))) { out("dm_delivered_in_gap"); continue; }
         keep.add(i);
         tiedNow.set(sid, conv);
         if (bound === undefined) binds.push([d, bind]);
@@ -319,12 +319,11 @@ export class FakeIntake {
         if (m.role === "user") continue;
         const sid = m.session_id as string;
         const conv = `${m.platform}\n${chatOf(m)}`;
-        if (untied.has(sid) || (proof.tied.has(sid) && proof.tied.get(sid) !== conv)) out("dm_untied");
+        if (proof.tied.has(sid) && proof.tied.get(sid) !== conv) out("dm_untied");
         else if (proof.tied.get(sid) === conv || tiedNow.get(sid) === conv) keep.add(i);
         else { out("dm_unproven"); owes.add(sid); }
       }
-      for (const i of [...keep]) if (untied.has(lines[i]!.session_id as string)) { keep.delete(i); out("dm_untied"); }
-      for (const [sid, conv] of tiedNow) if (!untied.has(sid)) ties.push([sid, conv]);
+      for (const [sid, conv] of tiedNow) ties.push([sid, conv]);
       const idx = [...keep].sort((x, y) => x - y);
       for (const i of idx) pays.add(lines[i]!.session_id as string);
       if (idx.length !== lines.length) {

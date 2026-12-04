@@ -63,7 +63,8 @@
  *   resident's own Telegram user id, is never sent (review-b L74763 S2). The refusal is per row and counted (the
  *   receipt's `left_out`, tallied into the status); the mark moves past the batch, so no later row waits on another.
  *   WHAT COMES BACK (lead RULED L74751): the control plane, not the box, keeps what is owed: the agent rows of a session
- *   not yet tied (the agent wrote first, the resident has not answered). Each take answer lists some of it (`owed`,
+ *   not yet tied (the agent wrote first, the resident has not answered, or every resident row of the session in that
+ *   batch was refused: cp lead RULED L75100 (1)). Each take answer lists some of it (`owed`,
  *   least recently tried first) with the supplement number to use; after its forward delta each run answers up to
  *   OWED_PER_RUN entries with a SUPPLEMENT (an idle run too, after asking): the same marks, only the owed sessions' rows, read again from the store, and
  *   `supplement: n`. The box keeps nothing for it: no list in the mark file, nothing to evict, a lost answer loses
@@ -71,11 +72,14 @@
  *   WHAT NEVER COMES BACK (each counted in the status's left_out): rows off the provable platforms (Telegram and every
  *   other: `dm_platform_unprovable`); Discord rows typed group, thread, channel, forum or untyped (`dm_unproven_label`);
  *   rows of a session Hermes kept no chat id for (`dm_no_chat_id`); resident rows Hermes kept no relay id for (a message
- *   merged into another's turn, or a steer: `dm_no_relay_id`), and with them that batch's rows of their session; rows the
- *   relay never delivered there (`dm_untied`); resident rows the relay delivered before the take's reach_from or inside a
- *   withdrawn gap (`dm_delivered_before_reach`, `dm_delivered_in_gap`: no other time window, cp lead ANSWER L74805 (3));
- *   rows with a label the control plane does not know (`row_label_unknown`). India's av2 Telegram rows are among the
- *   first: India's archive is its own path (lead ANSWER L74805 (5)).
+ *   merged into another's turn, or a steer: `dm_no_relay_id`); rows the relay never delivered there, or of a session tied
+ *   to another conversation (`dm_untied`); resident rows whose text is not what the relay delivered
+ *   (`dm_content_mismatch`); resident rows the relay delivered before the take's reach_from or inside a withdrawn gap
+ *   (`dm_delivered_before_reach`, `dm_delivered_in_gap`: no other time window, cp lead ANSWER L74805 (3)); rows with a
+ *   label the control plane does not know (`row_label_unknown`). Each of the five resident-row codes refuses that row
+ *   only (cp lead RULED L75100 (1)): its session's tied rows are admitted, and a session left with no tied resident row
+ *   has its agent rows owed (above), not lost. India's av2 Telegram rows are `dm_platform_unprovable`: India's archive
+ *   is its own path (lead ANSWER L74805 (5)).
  *   Only a new grant's rewind sends any of them again, and the same rules apply then.
  * - Each line carries `lineage_root`, the root of its session's parent_session_id chain (archive_store.ts lineageRoot,
  *   lead ANSWER L74302 (3)), and `lineage_cut: true` when that walk broke (counted in the status). Each rows request
@@ -353,15 +357,24 @@ export function historyRetentionDays(home: string, managed: string | null | type
   if (rest !== "") return RETENTION_UNREADABLE;
   const keys = new Map<string, string>();
   let indent: number | null = null;
+  let under: string | null = null; // the key of `sessions:` whose value a deeper line would continue
   for (const line of lines.slice(at + 1)) {
     if (/^\s*(#.*)?$/.test(line)) continue;
     const lead = line.length - line.trimStart().length;
     if (lead === 0) break; // the next top-level key
     if (/^\s*\t/.test(line)) return RETENTION_UNREADABLE;
     indent ??= lead;
-    if (lead !== indent) { if (lead > indent) continue; return RETENTION_UNREADABLE; } // a deeper value of another key; a shallower one: unreadable
+    if (lead !== indent) {
+      if (lead < indent) return RETENTION_UNREADABLE; // a shallower line: unreadable
+      // a deeper line is part of the value of the key before it (YAML: a multi-line plain scalar, a nested block): under
+      // another key, skipped; under auto_prune or retention_days, this reader cannot read that value (review-b VERDICT
+      // L75094 S4: `auto_prune:` then an indented `true` or `"${PRUNE}"`, `retention_days: 3` then an indented `0`)
+      if (under === "auto_prune" || under === "retention_days") return RETENTION_UNREADABLE;
+      continue;
+    }
     const m = /^\s+([A-Za-z_][A-Za-z0-9_]*)\s*:(?:\s+(.*?))?\s*$/.exec(line.replace(/\s+#.*$/, ""));
     if (!m) return RETENTION_UNREADABLE;
+    under = m[1]!;
     if (m[1] !== "auto_prune" && m[1] !== "retention_days") continue;
     if (keys.has(m[1]!)) return RETENTION_UNREADABLE;
     // `${VAR}`, quoted or not: Hermes expands it (config.py:1604) to a value this reader cannot know (Codex HOLD L74971)

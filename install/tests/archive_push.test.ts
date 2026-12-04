@@ -1217,7 +1217,7 @@ test("an owed entry the box no longer holds (Hermes deleted the session) is sent
   expect(statusOf(b).left_out.dm_platform_unprovable).toBe(1);
 });
 
-test("the security fold: a resident row whose stored text is not what the relay delivered under its id is refused (dm_content_mismatch) and never owed; the text the relay delivered, as Hermes stores it, is admitted", async () => {
+test("the security fold, and lead RULED L75100 (1) (review-b VERDICT L75094 S1): a resident row whose stored text is not what the relay delivered under its id is refused (dm_content_mismatch) and never owed, and refuses only itself: the tied resident row of its session and the agent row are admitted; a session whose only resident row is so refused has its agent row owed, not lost, and supplement 1 brings it once the resident writes again, with no new grant (mutant: the session refused whole, in the fake as in the cp)", async () => {
   const b = box();
   b.intake.proofOn();
   const t = sec(NOW) - 60;
@@ -1227,12 +1227,27 @@ test("the security fold: a resident row whose stored text is not what the relay 
   const relayId = String((relayNext += 1));
   b.intake.recordDelivery("discord", chat, relayId, "the words the relay delivered", t * 1000);
   b.store.add({ session_id: "disc-dm", role: "user", content: "other words under that id", timestamp: t, platform_message_id: relayId });
+  const answer = b.store.add({ session_id: "disc-dm", role: "assistant", content: words("answer"), timestamp: t + 1 });
+  // a second session whose only resident row is changed (the redaction cut a URL): its agent row is owed
+  const chat2 = chatId();
+  b.store.session({ id: "disc-cut", source: "discord", chat_type: "dm", chat_id: chat2 });
+  const cutId = String((relayNext += 1));
+  b.intake.recordDelivery("discord", chat2, cutId, "see the link I sent", t * 1000);
+  const cut = b.store.add({ session_id: "disc-cut", role: "user", content: "see the link I sent [link removed]", timestamp: t + 2, platform_message_id: cutId });
+  const owedAnswer = b.store.add({ session_id: "disc-cut", role: "assistant", content: words("owed"), timestamp: t + 3 });
   b.intake.grant("1");
   expect((await pushRun(b.ctx())).code).toBe("done");
-  expect(statusOf(b).left_out.dm_content_mismatch).toBe(1);
-  expect(b.intake.lines().map((l) => l.id)).toEqual([]); // all or none of the session's batch rows
+  expect([statusOf(b).left_out.dm_content_mismatch, statusOf(b).left_out.dm_unproven]).toEqual([2, 1]);
+  expect(b.intake.lines().map((l) => l.id)).toEqual([ok, answer]); // the refused row only; its session's tied rows kept
+  expect(b.mark()).toBe(owedAnswer);
+  expect([...b.intake.owed.values()].map((o) => [o.from, o.to, [...o.sessions], o.next])).toEqual([[0, owedAnswer, ["disc-cut"], 1]]);
+  // the resident writes again in that session: the run's delta ties it, then supplement 1 admits the owed agent row
+  const again = delivered(b, "disc-cut", chat2, t + 4);
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect(b.intake.lines().map((l) => l.id)).toEqual([ok, answer, again, owedAnswer]);
+  expect(b.intake.objects.at(-1)!.supplement).toBe(1);
   expect(b.intake.owed.size).toBe(0);
-  expect(ok).toBe(1);
+  expect(cut).toBeLessThan(owedAnswer);
 });
 
 // ── Codex VERDICT L74804 H3: idle runs fetch and serve what is owed; the watcher's owed cadence ───────────────────────
@@ -1523,6 +1538,15 @@ test("lead ANSWER L74842 (1): the box's history retention as the pinned Hermes r
     ["sessions:\n  auto_prune: \"${PRUNE}\"\n", U], // Codex HOLD L74971: quoted, still expanded by Hermes
     ["sessions:\n  auto_prune: '${PRUNE}'\n  retention_days: 30\n", U],
     ["sessions:\n  auto_prune: true\n  retention_days: '${DAYS}'\n", U],
+    // review-b VERDICT L75094 S4: a deeper line after a retention key continues that key's value (a multi-line plain
+    // scalar or a nested block), which this reader cannot read; after another key it is skipped; a comment is no value
+    ["sessions:\n  auto_prune:\n    true\n", U], // Hermes reads true and prunes
+    ["sessions:\n  auto_prune:\n    \"${PRUNE}\"\n", U], // expanded by Hermes
+    ["sessions:\n  auto_prune: false\n    x\n", U], // Hermes reads the string "false x", true
+    ["sessions:\n  retention_days: 3\n    0\n", U], // Hermes cannot read "3 0" as a whole number
+    ["sessions:\n  retention_days:\n    - 30\n", U],
+    ["sessions:\n  auto_prune: true\n    # a note\n  retention_days: 30\n", 30],
+    ["sessions:\n  retention_days: 30\n  extra:\n    auto_prune: false\n", 30],
   ];
   for (const [text, want] of cases) {
     writeFileSync(cfg, text);
@@ -1622,6 +1646,34 @@ test("lead ANSWER L74871 (3): a managed-scope config.yaml (Hermes managed_scope.
   expect(offers.length).toBeGreaterThanOrEqual(1);
   for (const o of offers) expect([(o.body as Record<string, unknown>).retention_unreadable, "retention_days" in (o.body as object)]).toEqual([true, false]);
   expect(b.intake.retentionDays).toBe("unreadable");
+});
+
+test("review-b VERDICT L75094 S5 (lead ANSWER L74871 (3)): the box's own config.yaml that cannot be looked up (a name too long; a home this process cannot search) or cannot be read (mode 000) is unreadable and counted, never read as absent (Hermes's 90); only ENOENT is absent (mutants m04b, m04c: either read as 90)", () => {
+  const U = RETENTION_UNREADABLE;
+  // a stat error other than ENOENT, whoever runs the test: ENAMETOOLONG
+  expect(historyRetentionDays(join(scratch(), "h".repeat(300)), null)).toBe(U);
+  // no file at all: absent, Hermes's default
+  expect(historyRetentionDays(scratch(), null)).toBe(HERMES_RETENTION_DAYS_DEFAULT);
+  const home = join(scratch(), "home");
+  mkdirSync(home);
+  const cfg = join(home, "config.yaml");
+  writeFileSync(cfg, "sessions:\n  retention_days: 200\n");
+  expect(historyRetentionDays(home, null)).toBe(200);
+  // a real EACCES on the lookup: the home cannot be searched
+  chmodSync(home, 0o000);
+  try {
+    expect(historyRetentionDays(home, null)).toBe(U);
+  } finally {
+    chmodSync(home, 0o700);
+  }
+  // the file is there and cannot be read
+  chmodSync(cfg, 0o000);
+  try {
+    expect(historyRetentionDays(home, null)).toBe(U);
+  } finally {
+    chmodSync(cfg, 0o600);
+  }
+  expect(historyRetentionDays(home, null)).toBe(200);
 });
 
 // ── Codex HOLD L74971: a managed scope that cannot be looked up is unknown, never absent ─────────────────────────────

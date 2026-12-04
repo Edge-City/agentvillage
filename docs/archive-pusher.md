@@ -159,7 +159,8 @@ message), each agent row inside a session so tied. The box's part:
 - **A refused row moves the mark.** The refusal is per row and counted on the receipt (`left_out`, tallied into the
   status); the batch's other rows are written, and the mark moves past the whole batch, so no later row waits.
 - **What comes back: what is owed.** The only refusal that can change is an agent row whose session is not tied yet
-  (`dm_unproven`: the agent wrote first and the resident has not answered). The control plane keeps it, per batch
+  (`dm_unproven`: the agent wrote first and the resident has not answered, or every resident row of its session in
+  that batch was refused, below). The control plane keeps it, per batch
   (`archive_owed`), recorded with the batch's own confirm: the box keeps nothing, so nothing on the box can be evicted
   or lost with a receipt. Each take answer lists some of it (`owed`: `{ from, to, sessions, supplement }`, at most 8,
   the entries a supplement can pay now first, each part least recently tried first, and `owed_count`; an entry expires
@@ -173,14 +174,18 @@ message), each agent row inside a session so tied. The box's part:
   them again, under the same rules): rows off the provable platforms, Telegram and every other
   (`dm_platform_unprovable`); Discord rows typed group, thread, channel or forum, or untyped (`dm_unproven_label`), at
   any role; rows of a session Hermes kept no chat id for (`dm_no_chat_id`); a resident row Hermes kept no relay id for
-  (`dm_no_relay_id`: a message merged into another's turn or steered into a running one), and with it that batch's
-  rows of its session; a resident row the relay did not deliver there, or whose id another row already used
-  (`dm_untied`); a resident row whose stored text is not the text the relay delivered (`dm_content_mismatch`: Hermes
-  merged queued messages, stripped a leading timestamp, put a placeholder for an attachment, or the redaction cut a URL
-  or a span); a resident row the relay delivered before the take's `reach_from` or inside one of its withdrawn gaps
-  (`dm_delivered_before_reach`, `dm_delivered_in_gap`: the consent limits read on the relay's own delivery time; there
-  is no other time window on the tie, so a row Hermes stamped long after or before its delivery is provable); a label
-  the control plane does not know (`row_label_unknown`). Every row off Discord is refused, so Edge City India's av2
+  (`dm_no_relay_id`: a message merged into another's turn or steered into a running one); a resident row the relay did
+  not deliver there, or whose id another row already used, or whose session is tied to another conversation
+  (`dm_untied`, and with the last its session's agent rows); a resident row whose stored text is not the text the
+  relay delivered (`dm_content_mismatch`: Hermes merged queued messages, stripped a leading timestamp, put a placeholder
+  for an attachment, or the redaction cut a URL or a span); a resident row the relay delivered before the take's
+  `reach_from` or inside one of its withdrawn gaps (`dm_delivered_before_reach`, `dm_delivered_in_gap`: the consent
+  limits read on the relay's own delivery time; there is no other time window on the tie, so a row Hermes stamped long
+  after or before its delivery is provable); a label the control plane does not know (`row_label_unknown`). Each of
+  the five resident-row codes (`dm_no_relay_id`, `dm_untied`, `dm_content_mismatch`, `dm_delivered_before_reach`,
+  `dm_delivered_in_gap`) refuses that row only (cp lead RULED L75100 (1)): a tied resident row of the same session in
+  the batch is admitted, and so are its agent rows; a session left with no tied resident row has its agent rows owed
+  (`dm_unproven`, above), not lost. Every row off Discord is refused, so Edge City India's av2
   Telegram rows never enter this intake: India's archive is its own path (lead ANSWER L74805 (5), N9). Owed rows of a closed interval are not
   served again: a new grant's rewind re-sends them and they are owed again under it.
 
