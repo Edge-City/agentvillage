@@ -407,13 +407,19 @@ function readStatus(home: string, now: Date): Status {
   return s;
 }
 
-/** A switch-on run refused for relay-only: its reason counted and kept as the last (never a value, only a code). */
-export function noteRelayRefusal(home: string, env: NodeJS.ProcessEnv, now: Date = new Date()): string | null {
-  if (!archiveSwitchWordOn(env)) return null; // the switch is off: not a refusal
-  const code = relayOffReason(env, home);
-  if (!code) return null;
+/** The reason a switch-on box is refused for relay-only, or null (the switch word off, or the box relay-only). */
+export const relayRefusalReason = (env: NodeJS.ProcessEnv, home: string): string | null => (archiveSwitchWordOn(env) ? relayOffReason(env, home) : null);
+
+/** A refusal counted into the status file on its own (callers that hold no run's status snapshot). */
+export function noteRelayRefusalCode(home: string, code: string, now: Date = new Date()): void {
   const s = readStatus(home, now);
   writeStatus(home, { ...s, relay_refused: { ...s.relay_refused, [code]: (s.relay_refused?.[code] ?? 0) + 1 }, last_relay_refusal: { code, at: now.toISOString() } });
+}
+
+/** A switch-on box refused for relay-only: its reason counted and kept as the last (never a value, only a code). */
+export function noteRelayRefusal(home: string, env: NodeJS.ProcessEnv, now: Date = new Date()): string | null {
+  const code = relayRefusalReason(env, home);
+  if (code) noteRelayRefusalCode(home, code, now);
   return code;
 }
 
@@ -666,6 +672,8 @@ export interface RunResult {
   batches: number;
   /** held_young: when the held rows are old enough to be discarded by the next `wait`. */
   holdUntilMs?: number;
+  /** archive_push_off because the box stopped reading as relay-only (archive_option.ts relayOffReason). */
+  reason?: string;
 }
 
 export interface PushContext {
@@ -682,6 +690,11 @@ export interface PushContext {
    * sent (`archive_push_off`), and the watcher ends. Absent (tests): always on.
    */
   stillOn?: () => boolean;
+  /**
+   * Why `stillOn` said no, when the switch word is on and the box no longer reads as relay-only (review-b L74573 N1,
+   * L74581, Codex L74582): a code, counted into the run's own status (never a second writer of the status file).
+   */
+  offReason?: () => string | null;
 }
 
 const defaultRead = (home: string, mark: number, limit: number): StoreRow[] => {
@@ -745,7 +758,19 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     return answer;
   };
 
-  const off = (): boolean => ctx.stillOn !== undefined && !ctx.stillOn();
+  let offCode: string | null = null;
+  const off = (): boolean => {
+    if (ctx.stillOn === undefined || ctx.stillOn()) return false;
+    const code = ctx.offReason?.() ?? null;
+    if (code) {
+      // into this run's own status, which finish() writes: a separate write would be overwritten by it (Codex L74582)
+      status.relay_refused = { ...status.relay_refused, [code]: (status.relay_refused?.[code] ?? 0) + 1 };
+      status.last_relay_refusal = { code, at: new Date(clock()).toISOString() };
+      offCode = code;
+    }
+    return true;
+  };
+  const offResult = (): RunResult => ({ code: "archive_push_off", retryable: false, batches, ...(offCode ? { reason: offCode } : {}) });
   /** A store error ends the run; one the pusher refuses (not a busy or a timeout) is counted (S3). */
   const storeEnd = (err: unknown): RunResult => {
     const code = err instanceof StoreReadError ? err.code : "store_read_failed";
@@ -753,7 +778,7 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     if (!retryable) status.store_refused = { ...status.store_refused, [code]: (status.store_refused?.[code] ?? 0) + 1 };
     return finish({ code, retryable, batches });
   };
-  if (off()) return finish({ code: "archive_push_off", retryable: false, batches });
+  if (off()) return finish(offResult());
   if (opts.emptyOffer) {
     // S3 (review-b VERDICT L74480): a store the pusher refuses (Hermes left it out of WAL on a WAL-reset SQLite, or its
     // tables are not Hermes's, ...) sends nothing, not even the start's empty offer, which would keep the control
@@ -771,7 +796,7 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
 
   let limit = MAX_ROWS;
   while (batches < MAX_BATCHES_PER_RUN) {
-    if (off()) return finish({ code: "archive_push_off", retryable: false, batches });
+    if (off()) return finish(offResult());
     let rows: StoreRow[];
     try {
       rows = read(ctx.home, state.mark, limit);
@@ -878,7 +903,12 @@ export async function trigger(deps: TriggerDeps, kind: "start" | "turn"): Promis
   let last: RunResult = { code: "lock_busy", retryable: true, batches: 0 };
   for (let attempt = 0; attempt <= RETRY_MS.length; attempt += 1) {
     if (attempt > 0) await sleep(RETRY_MS[attempt - 1]!);
-    if (deps.stillOn && !deps.stillOn()) return { code: "archive_push_off", retryable: false, batches: 0, attempts: attempt, lease };
+    if (deps.stillOn && !deps.stillOn()) {
+      // no run holds a status snapshot here (the lock is not taken yet): the refusal is written on its own
+      const reason = deps.offReason?.() ?? null;
+      if (reason) noteRelayRefusalCode(deps.home, reason, new Date(clock()));
+      return { code: "archive_push_off", retryable: false, batches: 0, attempts: attempt, lease, ...(reason ? { reason } : {}) };
+    }
     const lock = await waitLock(deps.home, deps.lockWaitMs ?? 0, sleep, clock);
     if (!lock) {
       last = { code: "lock_busy", retryable: false, batches: 0 };
@@ -1037,13 +1067,9 @@ export async function runArchiveCommand(argv: string[], env: NodeJS.ProcessEnv =
   const redaction = "error" in loaded ? null : loaded;
   if ("error" in loaded) console.error(`archive-push: redaction code=${loaded.error}`);
   const deps: TriggerDeps = { home, post: signedPost(relay), redaction, lockWaitMs: command === "start" ? START_LOCK_WAIT_MS : 0,
-    stillOn: () => {
-      if (archivePushOn(env, home)) return true;
-      noteRelayRefusal(home, env);
-      return false;
-    } };
+    stillOn: () => archivePushOn(env, home), offReason: () => relayRefusalReason(env, home) };
   const r = await trigger(deps, command === "start" ? "start" : "turn");
-  const out = { ok: !r.retryable && !r.code.startsWith("http_") && !["network", "answer_invalid", "receipt_invalid", "archive_push_off"].includes(r.code), code: r.code, batches: r.batches, attempts: r.attempts };
+  const out = { ok: !r.retryable && !r.code.startsWith("http_") && !["network", "answer_invalid", "receipt_invalid", "archive_push_off"].includes(r.code), code: r.code, ...(r.reason ? { reason: r.reason } : {}), batches: r.batches, attempts: r.attempts };
   if (command === "start" && !rest.includes("--no-watch")) {
     const watcher = tryFileLock(join(ownDir(home, "state"), "archive.watch"));
     if (watcher) {

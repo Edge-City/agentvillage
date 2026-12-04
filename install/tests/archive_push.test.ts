@@ -870,6 +870,11 @@ test.if(VENDORED)("N1 (review-b VERDICT L74480): the command's own wiring re-rea
   try {
     const r = await runArchiveCommand(["push"], env, b.home);
     expect([r.out.code, b.intake.objects.length, b.mark()]).toEqual(["archive_push_off", 1, 500]);
+    // the mid-run refusal is named in the answer and kept in the status the run itself writes (Codex L74582: a
+    // separate write was overwritten by the run's finish)
+    expect(r.out.reason).toBe("allow_direct_dotenv");
+    const st = JSON.parse(readFileSync(join(b.home, "av-events", "archive-status.json"), "utf8"));
+    expect([st.relay_refused, st.last_relay_refusal?.code, st.mark]).toEqual([{ allow_direct_dotenv: 1 }, "allow_direct_dotenv", 500]);
   } finally {
     globalThis.fetch = realFetch;
   }

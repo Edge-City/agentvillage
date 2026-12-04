@@ -70,7 +70,7 @@ test("byte-equal off: a wake's result is returned as it is, nothing spawned; on,
   const before = JSON.stringify(result);
   const spawned: unknown[] = [];
   const spy = (env: NodeJS.ProcessEnv) => { spawned.push(env); return "spawned"; };
-  for (const env of [{}, { [ARCHIVE_PUSH_ENV]: "1" }, { ...RELAY }, { ...RELAY, [ARCHIVE_PUSH_ENV]: "0" }]) {
+  for (const env of [{}, { ...RELAY }, { ...RELAY, [ARCHIVE_PUSH_ENV]: "0" }]) {
     const out = await withArchivePush(result, env, spy);
     expect(out).toBe(result);
     expect(JSON.stringify(out)).toBe(before);
@@ -176,6 +176,28 @@ test("N1 (review-b VERDICT L74573, lead ANSWER L74575): with the switch word on,
     expect(noteRelayRefusal(home, on, new Date("2026-12-04T12:01:00Z"))).toBe("relay_in_config");
     expect(status().relay_refused).toEqual({ relay_in_config: 2 });
     expect(JSON.stringify(status())).not.toContain("enabled");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("N1 on the wake (review-b VERDICT L74581): the switch word on but the box not relay-only: the wake, the only automatic entry, notes the refusal by reason in archive-status.json and its line says archive relay-refused:<reason>; nothing is spawned; the switch word off stays byte-equal (mutant: the wake returns before noting)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "av-test-archive-option-wake-"));
+  try {
+    const result: Result = { code: 0, out: { ok: true } };
+    const spawned: unknown[] = [];
+    const spy = (env: NodeJS.ProcessEnv) => { spawned.push(env); return "spawned"; };
+    const noUrl = await withArchivePush(result, { [ARCHIVE_PUSH_ENV]: "1" }, spy, home);
+    expect(noUrl.out.archive).toBe("relay-refused:relay_url_unset");
+    writeFileSync(join(home, "config.yaml"), "platforms:\n  relay:\n    enabled: false\n");
+    const cfg = await withArchivePush(result, { ...RELAY, [ARCHIVE_PUSH_ENV]: "1" }, spy, home);
+    expect(cfg.out.archive).toBe("relay-refused:relay_in_config");
+    expect(spawned).toEqual([]);
+    const st = JSON.parse(readFileSync(join(home, "av-events", "archive-status.json"), "utf8"));
+    expect([st.relay_refused, st.last_relay_refusal.code]).toEqual([{ relay_url_unset: 1, relay_in_config: 1 }, "relay_in_config"]);
+    // the switch word off: byte-equal, nothing written
+    const off = await withArchivePush(result, { ...RELAY }, spy, home);
+    expect(off).toBe(result);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

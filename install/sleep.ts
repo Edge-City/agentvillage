@@ -43,7 +43,7 @@ import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { archivePushOn } from "./archive_option";
+import { archivePushOn, archiveSwitchWordOn } from "./archive_option";
 import { sleepModeOn } from "./config";
 import { hermesBin, hermesExecEnv } from "./hermes_cli";
 import { resolveHermesPython } from "./install_approval";
@@ -1217,8 +1217,20 @@ export const QUIESCE_STEP_TIMEOUT_EXIT = 3;
  * added: the wake is exactly what it was. Never fails the wake.
  */
 export async function withArchivePush(result: Result, env: NodeJS.ProcessEnv = process.env,
-  spawnStart?: (env: NodeJS.ProcessEnv) => string): Promise<Result> {
-  if (!archivePushOn(env)) return result;
+  spawnStart?: (env: NodeJS.ProcessEnv) => string, home: string = hermesHome()): Promise<Result> {
+  if (!archivePushOn(env, home)) {
+    // the switch word on but the box not relay-only: the wake is the only automatic entry, so the refusal is noted
+    // here, by reason, and the wake line says so (review-b VERDICT L74581); the switch word off: exactly as before
+    if (!archiveSwitchWordOn(env)) return result;
+    let archive = "relay-refused";
+    try {
+      const reason = (await import("./archive_push")).noteRelayRefusal(home, env);
+      if (reason) archive = `relay-refused:${reason}`;
+    } catch {
+      archive = "relay-refused";
+    }
+    return { ...result, out: { ...result.out, archive } };
+  }
   let archive: string;
   try {
     archive = (spawnStart ?? (await import("./archive_push")).spawnStart)(env);
