@@ -294,6 +294,14 @@ def test_refuses_to_start_hermes_as_root_or_as_an_unknown_user(tmp_path):
 
 
 def test_no_listener():
+    """No port and no network code. Since v3 O1b the one listener is the Fly proxy's unix-domain socket, which the
+    supervisor binds at FLY_PROXY_SOCK for that child alone (test_fly_setup.py holds the rest)."""
+    import re
     src = SUPERVISOR.read_text()
-    for word in ["socket", "http", "asyncio", "bind(", "listen("]:
+    for word in ["http", "asyncio", "AF_INET", "SOCK_DGRAM"]:
         assert word not in src
+    assert re.findall(r"\bbind\(", src) == ["bind("] and "listener.bind(FLY_PROXY_SOCK)" in src
+    assert re.findall(r"\blisten\(", src) == ["listen("] and "listener.listen(FLY_PROXY_BACKLOG)" in src
+    # The socket module is used for that one listener and nothing else: no other call, constant or import form.
+    assert set(re.findall(r"\bsocket\.(\w+)", src)) == {"socket", "AF_UNIX", "SOCK_STREAM"}
+    assert not re.search(r"^\s*from\s+socket\b", src, re.M)
