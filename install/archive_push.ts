@@ -274,55 +274,88 @@ const YAML_TRUE = /^(yes|Yes|YES|true|True|TRUE|on|On|ON)$/;
 const YAML_FALSE = /^(no|No|NO|false|False|FALSE|off|Off|OFF)$/;
 
 /**
+ * What the pusher sends when it cannot read the box's retention (lead ANSWER L74871 (3)): `retention_unreadable: true`
+ * in the offer, no `retention_days`. The control plane keeps the box's owed entries 90 days and counts the box on its
+ * status read.
+ */
+export const RETENTION_UNREADABLE = "unreadable" as const;
+export type BoxRetention = number | null | typeof RETENTION_UNREADABLE;
+
+/**
+ * Hermes's managed scope (v2026.9.24 hermes_cli/managed_scope.py:45 get_managed_dir: `$HERMES_MANAGED_DIR` when non-empty
+ * and a directory, else /etc/hermes when a directory), whose config.yaml load_config merges over the user's
+ * (hermes_cli/config.py:2029). Its path, or null when there is no scope.
+ */
+export function hermesManagedConfig(env: NodeJS.ProcessEnv = process.env): string | null {
+  const override = (env.HERMES_MANAGED_DIR ?? "").trim();
+  const dir = override !== "" ? override : "/etc/hermes";
+  try {
+    return statSync(dir).isDirectory() ? join(dir, "config.yaml") : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * THE BOX'S HISTORY RETENTION, as the pinned Hermes reads it (lead ANSWER L74842 (1)): how many days the store keeps an
  * ended session's messages, so how long a supplement can still be served. Hermes v2026.9.24 prunes at each gateway start
  * (gateway/run.py:4723 `_load_full_config().get("sessions") or {}`; :4733-4734 `maybe_auto_prune_and_vacuum(
  * retention_days=int(_sess_cfg.get("retention_days", 90)))`, only when `sessions.auto_prune` is true, :4732), reading
  * `$HERMES_HOME/config.yaml` over its defaults (hermes_cli/config.py:2028 load_config; :1508 _deep_merge: an unset key
  * keeps the default, an empty section is the defaults; config_defaults.py:2236 auto_prune True, :2245 retention_days 90);
- * a negative retention skips the prune (hermes_state_maintenance.py:396). Not read: a managed-scope config over it and
- * `${VAR}` expansion (both read here as not known). Returns:
+ * a negative retention skips the prune (hermes_state_maintenance.py:396). Returns one of three (lead ANSWER L74871 (3)):
  *   a whole number of days: what the store keeps (no file, or no `sessions` key: the default, 90);
- *   null: the store prunes nothing (auto_prune false, or a negative retention), so it keeps its history;
- *   undefined: not known (a file this reader cannot read: a flow mapping, a duplicate key, an anchor, a value that is
- *   not a plain whole number or boolean, a link, a larger file): nothing is sent, and the control plane keeps its own 90.
+ *   null: auto_prune off (or a negative retention): the store prunes nothing, so it keeps its history;
+ *   RETENTION_UNREADABLE: this reader cannot tell. A config.yaml it cannot read: a flow mapping, a duplicate key, an
+ *   anchor, `${VAR}` (Hermes expands it; this reader does not), a value that is not a plain whole number or boolean, a
+ *   link, a larger file. Or a managed-scope config.yaml present (hermesManagedConfig: Hermes merges it over the user's,
+ *   and this reader does not read it). The offer then says `retention_unreadable: true`; the control plane keeps its
+ *   own 90 days and counts the box on its status read.
  * Read by text, as archive_option.ts reads the relay's files: this script stays package-free. The control plane bounds
  * whatever is sent (archive-records.js OWED_EXPIRE_MS below, OWED_EXPIRE_MAX_MS above), so a wrong read can neither
  * shorten an owed entry's life below 90 days nor keep it for ever.
  */
-export function historyRetentionDays(home: string): number | null | undefined {
+export function historyRetentionDays(home: string, managed: string | null = hermesManagedConfig()): BoxRetention {
+  if (managed !== null) {
+    try {
+      lstatSync(managed);
+      return RETENTION_UNREADABLE; // a managed-scope config.yaml: merged over the user's by Hermes, not read here
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") return RETENTION_UNREADABLE;
+    }
+  }
   const path = join(home, "config.yaml");
   let meta;
   try {
     meta = lstatSync(path);
   } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "ENOENT" ? HERMES_RETENTION_DAYS_DEFAULT : undefined;
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? HERMES_RETENTION_DAYS_DEFAULT : RETENTION_UNREADABLE;
   }
-  if (!meta.isFile() || meta.size > CONFIG_MAX_BYTES) return undefined;
+  if (!meta.isFile() || meta.size > CONFIG_MAX_BYTES) return RETENTION_UNREADABLE;
   const text = readSmall(path, CONFIG_MAX_BYTES);
-  if (text === null) return undefined;
+  if (text === null) return RETENTION_UNREADABLE;
   const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
   // the top-level `sessions:` key: exactly one, a block mapping (nothing after the colon but a comment)
   const tops = lines.map((l, i) => [l, i] as const).filter(([l]) => /^["']?sessions["']?\s*:/.test(l));
   if (tops.length === 0) return HERMES_RETENTION_DAYS_DEFAULT;
-  if (tops.length > 1 || !/^sessions\s*:/.test(tops[0]![0])) return undefined;
+  if (tops.length > 1 || !/^sessions\s*:/.test(tops[0]![0])) return RETENTION_UNREADABLE;
   const [head, at] = tops[0]!;
   const rest = head.replace(/^sessions\s*:/, "").replace(/\s+#.*$/, "").trim();
   if (rest === "~" || rest === "null" || rest === "{}") return HERMES_RETENTION_DAYS_DEFAULT; // `or {}`: the defaults
-  if (rest !== "") return undefined;
+  if (rest !== "") return RETENTION_UNREADABLE;
   const keys = new Map<string, string>();
   let indent: number | null = null;
   for (const line of lines.slice(at + 1)) {
     if (/^\s*(#.*)?$/.test(line)) continue;
     const lead = line.length - line.trimStart().length;
     if (lead === 0) break; // the next top-level key
-    if (/^\s*\t/.test(line)) return undefined;
+    if (/^\s*\t/.test(line)) return RETENTION_UNREADABLE;
     indent ??= lead;
-    if (lead !== indent) { if (lead > indent) continue; return undefined; } // a deeper value of another key; a shallower one: unreadable
+    if (lead !== indent) { if (lead > indent) continue; return RETENTION_UNREADABLE; } // a deeper value of another key; a shallower one: unreadable
     const m = /^\s+([A-Za-z_][A-Za-z0-9_]*)\s*:(?:\s+(.*?))?\s*$/.exec(line.replace(/\s+#.*$/, ""));
-    if (!m) return undefined;
+    if (!m) return RETENTION_UNREADABLE;
     if (m[1] !== "auto_prune" && m[1] !== "retention_days") continue;
-    if (keys.has(m[1]!)) return undefined;
+    if (keys.has(m[1]!)) return RETENTION_UNREADABLE;
     keys.set(m[1]!, m[2] ?? "");
   }
   const prune = keys.get("auto_prune");
@@ -330,11 +363,11 @@ export function historyRetentionDays(home: string): number | null | undefined {
     const quoted = /^(["'])(.*)\1$/.exec(prune);
     // Hermes tests the value's truth (`if not cfg.get("auto_prune")`): a quoted string is true unless empty
     if (quoted ? quoted[2] === "" : YAML_FALSE.test(prune) || /^(|~|null|Null|NULL)$/.test(prune)) return null;
-    if (!quoted && !YAML_TRUE.test(prune)) return undefined;
+    if (!quoted && !YAML_TRUE.test(prune)) return RETENTION_UNREADABLE;
   }
   const days = keys.get("retention_days")?.replace(/^(["'])(.*)\1$/, "$2"); // int("365") is 365
   if (days === undefined) return HERMES_RETENTION_DAYS_DEFAULT;
-  if (!/^-?[0-9]{1,9}$/.test(days)) return undefined;
+  if (!/^-?[0-9]{1,9}$/.test(days)) return RETENTION_UNREADABLE;
   const n = Number(days);
   return n < 0 ? null : n;
 }
@@ -902,8 +935,8 @@ export interface PushContext {
    * L74581, Codex L74582): a code, counted into the run's own status (never a second writer of the status file).
    */
   offReason?: () => string | null;
-  /** The box's history retention in days, null for none, undefined when not known (default: historyRetentionDays(home)). */
-  retention?: () => number | null | undefined;
+  /** The box's history retention: days, null for none, RETENTION_UNREADABLE when not readable (default: historyRetentionDays(home)). */
+  retention?: () => BoxRetention;
 }
 
 const defaultRead = (home: string, mark: number, limit: number): StoreRow[] => {
@@ -972,9 +1005,10 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean; fe
     return "new";
   };
   // the box's history retention (lead ANSWER L74842 (1)), read once a run and sent in every offer: the control plane keeps
-  // an owed entry while the store can still serve it (max(90 days, this), bounded); not known: not sent
+  // an owed entry while the store can still serve it (max(90 days, this), bounded). Unreadable (lead ANSWER L74871 (3)):
+  // said as such, never as a number or as none, so the control plane keeps 90 days and counts the box
   const retention = (ctx.retention ?? (() => historyRetentionDays(ctx.home)))();
-  const kept = retention === undefined ? {} : { retention_days: retention };
+  const kept = retention === RETENTION_UNREADABLE ? { retention_unreadable: true } : { retention_days: retention };
   const offer = async (body: Record<string, unknown>): Promise<Answer | RunResult> => {
     const res = await ctx.post(OFFER_PATH, { ...body, ...kept });
     if ("error" in res) return { code: "network", retryable: true, batches };

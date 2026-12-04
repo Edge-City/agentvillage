@@ -91,9 +91,12 @@ sleeps with an unpushed delta exactly as without one: it goes after the next wak
 - **The box's history retention (lead ANSWER L74842 (1)).** Every offer carries `retention_days`: how many days the
   box's Hermes keeps an ended session's messages, read once a run from `$HERMES_HOME/config.yaml` as Hermes v2026.9.24
   reads it (`sessions.retention_days`, default 90; `null` when `sessions.auto_prune` is off or the retention negative:
-  the store keeps its history; `install/archive_push.ts` `historyRetentionDays`, which cites the Hermes lines). A file
-  the pusher's text reader cannot read sends no key. The control plane keeps the box's owed entries for max(90 days,
-  these days), never longer than 365 days.
+  the store keeps its history; `install/archive_push.ts` `historyRetentionDays`, which cites the Hermes lines). When
+  the pusher cannot read it (lead ANSWER L74871 (3): a `config.yaml` its text reader does not parse, such as a flow
+  mapping or `${VAR}`, or a managed-scope `config.yaml` in `$HERMES_MANAGED_DIR` or `/etc/hermes`, which Hermes merges
+  over the box's own), the offer says `retention_unreadable: true` instead, with no `retention_days`. The control plane
+  keeps the box's owed entries for max(90 days, these days), never longer than 365 days; an unreadable box's for 90
+  days, and it counts the box on its status read.
 
 The first attempt of a trigger takes the overlay's keep-awake lease for 30 seconds (`sleep.ts hold --for 30`, under
 sleep mode), once it holds the pusher's lock: a trigger that finds another pusher at work takes no lease while it

@@ -75,8 +75,8 @@ export class FakeIntake {
   dmProvable: string[] = ["discord"];
   /** Rows requests that carried no proof capability are refused 409 (the cp's DM_PROOF_VERSION). */
   requireProof = true;
-  /** The box's history retention as its latest offer said it (undefined: never said). */
-  retentionDays: number | null | undefined = undefined;
+  /** The box's history retention as its latest offer said it ("unreadable": retention_unreadable; undefined: never said). */
+  retentionDays: number | null | "unreadable" | undefined = undefined;
   private tick = 0;
 
   constructor(tenant: string, secret: string, clock: () => number) {
@@ -157,7 +157,10 @@ export class FakeIntake {
     if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || to < from || !Array.isArray(sessions)) return [400, { code: "marks_invalid" }];
     // the box's history retention (cp archive-intake.js validOffer, lead ANSWER L74842 (1)): a whole number of days or null
     if ("retention_days" in b && !(b.retention_days === null || (Number.isSafeInteger(b.retention_days) && (b.retention_days as number) >= 0))) return [400, { code: "retention_days_invalid" }];
+    // the box could not read it (lead ANSWER L74871 (3)): `retention_unreadable: true` alone, never beside retention_days
+    if ("retention_unreadable" in b && (b.retention_unreadable !== true || "retention_days" in b)) return [400, { code: "retention_days_invalid" }];
     if ("retention_days" in b) this.retentionDays = b.retention_days as number | null;
+    if (b.retention_unreadable === true) this.retentionDays = "unreadable";
     for (const s of sessions) {
       if (Object.keys(s).some((k) => !["session_id", "platform", "started_at", "first_id", "last_id", "count", "oldest_at", "newest_at", "chat_type"].includes(k))) return [400, { code: "sessions_invalid" }];
       if ((s.first_id as number) <= from || (s.last_id as number) > to || (s.count as number) < 1) return [400, { code: "sessions_invalid" }];

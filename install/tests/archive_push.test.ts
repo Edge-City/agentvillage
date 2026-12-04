@@ -16,7 +16,7 @@ import {
   LOCK_REL, connectorBase, formBatch, pushRun, readMark, relayFor, relayFromEnv, runArchiveCommand, sign, signedPost, signedString, tryFileLock, trigger, watch,
   takenLines, parseAnswer, processIdentity, type LeaseAnswer, type Post, type PushContext,
   DM_PROOF_VERSION, OWED_PER_RUN, OWED_IDLE_MIN_MS, OWED_IDLE_MAX_MS, dmProvable, type RunResult,
-  HERMES_RETENTION_DAYS_DEFAULT, historyRetentionDays,
+  HERMES_RETENTION_DAYS_DEFAULT, historyRetentionDays, hermesManagedConfig, RETENTION_UNREADABLE, type BoxRetention,
 } from "../archive_push";
 import { loadRedaction, moduleSha, REDACTION_PIN, redactionDir, type Redaction } from "../archive_redaction";
 import { LINEAGE_MAX_DEPTH, lineageRoot, StoreReadError, storePath, withStore } from "../archive_store";
@@ -1492,11 +1492,12 @@ function hermesReads(text: string): number | null | "no_pyyaml" {
   return out === "null" ? null : Number(out);
 }
 
-test("lead ANSWER L74842 (1): the box's history retention as the pinned Hermes reads it: no config.yaml or no sessions key is Hermes's default (90); sessions.retention_days in days; auto_prune off (or a negative retention) is null, the store keeps its history; what this reader cannot read is not known; each known answer is Hermes's own (PyYAML over its defaults, when present) (mutant: the box's retention ignored)", () => {
+test("lead ANSWER L74842 (1): the box's history retention as the pinned Hermes reads it: no config.yaml or no sessions key is Hermes's default (90); sessions.retention_days in days; auto_prune off (or a negative retention) is null, the store keeps its history; what this reader cannot read is RETENTION_UNREADABLE (lead ANSWER L74871 (3)); each known answer is Hermes's own (PyYAML over its defaults, when present) (mutant: the box's retention ignored)", () => {
   const home = scratch();
   const cfg = join(home, "config.yaml");
-  expect(historyRetentionDays(home)).toBe(HERMES_RETENTION_DAYS_DEFAULT);
-  const cases: [string, number | null | undefined][] = [
+  expect(historyRetentionDays(home, null)).toBe(HERMES_RETENTION_DAYS_DEFAULT);
+  const U = RETENTION_UNREADABLE;
+  const cases: [string, BoxRetention][] = [
     ["model: x\n", 90],
     ["sessions:\n  retention_days: 365\n", 365],
     ["model:\n  default: x\nsessions:   # history\n  auto_prune: true\n  retention_days: 400  # days\n  vacuum_after_prune: false\nother: 1\n", 400],
@@ -1509,30 +1510,32 @@ test("lead ANSWER L74842 (1): the box's history retention as the pinned Hermes r
     ["sessions:\n", 90],
     ["sessions: {}\n", 90],
     ["sessions:\n  min_interval_hours: 24\n  extra:\n    retention_days: 9\n", 90],
-    ["sessions: {retention_days: 365}\n", undefined],
-    ["sessions:\n  retention_days: 365\nsessions:\n  retention_days: 30\n", undefined],
-    ["sessions:\n  retention_days: 365\n  retention_days: 30\n", undefined],
-    ["sessions:\n  retention_days: 1e3\n", undefined],
-    ["sessions:\n  retention_days: ${DAYS}\n", undefined],
-    ["sessions:\n  auto_prune: maybe\n", undefined],
-    ["\"sessions\":\n  retention_days: 365\n", undefined],
-    ["sessions:\n\tretention_days: 365\n", undefined],
+    ["sessions: {retention_days: 365}\n", U],
+    ["sessions:\n  retention_days: 365\nsessions:\n  retention_days: 30\n", U],
+    ["sessions:\n  retention_days: 365\n  retention_days: 30\n", U],
+    ["sessions:\n  retention_days: 1e3\n", U],
+    ["sessions:\n  retention_days: ${DAYS}\n", U],
+    ["sessions:\n  auto_prune: maybe\n", U],
+    ["\"sessions\":\n  retention_days: 365\n", U],
+    ["sessions:\n\tretention_days: 365\n", U],
+    ["sessions:\n  retention_days: \"${DAYS}\"\n", U],
+    ["sessions:\n  auto_prune: ${PRUNE}\n", U],
   ];
   for (const [text, want] of cases) {
     writeFileSync(cfg, text);
-    expect([text, historyRetentionDays(home)]).toEqual([text, want]);
-    const hermes = want === undefined ? "unknown" : hermesReads(text);
+    expect([text, historyRetentionDays(home, null)]).toEqual([text, want]);
+    const hermes = want === U ? "unknown" : hermesReads(text);
     if (hermes !== "no_pyyaml" && hermes !== "unknown") expect([text, hermes]).toEqual([text, want]);
   }
   // Hermes's own example file, as shipped (its sessions block commented out): the default (with the pinned checkout)
   const ref = process.env.AV_HERMES_JOBAPI_TEST_DIR;
   if (ref && existsSync(join(ref, "cli-config.yaml.example"))) {
     writeFileSync(cfg, readFileSync(join(ref, "cli-config.yaml.example"), "utf8"));
-    expect(historyRetentionDays(home)).toBe(90);
+    expect(historyRetentionDays(home, null)).toBe(90);
   }
 });
 
-test("lead ANSWER L74842 (1): every offer carries the box's retention as read once a run (the forward offer, the empty offer, a supplement's); not known: the key is absent; the fake intake keeps the latest", async () => {
+test("lead ANSWER L74842 (1): every offer carries the box's retention as read once a run (the forward offer, the empty offer, a supplement's); unreadable: retention_unreadable, no retention_days (L74871 (3)); the fake intake keeps the latest", async () => {
   const b = box();
   writeFileSync(join(b.home, "config.yaml"), "sessions:\n  retention_days: 200\n");
   b.store.session({ id: "g", source: "discord", chat_type: "group" });
@@ -1553,5 +1556,66 @@ test("lead ANSWER L74842 (1): every offer carries the box's retention as read on
   const later = b.intake.requests.slice(n).filter((r) => r.path === "/relay/archive/offer");
   expect(later.length).toBe(1);
   expect("retention_days" in (later[0]!.body as object)).toBe(false);
-  expect(b.intake.retentionDays).toBeNull(); // not said: the last word stands
+  expect((later[0]!.body as { retention_unreadable?: unknown }).retention_unreadable).toBe(true);
+  expect(b.intake.retentionDays).toBe("unreadable"); // said as unreadable: not the last word, not none
+});
+
+// ── lead ANSWER L74871 (3): an unreadable retention is said as such, never as none ────────────────────────────────────
+
+test("lead ANSWER L74871 (3): the three cases on the wire, each offer exactly: retention set (whole days), auto_prune off (retention_days null), unreadable (flow style, ${VAR}, a managed-scope config: retention_unreadable true and no retention_days) (mutant: the unreadable case reported as auto_prune off)", async () => {
+  const b = box();
+  b.store.session({ id: "g", source: "discord", chat_type: "group" });
+  b.intake.grant("1");
+  const cases: [string, Record<string, unknown>, BoxRetention][] = [
+    ["sessions:\n  retention_days: 200\n", { retention_days: 200 }, 200],
+    ["sessions:\n  auto_prune: false\n  retention_days: 200\n", { retention_days: null }, null],
+    ["sessions: {retention_days: 200}\n", { retention_unreadable: true }, "unreadable"],
+    ["sessions:\n  retention_days: ${DAYS}\n", { retention_unreadable: true }, "unreadable"],
+    ["sessions:\n  auto_prune: ${PRUNE}\n", { retention_unreadable: true }, "unreadable"],
+  ];
+  let k = 0;
+  for (const [text, said, kept] of cases) {
+    writeFileSync(join(b.home, "config.yaml"), text);
+    b.store.add({ session_id: "g", role: "user", content: words(`g${k}`), timestamp: sec(NOW) - 60 + k++ });
+    const n = b.intake.requests.length;
+    await pushRun({ ...b.ctx(), retention: () => historyRetentionDays(b.home, null) });
+    const offers = b.intake.requests.slice(n).filter((r) => r.path === "/relay/archive/offer");
+    expect(offers.length).toBeGreaterThanOrEqual(1);
+    for (const o of offers) {
+      const body = o.body as Record<string, unknown>;
+      expect([text, Object.fromEntries(Object.entries(body).filter(([key]) => key.startsWith("retention")))]).toEqual([text, said]);
+    }
+    expect([text, b.intake.retentionDays]).toEqual([text, kept]);
+  }
+});
+
+test("lead ANSWER L74871 (3): a managed-scope config.yaml (Hermes managed_scope.py get_managed_dir: $HERMES_MANAGED_DIR when a directory, else /etc/hermes) makes the retention unreadable, whatever the box's own file says; no file there, the box's own file is read; the default run reads the scope from the process environment", async () => {
+  const home = scratch();
+  writeFileSync(join(home, "config.yaml"), "sessions:\n  retention_days: 200\n");
+  const scope = scratch();
+  const managed = join(scope, "config.yaml");
+  expect(hermesManagedConfig({ HERMES_MANAGED_DIR: scope })).toBe(managed);
+  expect(hermesManagedConfig({ HERMES_MANAGED_DIR: join(scope, "absent") })).toBeNull(); // an override that is no directory: no scope (no fall-back)
+  expect(historyRetentionDays(home, managed)).toBe(200); // the scope has no config.yaml
+  writeFileSync(managed, "model: x\n");
+  expect(historyRetentionDays(home, managed)).toBe(RETENTION_UNREADABLE);
+  expect(historyRetentionDays(home, null)).toBe(200);
+  // through a run with the default reader: the scope from the process environment
+  const b = box();
+  b.store.session({ id: "g", source: "discord", chat_type: "group" });
+  b.intake.grant("1");
+  writeFileSync(join(b.home, "config.yaml"), "sessions:\n  retention_days: 200\n");
+  b.store.add({ session_id: "g", role: "user", content: words("g"), timestamp: sec(NOW) - 60 });
+  const before = process.env.HERMES_MANAGED_DIR;
+  process.env.HERMES_MANAGED_DIR = scope;
+  try {
+    await pushRun(b.ctx());
+  } finally {
+    if (before === undefined) delete process.env.HERMES_MANAGED_DIR;
+    else process.env.HERMES_MANAGED_DIR = before;
+  }
+  const offers = b.intake.requests.filter((r) => r.path === "/relay/archive/offer");
+  expect(offers.length).toBeGreaterThanOrEqual(1);
+  for (const o of offers) expect([(o.body as Record<string, unknown>).retention_unreadable, "retention_days" in (o.body as object)]).toEqual([true, false]);
+  expect(b.intake.retentionDays).toBe("unreadable");
 });
