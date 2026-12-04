@@ -1223,6 +1223,8 @@ export async function withArchivePush(result: Result, env: NodeJS.ProcessEnv = p
     // here, by reason, and the wake line says so (review-b VERDICT L74581); the switch word off: exactly as before
     if (!archiveSwitchWordOn(env)) return result;
     let archive = "relay-refused";
+    // never as root (review-b VERDICT L74588 S1): the status file is the hermes user's; as root, answer without writing
+    if (typeof process.geteuid === "function" && process.geteuid() === 0) return { ...result, out: { ...result.out, archive: "as-root" } };
     try {
       const reason = (await import("./archive_push")).noteRelayRefusal(home, env);
       if (reason) archive = `relay-refused:${reason}`;

@@ -202,3 +202,17 @@ test("N1 on the wake (review-b VERDICT L74581): the switch word on but the box n
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("the wake's refusal note never runs as root (review-b VERDICT L74588 S1): euid 0 answers archive as-root and writes nothing (mutant: the guard removed)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "av-test-archive-option-root-"));
+  const real = process.geteuid;
+  try {
+    (process as { geteuid?: () => number }).geteuid = () => 0;
+    const out = await withArchivePush({ code: 0, out: { ok: true } }, { [ARCHIVE_PUSH_ENV]: "1" }, () => "spawned", home);
+    expect(out.out.archive).toBe("as-root");
+    expect(() => readFileSync(join(home, "av-events", "archive-status.json"), "utf8")).toThrow();
+  } finally {
+    (process as { geteuid?: () => number }).geteuid = real;
+    rmSync(home, { recursive: true, force: true });
+  }
+});

@@ -999,7 +999,13 @@ export async function watch(deps: WatchDeps): Promise<void> {
     if (max > readMark(deps.home).mark && now - grewAt >= TURN_QUIET_MS && now >= nextAt) {
       // The lock first, then the lease (review-b S2): a poll that finds another pusher at work takes no lease, so the
       // trigger's one lease is taken when it really runs, never once per 5 s poll while it waits.
-      if (deps.stillOn && !deps.stillOn()) return; // the switch went off, or the box is no longer relay-only: the watcher ends
+      if (deps.stillOn && !deps.stillOn()) {
+        // the switch went off, or the box is no longer relay-only: the watcher ends, its refusal noted by reason (Codex
+        // L74586; no run holds a status snapshot here)
+        const reason = deps.offReason?.() ?? null;
+        if (reason) noteRelayRefusalCode(deps.home, reason, new Date(clock()));
+        return;
+      }
       let r: RunResult;
       const lock = tryFileLock(join(ownDir(deps.home, "state"), "archive.lock"));
       if (!lock) r = { code: "lock_busy", retryable: false, batches: 0 };

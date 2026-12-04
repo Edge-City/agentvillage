@@ -824,7 +824,7 @@ test("the switch and relay-only are read again before each batch, trigger attemp
   const pushedAt: number[] = [];
   const growth = [1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2];
   await watch({
-    ...b.ctx({ stillOn: () => on }), polls: 40, lease: async () => "ok",
+    ...b.ctx({ stillOn: () => on, offReason: () => (on ? null : "relay_in_config") }), polls: 40, lease: async () => "ok",
     sleep: async (ms) => {
       b.clock.now += ms;
       poll += 1;
@@ -841,6 +841,9 @@ test("the switch and relay-only are read again before each batch, trigger attemp
   expect(pushedAt.length).toBe(1);
   expect(b.mark()).toBe(1);
   expect(poll).toBeLessThan(40); // it returned, not ran out its polls
+  // its refusal is noted by reason, once, and nothing more was pushed (Codex L74586)
+  const st = JSON.parse(readFileSync(join(b.home, STATUS_REL), "utf8"));
+  expect([st.relay_refused, st.last_relay_refusal?.code]).toEqual([{ relay_in_config: 1 }, "relay_in_config"]);
 });
 
 test("the command: refused off, as root and with no relay key; on, it pushes", async () => {
