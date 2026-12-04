@@ -250,6 +250,28 @@ test("reach_from null (the paired cp, A137): no lower bound: after G1, a withdra
   expect(readMark(b.home)).toEqual({ mark: 3, intervals: ["12", "13"] });
 });
 
+test("withdrawn_gaps (a brief whose text keeps withdrawn time out, Agent Village's av2 notice): rows inside a gap are not sent and the mark moves past them; rows before the withdrawal and after the regrant are (mutant: the gaps ignored)", async () => {
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  const before = words("before");
+  const gap = words("in-the-gap");
+  const after = words("after");
+  b.store.add({ session_id: "s-1", role: "user", content: before, timestamp: sec(NOW) - 7200 });
+  b.store.add({ session_id: "s-1", role: "assistant", content: gap, timestamp: sec(NOW) - 3000 });
+  b.store.add({ session_id: "s-1", role: "user", content: after, timestamp: sec(NOW) - 600 });
+  b.intake.grant("60", "r2-brief", null, [{ from: new Date(NOW - 3600_000).toISOString(), to: new Date(NOW - 1800_000).toISOString() }]);
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect(b.intake.lines().map((l) => l.content)).toEqual([before, after]);
+  expect(b.sent().includes(gap)).toBe(false);
+  expect(b.mark()).toBe(3);
+  // a malformed gap list is no answer: nothing is sent, the mark stays
+  const c = box();
+  c.store.session({ id: "s-1", source: "discord" });
+  c.store.add({ session_id: "s-1", role: "user", content: words("x"), timestamp: sec(NOW) - 5 });
+  c.intake.grant("61", "r2-brief", null, [{ from: "not a time", to: "nor this" }]);
+  expect([(await pushRun(c.ctx())).code, c.mark()]).toEqual(["answer_invalid", 0]);
+});
+
 test("reach_from non-null (an answer from an intake built to the superseded rule): still honoured, nothing before it is sent; the mark moves past it", async () => {
   const b = box();
   b.store.session({ id: "s-1", source: "discord" });

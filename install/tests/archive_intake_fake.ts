@@ -17,7 +17,7 @@ import { gunzipSync } from "node:zlib";
 const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
 const LINE_KEYS = new Set(["id", "session_id", "role", "content", "timestamp", "platform", "chat_type", "session_started_at"]);
 
-export interface Interval { id: string; brief: string; fromAt: string; reachFrom: string | null }
+export interface Interval { id: string; brief: string; fromAt: string; reachFrom: string | null; gaps: { from: string; to: string }[] }
 export interface StoredObject { from: number; to: number; interval: string; redaction: string; lines: Record<string, unknown>[] }
 
 export class FakeIntake {
@@ -49,8 +49,8 @@ export class FakeIntake {
     this.clock = clock;
   }
 
-  grant(id: string, brief = "r2-brief", reachFrom: string | null = null): void {
-    this.open = { id, brief, fromAt: new Date(this.clock()).toISOString(), reachFrom };
+  grant(id: string, brief = "r2-brief", reachFrom: string | null = null, gaps: { from: string; to: string }[] = []): void {
+    this.open = { id, brief, fromAt: new Date(this.clock()).toISOString(), reachFrom, gaps };
   }
 
   withdraw(): void {
@@ -125,7 +125,7 @@ export class FakeIntake {
     const skip = this.briefsR2.includes(this.open.brief) ? [] : ["discord"];
     const reach = this.open.reachFrom ? Date.parse(this.open.reachFrom) : null;
     const listed = sessions.filter((s) => !skip.includes(s.platform as string) && !(reach !== null && (s.newest_at as number) * 1000 < reach)).map((s) => s.session_id);
-    const answer = { take: { interval_id: this.open.id, brief_version: this.open.brief, from_at: this.open.fromAt, reach_from: this.open.reachFrom, sessions: listed }, skip_platforms: skip };
+    const answer = { take: { interval_id: this.open.id, brief_version: this.open.brief, from_at: this.open.fromAt, reach_from: this.open.reachFrom, withdrawn_gaps: this.open.gaps, sessions: listed }, skip_platforms: skip };
     byInterval.set(this.open.id, answer);
     return [200, answer];
   }
@@ -138,7 +138,7 @@ export class FakeIntake {
     const written = this.batches.get(key);
     if (written) return [200, written.receipt];
     const byInterval = this.offers.get(`${from}-${to}`);
-    const answer = byInterval?.get(grant) as { take: { interval_id: string; sessions: string[]; reach_from: string | null }; skip_platforms: string[] } | undefined;
+    const answer = byInterval?.get(grant) as { take: { interval_id: string; sessions: string[]; reach_from: string | null; withdrawn_gaps: { from: string; to: string }[] }; skip_platforms: string[] } | undefined;
     if (!answer || grant === "0") {
       if (!byInterval || byInterval.size === 0) return [409, { code: "no_offer" }];
       return [409, { code: [...byInterval.keys()].some((i) => i !== "0") ? "grant_mismatch" : "not_taken" }];
@@ -161,6 +161,8 @@ export class FakeIntake {
       if (m.role !== "user" && m.role !== "assistant") return [422, { code: "row_role" }, plain];
       if (typeof m.content !== "string") return [422, { code: "row_fields" }, plain];
       if (reach !== null && (m.timestamp as number) * 1000 < reach) return [422, { code: "row_before_reach" }, plain];
+      const ts = (m.timestamp as number) * 1000;
+      if ((answer.take.withdrawn_gaps ?? []).some((g) => ts >= Date.parse(g.from) && ts < Date.parse(g.to))) return [422, { code: "row_in_withdrawn_gap" }, plain];
       last = m.id as number;
     }
     const object = `c/popup/${this.tenant}/delta.${from}-${to}.i${grant}.${b.plain_sha}.jsonl.gz.age`; // the cp's name: one object per grant (cp 1686a27d)

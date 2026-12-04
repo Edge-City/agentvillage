@@ -30,8 +30,9 @@
  *   the image's pin; with no matching copy nothing is sent), and gzip, base64, with `plain_sha`. Everything else in
  *   the batch is discarded when the answer arrives. `reach_from`: null means no bound, and the paired cp always
  *   answers null (A137, the spec's 4 Dec 02:47Z consolidation item 6: a new agreement reaches the resident's own
- *   still-held material past any withdrawal). A non-null one (an older intake's answer, errata 21:22Z (2)) is still
- *   honoured: rows before it are not sent. That conditional filter is kept on purpose (Codex L73687): removing it
+ *   still-held material past any withdrawal). A non-null one (an older intake's answer, errata 21:22Z (2), or a
+ *   brief whose text limits time) is honoured: rows before it are not sent. `withdrawn_gaps` (a brief whose text keeps
+ *   withdrawn intervals out, Agent Village's av2 notice) are honoured too: rows inside one are not sent. That conditional filter is kept on purpose (Codex L73687): removing it
  *   would widen an answer given under the old wording.
  * - A11 (errata (5), RULED L73293, this lane's first test): a `user` row is sent only when the pusher can show it is
  *   the resident's own; what it cannot tell stays out, counted. See `residentOwn`.
@@ -447,7 +448,8 @@ export function formBatch(rows: StoreRow[], from: number, redaction: Redaction |
 
 // ── the wire ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface Take { interval_id: string; brief_version?: string; from_at?: string; reach_from: string | null; sessions: string[] }
+export interface Gap { from: string; to: string }
+export interface Take { interval_id: string; brief_version?: string; from_at?: string; reach_from: string | null; withdrawn_gaps: Gap[]; sessions: string[] }
 export type Answer = { take: Take; skip_platforms: string[] } | { take: null; wait: { settle_s: number } };
 
 /** The intake's answer to an offer, checked; null when it is not one. */
@@ -465,15 +467,24 @@ export function parseAnswer(body: unknown): Answer | null {
   if (reach !== null && (typeof reach !== "string" || Number.isNaN(Date.parse(reach)))) return null;
   const skip = b.skip_platforms ?? [];
   if (!Array.isArray(skip) || !skip.every((p) => typeof p === "string")) return null;
-  return { take: { ...(t as unknown as Take), reach_from: reach as string | null, sessions: t.sessions as string[] }, skip_platforms: skip as string[] };
+  // withdrawn_gaps (cp: a brief whose text keeps withdrawn intervals out): absent means none; a malformed one is no answer
+  const gaps = t.withdrawn_gaps ?? [];
+  if (!Array.isArray(gaps) || !gaps.every((g) => g && typeof g === "object" && typeof (g as Gap).from === "string" && typeof (g as Gap).to === "string"
+    && !Number.isNaN(Date.parse((g as Gap).from)) && !Number.isNaN(Date.parse((g as Gap).to)))) return null;
+  return { take: { ...(t as unknown as Take), reach_from: reach as string | null, withdrawn_gaps: gaps as Gap[], sessions: t.sessions as string[] }, skip_platforms: skip as string[] };
 }
 
-/** The lines a take answer takes: of the listed sessions, off the skipped platforms, and at or after `reach_from` when it is not null (null: no bound). */
+/**
+ * The lines a take answer takes: of the listed sessions, off the skipped platforms, at or after `reach_from` when it is
+ * not null (null: no bound), and outside every `withdrawn_gaps` interval (a brief whose text keeps withdrawn time out).
+ */
 export function takenLines(batch: Batch, answer: { take: Take; skip_platforms: string[] }): Line[] {
   const listed = new Set(answer.take.sessions);
   const skip = new Set(answer.skip_platforms);
   const reach = answer.take.reach_from === null ? null : Date.parse(answer.take.reach_from);
-  return batch.lines.filter((l) => listed.has(l.session_id) && !skip.has(l.platform) && (reach === null || l.timestamp * 1000 >= reach));
+  const gaps = (answer.take.withdrawn_gaps ?? []).map((g) => [Date.parse(g.from), Date.parse(g.to)] as const);
+  return batch.lines.filter((l) => listed.has(l.session_id) && !skip.has(l.platform) && (reach === null || l.timestamp * 1000 >= reach)
+    && !gaps.some(([f, t]) => l.timestamp * 1000 >= f && l.timestamp * 1000 < t));
 }
 
 export type Post = (path: string, body: unknown) => Promise<{ status: number; body: unknown } | { error: "network" }>;
