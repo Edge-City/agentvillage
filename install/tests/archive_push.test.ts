@@ -16,7 +16,7 @@ import {
   LOCK_REL, connectorBase, formBatch, pushRun, readMark, relayFor, relayFromEnv, runArchiveCommand, sign, signedPost, signedString, tryFileLock, trigger, watch,
   takenLines, parseAnswer, processIdentity, type LeaseAnswer, type Post, type PushContext,
 } from "../archive_push";
-import { loadRedaction, moduleSha, REDACTION_PIN, type Redaction } from "../archive_redaction";
+import { loadRedaction, moduleSha, REDACTION_PIN, redactionDir, type Redaction } from "../archive_redaction";
 import { LINEAGE_MAX_DEPTH, lineageRoot, StoreReadError, storePath, withStore } from "../archive_store";
 import { hermesJobCommand, jobsBusy } from "../sleep";
 import { FakeIntake } from "./archive_intake_fake";
@@ -851,6 +851,28 @@ test("the command: refused off, as root and with no relay key; on, it pushes", a
   expect((await runArchiveCommand(["push"], { ...env, GATEWAY_RELAY_SECRET: "" }, b.home)).out).toEqual({ ok: false, error: "relay-unset" });
   expect((await runArchiveCommand(["bogus"], env, b.home)).out).toEqual({ ok: false, error: "usage" });
   expect((await runArchiveCommand(["status"], env, b.home)).out.ok).toBe(true);
+});
+
+test.if(VENDORED)("N1 (review-b VERDICT L74480): the command's own wiring re-reads the switch and relay-only between batches: a .env that turns direct platforms on after the first batch stops the second (mutants m03b, m03c: the command's stillOn removed, or always true)", async () => {
+  const b = box({ now: Date.now() }); // the command signs with the real clock
+  b.store.session({ id: "s-1", source: "discord" });
+  for (let i = 0; i < 600; i += 1) b.store.add({ session_id: "s-1", role: "user", content: `row ${i}`, timestamp: sec(b.clock.now) - 600 });
+  b.intake.grant("92");
+  mkdirSync(redactionDir(b.home), { recursive: true, mode: 0o700 });
+  for (const f of REDACTION_PIN.files) copyFileSync(join(REAL_DIR, f.file), join(redactionDir(b.home), f.file));
+  const env = { AV_ARCHIVE_PUSH: "1", GATEWAY_RELAY_URL: "wss://c.example/relay", GATEWAY_RELAY_ID: b.relay.id, GATEWAY_RELAY_SECRET: b.relay.secret };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const res = await b.intake.fetch(input, init);
+    if (String(input).endsWith("/rows")) writeFileSync(join(b.home, ".env"), "GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true\n");
+    return res;
+  }) as typeof fetch;
+  try {
+    const r = await runArchiveCommand(["push"], env, b.home);
+    expect([r.out.code, b.intake.objects.length, b.mark()]).toEqual(["archive_push_off", 1, 500]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test("N1 (review-b's surviving mutants): the summary flag reaches the redaction; skip_platforms is honoured by the box itself; a 200 that is not this batch's receipt never moves the mark", async () => {
