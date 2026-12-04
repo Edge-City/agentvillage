@@ -78,7 +78,15 @@ connector routes by author, and only when Hermes neither marked it observed nor 
 than `steer`). Every other platform can put other people's words, or an author the box cannot check, in a `user` row
 (group and thread sessions, `[sender]` prefixes, channel history folded into the row, a DM whose counterpart is
 whoever the allow-list admits, a script-built prompt), so those rows stay out and are counted
-(`left_out.user_unknown_author`). The agent's own replies are sent on every platform.
+(`left_out.user_unknown_author`).
+
+**The agent's rows (S4, lead ANSWER of 4 Dec).** An `assistant` row is sent only from the resident's own conversation
+with their agent: a direct message, or a mention exchange as the spec's 4.6b says. On Discord, through the connector,
+every session is one of those (the box receives only its resident's DMs and mentions). Elsewhere only a session Hermes
+typed `dm` on a person-to-agent chat platform (`DM_PLATFORMS` in `install/archive_push.ts`). Group, channel and thread
+sessions, cron, api, cli, webhook and local sessions, email, and any platform or chat type the box does not know stay
+out on every platform, counted (`left_out.assistant_not_own_conversation`): the agent's reply there restates other
+people's words, and one person's consent never takes another's.
 
 ## Reading the store (7.0)
 

@@ -35,7 +35,9 @@
  *   withdrawn intervals out, Agent Village's av2 notice) are honoured too: rows inside one are not sent. That conditional filter is kept on purpose (Codex L73687): removing it
  *   would widen an answer given under the old wording.
  * - A11 (errata (5), RULED L73293, this lane's first test): a `user` row is sent only when the pusher can show it is
- *   the resident's own; what it cannot tell stays out, counted. See `residentOwn`.
+ *   the resident's own; what it cannot tell stays out, counted. See `residentOwn`. S4 (lead ANSWER L74148): an
+ *   `assistant` row only from the resident's own conversation with the agent (a DM, or a mention exchange on Discord);
+ *   group, channel, thread, cron and api sessions' rows stay out, counted. See `ownConversation`.
  * - Triggers (D15 "When the pusher runs"): never on a timer that could wake anything, never in front of a sleep. Once
  *   after each start or resume (`start`), and about 20 s after a turn ends (the watcher: it looks at the store's
  *   files every 5 s and pushes once `messages` has stopped growing for 20 s with rows past the mark; a process inside
@@ -97,6 +99,21 @@ export const MAX_INTERVALS = 50;
  * data. Those rows stay out.
  */
 export const AUTHOR_ROUTED_PLATFORMS: ReadonlySet<string> = new Set(["discord"]);
+
+/**
+ * S4 (review-b; lead ANSWER L74148): the agent's own rows go only from the resident's own conversations with their
+ * agent: direct messages, and a mention exchange as spec 4.6b says. On an author-routed platform (Discord through the
+ * connector) every session is one of those: the box receives only its resident's DMs and mentions. Elsewhere, only a
+ * session Hermes typed `dm` (`sessions.chat_type`) on one of these person-to-agent chat platforms (Hermes v2026.9.24
+ * gateway/config.py `Platform`). Out, on every platform: group, channel and thread sessions (the agent's reply restates
+ * other people's words), and cron, api, cli, webhook and local sessions (`cron`, `api_server`, `cli`, `webhook`,
+ * `local`, ...: a script-built prompt that can quote other residents' data). Email is left out too (a thread can carry
+ * other people's mail), and so is a platform or chat type the box does not know.
+ */
+export const DM_PLATFORMS: ReadonlySet<string> = new Set([
+  "telegram", "whatsapp", "whatsapp_cloud", "slack", "signal", "mattermost", "matrix", "sms", "dingtalk", "feishu", "wecom",
+  "weixin", "bluebubbles", "qqbot", "yuanbao",
+]);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SESSION_RE = /^[A-Za-z0-9_.:@-]{1,128}$/;
@@ -385,6 +402,13 @@ export function residentOwn(row: StoreRow): boolean {
   return row.platform !== null && AUTHOR_ROUTED_PLATFORMS.has(row.platform);
 }
 
+/** S4: whether an `assistant` row is of the resident's own conversation with their agent (see DM_PLATFORMS). */
+export function ownConversation(row: StoreRow): boolean {
+  if (row.platform === null) return false;
+  if (AUTHOR_ROUTED_PLATFORMS.has(row.platform)) return true;
+  return row.chat_type === "dm" && DM_PLATFORMS.has(row.platform);
+}
+
 /** A message's text, as the India archive reads it (data `src/jobs/archive.ts` messageText): a string, or its text parts joined. */
 export function messageText(content: unknown): string | null {
   if (content === null || content === undefined) return null;
@@ -413,6 +437,7 @@ export function formBatch(rows: StoreRow[], from: number, redaction: Redaction |
     else if (row.platform === null || !PLATFORM_RE.test(row.platform) || !SESSION_RE.test(row.session_id)
       || typeof row.started_at !== "number" || !Number.isFinite(row.started_at) || !Number.isFinite(row.timestamp)) why = "session_unreadable";
     else if (row.role === "user" && !residentOwn(row)) why = "user_unknown_author";
+    else if (row.role === "assistant" && !ownConversation(row)) why = "assistant_not_own_conversation";
     else if (row.too_large) why = "too_large";
     if (why) reason.set(row.id, why);
     else candidates.push(row);

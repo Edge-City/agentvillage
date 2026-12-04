@@ -102,17 +102,57 @@ test("A11 (the first test): a user row the box cannot show is its resident's own
   add("telegram-group", "user", {}, false); // a group: other people's words, [sender] prefixes, channel context
   add("telegram-group", "user", { observed: true }, false);
   add("cron-brief", "user", {}, false); // a script-built prompt, which can quote other residents' data
-  add("cron-brief", "assistant", {}, true);
   b.intake.grant("1");
   const r = await pushRun(b.ctx());
   expect(r.code).toBe("done");
-  expect(b.mark()).toBe(12);
+  expect(b.mark()).toBe(11);
   const sentText = b.sent();
   for (const text of out) expect(sentText.includes(text)).toBe(false);
   expect(b.intake.lines().map((l) => l.content).sort()).toEqual([...keep].sort());
   const status = JSON.parse(readFileSync(join(b.home, STATUS_REL), "utf8"));
   expect(status.left_out.user_unknown_author).toBe(out.length);
   expect([...AUTHOR_ROUTED_PLATFORMS]).toEqual(["discord"]);
+});
+
+test("S4 (lead ANSWER L74148): the agent's rows go only from the resident's own conversations with it: a DM, or a Discord mention exchange; group, channel, thread, cron and api sessions' assistant rows never leave, and are counted (mutant: assistant rows on every session)", async () => {
+  const b = box();
+  const t = sec(NOW) - 60;
+  b.store
+    .session({ id: "discord-dm", source: "discord", chat_type: "dm" })
+    .session({ id: "discord-guild", source: "discord", chat_type: "group" }) // a mention exchange through the connector
+    .session({ id: "telegram-dm", source: "telegram", chat_type: "dm" })
+    .session({ id: "telegram-group", source: "telegram", chat_type: "group" })
+    .session({ id: "slack-channel", source: "slack", chat_type: "channel" })
+    .session({ id: "telegram-thread", source: "telegram", chat_type: "thread" })
+    .session({ id: "cron-brief", source: "cron", chat_type: null })
+    .session({ id: "cron-dm", source: "cron", chat_type: "dm" })
+    .session({ id: "api", source: "api_server", chat_type: null })
+    .session({ id: "cli", source: "cli", chat_type: "dm" })
+    .session({ id: "email-dm", source: "email", chat_type: "dm" })
+    .session({ id: "unknown-dm", source: "newchat", chat_type: "dm" })
+    .session({ id: "telegram-untyped", source: "telegram", chat_type: null });
+  const keep: string[] = [];
+  const out: string[] = [];
+  for (const [session, sendIt] of [
+    ["discord-dm", true], ["discord-guild", true], ["telegram-dm", true],
+    ["telegram-group", false], ["slack-channel", false], ["telegram-thread", false], ["cron-brief", false], ["cron-dm", false],
+    ["api", false], ["cli", false], ["email-dm", false], ["unknown-dm", false], ["telegram-untyped", false],
+  ] as const) {
+    const text = words(`${session}-assistant`);
+    b.store.add({ session_id: session, role: "assistant", content: text, timestamp: t });
+    (sendIt ? keep : out).push(text);
+  }
+  b.intake.grant("1");
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect(b.mark()).toBe(13);
+  const sentText = b.sent();
+  for (const text of out) expect(sentText.includes(text)).toBe(false);
+  expect(b.intake.lines().map((l) => l.content).sort()).toEqual([...keep].sort());
+  // Not even listed in an offer: the offer names only sessions with a row that could be sent.
+  const offered = b.intake.requests.filter((q) => q.path.endsWith("offer")).flatMap((q) => (q.body.sessions as { session_id: string }[]).map((x) => x.session_id));
+  expect([...new Set(offered)].sort()).toEqual(["discord-dm", "discord-guild", "telegram-dm"]);
+  const status = JSON.parse(readFileSync(join(b.home, STATUS_REL), "utf8"));
+  expect(status.left_out.assistant_not_own_conversation).toBe(out.length);
 });
 
 test("T-A1: no consent, nothing leaves: offers carry no text, no rows request, and the mark moves past old rows", async () => {
@@ -288,14 +328,14 @@ test("reach_from non-null (an answer from an intake built to the superseded rule
 
 test("T-A14's brief change: a second grant under an R2 brief: the rewind, and the marks the first grant answered are answered afresh under the second; Discord rows are sent", async () => {
   const b = box();
-  b.store.session({ id: "d-1", source: "discord" }).session({ id: "c-1", source: "cron", chat_type: null });
+  b.store.session({ id: "d-1", source: "discord" }).session({ id: "c-1", source: "telegram", chat_type: "dm" });
   const discord = words("discord");
   b.store.add({ session_id: "d-1", role: "user", content: discord, timestamp: sec(NOW) - 600 });
-  b.store.add({ session_id: "c-1", role: "assistant", content: words("cron"), timestamp: sec(NOW) - 590 });
-  // First grant under a brief outside R2: Discord is skipped, the cron reply sent.
+  b.store.add({ session_id: "c-1", role: "assistant", content: words("telegram"), timestamp: sec(NOW) - 590 });
+  // First grant under a brief outside R2: Discord is skipped, the agent's Telegram DM reply sent (S4: a DM).
   b.intake.grant("20", "old-brief");
   expect((await pushRun(b.ctx())).code).toBe("done");
-  expect(b.intake.lines().map((l) => l.platform)).toEqual(["cron"]);
+  expect(b.intake.lines().map((l) => l.platform)).toEqual(["telegram"]);
   // A second grant under an R2 brief: rewind; (0, 2) holds interval 20's take, and is answered afresh under 21.
   b.intake.grant("21", "r2-brief");
   b.store.add({ session_id: "d-1", role: "assistant", content: words("new"), timestamp: sec(NOW) - 5 });
