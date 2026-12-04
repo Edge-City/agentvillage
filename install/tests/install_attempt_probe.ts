@@ -5,12 +5,13 @@
  * install_attempt_preload.ts install_attempt_probe.ts <call> ...` with AV_TEST_PROC_ROOT set:
  *
  *   - `alive <pid>`: installerAlive(pid);
- *   - `take <dir>`: takeLock(dir, "probe-1", now);
+ *   - `take <dir>`: takeLock(dir, "probe-1", now), its log lines on stderr;
  *   - `clear <dir> <file>`: clearDeadLock on `<dir>/install.lock` with the dead lock's bytes read from `<file>`.
  *
  * It prints the answer as one JSON line (`null` for clear). With AV_TEST_KILL_ERROR set, process.kill
  * throws an error with that code instead of signalling, so a kill that answers neither "gone" nor
- * "someone else's" is exercised for real.
+ * "someone else's" is exercised for real. With AV_TEST_NOW set (ms since the epoch), Date.now answers it, so
+ * a lock's age is exact.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -24,10 +25,13 @@ if (killError) {
   };
 }
 
+const now = process.env.AV_TEST_NOW;
+if (now) Date.now = () => Number(now);
+
 const [call, ...args] = process.argv.slice(2);
 let answer: unknown;
 if (call === "alive") answer = installerAlive(Number(args[0]));
-else if (call === "take") answer = takeLock(args[0], "probe-1", new Date().toISOString());
+else if (call === "take") answer = takeLock(args[0], "probe-1", new Date().toISOString(), (line) => console.error(line));
 else if (call === "clear") {
   clearDeadLock(args[0], join(args[0], "install.lock"), readFileSync(args[1]));
   answer = null;

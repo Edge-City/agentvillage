@@ -12,7 +12,8 @@
  *      `{"ok":false,"error":"attempt-path-invalid"}`;
  *   3. takes the exclusive lock `av-events/install.lock`. Held by a live installer: nothing is
  *      changed, exit 4, `{"ok":false,"error":"install-running","attempt":"<its id>"}`. A lock whose
- *      holder is dead is taken over;
+ *      holder is dead is taken over. A lock file that cannot be read is held (`"attempt":null`); one
+ *      that cannot be parsed is held until it is 15 minutes old, then taken over with one line on stderr;
  *   4. writes `av-events/install-attempt.json` (0600): `{"attempt","pid","image_ref","state":"running",
  *      "started_at","ended_at":null}`;
  *   5. removes the receipt an earlier install left, `av-events/installed-overlay-ref`, and syncs the
@@ -50,7 +51,8 @@
  * marker left by an installer killed while clearing is passed over (the next in a short chain), never
  * removed while another installer could be racing for it (`clearDeadLock`).
  * (skills/index-network/scripts/state-lock.ts is not used: its staleness is the lock's age, and an
- * install runs up to the exec's 600 s; here a holder is dead or alive by its pid.)
+ * install runs up to the exec's 600 s; here a holder is dead or alive by its pid, and only a lock with no
+ * usable pid goes by its age.)
  */
 
 import { createHash, randomBytes } from "node:crypto";
@@ -145,8 +147,11 @@ export function readAttemptId(argv: string[] = process.argv): string | null {
   return id;
 }
 
-/** Read at most `max` + 1 bytes from a regular file opened without following a link; null otherwise. */
-function readSmallFile(path: string, max: number): Buffer | null {
+/**
+ * Read at most `max` + 1 bytes from a regular file opened without following a link, with the mtime of the
+ * file they were read from (fstat of the same descriptor); null otherwise.
+ */
+function readSmallFileStat(path: string, max: number): { data: Buffer; mtimeMs: number } | null {
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -154,7 +159,8 @@ function readSmallFile(path: string, max: number): Buffer | null {
     return null;
   }
   try {
-    if (!fstatSync(fd).isFile()) return null;
+    const st = fstatSync(fd);
+    if (!st.isFile()) return null;
     const buf = Buffer.alloc(max + 1);
     let n = 0;
     while (n < buf.length) {
@@ -162,12 +168,17 @@ function readSmallFile(path: string, max: number): Buffer | null {
       if (got === 0) break;
       n += got;
     }
-    return buf.subarray(0, n);
+    return { data: buf.subarray(0, n), mtimeMs: st.mtimeMs };
   } catch {
     return null;
   } finally {
     closeSync(fd);
   }
+}
+
+/** Read at most `max` + 1 bytes from a regular file opened without following a link; null otherwise. */
+function readSmallFile(path: string, max: number): Buffer | null {
+  return readSmallFileStat(path, max)?.data ?? null;
 }
 
 /** The image's ref, or null when it is missing, not a regular file, a link, oversized or not a 40-hex commit. */
@@ -276,25 +287,55 @@ export function installerAlive(pid: unknown): boolean {
     .some((arg) => arg === "install/install.ts" || arg.endsWith("/install/install.ts"));
 }
 
+/** The most of a lock file that is read; a longer one cannot be read whole. */
+const LOCK_MAX_BYTES = 1 << 16;
+
+/**
+ * How long a lock that is read but cannot be parsed counts as held, from its mtime: the 600 s the
+ * installer's caller gives one install to run, plus that caller's last wait after it, plus a margin. Past
+ * this no caller is still waiting on the install that could have written it, so it is taken over.
+ */
+export const UNPARSEABLE_LOCK_MAX_AGE_MS = 900_000;
+
+/** The attempt id at the head of a lock as takeLock writes it, for a lock that was cut short. */
+const ATTEMPT_HEAD_RE = /^\{"attempt":"([A-Za-z0-9_-]{1,64})"[,}]/;
+
 type LockSeen =
   | { kind: "gone" }
-  | { kind: "lock"; raw: Buffer; pid: unknown; attempt: string | null };
+  | { kind: "unreadable" }
+  | { kind: "lock"; raw: Buffer; pid: number; attempt: string | null }
+  | { kind: "unparseable"; raw: Buffer; ageMs: number; attempt: string | null };
 
+/**
+ * What is at the lock's path. A file there that cannot be read (no permission, an I/O error, past the
+ * bound) is `unreadable`, unless a second look finds it gone. A file read whose bytes are not a JSON object
+ * with a positive safe integer `pid` is `unparseable`, with its age from the mtime of the file the bytes
+ * were read from.
+ */
 function readLock(path: string): LockSeen {
   const st = lstatOrNull(path);
   if (st === null) return { kind: "gone" };
   if (st.isSymbolicLink() || !st.isFile()) throw new AttemptRefusal("attempt-path-invalid", `${LOCK_NAME} is not a regular file`);
-  const raw = readSmallFile(path, 1 << 16);
-  if (raw === null) return { kind: "gone" };
-  let parsed: { pid?: unknown; attempt?: unknown } = {};
-  try {
-    const value = JSON.parse(raw.toString("utf8"));
-    if (value && typeof value === "object") parsed = value;
-  } catch {
-    // an unreadable lock names no live holder: it is taken over
+  const read = readSmallFileStat(path, LOCK_MAX_BYTES);
+  if (read === null || read.data.length > LOCK_MAX_BYTES) {
+    // Removed between the lstat and the read: gone. Otherwise a lock is there that cannot be read.
+    return lstatOrNull(path) === null ? { kind: "gone" } : { kind: "unreadable" };
   }
-  const attempt = typeof parsed.attempt === "string" && ATTEMPT_ID_RE.test(parsed.attempt) ? parsed.attempt : null;
-  return { kind: "lock", raw, pid: parsed.pid, attempt };
+  const raw = read.data;
+  const text = raw.toString("utf8");
+  let value: unknown;
+  let json = true;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    json = false;
+  }
+  const fields = json && value !== null && typeof value === "object" && !Array.isArray(value) ? (value as { pid?: unknown; attempt?: unknown }) : null;
+  const named = fields !== null ? fields.attempt : json ? null : ATTEMPT_HEAD_RE.exec(text)?.[1];
+  const attempt = typeof named === "string" && ATTEMPT_ID_RE.test(named) ? named : null;
+  const pid = fields?.pid;
+  if (typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0) return { kind: "lock", raw, pid, attempt };
+  return { kind: "unparseable", raw, ageMs: Date.now() - read.mtimeMs, attempt };
 }
 
 function sleepMs(ms: number): void {
@@ -364,15 +405,29 @@ export type LockTaken = { held: true; token: string } | { held: false; attempt: 
 /**
  * The lock, or the live holder's attempt id. The lock is read first, so an installer that finds a live
  * holder writes nothing at all; the link is still the one atomic step that decides between racers.
+ *
+ * A lock file that is there and cannot be read is held (attempt null). One that is read but cannot be
+ * parsed is held until it is `UNPARSEABLE_LOCK_MAX_AGE_MS` old (an age below zero or not a number, a clock
+ * that moved, is held too), then taken over after one line to `log` naming its length and age only.
  */
-export function takeLock(dir: string, id: string, startedAt: string): LockTaken {
+export function takeLock(dir: string, id: string, startedAt: string, log?: (line: string) => void): LockTaken {
   const path = join(dir, LOCK_NAME);
   const token = randomBytes(16).toString("hex");
   const temp = join(dir, `.${LOCK_NAME}.${process.pid}.${token.slice(0, 12)}.tmp`);
   let staged = false;
+  let told = false;
   try {
     for (let round = 0; round < LOCK_ROUNDS; round++) {
       const seen = readLock(path);
+      if (seen.kind === "unreadable") return { held: false, attempt: null };
+      if (seen.kind === "unparseable") {
+        const old = Number.isFinite(seen.ageMs) && seen.ageMs >= UNPARSEABLE_LOCK_MAX_AGE_MS;
+        if (!old) return { held: false, attempt: seen.attempt };
+        if (!told) log?.(`install lock: unparseable, ${seen.raw.length} bytes, ${Math.floor(seen.ageMs / 1000)} s old: taken over`);
+        told = true;
+        clearDeadLock(dir, path, seen.raw);
+        continue;
+      }
       if (seen.kind === "lock") {
         if (installerAlive(seen.pid)) return { held: false, attempt: seen.attempt };
         clearDeadLock(dir, path, seen.raw);
@@ -508,7 +563,8 @@ export function beginInstallAttempt(argv: string[] = process.argv): InstallAttem
   const startedAt = new Date().toISOString();
   let taken: LockTaken;
   try {
-    taken = takeLock(dir, id, startedAt);
+    // stderr: stdout carries the refusal line and the install's own lines, which are read.
+    taken = takeLock(dir, id, startedAt, (line) => printNow(2, line));
   } catch (err) {
     if (err instanceof AttemptRefusal) {
       printNow(2, `error: install attempt ${id}: ${err.detail}`);
