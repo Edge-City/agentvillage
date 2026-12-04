@@ -25,7 +25,8 @@
  *   pusher runs as the agent; a root reader is the case where a swapped link could reach another user's file).
  * - The tables are Hermes's. `messages` and `sessions` must be plain tables (not views, not virtual tables) whose
  *   columns are exactly v2026.9.24's (name, declared type, primary key), `sessions.id` with its primary-key index;
- *   otherwise `store_schema`. A Hermes that changes either table stops the pusher here until the lists are updated.
+ *   otherwise `store_schema` (a view or a virtual table in their place: `store_not_table`). A Hermes that changes either
+ *   table stops the pusher here until the lists are updated.
  * - Bounded. Each read runs in a child process (`bun install/archive_store.ts read|max`) with a fixed time limit
  *   (READ_TIMEOUT_MS; killed past it: `store_timeout`) and an output limit; bun:sqlite has no progress handler or
  *   interrupt, so the bound is the process. Text is read only for `user` and `assistant` rows, each cut in SQL to
@@ -114,7 +115,7 @@ export interface StoreRow {
 
 export type StoreError =
   | "store_missing" | "store_not_file" | "store_unopenable" | "store_not_wal" | "store_schema" | "store_busy"
-  | "store_swapped" | "store_as_root" | "store_timeout" | "store_read_failed";
+  | "store_not_table" | "store_swapped" | "store_as_root" | "store_timeout" | "store_read_failed";
 
 export class StoreReadError extends Error {
   constructor(readonly code: StoreError) {
@@ -199,7 +200,7 @@ function checkSchema(db: Database): void {
   const kinds = db.query("SELECT name, type, sql FROM sqlite_master WHERE name IN ('messages', 'sessions')").all() as { name: string; type: string; sql: string | null }[];
   for (const table of ["messages", "sessions"]) {
     const found = kinds.filter((k) => k.name === table);
-    if (found.length !== 1 || found[0]!.type !== "table" || /^\s*CREATE\s+VIRTUAL/i.test(found[0]!.sql ?? "")) throw new StoreReadError("store_schema");
+    if (found.length !== 1 || found[0]!.type !== "table" || /^\s*CREATE\s+VIRTUAL/i.test(found[0]!.sql ?? "")) throw new StoreReadError("store_not_table");
   }
   const columns = (table: string) => (db.query(`PRAGMA table_info(${table})`).all() as { name: string; type: string; pk: number }[])
     .map((c) => [c.name, c.type.toUpperCase(), c.pk]);
@@ -218,7 +219,7 @@ const ROWS_SQL = `SELECT m.id AS id, m.session_id AS session_id, m.role AS role,
 /**
  * Open `$HERMES_HOME/state.db` read-only, or throw a StoreReadError with its code (the checks in the header).
  */
-export function openStore(home: string, hooks: { beforeOpen?: () => void } = {}): StoreHandle {
+export function openStore(home: string, hooks: { beforeOpen?: () => void; afterOpen?: () => void } = {}): StoreHandle {
   const uid = euid();
   if (uid === 0) throw new StoreReadError("store_as_root");
   const path = storePath(home);
@@ -267,6 +268,7 @@ export function openStore(home: string, hooks: { beforeOpen?: () => void } = {})
     const mode = retrying(() => (db.query("PRAGMA journal_mode").get() as { journal_mode?: string } | null)?.journal_mode);
     // The files SQLite opened (the store, and with the first read its -wal and -shm) are the ones checked, and the
     // paths still name them.
+    hooks.afterOpen?.(); // tests: the store's path swapped once SQLite has opened the checked files
     const now = openFiles();
     const opened = now.filter((f) => !before.some((b) => same(b, f)));
     if (!now.some((f) => same(f, first)) || !opened.every((f) => checked.some((c) => same(c, f)))) fail("store_swapped");

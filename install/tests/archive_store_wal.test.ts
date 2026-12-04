@@ -261,22 +261,39 @@ test("7.0: a store swapped for another between the check and the open is detecte
   otherWriter.close();
 });
 
-test("7.0: messages or sessions as a view, a virtual table, or with columns that are not Hermes's, are refused", () => {
-  const cases: [string, (db: FakeStore) => void][] = [
-    ["a view named messages", (s) => { s.db.exec("ALTER TABLE messages RENAME TO m2"); s.db.exec("CREATE VIEW messages AS SELECT * FROM m2"); }],
-    ["a view named sessions", (s) => { s.db.exec("ALTER TABLE sessions RENAME TO s2"); s.db.exec("CREATE VIEW sessions AS SELECT * FROM s2"); }],
-    ["an extra column", (s) => s.db.exec("ALTER TABLE messages ADD COLUMN extra TEXT")],
-    ["a missing column", (s) => s.db.exec("ALTER TABLE sessions DROP COLUMN tool_names")],
+test("7.0: the store's path swapped for another file once SQLite has opened the checked one is detected (the second lstat)", () => {
+  const home = scratch();
+  const writer = liveStore(home);
+  const other = scratch();
+  const otherWriter = liveStore(other);
+  otherWriter.add({ session_id: "s-1", role: "user", content: "another store", timestamp: 1004 });
+  expect(() => openStore(home, {
+    afterOpen: () => {
+      // SQLite holds the checked files; the agent now renames another store over the path. Every descriptor is still a
+      // checked file, so only the paths' second lstat can see it.
+      renameSync(storePath(other), storePath(home));
+    },
+  })).toThrow(new StoreReadError("store_swapped"));
+  writer.close();
+  otherWriter.close();
+});
+
+test("7.0: messages or sessions as a view or a virtual table (store_not_table), or with columns that are not Hermes's (store_schema), are refused", () => {
+  const cases: [string, (db: FakeStore) => void, string][] = [
+    ["a view named messages", (s) => { s.db.exec("ALTER TABLE messages RENAME TO m2"); s.db.exec("CREATE VIEW messages AS SELECT * FROM m2"); }, "store_not_table"],
+    ["a view named sessions", (s) => { s.db.exec("ALTER TABLE sessions RENAME TO s2"); s.db.exec("CREATE VIEW sessions AS SELECT * FROM s2"); }, "store_not_table"],
+    ["an extra column", (s) => s.db.exec("ALTER TABLE messages ADD COLUMN extra TEXT"), "store_schema"],
+    ["a missing column", (s) => s.db.exec("ALTER TABLE sessions DROP COLUMN tool_names"), "store_schema"],
     ["a column of another type", (s) => {
       s.db.exec("ALTER TABLE messages RENAME TO m2");
       s.db.exec(hermesDdl()[1]!.replace("timestamp REAL", "timestamp TEXT"));
-    }],
+    }, "store_schema"],
     ["a sessions table with no primary key", (s) => {
       s.db.exec("ALTER TABLE sessions RENAME TO s2");
       s.db.exec(hermesDdl()[0]!.replace("id TEXT PRIMARY KEY", "id TEXT"));
-    }],
+    }, "store_schema"],
   ];
-  for (const [name, change] of cases) {
+  for (const [name, change, want] of cases) {
     const home = scratch();
     const store = liveStore(home);
     change(store);
@@ -286,7 +303,7 @@ test("7.0: messages or sessions as a view, a virtual table, or with columns that
     } catch (err) {
       code = (err as StoreReadError).code;
     }
-    expect([name, code]).toEqual([name, "store_schema"]);
+    expect([name, code]).toEqual([name, want]);
     store.close();
   }
 });
