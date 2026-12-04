@@ -51,8 +51,9 @@ of the listed sessions, off `skip_platforms`, redacted, gzip and base64, with `p
 is discarded. There is no lower bound in time: a new research agreement reaches the resident's own still-held
 conversations before it and across earlier withdrawals (Carter's A137; the spec's 4 Dec consolidation, item 6), and
 the paired control plane answers `reach_from: null`. A non-null `reach_from` (an answer from an intake built to the
-earlier "reach stops at the last withdrawal" rule) is still honoured, rows before it left out: the pusher never
-widens an answer it was given. What keeps an old consent from being widened is the control plane's brief-version gate
+earlier "reach stops at the last withdrawal" rule, or under a brief whose text limits time) is honoured, rows before
+it left out, and so are `withdrawn_gaps` (under a brief whose own text keeps withdrawn time out of research, Agent
+Village's av2 notice): rows inside a gap are left out. The pusher never widens an answer it was given. What keeps an old consent from being widened is the control plane's brief-version gate
 (`skip_platforms`) and its consent check at rows, not the pusher. On `wait` it discards only rows older than `settle_s` and
 holds the rest until they are that old. At a take naming a consent interval it has not seen, it rewinds the mark to
 the start of the store once and records the interval with the mark (so retroactive consent reaches rows it passed
