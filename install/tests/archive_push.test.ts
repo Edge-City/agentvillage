@@ -33,10 +33,19 @@ const scratch = (): string => {
 };
 
 const VENDORED = existsSync(join(import.meta.dir, "..", "vendor", "archive-redact", "redact.ts"));
+/**
+ * The redaction module is the private data repo's and is never in this public repo (lead ANSWER L73733). Where no
+ * pinned copy is present, the push tests run with this synthetic stand-in: it keeps every message as it is, under a
+ * rule name of its own, so the wire, the mark and A11 are exercised; T-A20 tests the real rules only with a copy.
+ */
+const SYNTHETIC_REDACTION: Redaction = {
+  rule: "archive_redaction_test",
+  transcript: (messages) => messages.map((m) => ({ kept: { ...m }, rule: null, split: false, withheld: false, urls_stripped: 0 })),
+};
 let redaction: Redaction | null = null;
 beforeEach(async () => {
   const r = await loadRedaction();
-  redaction = "error" in r ? null : r;
+  redaction = "error" in r ? SYNTHETIC_REDACTION : r;
 });
 
 const NOW = Date.parse("2026-12-03T20:00:00Z");
