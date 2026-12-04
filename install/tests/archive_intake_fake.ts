@@ -188,13 +188,17 @@ export class FakeIntake {
     this.owed.set(key, { from, to, grant, sessions: new Set(sessions), next: 1 + Math.max(0, ...used), owedAt: ++this.tick, triedAt: null });
   }
 
-  /** A take answer as sent: dm_provable, and what is owed under its interval, least recently tried first (never recorded). */
+  /**
+   * A take answer as sent: dm_provable, and what is owed under its interval (never recorded): the entries a supplement can
+   * pay now first (a session of it tied: cp archive-records.js owedFor, Codex L74804 H3), each part least recently tried first.
+   */
   private withOwed(a: unknown): unknown {
     const ans = a as { take: Record<string, unknown> | null };
     if (!ans.take) return a;
     const grant = String(ans.take.interval_id);
+    const tied = (o: { sessions: Set<string> }) => (this.dmProof ? [...o.sessions].some((sid) => this.dmProof!.tied.has(sid)) : false);
     const all = [...this.owed.values()].filter((o) => o.grant === grant)
-      .sort((x, y) => (x.triedAt ?? -1) - (y.triedAt ?? -1) || x.owedAt - y.owedAt || x.from - y.from);
+      .sort((x, y) => Number(tied(y)) - Number(tied(x)) || (x.triedAt ?? -1) - (y.triedAt ?? -1) || x.owedAt - y.owedAt || x.from - y.from);
     const t = { ...ans, take: { ...ans.take, dm_provable: [...this.dmProvable] } };
     if (!all.length) return t;
     return { ...t, owed: all.slice(0, this.owedPerAnswer).map((o) => ({ from: o.from, to: o.to, sessions: [...o.sessions].sort(), supplement: o.next })), owed_count: all.length };
@@ -295,8 +299,9 @@ export class FakeIntake {
         const rec = proof.delivered.get(d);
         if (!rec || (bound !== undefined && bound !== bind) || (proof.tied.has(sid) && proof.tied.get(sid) !== conv)) { untied.add(sid); out("dm_untied"); continue; }
         if (rec.content !== normalizeDmText(String(m.content))) { untied.add(sid); out("dm_content_mismatch"); continue; }
-        const ts = (m.timestamp as number) * 1000;
-        if (!(ts >= rec.at - 5 * 60_000 && ts <= rec.at + 48 * 3600_000)) { untied.add(sid); out("dm_time_mismatch"); continue; }
+        // no time window on the tie (cp lead ANSWER L74805 (3)); the consent limits on the relay's own delivery time
+        if (reach !== null && !(rec.at >= reach)) { untied.add(sid); out("dm_delivered_before_reach"); continue; }
+        if ((answer.take.withdrawn_gaps ?? []).some((g) => rec.at >= Date.parse(g.from) && rec.at < Date.parse(g.to))) { untied.add(sid); out("dm_delivered_in_gap"); continue; }
         keep.add(i);
         tiedNow.set(sid, conv);
         if (bound === undefined) binds.push([d, bind]);

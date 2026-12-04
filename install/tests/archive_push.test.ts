@@ -15,7 +15,7 @@ import {
   AUTHOR_ROUTED_PLATFORMS, LEASE_S, MARK_REL, MAX_PLAIN, RETRY_MS, STATUS_REL, TURN_QUIET_MS, WATCH_POLL_MS,
   LOCK_REL, connectorBase, formBatch, pushRun, readMark, relayFor, relayFromEnv, runArchiveCommand, sign, signedPost, signedString, tryFileLock, trigger, watch,
   takenLines, parseAnswer, processIdentity, type LeaseAnswer, type Post, type PushContext,
-  DM_PROOF_VERSION, OWED_PER_RUN, dmProvable,
+  DM_PROOF_VERSION, OWED_PER_RUN, OWED_IDLE_MIN_MS, OWED_IDLE_MAX_MS, dmProvable, type RunResult,
 } from "../archive_push";
 import { loadRedaction, moduleSha, REDACTION_PIN, redactionDir, type Redaction } from "../archive_redaction";
 import { LINEAGE_MAX_DEPTH, lineageRoot, StoreReadError, storePath, withStore } from "../archive_store";
@@ -1083,7 +1083,7 @@ test("WHAT IS OWED (lead RULED L74751; Codex L74749 H1): the agent wrote first: 
   expect([...b.intake.owed.values()].map((o) => [...o.sessions])).toEqual([["disc-x"]]);
 });
 
-test("Codex H1 acceptance (L74749): 101 sessions the agent wrote first, over 101 runs: the mark advances past each, nothing is evicted (the cp keeps all 101 owed); the first one's resident answers; its original rows arrive by supplement within the rotation's bound, with no new grant and no reset (mutant: the rotation removed, in the fake as in the cp)", async () => {
+test("Codex H1 acceptance (L74749), with no filler (Codex L74804): 101 sessions the agent wrote first, over 101 runs: the mark advances past each, nothing is evicted (the cp keeps all 101 owed); the first one's resident answers; its original rows arrive by supplement on runs with no new row in the store (idle runs ask for what is owed), with no new grant and no reset; the tied entry is listed first (mutants: the idle run ignores owed; the rotation removed, in the fake as in the cp)", async () => {
   const b = box();
   b.intake.proofOn();
   const t = sec(NOW) - 60;
@@ -1097,17 +1097,26 @@ test("Codex H1 acceptance (L74749): 101 sessions the agent wrote first, over 101
     await pushRun(b.ctx());
   }
   expect([b.mark(), b.intake.owed.size, b.intake.lines().length]).toEqual([101, 101, 0]);
+  // the resident answers; then the box's store never grows again: every later run is idle (no filler row)
   delivered(b, "dm-0", chats[0]!, t + 1);
+  b.intake.failNext = { path: "/relay/archive/rows", status: 503, code: "unavailable" }; // the forward delta itself fails once
+  expect((await pushRun(b.ctx())).code).toBe("http_503_unavailable");
+  const max = withStore(b.home, (s) => s.maxId());
   let runs = 0;
   while (!b.intake.lines().some((l) => l.id === firsts[0]) && runs < 40) {
     runs += 1;
-    b.store.session({ id: `fill-${runs}`, source: "discord", chat_type: "group" });
-    b.store.add({ session_id: `fill-${runs}`, role: "user", content: words("fill"), timestamp: t }); // a turn: a run
     await pushRun(b.ctx());
   }
   expect(b.intake.lines().some((l) => l.id === firsts[0])).toBe(true);
-  expect(runs).toBeLessThanOrEqual(Math.ceil(101 / OWED_PER_RUN) + 1);
-  expect([b.intake.owed.size, statusOf(b).rewinds]).toEqual([100, 0]);
+  expect(runs).toBe(1); // the delta (the resident's row ties dm-0), then dm-0's entry, listed first: one run
+  expect(withStore(b.home, (s) => s.maxId())).toBe(max); // nothing added to the store to force it
+  // idle runs from here: each asks once (an empty offer at the mark) and serves OWED_PER_RUN entries, admitting nothing
+  const before = b.intake.requests.length;
+  const idle = await pushRun(b.ctx());
+  expect([idle.code, idle.owed]).toEqual(["done", { count: 100, served: OWED_PER_RUN, error: null, admitted: 0 }]);
+  expect(b.intake.requests.length - before).toBe(1 + 2 * OWED_PER_RUN);
+  expect(b.intake.requests[before]!.body).toEqual({ from_mark: b.mark(), to_mark: b.mark(), sessions: [], dm_proof: DM_PROOF_VERSION });
+  expect([b.intake.owed.size, statusOf(b).rewinds, statusOf(b).owed_fetches]).toEqual([100, 0, 2]); // asked after the delta (its admitted row tied dm-0), then by the idle run
 });
 
 test("Codex H2 acceptance (L74749): stored receipts with other bytes already exist at the original's marks and at the obvious alternative marks (4, 9], (3, 9], (2, 9], (1, 9]; a later run still makes progress, because the supplement has its own identity (marks, grant, n) (mutant: a supplement keyed like the original)", async () => {
@@ -1148,10 +1157,14 @@ test("review-b L74763 S3: a supplement answered with a non-retryable refusal doe
   }) as typeof fetch, () => b.clock.now) });
   const r = await pushRun(ctx);
   expect([r.code, b.mark(), statusOf(b).owed_error, statusOf(b).last_error]).toEqual(["done", 2, "http_422_row_fields", null]);
+  expect(r.owed).toEqual({ count: 1, served: 0, error: "http_422_row_fields", admitted: 0 });
   expect(b.intake.lines().some((l) => l.id === first)).toBe(false);
-  b.store.add({ session_id: "g", role: "user", content: words("g"), timestamp: t });
-  await pushRun(b.ctx());
+  // the next run, with no new row (Codex L74804: an idle run asks for what is owed and serves it)
+  const max = withStore(b.home, (s) => s.maxId());
+  const again = await pushRun(b.ctx());
+  expect([again.code, again.owed]).toEqual(["done", { count: 1, served: 1, error: null, admitted: 1 }]);
   expect(b.intake.lines().some((l) => l.id === first)).toBe(true);
+  expect(withStore(b.home, (s) => s.maxId())).toBe(max);
 });
 
 test("review-b L74763 S1, under owed: a receipt lost after the write (the mark not moved) loses nothing: the retry gets the stored receipt, the mark moves, and the cp already holds what is owed; a new grant's rewind re-sends from the store's start, the old interval's entries are not served, and the rows are owed again under the new grant until proven", async () => {
@@ -1219,4 +1232,127 @@ test("the security fold: a resident row whose stored text is not what the relay 
   expect(b.intake.lines().map((l) => l.id)).toEqual([]); // all or none of the session's batch rows
   expect(b.intake.owed.size).toBe(0);
   expect(ok).toBe(1);
+});
+
+// ── Codex VERDICT L74804 H3: idle runs fetch and serve what is owed; the watcher's owed cadence ───────────────────────
+
+/**
+ * The watcher over `polls` polls of WATCH_POLL_MS on the box's clock; every request it sends recorded with its time and
+ * whether it was a supplement; `failRows(n)`: the n-th rows request (from 1) is answered 503 without reaching the intake.
+ */
+async function watchFor(b: ReturnType<typeof box>, polls: number, opts: { failRows?: (n: number) => boolean; first?: RunResult } = {}) {
+  const log: { at: number; path: string; supplement: boolean; status: number }[] = [];
+  const real = signedPost(b.relay, b.intake.fetch, () => b.clock.now);
+  let rows = 0;
+  let leases = 0;
+  await watch({
+    ...b.ctx(), polls, ...(opts.first ? { first: opts.first } : {}), lease: async () => { leases += 1; return "ok"; },
+    sleep: async (ms) => { b.clock.now += ms; },
+    maxId: (h) => withStore(h, (s) => s.maxId()),
+    post: async (path, body) => {
+      const supplement = (body as { supplement?: unknown }).supplement !== undefined;
+      if (path.endsWith("/rows") && opts.failRows?.((rows += 1))) {
+        log.push({ at: b.clock.now, path, supplement, status: 503 });
+        return { status: 503, body: { code: "unavailable" } };
+      }
+      const res = await real(path, body);
+      log.push({ at: b.clock.now, path, supplement, status: "status" in res ? res.status : 0 });
+      return res;
+    },
+  });
+  return { log, leases };
+}
+
+test("Codex H3 acceptance (L74804): more owed entries than OWED_PER_RUN; the resident's row ties a waiting session; its forward push runs and its first supplement fails (503); then no new message, no restart, no new grant, no reset, no filler: the watcher's own cadence retries at 30 s and serves every proven earlier row on idle runs, the payable entries first; with only unpayable entries left it waits an hour, not a poll, and takes no lease for any of it (mutant: the idle run ignores owed)", async () => {
+  const b = box();
+  b.intake.proofOn();
+  const t = sec(NOW) - 600;
+  const chatW = chatId();
+  const chatZ = chatId();
+  b.store.session({ id: "disc-w", source: "discord", chat_type: "dm", chat_id: chatW }).session({ id: "disc-z", source: "discord", chat_type: "dm", chat_id: chatZ });
+  b.intake.grant("1");
+  const owedW: number[] = [];
+  for (let i = 0; i < 10; i += 1) {
+    owedW.push(b.store.add({ session_id: "disc-w", role: "assistant", content: words(`w${i}`), timestamp: t }));
+    await pushRun(b.ctx());
+  }
+  for (let i = 0; i < 3; i += 1) {
+    b.store.add({ session_id: "disc-z", role: "assistant", content: words(`z${i}`), timestamp: t }); // never answered: never payable
+    await pushRun(b.ctx());
+  }
+  expect([b.mark(), b.intake.owed.size, b.intake.lines().length]).toEqual([13, 13, 0]);
+  // the resident answers in disc-w (the relay delivered it); nothing is added to the store after this
+  const reply = delivered(b, "disc-w", chatW, t + 1);
+  const max = withStore(b.home, (s) => s.maxId());
+  const start = b.clock.now;
+  const POLLS = Math.ceil((OWED_IDLE_MIN_MS + 10 * 60_000) / WATCH_POLL_MS); // an hour and ten minutes of polls
+  const { log, leases } = await watchFor(b, POLLS, { failRows: (n) => n === 2 }); // the forward delta, then its first supplement fails
+  // every proven earlier row arrived, by the watcher's own runs; the store, the grant and the mark's interval unchanged
+  const got = new Set(b.intake.lines().map((l) => l.id as number));
+  expect([reply, ...owedW].filter((id) => !got.has(id))).toEqual([]);
+  expect([withStore(b.home, (s) => s.maxId()), statusOf(b).rewinds, b.intake.open!.id]).toEqual([max, 0, "1"]);
+  expect([...b.intake.owed.values()].map((o) => [...o.sessions])).toEqual([["disc-z"], ["disc-z"], ["disc-z"]]);
+  // the forward push (with its one lease) about 20 s after the watcher began; its failed supplement tried again 30 s later
+  const fwd = log.find((r) => r.path.endsWith("/rows") && !r.supplement)!;
+  const failed = log.find((r) => r.status === 503)!;
+  expect([fwd.at - start >= TURN_QUIET_MS, failed.supplement, leases]).toEqual([true, true, 1]);
+  const after = log.filter((r) => r.at > failed.at);
+  expect(after[0]!.at - failed.at).toBe(RETRY_MS[0]!);
+  // the owed runs on consecutive polls while each admits rows; then one that admits none, and the next an hour on
+  const runs = [...new Set(after.map((r) => r.at))];
+  const gaps = runs.slice(1).map((at, i) => at - runs[i]!);
+  expect(gaps.slice(0, -1).every((g) => g === WATCH_POLL_MS)).toBe(true);
+  expect(gaps.at(-1)).toBeGreaterThanOrEqual(OWED_IDLE_MIN_MS);
+  expect(runs.length).toBeLessThanOrEqual(Math.ceil(13 / OWED_PER_RUN) + 2);
+  // each owed run: one empty offer and at most OWED_PER_RUN supplements (an offer and a rows request each)
+  for (const at of runs) expect(after.filter((r) => r.at === at).length).toBeLessThanOrEqual(1 + 2 * OWED_PER_RUN);
+  expect(statusOf(b).owed_fetches).toBeGreaterThanOrEqual(runs.length);
+}, 60_000);
+
+test("Codex H3, the cadence's bounds: with nothing owed the watcher sends nothing while the store is quiet (no request per poll); with only unpayable entries owed it runs at 1 h, then 2 h, 4 h, ..., at most every 24 h; a start's own run seeds it (its failed supplement retried at 30 s); a forward push resets the wait to an hour", async () => {
+  // nothing owed: a pushed box, then an idle day of polls
+  const a = box();
+  a.intake.proofOn();
+  a.store.session({ id: "disc-a", source: "discord", chat_type: "dm", chat_id: chatId() });
+  a.intake.grant("1");
+  const chatA = chatId();
+  a.store.session({ id: "disc-b", source: "discord", chat_type: "dm", chat_id: chatA });
+  delivered(a, "disc-b", chatA, sec(NOW) - 60);
+  const quiet = await watchFor(a, Math.ceil(26 * 3600_000 / WATCH_POLL_MS));
+  expect(quiet.log.map((r) => r.path)).toEqual(["/relay/archive/offer", "/relay/archive/rows"]); // the one forward push, nothing after
+  // unpayable entries only: owed runs at 1, 2, 4, 8, 16 then every 24 hours
+  const b = box();
+  b.intake.proofOn();
+  b.store.session({ id: "disc-z", source: "discord", chat_type: "dm", chat_id: chatId() });
+  b.intake.grant("1");
+  b.store.add({ session_id: "disc-z", role: "assistant", content: words("z"), timestamp: sec(NOW) - 60 });
+  await pushRun(b.ctx());
+  const start = b.clock.now;
+  const first: RunResult = { code: "done", retryable: false, batches: 0, owed: { count: 1, served: 0, error: "network", admitted: 0 } };
+  const z = await watchFor(b, Math.ceil(80 * 3600_000 / WATCH_POLL_MS), { first });
+  const runs = [...new Set(z.log.map((r) => r.at))].map((at) => at - start);
+  const H = 3600_000;
+  const R0 = RETRY_MS[0]!;
+  // the start's failed supplement tried again at 30 s; that run admits nothing: then the idle waits, each from the run before
+  let at = R0;
+  const want = [R0];
+  for (const wait of [1, 2, 4, 8, 16, 24, 24].map((h) => h * H)) {
+    at += wait;
+    if (at <= 80 * H) want.push(at);
+  }
+  expect(runs).toEqual(want);
+  expect([OWED_IDLE_MIN_MS, OWED_IDLE_MAX_MS, z.leases]).toEqual([H, 24 * H, 0]);
+  // a forward push resets the wait: a new row, then the owed run an hour after it
+  const c = box();
+  c.intake.proofOn();
+  c.store.session({ id: "disc-z", source: "discord", chat_type: "dm", chat_id: chatId() }).session({ id: "g", source: "discord", chat_type: "group" });
+  c.intake.grant("1");
+  c.store.add({ session_id: "disc-z", role: "assistant", content: words("z"), timestamp: sec(NOW) - 60 });
+  await pushRun(c.ctx());
+  c.store.add({ session_id: "g", role: "user", content: words("g"), timestamp: sec(NOW) });
+  const t0 = c.clock.now;
+  const cz = await watchFor(c, Math.ceil(70 * 60_000 / WATCH_POLL_MS));
+  const cr = [...new Set(cz.log.map((r) => r.at))].map((x) => x - t0);
+  expect(cr.length).toBe(2);
+  expect(cr[1]! - cr[0]!).toBe(H);
 });

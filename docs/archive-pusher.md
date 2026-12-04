@@ -58,7 +58,7 @@ sleeps with an unpushed delta exactly as without one: it goes after the next wak
 | The mark | `$HERMES_HOME/state/archive.mark`: `{"v":1,"mark":<messages.id>,"intervals":[...]}` and nothing else (what is still owed is the control plane's, below), written temp, fsync, rename |
 | One pusher | `$HERMES_HOME/state/archive.lock`; the watcher's own `state/archive.watch`. Each holds `<pid> <token> <identity>`, the identity on Linux the boot id and the process's start time (`/proc`). A lock is taken over when its pid is dead, or alive but another process (another identity: a pid reused after a stop or restart, pid 1 included), or this process's own pid in a lock it does not hold (review-b VERDICT L74480 S4); an older pusher's lock with no identity is judged by its pid alone |
 | The agent's DM rows | Only on a platform the resident's brief names as a way the agent connects (lead ANSWER L74485): the take's `dm_platforms`, from the cp's `AGENT_DM_PLATFORMS_BY_BRIEF` (the Mox brief Discord and Telegram, India's av2 briefs Telegram). An agent row of a DM, or of any session off Discord, on another platform stays out, counted `left_out.platform_not_in_brief`; a take with no list (an older cp) names none; a malformed list is no answer. The cp refuses such a row too (422 `row_platform_not_in_brief`) |
-| What the operator sees | `$HERMES_HOME/av-events/archive-status.json`: batches, messages and bytes today, the oldest take with no receipt, the last answer and error, the rows left out by reason (with the control plane's per-row codes, below), the rows sent with a broken lineage walk (`lineage_cut`), the runs ended on a refused store by code (`store_refused`), the last run's owed entries served (`owed_served`) and still waiting (`owed_waiting`), the code that ended its catch-up early (`owed_error`), the rows supplements got admitted (`owed_admitted`), the mark. Codes and counts only |
+| What the operator sees | `$HERMES_HOME/av-events/archive-status.json`: batches, messages and bytes today, the oldest take with no receipt, the last answer and error, the rows left out by reason (with the control plane's per-row codes, below), the rows sent with a broken lineage walk (`lineage_cut`), the runs ended on a refused store by code (`store_refused`), the last run's owed entries served (`owed_served`) and still waiting (`owed_waiting`), the code that ended its catch-up early (`owed_error`), the rows supplements got admitted (`owed_admitted`), the empty offers idle runs sent to ask what is owed (`owed_fetches`), the mark. Codes and counts only |
 
 **Triggers.** Never a timer that could wake anything, never in front of a sleep:
 
@@ -68,7 +68,21 @@ sleeps with an unpushed delta exactly as without one: it goes after the next wak
   quiet box from a silent pusher), pushes the delta, then stays as the watcher unless one is already running.
 - **About 20 seconds after a turn ends.** The watcher stats `state.db` and its `-wal` every 5 seconds, reads the
   highest id when they change, and pushes once `messages` has not grown for 20 seconds with rows past the mark. It
-  runs inside the box, is frozen with it, and calls nothing while the store is quiet.
+  runs inside the box, is frozen with it, and calls nothing while the store is quiet, unless something is owed (next).
+- **While something is owed (Codex VERDICT L74804 H3).** Every run asks for what is owed and serves it, an idle run
+  included: a run that had no offer answered (nothing past the mark) sends the empty offer at its mark first (a repeat
+  of a recorded answer: the control plane records and charges nothing), and so does a run whose delta got rows admitted
+  while something was owed (those rows may have tied a session the entries wait on). With nothing past the mark, the
+  watcher runs such a push on the OWED CADENCE (`OWED_IDLE_MIN_MS`, `OWED_IDLE_MAX_MS`): at the next poll after a run
+  whose supplements got rows admitted, while the control plane still lists something; 30 seconds, then 2 minutes, after
+  a supplement that failed; else, while something is owed, after 1 hour, doubling after each such run that admitted
+  nothing, up to 24 hours, back to 1 hour at any forward push or admission; with nothing owed, never. Such a run takes
+  no lease and never runs while rows wait past the mark. Why this and not a request per poll: an owed entry becomes
+  payable only when the resident writes in its session, which reaches the box as a new row whose own push asks and
+  serves (the control plane lists the payable entries, a session of them tied, first); the idle cadence catches only
+  what that misses (a supplement failed past its retries, an answer lost, a batch confirmed later). Each owed run is one
+  empty offer and at most 4 supplements (8 requests): at most 9 requests an hour from a box owed rows it cannot pay,
+  falling to 9 a day, until the entries expire (90 days, the control plane's purge horizon).
 
 The first attempt of a trigger takes the overlay's keep-awake lease for 30 seconds (`sleep.ts hold --for 30`, under
 sleep mode), once it holds the pusher's lock: a trigger that finds another pusher at work takes no lease while it
@@ -132,7 +146,8 @@ message), each agent row inside a session so tied. The box's part:
   (`dm_unproven`: the agent wrote first and the resident has not answered). The control plane keeps it, per batch
   (`archive_owed`), recorded with the batch's own confirm: the box keeps nothing, so nothing on the box can be evicted
   or lost with a receipt. Each take answer lists some of it (`owed`: `{ from, to, sessions, supplement }`, at most 8,
-  least recently tried first, and `owed_count`). After its forward delta, each run answers up to `OWED_PER_RUN` (4)
+  the entries a supplement can pay now first, each part least recently tried first, and `owed_count`; an entry expires
+  90 days after it was owed, counted). After its forward delta, or idle (above), each run answers up to `OWED_PER_RUN` (4)
   entries with a SUPPLEMENT: the store read again from the entry's from mark, only the owed sessions' rows in
   `(from, to]`, offered at those marks, sent with `supplement: n` as listed. The control plane keys it as its own batch
   (marks, interval, n), so it never meets the original's stored receipt, admits only the owed sessions' rows that are
@@ -146,8 +161,11 @@ message), each agent row inside a session so tied. The box's part:
   rows of its session; a resident row the relay did not deliver there, or whose id another row already used
   (`dm_untied`); a resident row whose stored text is not the text the relay delivered (`dm_content_mismatch`: Hermes
   merged queued messages, stripped a leading timestamp, put a placeholder for an attachment, or the redaction cut a URL
-  or a span), or whose time is not from the delivery on (`dm_time_mismatch`); a label the control plane does not know
-  (`row_label_unknown`). Owed rows of a closed interval are not
+  or a span); a resident row the relay delivered before the take's `reach_from` or inside one of its withdrawn gaps
+  (`dm_delivered_before_reach`, `dm_delivered_in_gap`: the consent limits read on the relay's own delivery time; there
+  is no other time window on the tie, so a row Hermes stamped long after or before its delivery is provable); a label
+  the control plane does not know (`row_label_unknown`). Every row off Discord is refused, so Edge City India's av2
+  Telegram rows never enter this intake: India's archive is its own path (lead ANSWER L74805 (5), N9). Owed rows of a closed interval are not
   served again: a new grant's rewind re-sends them and they are owed again under it.
 
 ## Reading the store (7.0)

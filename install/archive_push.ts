@@ -49,7 +49,9 @@
  *   the box, frozen with it, that calls nothing while the store is quiet). The 30-second keep-awake lease
  *   (`sleep.ts hold`) is taken on the FIRST attempt of a trigger only; `busy` from it: nothing this time. A failure
  *   (no network, 5xx, 408, 409, 429) is retried at 30 s, then 2 minutes, then left for the next trigger; any other
- *   refusal is left for the next trigger. The mark never moves on a failure.
+ *   refusal is left for the next trigger. The mark never moves on a failure. And while something is owed (Codex VERDICT
+ *   L74804 H3), the watcher runs a push with nothing past the mark on the owed cadence (OWED_IDLE_MIN_MS), with no lease:
+ *   every run asks for what is owed, an idle one by the empty offer at its mark.
  * - THE DM PROOF, PER ROW (lead RULED L74580, L74751, L74765; Discord spec switch 9 row 3 restated; cp archive-intake.js
  *   proveDm): the control plane admits a row only as a proven direct conversation's: on a platform it can prove (the
  *   take's `dm_provable`, Discord today), typed exactly `dm`, each resident row tied to the message the relay itself
@@ -63,14 +65,17 @@
  *   WHAT COMES BACK (lead RULED L74751): the control plane, not the box, keeps what is owed: the agent rows of a session
  *   not yet tied (the agent wrote first, the resident has not answered). Each take answer lists some of it (`owed`,
  *   least recently tried first) with the supplement number to use; after its forward delta each run answers up to
- *   OWED_PER_RUN entries with a SUPPLEMENT: the same marks, only the owed sessions' rows, read again from the store, and
+ *   OWED_PER_RUN entries with a SUPPLEMENT (an idle run too, after asking): the same marks, only the owed sessions' rows, read again from the store, and
  *   `supplement: n`. The box keeps nothing for it: no list in the mark file, nothing to evict, a lost answer loses
  *   nothing. A supplement's failure ends the catch-up, never the run (its delta is already sent).
  *   WHAT NEVER COMES BACK (each counted in the status's left_out): rows off the provable platforms (Telegram and every
  *   other: `dm_platform_unprovable`); Discord rows typed group, thread, channel, forum or untyped (`dm_unproven_label`);
  *   rows of a session Hermes kept no chat id for (`dm_no_chat_id`); resident rows Hermes kept no relay id for (a message
  *   merged into another's turn, or a steer: `dm_no_relay_id`), and with them that batch's rows of their session; rows the
- *   relay never delivered there (`dm_untied`); rows with a label the control plane does not know (`row_label_unknown`).
+ *   relay never delivered there (`dm_untied`); resident rows the relay delivered before the take's reach_from or inside a
+ *   withdrawn gap (`dm_delivered_before_reach`, `dm_delivered_in_gap`: no other time window, cp lead ANSWER L74805 (3));
+ *   rows with a label the control plane does not know (`row_label_unknown`). India's av2 Telegram rows are among the
+ *   first: India's archive is its own path (lead ANSWER L74805 (5)).
  *   Only a new grant's rewind sends any of them again, and the same rules apply then.
  * - Each line carries `lineage_root`, the root of its session's parent_session_id chain (archive_store.ts lineageRoot,
  *   lead ANSWER L74302 (3)), and `lineage_cut: true` when that walk broke (counted in the status). Each rows request
@@ -122,6 +127,22 @@ export const START_LOCK_WAIT_MS = 300_000;
 export const MAX_INTERVALS = 50;
 /** Owed entries (the take's `owed`) a run answers with a supplement at most, after its forward delta (lead RULED L74751). */
 export const OWED_PER_RUN = 4;
+/**
+ * THE OWED CADENCE (Codex VERDICT L74804 H3): when the watcher runs a push with nothing past the mark, only for what is
+ * owed. A run that admitted owed rows, while the control plane still lists something, goes on at the next poll (more can be paid: the
+ * control plane lists entries whose session is tied, the payable ones, first). A supplement that failed is tried again
+ * at RETRY_MS (30 s, 2 min). Otherwise, while the control plane still says something is owed, once after OWED_IDLE_MIN_MS
+ * (1 hour), doubling after each such run that admitted nothing, up to OWED_IDLE_MAX_MS (24 hours); back to 1 hour at
+ * any forward push or any admission. Nothing owed: no owed run at all. Why not a request per poll: an owed entry becomes
+ * payable only when the resident writes in its session, and that message reaches the box as a new row, whose forward
+ * push asks for and serves what is owed in the same run; the idle cadence is only a bounded catch for what that misses
+ * (a supplement that failed past its retries, an answer lost, a batch the control plane confirmed later). Each owed run
+ * sends one empty offer (a repeat of a recorded answer: nothing recorded or charged) and at most OWED_PER_RUN supplements
+ * (an offer and a rows request each), so at most 9 requests an hour, falling to 9 a day, from a box owed rows it cannot
+ * pay; and owed entries expire at the control plane's purge horizon (archive-records.js OWED_EXPIRE_MS, 90 days).
+ */
+export const OWED_IDLE_MIN_MS = 3_600_000;
+export const OWED_IDLE_MAX_MS = 86_400_000;
 /** The DM proof this pusher speaks (cp archive-intake.js DM_PROOF_VERSION): dm_chats and dm_msgs for the take's dm_provable. */
 export const DM_PROOF_VERSION = 1;
 
@@ -434,13 +455,15 @@ export interface Status {
   owed_waiting: number;
   owed_error: string | null;
   owed_admitted: number;
+  /** Empty offers an idle run sent only to ask what is owed (Codex L74804 H3), since the status began. */
+  owed_fetches: number;
 }
 
 function readStatus(home: string, now: Date): Status {
   const day = now.toISOString().slice(0, 10);
   const blank: Status = { v: 1, day, batches_today: 0, messages_today: 0, bytes_today: 0, oldest_take_unreceipted_at: null, last_offer_at: null,
     last_answer: null, last_receipt_at: null, last_error: null, start_offers: 0, rewinds: 0, mark: 0, left_out: {}, lineage_cut: 0, store_refused: {}, relay_refused: {}, last_relay_refusal: null,
-    owed_served: 0, owed_waiting: 0, owed_error: null, owed_admitted: 0 };
+    owed_served: 0, owed_waiting: 0, owed_error: null, owed_admitted: 0, owed_fetches: 0 };
   const raw = readSmall(join(home, STATUS_REL));
   let s: Status = blank;
   try {
@@ -751,9 +774,23 @@ const RETRYABLE_STATUS = new Set([408, 409, 429]);
 /** A receipt as the pusher reads it. */
 interface Receipt { acked_through?: unknown; kept?: unknown; plain_sha?: unknown; left_out?: unknown; supplement?: unknown }
 
+/** What a run's catch-up did with what is owed (null on a result: the run saw no owed answer). */
+export interface OwedRun {
+  /** Every entry the control plane said was owed when this run asked (owed_count; 0: nothing owed). */
+  count: number;
+  /** Entries answered with a supplement. */
+  served: number;
+  /** The code that ended the catch-up early (or the idle offer's failure), or null. */
+  error: string | null;
+  /** Rows the supplements got admitted. */
+  admitted: number;
+}
+
 export interface RunResult {
   /** done: nothing past the mark; more: the batch cap; held_*: rows kept for later; else an error code. */
   code: string;
+  /** What is owed, as this run's catch-up left it; absent when the run saw no owed answer (Codex L74804 H3: the watcher's cadence). */
+  owed?: OwedRun;
   retryable: boolean;
   batches: number;
   /** held_young: when the held rows are old enough to be discarded by the next `wait`. */
@@ -795,16 +832,25 @@ function httpCode(res: { status: number; body: unknown }): string {
 
 /**
  * One run: the empty offer when asked, then batches until nothing is past the mark, a batch is held, an error, or
- * MAX_BATCHES_PER_RUN. The caller holds the lock. The mark is written only on a receipt or a discard.
+ * MAX_BATCHES_PER_RUN; then what is owed (catchUp). The caller holds the lock. The mark is written only on a receipt or a
+ * discard. EVERY run asks for what is owed (Codex VERDICT L74804 H3): a run that made no offer (nothing past the mark)
+ * sends the empty offer at its mark to learn it (`fetchOwed`, default on), so an idle run serves owed entries too.
  */
-export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } = {}): Promise<RunResult> {
+export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean; fetchOwed?: boolean } = {}): Promise<RunResult> {
   const clock = ctx.clock ?? Date.now;
   const read = ctx.read ?? defaultRead;
   const log = ctx.log ?? ((l: string) => console.error(l));
   const status = readStatus(ctx.home, new Date(clock()));
   let state = readMark(ctx.home);
   let batches = 0;
-  const finish = (r: RunResult): RunResult => {
+  /** What this run's catch-up did, for the caller's cadence (RunResult.owed). */
+  let owedOut: OwedRun | null = null;
+  /** An offer of this run was answered (a take, or a wait: with no grant nothing is owed). */
+  let answered = false;
+  /** Rows this run's forward receipts admitted (a resident row among them can tie a session owed entries wait on). */
+  let admittedForward = 0;
+  const finish = (r0: RunResult): RunResult => {
+    const r = owedOut ? { ...r0, owed: owedOut } : r0;
     status.mark = state.mark;
     status.last_error = r.retryable || !["done", "more", "held_young"].includes(r.code) ? r.code : null;
     writeStatus(ctx.home, status);
@@ -840,6 +886,7 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     if (res.status !== 200) return { code: httpCode(res), retryable: res.status >= 500 || RETRYABLE_STATUS.has(res.status), batches };
     const answer = parseAnswer(res.body);
     if (!answer) return { code: "answer_invalid", retryable: false, batches };
+    answered = true;
     status.last_offer_at = new Date(clock()).toISOString();
     status.last_answer = answer.take ? "take" : "wait";
     return answer;
@@ -935,8 +982,10 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     status.owed_served = 0;
     status.owed_waiting = seen ? seen.count : 0;
     status.owed_error = null;
-    if (!seen || !seen.owed.length || state.intervals[state.intervals.length - 1] !== seen.interval) return null;
-    const stop = (code: string): null => { status.owed_error = code; return null; };
+    if (!seen || state.intervals[state.intervals.length - 1] !== seen.interval) return null;
+    const out: OwedRun = { count: seen.count, served: 0, error: null, admitted: 0 };
+    owedOut = out;
+    const stop = (code: string): null => { status.owed_error = code; out.error = code; return null; };
     for (const entry of seen.owed.slice(0, OWED_PER_RUN)) {
       if (off()) return finish(offResult());
       let rows: StoreRow[];
@@ -963,12 +1012,34 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
       status.owed_served += 1;
       status.owed_waiting = Math.max(0, status.owed_waiting - 1);
       status.owed_admitted = (status.owed_admitted ?? 0) + receipt.kept;
+      out.served += 1;
+      out.admitted += receipt.kept;
       counted(receipt, plain);
     }
     return null;
   };
-  /** A run that ends with its delta sent ("done" or "more") answers what is owed first. */
+  /**
+   * A run that ends with its delta sent ("done" or "more") answers what is owed. A run that had no offer answered (an idle
+   * run: nothing past the mark) asks first (Codex VERDICT L74804 H3: else supplements stall once the forward delta drains): the
+   * empty offer at its mark, `{ from_mark: mark, to_mark: mark, sessions: [] }`, as a start sends (a repeat of a recorded
+   * answer: nothing recorded or charged), counted `owed_fetches`. So does a run whose delta got rows admitted while
+   * something was owed: its offers' list was read before those rows tied their sessions, and the control plane lists
+   * the entries a tie made payable first. A take naming an interval not seen rewinds as any take does, and the run
+   * answers `more` (the delta from the store's start comes first). A failed offer is noted as owed_error.
+   */
   const ended = async (r: RunResult): Promise<RunResult> => {
+    const stale = admittedForward > 0 && owedSeen !== null && (owedSeen as { count: number }).count > 0;
+    if ((!answered || stale) && opts.fetchOwed !== false) {
+      const a = await offer({ from_mark: state.mark, to_mark: state.mark, sessions: [], dm_proof: DM_PROOF_VERSION });
+      if (!("take" in a)) {
+        status.owed_error = a.code;
+        owedOut = { count: 0, served: 0, error: a.code, admitted: 0 };
+        return finish(r);
+      }
+      status.owed_fetches = (status.owed_fetches ?? 0) + 1;
+      if (a.take && interval(a.take.interval_id) === "new") return finish({ code: "more", retryable: false, batches });
+      noteOwed(a);
+    }
     const c = await catchUp();
     return finish(c ?? r);
   };
@@ -1033,6 +1104,7 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     // The DM proof: rows the control plane refused are counted by its codes; the mark moves past them, so no later row
     // waits on another; what can still come back is the control plane's to keep and to list (owed).
     tallyRefused(receipt);
+    admittedForward += receipt.kept as number;
     move(batch.to, "receipt");
     tally(status, batch.leftOut);
     status.lineage_cut = (status.lineage_cut ?? 0) + send.filter((l) => l.lineage_cut).length;
@@ -1133,6 +1205,8 @@ export interface WatchDeps extends TriggerDeps {
   maxId?: (home: string) => number;
   /** Stop after this many polls (tests); default forever. */
   polls?: number;
+  /** The start trigger's own run, whose catch-up seeds the owed cadence (Codex L74804 H3). */
+  first?: RunResult;
 }
 
 /**
@@ -1140,6 +1214,11 @@ export interface WatchDeps extends TriggerDeps {
  * reads the highest id; once `messages` has stopped growing for TURN_QUIET_MS with rows past the mark, it runs a
  * push: the lease on the first attempt, then 30 s and 2 minutes, then it waits for the store to grow again. A batch
  * of young rows held by `wait` is offered again when they are old enough (a new trigger, with its lease).
+ * WHAT IS OWED (Codex VERDICT L74804 H3): with nothing past the mark, the watcher still runs a push for what is owed
+ * while the control plane says something is (each run's RunResult.owed), on the owed cadence (OWED_IDLE_MIN_MS above):
+ * at the next poll after a run that admitted owed rows, at 30 s and 2 minutes after a failed supplement, else after
+ * an idle wait from 1 hour doubling to 24. Such a run takes no lease (it never holds a box awake) and never runs while
+ * rows wait past the mark (the forward push serves what is owed after its delta).
  */
 export async function watch(deps: WatchDeps): Promise<void> {
   const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms));
@@ -1154,6 +1233,32 @@ export async function watch(deps: WatchDeps): Promise<void> {
   let nextAt = 0;
   let attempt = 0; // 0: a new trigger (lease); 1, 2: the retries
   let continuing = false;
+  // the owed cadence (Codex L74804 H3): when a push for what is owed alone is due, the idle wait, the failed tries
+  let owedAt = Number.POSITIVE_INFINITY;
+  let owedIdle = OWED_IDLE_MIN_MS;
+  let owedTries = 0;
+  const schedule = (r: RunResult, now: number, forward: boolean) => {
+    if (forward) owedIdle = OWED_IDLE_MIN_MS; // a forward push may have tied a session: back to the shortest wait
+    const o = r.owed;
+    if (!o) {
+      if (!forward) owedAt = Number.POSITIVE_INFINITY; // an owed run that saw no owed answer (no grant): nothing known owed
+      return;
+    }
+    if (o.error) {
+      // a failed supplement (or the idle offer): 30 s, 2 minutes, then the idle wait
+      if (owedTries < RETRY_MS.length) { owedAt = now + RETRY_MS[owedTries]!; owedTries += 1; return; }
+      owedTries = 0;
+      owedAt = now + owedIdle;
+      owedIdle = Math.min(owedIdle * 2, OWED_IDLE_MAX_MS);
+      return;
+    }
+    owedTries = 0;
+    if (o.count <= 0) { owedAt = Number.POSITIVE_INFINITY; return; } // nothing owed: no owed run until a forward push says otherwise
+    if (o.admitted > 0) { owedIdle = OWED_IDLE_MIN_MS; owedAt = now; return; } // progress: go on at the next poll
+    owedAt = now + owedIdle;
+    owedIdle = Math.min(owedIdle * 2, OWED_IDLE_MAX_MS);
+  };
+  if (deps.first) schedule(deps.first, clock(), true);
   for (let poll = 0; deps.polls === undefined || poll < deps.polls; poll += 1) {
     const now = clock();
     const s = storeSignature(deps.home);
@@ -1199,6 +1304,28 @@ export async function watch(deps: WatchDeps): Promise<void> {
       else if (r.code === "held_young") { nextAt = r.holdUntilMs ?? now + 600_000; attempt = 0; }
       else if (r.retryable && attempt < RETRY_MS.length) { nextAt = now + RETRY_MS[attempt]!; attempt += 1; }
       else nextAt = Number.POSITIVE_INFINITY; // done, or given up: until the store grows again
+      schedule(r, now, true);
+    } else if (now >= owedAt && !(max > readMark(deps.home).mark)) {
+      // nothing past the mark, and a push for what is owed is due (Codex L74804 H3): no lease, the lock tried once
+      if (deps.stillOn && !deps.stillOn()) {
+        const reason = deps.offReason?.() ?? null;
+        if (reason) noteRelayRefusalCode(deps.home, reason, new Date(clock()));
+        return;
+      }
+      let r: RunResult;
+      const lock = tryFileLock(join(ownDir(deps.home, "state"), "archive.lock"));
+      if (!lock) r = { code: "lock_busy", retryable: false, batches: 0 };
+      else {
+        try {
+          r = await pushRun(deps);
+        } finally {
+          lock.release();
+        }
+      }
+      if (r.code === "archive_push_off") return;
+      if (r.code === "lock_busy") owedAt = now + WATCH_POLL_MS;
+      else if (r.code === "more") { nextAt = now; continuing = true; schedule(r, now, true); } // a rewind (a new grant): the delta from the store's start first
+      else schedule(r, now, false);
     }
     await sleep(WATCH_POLL_MS);
   }
@@ -1256,7 +1383,7 @@ export async function runArchiveCommand(argv: string[], env: NodeJS.ProcessEnv =
     if (watcher) {
       process.stdout.write(`${JSON.stringify({ ...out, watch: "started" })}\n`);
       try {
-        await watch(deps);
+        await watch({ ...deps, first: r });
       } finally {
         watcher.release();
       }
