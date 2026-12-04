@@ -7,13 +7,13 @@
  */
 import { afterEach, expect, test } from "bun:test";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { pushRun, readMark, sign, signedPost } from "../archive_push";
 import { loadRedaction, REDACTION_PIN, redactionDir, type RedactionPin } from "../archive_redaction";
-import { installRedaction, REDACTION_ROUTE } from "../archive_redaction_install";
+import { DIR_MODE, FILE_MODE, installRedaction, REDACTION_ROUTE } from "../archive_redaction_install";
 import { withStore } from "../archive_store";
 import { FakeStore } from "./archive_fixtures";
 import { FakeIntake } from "./archive_intake_fake";
@@ -101,6 +101,29 @@ test("a good module: fetched over the relay signature (GET, no body), each file 
   expect(intake.objects[0]!.redaction).toBe("synthetic_redaction_v1");
   expect(intake.requests.some((q) => (q.plain ?? "").includes("CAPABILITY"))).toBe(false);
   store.close();
+});
+
+test("private code stays private: the directory 0700 and the files 0600, the pusher's user's; an existing looser directory is tightened (mutant: the files written 0644)", async () => {
+  const b = box();
+  const cp = fakeCp(b.tenant, b.secret, () => ({ status: 200, body: files() }));
+  const old = process.umask(0o000); // the modes hold whatever the umask
+  try {
+    expect(await installRedaction({ relay: b.relay, home: b.home, fetchFn: cp.fetchFn, clock: () => NOW, pin: PIN })).toBe("installed");
+  } finally {
+    process.umask(old);
+  }
+  const dir = redactionDir(b.home);
+  expect(statSync(dir).mode & 0o777).toBe(DIR_MODE);
+  expect(statSync(dir).uid).toBe(process.getuid!());
+  for (const f of readdirSync(dir)) {
+    expect([f, statSync(join(dir, f)).mode & 0o777]).toEqual([f, FILE_MODE]);
+    expect(statSync(join(dir, f)).uid).toBe(process.getuid!());
+  }
+  expect([DIR_MODE, FILE_MODE]).toEqual([0o700, 0o600]);
+  // a directory left 0755 (an older install): tightened on the next run, even when the files already match
+  chmodSync(dir, 0o755);
+  expect(await installRedaction({ relay: b.relay, home: b.home, fetchFn: cp.fetchFn, clock: () => NOW, pin: PIN })).toBe("present");
+  expect(statSync(dir).mode & 0o777).toBe(0o700);
 });
 
 test("a sha mismatch refuses: a served file that is not the pin's bytes writes nothing, and the pusher then sends nothing", async () => {

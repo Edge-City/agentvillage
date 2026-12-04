@@ -7,8 +7,12 @@
  *
  * Each file is checked against REDACTION_PIN (archive_redaction.ts, the image's manifest), never against the sha256
  * the answer names; one file that does not match and nothing is written. A good set is written into
- * `$HERMES_HOME/archive-redact/` (a directory of its own; each file to a temp name, then renamed). Already there and
- * matching: nothing is fetched. The pusher loads it with the same check on every run and sends nothing without it.
+ * `$HERMES_HOME/archive-redact/`: private code, so never world- or group-readable. The directory is 0700 and the
+ * files 0600, owned by the user that runs this step, which must be the pusher's (the agent's user, never root: as
+ * root the step refuses, `redaction_as_root`, and the pusher's own `start` fetches it). An existing directory is
+ * tightened to 0700, and refused when it is a link or another user's. Each file goes to a temp name, then is
+ * renamed. Already there and matching: nothing is fetched. The pusher loads it with the same check on every run and
+ * sends nothing without it.
  *
  *   bun install/archive_redaction_install.ts      only with the archive switch on (archive_option.ts); one JSON line
  *                                                 {"archive_redaction":"<code>"}; exit 0 for installed or present
@@ -17,7 +21,7 @@
  * missing or does not match. Codes only on stdout and stderr: never the key or the module's bytes.
  */
 import { createHash } from "node:crypto";
-import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 
@@ -32,13 +36,18 @@ export const MAX_MODULE_ANSWER = 4 * 1024 * 1024;
 export const FETCH_TIMEOUT_MS = 30_000;
 
 export type InstallCode = "installed" | "present" | "redaction_fetch_failed" | "redaction_answer_invalid" | "redaction_sha_mismatch"
-  | "redaction_write_failed" | `redaction_http_${number}`;
+  | "redaction_write_failed" | "redaction_as_root" | `redaction_http_${number}`;
+/** The module's directory and files: private code, readable by the pusher's own user only. */
+export const DIR_MODE = 0o700;
+export const FILE_MODE = 0o600;
+const euid = (): number => (typeof process.geteuid === "function" ? process.geteuid() : -1);
 
 /** Write one file whole: a new temp file beside it (O_EXCL, no link followed), fsync, rename. */
 function writeFile(path: string, bytes: Buffer): void {
   const tmp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-  const fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o644);
+  const fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, FILE_MODE);
   try {
+    fchmodSync(fd, FILE_MODE); // whatever the umask
     writeSync(fd, bytes);
     fsyncSync(fd);
   } finally {
@@ -53,12 +62,29 @@ function writeFile(path: string, bytes: Buffer): void {
 }
 
 /**
+ * The module's directory, made 0700 if missing; an existing one is tightened to 0700. False (nothing changed) when it
+ * is a link, not a directory, or another user's.
+ */
+function ownDir(dir: string): boolean {
+  try {
+    const meta = lstatSync(dir);
+    if (!meta.isDirectory() || (euid() >= 0 && meta.uid !== euid())) return false;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") return false;
+    mkdirSync(dir, { mode: DIR_MODE });
+  }
+  chmodSync(dir, DIR_MODE);
+  return true;
+}
+
+/**
  * Fetch, check and write the module. `present` when the files already match the pin (nothing fetched).
  */
 export async function installRedaction(opts: { relay: Relay; home?: string; fetchFn?: typeof fetch; clock?: () => number; pin?: RedactionPin }): Promise<InstallCode> {
   const pin = opts.pin ?? REDACTION_PIN;
   const dir = redactionDir(opts.home ?? hermesHome());
-  if (readPinned(dir, pin) instanceof Map) return "present";
+  if (euid() === 0) return "redaction_as_root"; // root's files would be unreadable to the pusher, or readable to all
+  if (readPinned(dir, pin) instanceof Map && ownDir(dir)) return "present";
   const ts = String(Math.floor((opts.clock ?? Date.now)() / 1000));
   const url = `${opts.relay.base}${REDACTION_ROUTE}`;
   let status: number;
@@ -91,12 +117,7 @@ export async function installRedaction(opts: { relay: Relay; home?: string; fetc
     checked.push([f.file, bytes]);
   }
   try {
-    try {
-      if (!lstatSync(dir).isDirectory()) return "redaction_write_failed";
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") return "redaction_write_failed";
-      mkdirSync(dir, { mode: 0o755 });
-    }
+    if (!ownDir(dir)) return "redaction_write_failed";
     for (const [name, bytes] of checked) writeFile(join(dir, name), bytes);
   } catch {
     return "redaction_write_failed";
