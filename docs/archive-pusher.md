@@ -122,3 +122,12 @@ The read:
   user) fetches it when it is missing, and every load checks the pin. The module is private code: its directory is
   0700 and its files 0600, the pusher's user's. The pusher runs as the agent's user, so the agent can read it (it
   cannot change what is loaded: the pin is checked on every load).
+
+## What the box does not guard (review-b S6)
+
+The pusher runs as the agent's user, with a relay key the agent can read (its own `$HERMES_HOME/.env`). So the agent
+itself can run `archive_push.ts push` with an environment of its choosing (the switch is advisory against it), edit
+or rewind the mark, or sign rows of its own making inside a take: unredacted text, or other people's words presented
+as its resident's. Nothing here lets it change what root runs, and a changed redaction module fails the pin. The
+intake checks consent and structure only; the estate re-applies redaction (D15), but nothing downstream re-checks
+authorship. This belongs in the switch-on read.
