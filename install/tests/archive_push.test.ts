@@ -334,6 +334,25 @@ test("A3 (Codex L73687): seen [G1, G2], mark 0, one row, (0, 1) recorded under G
   expect(b.intake.objects[1]!.lines.map((l) => l.content)).toEqual([text]);
 });
 
+test("deleted material never returns (consolidation item 6): a session the resident deleted from the store is absent from the new grant's rewind; what is still held is sent", async () => {
+  const b = box();
+  b.store.session({ id: "kept", source: "discord" }).session({ id: "gone", source: "discord" });
+  const kept = words("kept");
+  const gone = words("gone");
+  b.store.add({ session_id: "kept", role: "user", content: kept, timestamp: sec(NOW) - 7200 });
+  b.store.add({ session_id: "gone", role: "user", content: gone, timestamp: sec(NOW) - 7100 });
+  b.intake.grant("51");
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  b.intake.withdraw();
+  b.store.db.exec("DELETE FROM messages WHERE session_id = 'gone'"); // Hermes deletes the session from the store
+  b.store.db.exec("DELETE FROM sessions WHERE id = 'gone'");
+  b.intake.grant("52");
+  expect((await pushRun(b.ctx(), { emptyOffer: true })).code).toBe("done");
+  const under52 = b.intake.objects.filter((o) => o.interval === "52").flatMap((o) => o.lines.map((l) => l.content));
+  expect(under52).toEqual([kept]);
+  expect(b.intake.requests.filter((q) => q.path.endsWith("rows")).slice(1).some((q) => (q.plain ?? "").includes(gone))).toBe(false);
+});
+
 test("withdrawn between offer and rows: kept 0 and the mark moves (T-A3, the box's half)", async () => {
   const b = box();
   b.store.session({ id: "s-1", source: "discord" });
