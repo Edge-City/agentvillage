@@ -93,6 +93,7 @@ RUN set -eu; \
 # Root-owned and not writable by hermes: the agent cannot edit its own supervisor or the named list, nor the
 # community record the supervisor writes here at each start (community.json; the plugins insist on root's file).
 COPY --chown=root:root --chmod=0755 box-image/supervisor.py /opt/av-box/supervisor.py
+COPY --chown=root:root --chmod=0755 box-image/fly_proxy.py /opt/av-box/fly_proxy.py
 COPY --chown=root:root --chmod=0644 box-image/hermes-env.names /opt/av-box/hermes-env.names
 
 # The Telegram conflict patch (docs/sleep-mode.md): upstream's fix carried early (NousResearch/hermes-agent PR #150983,

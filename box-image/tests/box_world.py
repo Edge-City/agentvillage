@@ -16,9 +16,12 @@ each line with its time on the monotonic clock (one clock for every process on t
 import json
 import os
 import signal
+import socket
 import stat
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -117,6 +120,72 @@ if cfg.get("pin"):
         state["mounted"] = False
     sup.bind_mount = bind_mount
     sup.unmount = unmount
+if cfg.get("fly"):
+    # The Fly proxy's two mounts, faked for an unprivileged run as the pin's is: a bind of a socket file onto a path
+    # moves what was there aside (to <path>.under) and hard-links the source in its place (the same inode, so a connect
+    # reaches the same socket); the detach removes the link and puts back what was there. The pin's calls go on to the
+    # pin's fake; every call goes to mounts.log. The setup runs as root only: the stand-in box says it is root.
+    import errno as _ferrno
+    fly = cfg["fly"]
+    fly_paths, fly_mounted = {fly["api"], fly["real"]}, set(fly["premounted"])
+    pin_bind, pin_unmount = sup.bind_mount, sup.unmount
+    def _fnote(line):
+        with open(fly["log"], "a") as f:
+            f.write(line + "\n")
+    def _ffail(key, path):
+        word = fly["fail"].get(key)
+        if word:
+            raise OSError(getattr(_ferrno, word), os.strerror(getattr(_ferrno, word)), path)
+    def fly_bind(src, dst):
+        if dst not in fly_paths:
+            return pin_bind(src, dst)
+        _fnote(f"bind {src} {dst}")
+        _ffail(f"bind {dst}", dst)
+        os.rename(dst, dst + ".under")
+        if fly["decoy"] == dst:  # a mount that is not what was checked
+            Path(dst).write_text("decoy")
+        else:
+            os.link(src, dst)
+        fly_mounted.add(dst)
+    def fly_unmount(path):
+        if path not in fly_paths:
+            return pin_unmount(path)
+        if path not in fly_mounted:
+            _fnote(f"unmount {path} none")
+            raise OSError(_ferrno.EINVAL, "Invalid argument", path)
+        _fnote(f"unmount {path}")
+        _ffail(f"unmount {path}", path)
+        os.unlink(path)
+        os.rename(path + ".under", path)
+        fly_mounted.discard(path)
+    sup.bind_mount, sup.unmount = fly_bind, fly_unmount
+    sup.as_root = lambda: True
+    real_setup = sup.setup_fly_proxy
+    def setup_and_count(*args, **kwargs):
+        # Once the setup has returned: every descriptor the supervisor still holds on the proxy's socket (spec v2 step 7:
+        # none, the child's 3 is the only one) goes to fly-held.json.
+        import socket as _socket
+        made = real_setup(*args, **kwargs)
+        held = []
+        for fd in range(3, 1024):
+            try:
+                s = _socket.socket(fileno=os.dup(fd))
+            except OSError:
+                continue
+            try:
+                if s.family == _socket.AF_UNIX and s.getsockname() == fly["proxy_sock"]:
+                    held.append(fd)
+            except OSError:
+                pass
+            finally:
+                s.close()
+        Path(fly["held"]).write_text(json.dumps(held))
+        return made
+    sup.setup_fly_proxy = setup_and_count
+    for _name in fly["raise_in"]:
+        def _raiser(*_a, **_k):
+            raise OSError(_ferrno.EADDRINUSE, "Address already in use")
+        setattr(sup, _name, _raiser)
 if cfg.get("reuse_pid"):
     # The hook for "a restarted gateway gets an earlier child's pid": the OS cannot be made to reuse a pid, so when
     # the restarted gateway is tracked (the third child: approvald, the first gateway, then this one), the hook
@@ -125,14 +194,14 @@ if cfg.get("reuse_pid"):
     observed = Path(cfg["reuse_pid"])
     real_track = sup.Events.track
     tracked = []
-    def track(self, popen):
+    def track(self, popen, *args, **kwargs):
         tracked.append(popen.pid)
         if len(tracked) == 3:
             old = tracked[1]
             observed.write_text(json.dumps({"old_in_exited": old in self.exited, "old_in_ours": old in self.ours}))
             self.ours.add(popen.pid)
             self.exited[popen.pid] = 75 << 8  # a wait status: exited with 75
-        return real_track(self, popen)
+        return real_track(self, popen, *args, **kwargs)
     sup.Events.track = track
 if cfg.get("stop_at_restart"):
     # The hook for "a stop between an exit 75 and its restart": when the supervisor asks its restart window for a
@@ -309,6 +378,125 @@ while True:
     time.sleep(0.05)
 """
 
+#: The Fly proxy child in the stand-in box: it records what it was started with (its descriptors before it opens
+#: anything, its env's names, descriptor 3, stdin, its session), then runs the real fly_proxy.py with REAL_SOCKET
+#: pointed at the test's folder.
+FLY_PROXY_STUB = r"""
+import os
+fds = sorted(int(n) for n in os.listdir("/dev/fd"))  # first: listdir's own descriptor is the one extra
+import importlib.util, json, pathlib, socket, stat, sys
+d = pathlib.Path(__file__).parent
+cfg = json.loads((d / "fly.json").read_text())
+st0, st3 = os.fstat(0), os.fstat(3)
+s3 = socket.socket(fileno=os.dup(3))
+name = s3.getsockname()
+s3.close()
+(d / "fly-proxy.json").write_text(json.dumps({
+    "names": sorted(os.environ), "orig_argv": sys.orig_argv, "isolated": sys.flags.isolated, "fds": fds,
+    "fd3_socket": stat.S_ISSOCK(st3.st_mode), "fd3_name": name if isinstance(name, str) else name.decode(),
+    "stdin_null": stat.S_ISCHR(st0.st_mode) and st0.st_rdev == os.stat("/dev/null").st_rdev,
+    "pid": os.getpid(), "pgid": os.getpgid(0), "sid": os.getsid(0), "cwd": os.getcwd(), "uid": os.getuid()}))
+with open(d / "fly-proxy.starts", "a") as f:
+    f.write(f"{os.getpid()}\n")
+spec = importlib.util.spec_from_file_location("av_fly_proxy", cfg["script"])
+proxy = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(proxy)
+proxy.REAL_SOCKET = cfg["real"]
+sys.exit(proxy.main())
+"""
+
+#: What the fake of Fly's socket answers by default: a 2xx, as flaps answers an accepted suspend.
+FLY_OK = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}'
+
+
+def short_folder():
+    """A fresh folder for a test that binds unix sockets: their paths must stay under about 100 bytes, which pytest's
+    tmp_path does not keep to. Under TMPDIR when that is short enough, else /tmp. The caller removes it."""
+    base = tempfile.gettempdir()
+    if len(base) > 70:
+        base = "/tmp"
+    return Path(tempfile.mkdtemp(prefix="f", dir=base))
+
+
+class FakeFly:
+    """Fly's machine socket, faked: a unix socket at `path` that records the bytes of every connection that reaches it
+    (up to the blank line) and then answers with `answer` (mode "answer"), closes without a word ("close"), or holds
+    the connection unanswered ("silent")."""
+
+    def __init__(self, path, mode="answer", answer=FLY_OK):
+        self.path, self.mode, self.answer = str(path), mode, answer
+        self.got = []
+        self._held = []
+        self._stop = threading.Event()
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.bind(self.path)
+        self.sock.listen(8)
+        self.sock.settimeout(0.05)
+        self.ino = os.lstat(self.path).st_ino
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        while not self._stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            conn.settimeout(2.0)
+            data = b""
+            try:
+                while b"\r\n\r\n" not in data:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+            except OSError:
+                pass
+            self.got.append(data)
+            if self.mode == "silent":
+                self._held.append(conn)
+                continue
+            if self.mode == "answer":
+                try:
+                    conn.sendall(self.answer)
+                except OSError:
+                    pass
+            conn.close()
+
+    def close(self):
+        self._stop.set()
+        self.thread.join(5)
+        self.sock.close()
+        for conn in self._held:
+            conn.close()
+
+
+def ask(path, data, shut=False, timeout=5.0):
+    """Connect to the unix socket `path`, send `data` (then close the write side when `shut`), and read until the
+    other side closes: the bytes it answered (a reset after its answer counts as the end)."""
+    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    conn.settimeout(timeout)
+    try:
+        conn.connect(str(path))
+        if data:
+            conn.sendall(data)
+        if shut:
+            conn.shutdown(socket.SHUT_WR)
+        out = b""
+        try:
+            while True:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                out += chunk
+        except (ConnectionResetError, BrokenPipeError):
+            pass
+        return out
+    finally:
+        conn.close()
+
 
 class World:
     def __init__(self, tmp_path, user=True, approvald_uid=None):
@@ -355,6 +543,39 @@ class World:
         self.raise_in_main = False
         self.umask = None
         self.proc = None
+        # The Fly proxy (v3 O1b): off unless a test calls fly_on (the setup runs as root only, which this run is not).
+        self.fly = None
+        self.fly_api = self.root / ".fly" / "api"
+        self.fly_dir = self.root / "run" / "av-fly"
+        self.fly_real = self.fly_dir / "real.sock"
+        self.fly_proxy_sock = self.fly_dir / "proxy.sock"
+
+    def fly_on(self, fail=None, decoy=None, raise_in=(), premounted=(), python=None):
+        """The stand-in box says it is root, so the supervisor sets up the Fly proxy: its paths in this folder, its
+        mounts faked (`fail`: {"bind <dst>" or "unmount <path>": an errno name}; `decoy`: a mount target that gets
+        a plain file instead of the source; `premounted`: paths the fake takes as mounted from an earlier start),
+        `raise_in`: supervisor functions replaced by one that raises EADDRINUSE, `python`: the proxy's interpreter
+        (default: this one). The proxy is FLY_PROXY_STUB over the real fly_proxy.py. Fly's socket itself is the
+        test's to make (FakeFly at fly_api)."""
+        (self.root / ".fly").mkdir(mode=0o755, exist_ok=True)
+        os.chmod(self.root / ".fly", 0o755)
+        (self.stubs / "fly_proxy_stub.py").write_text(FLY_PROXY_STUB)
+        (self.stubs / "fly.json").write_text(json.dumps({"script": str(BOX / "fly_proxy.py"), "real": str(self.fly_real)}))
+        self.fly = {"fail": fail or {}, "decoy": None if decoy is None else str(decoy), "raise_in": list(raise_in),
+                    "premounted": [str(p) for p in premounted], "python": python or sys.executable}
+        return self
+
+    def fly_lines(self):
+        """The calls of mounts.log on the Fly proxy's two paths."""
+        return [m for m in self.mounts() if {str(self.fly_api), str(self.fly_real)} & set(m.split()[1:])]
+
+    def fly_proxy_pids(self):
+        """Every proxy child started: by the supervisor's own line, and by the stub's record."""
+        path = self.stubs / "fly-proxy.starts"
+        recorded = [int(p) for p in path.read_text().split()] if path.exists() else []
+        said = [int(line.rsplit(" ", 1)[1]) for line in self.err().splitlines()
+                if line.startswith("[supervisor] started the fly proxy as pid ")]
+        return said + [pid for pid in recorded if pid not in said]
 
     # The volume's contents, as the control plane would provision them.
     def make_home(self):
@@ -396,6 +617,14 @@ class World:
         if self.pin_mode == "premounted":
             self.pin.mkdir(mode=0o755, exist_ok=True)
             (self.pin / "stale").mkdir(exist_ok=True)
+        if self.fly is not None:
+            settings.update({"FLY_API": str(self.fly_api), "FLY_DIR": str(self.fly_dir), "FLY_REAL": str(self.fly_real),
+                             "FLY_PROXY_SOCK": str(self.fly_proxy_sock), "FLY_PROXY_PYTHON": self.fly["python"],
+                             "FLY_PROXY_SCRIPT": str(self.stubs / "fly_proxy_stub.py")})
+            cfg["fly"] = {"log": str(self.mounts_log), "api": str(self.fly_api), "real": str(self.fly_real),
+                          "fail": self.fly["fail"], "decoy": self.fly["decoy"], "raise_in": self.fly["raise_in"],
+                          "premounted": self.fly["premounted"], "proxy_sock": str(self.fly_proxy_sock),
+                          "held": str(self.stubs / "fly-held.json")}
         if self.clock_file:
             cfg["clock_file"] = str(self.clock_file)
         if self.stop_at_restart:
@@ -511,6 +740,8 @@ class World:
         if starts.exists():
             pids += [int(p) for p in starts.read_text().split()]
         pids += [int(t.split()[-1]) for t in self.texts() if t.startswith("approvald start ")]  # every one started
+        if self.proc is not None and self.proc.poll() is None:  # else its own way out has killed and reaped them
+            pids += self.fly_proxy_pids()
         for pid in pids:
             try:
                 os.kill(pid, signal.SIGKILL)

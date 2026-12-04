@@ -47,7 +47,15 @@ It owns two children, started in this order: approvald (the approval daemon's la
   - The pidfile (PID_FILE, root's, 0644): its pid, written as root once SIGUSR1 is handled and before the checks,
     removed on every way out of main, so the host's go signal finds the supervisor without assuming pid 1. A
     failed write is one line and the box goes on (write_pidfile).
-  - It opens no port and reads no input. Everything it runs as root it names by absolute path (/bin/sh).
+  - On Fly (v3 O1b), as root, after the home and before HOLD: the suspend-only proxy for Fly's machine socket
+    (setup_fly_proxy). Fly's socket at /.fly/api is bind-mounted onto FLY_REAL in a folder only root can reach; a
+    socket the supervisor makes (root, the gateway user's group, 0660) is bind-mounted over /.fly/api, and the proxy
+    child (fly_proxy.py, as root) passes exactly one request: this machine's suspend. A setup that fails is undone
+    and the box starts all the same (`av-box: fly-proxy state=failed`). The proxy is the third child: its exit is one
+    line (`av-box: fly-proxy exited`), it is never restarted and never a reason to exit. On every way out after a
+    setup that started, after approvald has stopped, its group is killed and both mounts are detached.
+  - It opens no port and reads no input; its one listening socket is the Fly proxy's unix-domain socket, made for
+    that child. Everything it runs as root it names by absolute path (/bin/sh, /usr/bin/python3).
 
 Standard library only: it runs before anything is installed for it.
 """
@@ -58,6 +66,7 @@ import pwd
 import re
 import select
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -199,6 +208,29 @@ UMOUNT_NOFOLLOW = 8
 OVERLAY_REF_FILE = "/opt/av-box/OVERLAY_REF"
 INSTALLED_REF_FILE = "/home/hermes/.hermes/av-events/installed-overlay-ref"
 REF_MAX_BYTES = 4096
+#: THE FLY MACHINE SOCKET (v3 O1b). Fly mounts its Machines API socket at FLY_API, root's: user hermes cannot open it,
+#: and handing it to the agent's group would hand the agent's shell the whole Machines API. So root keeps it,
+#: bind-mounted onto FLY_REAL inside FLY_DIR (root's, 0700), binds a socket of its own (FLY_PROXY_SOCK: root, the
+#: gateway user's primary group, FLY_PROXY_MODE) over FLY_API, and the proxy child passes one request. Every path is a
+#: constant of this root-owned file, like WALK_ROOT; only a test points them at its own folder. FLY_REAL is
+#: fly_proxy.py's REAL_SOCKET, and the shapes are its own (a test holds the two files together).
+FLY_APP_VAR = "FLY_APP_NAME"
+FLY_MACHINE_VAR = "FLY_MACHINE_ID"
+FLY_APP_SHAPE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+FLY_MACHINE_SHAPE = re.compile(r"[a-z0-9]{1,32}")
+FLY_API = "/.fly/api"
+FLY_DIR = "/run/av-fly"
+FLY_DIR_MODE = 0o700
+FLY_REAL = "/run/av-fly/real.sock"
+FLY_PROXY_SOCK = "/run/av-fly/proxy.sock"
+FLY_PROXY_MODE = 0o660
+FLY_PROXY_BACKLOG = 8
+#: The proxy child: the image's root interpreter (the build checks it is root's), isolated, the script in /opt/av-box.
+FLY_PROXY_PYTHON = "/usr/bin/python3"
+FLY_PROXY_SCRIPT = "/opt/av-box/fly_proxy.py"
+FLY_PROXY_PATH = "/usr/bin:/bin"
+FLY_PROXY_FD = 3
+FLY_STEPS = {2: "fly-socket", 3: "folder", 4: "mount-real", 5: "proxy-socket", 6: "mount-api", 7: "proxy-child"}
 
 
 def log(message):
@@ -851,6 +883,7 @@ class Events:
         self.recheck = False  # SIGUSR1: read only in HOLD
         self.exited = {}  # pid -> wait status, for the children started here
         self.ours = set()
+        self.lines = {}  # pid -> the one line its exit writes when it is reaped (the Fly proxy's): news, not a rule
         self._r, self._w = os.pipe()
         os.set_blocking(self._r, False)
         os.set_blocking(self._w, False)
@@ -872,12 +905,16 @@ class Events:
     def _on_child(self, _signum, _frame):
         pass  # the wake-up pipe is what matters
 
-    def track(self, popen):
+    def track(self, popen, line=None):
         """Watch a child just started. A status left under its pid (an earlier child that had the same pid) is
         dropped first: a tracked pid never carries an old status. No reap runs between the start and this call, so
-        no status of this child can be lost here."""
+        no status of this child can be lost here. With `line`, that line is written once when the child is reaped
+        (every exit rule reads one child's pid, so a third child's exit is never taken for another's)."""
         self.exited.pop(popen.pid, None)
+        self.lines.pop(popen.pid, None)
         self.ours.add(popen.pid)
+        if line is not None:
+            self.lines[popen.pid] = line
         return popen
 
     def forget(self, pid):
@@ -885,6 +922,7 @@ class Events:
         pid is never read as exited. Only for a child nothing will wait on or signal again."""
         self.exited.pop(pid, None)
         self.ours.discard(pid)
+        self.lines.pop(pid, None)
 
     def reap(self):
         """Reap every child that has exited, orphans included (the first process must); never blocks."""
@@ -897,6 +935,9 @@ class Events:
                 return
             if pid in self.ours:
                 self.exited[pid] = status
+                line = self.lines.pop(pid, None)
+                if line is not None:
+                    say(line)
 
     def wait(self, seconds=None):
         """Sleep until a signal or a child's exit, at most `seconds` (None: no bound), then reap."""
@@ -978,6 +1019,261 @@ def stop_approvald(events, pid, grace):
     events.wait_reaped(pid)
 
 
+def as_root():
+    """True when this process is root: only then is the Fly proxy set up (the tests' stand-in box says so itself)."""
+    return os.geteuid() == 0
+
+
+def on_fly(host_env):
+    """Step 1: both Fly names set in the host env, and something at FLY_API. Else not on Fly: nothing is made."""
+    return bool(host_env.get(FLY_APP_VAR) and host_env.get(FLY_MACHINE_VAR) and os.path.lexists(FLY_API))
+
+
+class FlyProxy:
+    """What a Fly proxy setup has made so far, for its undo (a failure) and for the way out."""
+
+    def __init__(self, app, machine):
+        self.app, self.machine = app, machine
+        self.step = 2
+        self.dir_made = False
+        self.real_mounted = False
+        self.api_mounted = False
+        self.listener = None
+        self.child = None
+
+
+def _fly_api_stat():
+    """FLY_API by lstat, reached from WALK_ROOT through directories only root can change, no link followed."""
+    parent, name = _open_parent(FLY_API, "Fly's machine socket")
+    try:
+        return os.stat(name, dir_fd=parent, follow_symlinks=False)
+    finally:
+        os.close(parent)
+
+
+def _remove_fly_dir():
+    """FLY_DIR and its entries removed, opened the careful way (from the directory above, no link followed): it must
+    be a directory root owns, holding no directory. Nothing there: nothing to do. ValueError or OSError otherwise."""
+    what = f"the Fly proxy's folder {FLY_DIR}"
+    parent, name = _open_parent(FLY_DIR, "the Fly proxy's folder")
+    try:
+        try:
+            fd = _open_dir(name, parent, what)
+        except FileNotFoundError:
+            return
+        try:
+            if os.fstat(fd).st_uid not in {0, os.geteuid()}:
+                raise ValueError(f"{what} is not root's")
+            for entry in os.listdir(fd):
+                if stat.S_ISDIR(os.stat(entry, dir_fd=fd, follow_symlinks=False).st_mode):
+                    raise ValueError(f"{what} holds a directory")
+                os.unlink(entry, dir_fd=fd)
+        finally:
+            os.close(fd)
+        os.rmdir(name, dir_fd=parent)
+    finally:
+        os.close(parent)
+
+
+def make_proxy_socket(gid):
+    """Step 5: the proxy's listening socket at FLY_PROXY_SOCK, made by the supervisor itself: bound (under a umask
+    that leaves it root's alone until the chown), owner root and the group `gid` (the gateway user's), FLY_PROXY_MODE,
+    listening (backlog FLY_PROXY_BACKLOG). The path is in FLY_DIR, which only root can change, so no link can be
+    planted there. (the socket, its lstat); ValueError or OSError, the socket closed, on any failure."""
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        old = os.umask(0o177)
+        try:
+            listener.bind(FLY_PROXY_SOCK)
+        finally:
+            os.umask(old)
+        os.chown(FLY_PROXY_SOCK, os.geteuid(), gid, follow_symlinks=False)  # root: only root runs the setup
+        os.chmod(FLY_PROXY_SOCK, FLY_PROXY_MODE)
+        st = os.lstat(FLY_PROXY_SOCK)
+        if (not stat.S_ISSOCK(st.st_mode) or (st.st_uid, st.st_gid) != (os.geteuid(), gid)
+                or stat.S_IMODE(st.st_mode) != FLY_PROXY_MODE):
+            raise ValueError(f"{FLY_PROXY_SOCK} is not a socket root and the group own, mode {FLY_PROXY_MODE:o}")
+        listener.listen(FLY_PROXY_BACKLOG)
+    except BaseException:
+        listener.close()
+        raise
+    return listener, st
+
+
+def fly_proxy_command():
+    return [FLY_PROXY_PYTHON, "-I", FLY_PROXY_SCRIPT]
+
+
+def fly_proxy_env(app, machine):
+    """The proxy's environment, exactly: the two Fly names (checked shapes) and a PATH. Nothing else from the host."""
+    return {FLY_APP_VAR: app, FLY_MACHINE_VAR: machine, "PATH": FLY_PROXY_PATH}
+
+
+def start_fly_proxy(listener, app, machine):
+    """The proxy child, as root (this process's user), in its own session, stdin /dev/null, the working directory /,
+    fly_proxy_env(), and `listener` as its descriptor FLY_PROXY_FD (3), the only descriptor it gets beyond 0 to 2."""
+    fd = listener.fileno()
+    held = None
+    if fd != FLY_PROXY_FD:
+        try:
+            os.fstat(FLY_PROXY_FD)
+        except OSError:  # 3 is free here: a copy of the listener takes it, so Popen's own pipe cannot
+            held = fd = os.dup2(fd, FLY_PROXY_FD, inheritable=False)
+
+    def onto_fd_3():  # in the child, before exec: the listener moved to 3 (dup2 leaves the copy inheritable)
+        if fd != FLY_PROXY_FD:
+            os.dup2(fd, FLY_PROXY_FD)
+            os.close(fd)
+
+    try:
+        return subprocess.Popen(fly_proxy_command(), env=fly_proxy_env(app, machine), cwd="/",
+                                stdin=subprocess.DEVNULL, start_new_session=True,
+                                pass_fds=tuple(sorted({fd, FLY_PROXY_FD})), preexec_fn=onto_fd_3)
+    finally:
+        if held is not None:
+            os.close(held)
+
+
+def _fly_steps(events, fly, gid):
+    """Steps 2 to 7 of setup_fly_proxy, each checked before the next; `fly` records what has been made."""
+    fly.step = 2
+    if not (FLY_APP_SHAPE.fullmatch(fly.app) and FLY_MACHINE_SHAPE.fullmatch(fly.machine)):
+        raise ValueError(f"{FLY_APP_VAR} or {FLY_MACHINE_VAR} is misshapen")
+    if os.path.dirname(FLY_REAL) != FLY_DIR or os.path.dirname(FLY_PROXY_SOCK) != FLY_DIR:
+        raise ValueError(f"{FLY_REAL} and {FLY_PROXY_SOCK} must be in {FLY_DIR}")
+    seen = _fly_api_stat()
+    if not stat.S_ISSOCK(seen.st_mode):
+        raise ValueError(f"{FLY_API} is not a unix socket")
+
+    fly.step = 3
+    try:
+        unmount(FLY_REAL)  # a mount left from an earlier start in this boot; EINVAL or ENOENT: there was none
+    except OSError as err:
+        if err.errno not in (errno.EINVAL, errno.ENOENT):
+            raise
+    _remove_fly_dir()  # a folder left from an earlier start
+    parent, name = _open_parent(FLY_DIR, "the Fly proxy's folder")
+    try:
+        os.mkdir(name, FLY_DIR_MODE, dir_fd=parent)
+        fly.dir_made = True
+        fd = _open_dir(name, parent, f"the Fly proxy's folder {FLY_DIR}")
+    finally:
+        os.close(parent)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+            raise ValueError(f"the Fly proxy's folder {FLY_DIR} is not a directory root owns")
+        if stat.S_IMODE(st.st_mode) != FLY_DIR_MODE:
+            os.fchmod(fd, FLY_DIR_MODE)  # whatever the umask
+
+        fly.step = 4
+        real = os.path.basename(FLY_REAL)
+        os.close(os.open(real, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=fd))
+        bind_mount(FLY_API, FLY_REAL)
+        fly.real_mounted = True
+        through = os.stat(real, dir_fd=fd, follow_symlinks=False)
+        if not stat.S_ISSOCK(through.st_mode) or (through.st_dev, through.st_ino) != (seen.st_dev, seen.st_ino):
+            raise ValueError(f"{FLY_REAL} is not the socket that was checked at {FLY_API}")
+
+        fly.step = 5
+        fly.listener, made = make_proxy_socket(gid)
+
+        fly.step = 6
+        bind_mount(FLY_PROXY_SOCK, FLY_API)
+        fly.api_mounted = True
+        there = _fly_api_stat()
+        if (not stat.S_ISSOCK(there.st_mode) or (there.st_dev, there.st_ino) != (made.st_dev, made.st_ino)
+                or there.st_gid != gid or stat.S_IMODE(there.st_mode) != FLY_PROXY_MODE):
+            raise ValueError(f"{FLY_API} is not the proxy's socket")
+    finally:
+        os.close(fd)
+
+    fly.step = 7
+    fly.child = events.track(start_fly_proxy(fly.listener, fly.app, fly.machine), line="av-box: fly-proxy exited")
+    fly.listener.close()  # the child holds it now: with the child gone, a connection is refused, never queued
+    fly.listener = None
+
+
+def setup_fly_proxy(events, host_env, gid):
+    """THE FLY PROXY (v3 O1b), as root, once, after the home and before HOLD (README: the Fly machine socket):
+      1. Not on Fly (on_fly): None. Nothing is made and no line is written.
+      2. The two names' shapes; FLY_API a unix socket by lstat, reached through directories only root can change.
+      3. FLY_DIR made fresh: a mount left at FLY_REAL detached and a folder left from an earlier start removed first,
+         then made, root's, FLY_DIR_MODE, the careful way.
+      4. FLY_API bind-mounted onto FLY_REAL (a fresh empty file as the target), and checked through the mount: a
+         socket, the device and inode step 2 saw.
+      5. The proxy's socket (make_proxy_socket), with `gid` the gateway user's primary group.
+      6. FLY_PROXY_SOCK bind-mounted over FLY_API, checked through FLY_API: a socket, the proxy socket's device and
+         inode, its group and mode.
+      7. The proxy child (start_fly_proxy), tracked as the third child. `av-box: fly-proxy state=started`.
+    Returns the running FlyProxy, for stop_fly_proxy on the way out. Any failure in steps 2 to 7 is undone in
+    reverse (undo_fly_proxy), writes `av-box: fly-proxy state=failed` and one log line with the step and the errno
+    name, and returns None: the box starts all the same. It never raises. Nothing here changes the owner, group or
+    mode of Fly's socket, so at no point of a failed or half-done setup can the agent's user reach it."""
+    if not on_fly(host_env):
+        return None
+    fly = FlyProxy(host_env[FLY_APP_VAR], host_env[FLY_MACHINE_VAR])
+    try:
+        _fly_steps(events, fly, gid)
+    except Exception as err:  # noqa: BLE001 - a setup that fails never stops the box
+        code = err.errno if isinstance(err, OSError) else None
+        undo_fly_proxy(events, fly)
+        say("av-box: fly-proxy state=failed")
+        log(f"fly-proxy setup failed at step {fly.step} ({FLY_STEPS[fly.step]}): "
+            f"errno={errno.errorcode.get(code, 'none') if code else 'none'}")
+        return None
+    say("av-box: fly-proxy state=started")
+    log(f"started the fly proxy as pid {fly.child.pid}")
+    return fly
+
+
+def _detach(path):
+    """umount2 of `path`, best effort: a failure is one log line and changes no exit code."""
+    try:
+        unmount(path)
+    except OSError as err:
+        log(f"could not detach {path}: {errno.errorcode.get(err.errno, err.errno)}")
+
+
+def _end_fly_child(events, fly):
+    """SIGKILL to the proxy's process group (it holds no state: no grace), then reap it. Its exit here is the
+    supervisor's own doing, so it writes no line. Already reaped: its group is left alone (the pid may be reused)."""
+    pid = fly.child.pid
+    events.lines.pop(pid, None)
+    if pid not in events.exited:
+        _killpg(pid, signal.SIGKILL)
+        events.wait_reaped(pid)
+    fly.child.returncode = exit_code(events.exited[pid])  # reaped here: subprocess must not wait for it again
+
+
+def undo_fly_proxy(events, fly):
+    """A failed setup undone in reverse: the child (if started), FLY_API detached first, then FLY_REAL, the socket
+    closed, the folder removed. Best effort: each failure one log line."""
+    if fly.child is not None:
+        _end_fly_child(events, fly)
+    if fly.api_mounted:
+        _detach(FLY_API)
+    if fly.real_mounted:
+        _detach(FLY_REAL)
+    if fly.listener is not None:
+        fly.listener.close()
+        fly.listener = None
+    if fly.dir_made:
+        try:
+            _remove_fly_dir()
+        except (OSError, ValueError) as err:
+            log(f"could not remove {FLY_DIR}: {errno.errorcode.get(getattr(err, 'errno', None), 'none')}")
+
+
+def stop_fly_proxy(events, fly):
+    """The way out, on every path after a setup that started, once approvald has stopped: the proxy's group killed
+    (SIGKILL, no grace, so the stop budget is unchanged) and reaped, then FLY_API detached, then FLY_REAL. Best
+    effort: each failure one log line, no exit code changed."""
+    _end_fly_child(events, fly)
+    _detach(FLY_API)
+    _detach(FLY_REAL)
+
+
 class RestartWindow:
     """The gateway's restarts (starts after an exit 75; the first start is not one), as CLOCK times. A restart is
     allowed when fewer than RESTART_LIMIT remain after dropping those more than RESTART_WINDOW_S old."""
@@ -1030,6 +1326,18 @@ def supervise(events, argv):
             log("HERMES_HOME: the host env's value is not the home's .hermes and is not used")
         env["HERMES_HOME"] = hermes_home
 
+    # THE FLY PROXY, once, as root with a real user, after the home and before HOLD. It never raises: a box whose
+    # setup failed starts all the same (it cannot suspend itself; the control plane's backstop sleeps it).
+    fly = setup_fly_proxy(events, os.environ, user.pw_gid) if user is not None and as_root() else None
+    try:
+        return ready_then_run(events, command, env, ids, home, grace, approvald_grace, ready_bound)
+    finally:
+        if fly is not None:  # every way out after a setup that started; approvald has stopped by now
+            stop_fly_proxy(events, fly)
+
+
+def ready_then_run(events, command, env, ids, home, grace, approvald_grace, ready_bound):
+    """HOLD until the box is ready, the store's pin, then the children (run_children)."""
     # READY TO RUN, or HOLD until a SIGUSR1 finds it ready. Only the ready check runs again.
     shown = None
     while True:

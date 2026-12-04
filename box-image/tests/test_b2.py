@@ -948,6 +948,14 @@ def test_a_stop_during_the_readiness_wait_stops_approvald_and_starts_nothing(wor
 
 def test_the_supervisor_imports_no_network_code_and_runs_nothing_as_root_by_path_lookup():
     src = SUPERVISOR.read_text()
-    assert not re.search(r"^\s*(import|from)\s+(socket|socketserver|http|urllib|asyncio|ssl)\b", src, re.M)
+    assert not re.search(r"^\s*(import|from)\s+(socketserver|http|urllib|asyncio|ssl)\b", src, re.M)
+    # socket (v3 O1b) only for the Fly proxy's one unix-domain listener, which the supervisor makes for that child:
+    # no other socket, no network family, no outgoing connection.
+    assert re.findall(r"socket\.socket\([^)]*\)", src) == ["socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)"]
+    assert "AF_INET" not in src and ".connect(" not in src and "SOCK_DGRAM" not in src
+    # Every use of the module, by name: the class and the two constants, nothing else (no create_connection,
+    # create_server, socketpair, fromfd), and no `from socket import`.
+    assert set(re.findall(r"\bsocket\.(\w+)", src)) == {"socket", "AF_UNIX", "SOCK_STREAM"}
+    assert not re.search(r"^\s*from\s+socket\b", src, re.M) and len(re.findall(r"^import socket$", src, re.M)) == 1
     sup = load_supervisor()
     assert sup.APPROVALD_SHELL == "/bin/sh" and os.path.isabs(sup.APPROVALD_BIN)
