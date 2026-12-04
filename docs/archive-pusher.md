@@ -47,8 +47,13 @@ the next trigger. The mark never moves on a failure.
 
 **A push.** An offer, then rows. A batch is at most 500 rows of the store and 1 MiB of plain JSONL. The offer lists,
 with no text, the sessions of the rows that could be sent. On `take` the pusher sends the `user` and `assistant` rows
-of the listed sessions, off `skip_platforms`, with a timestamp at or after `reach_from`, redacted, gzip and base64,
-with `plain_sha`; everything else in the batch is discarded. On `wait` it discards only rows older than `settle_s` and
+of the listed sessions, off `skip_platforms`, redacted, gzip and base64, with `plain_sha`; everything else in the batch
+is discarded. There is no lower bound in time: a new research agreement reaches the resident's own still-held
+conversations before it and across earlier withdrawals (Carter's A137; the spec's 4 Dec consolidation, item 6), and
+the paired control plane answers `reach_from: null`. A non-null `reach_from` (an answer from an intake built to the
+earlier "reach stops at the last withdrawal" rule) is still honoured, rows before it left out: the pusher never
+widens an answer it was given. What keeps an old consent from being widened is the control plane's brief-version gate
+(`skip_platforms`) and its consent check at rows, not the pusher. On `wait` it discards only rows older than `settle_s` and
 holds the rest until they are that old. At a take naming a consent interval it has not seen, it rewinds the mark to
 the start of the store once and records the interval with the mark (so retroactive consent reaches rows it passed
 over); a recorded answer naming an older interval it has seen is offered again one row shorter, so the marks are new.

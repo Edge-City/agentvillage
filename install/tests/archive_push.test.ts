@@ -227,7 +227,26 @@ test("the rewind: at a take naming an interval not seen, the mark goes back to t
   expect(b.intake.requests.filter((q) => q.path.endsWith("offer") && q.body.from_mark === 0).length).toBe(2); // [0,3] answered wait; [3,4] named interval 9, so the rewind; then [0,4] taken
 });
 
-test("reach_from: nothing said before the last withdrawal is sent; the mark moves past it", async () => {
+test("reach_from null (the paired cp, A137): no lower bound: after G1, a withdrawal and G2, a row said before the withdrawal is sent by the one rewind", async () => {
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  const early = words("before-withdrawal");
+  b.store.add({ session_id: "s-1", role: "user", content: early, timestamp: sec(NOW) - 7200 });
+  b.intake.grant("12");
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  b.intake.withdraw();
+  b.store.add({ session_id: "s-1", role: "assistant", content: words("in-the-gap"), timestamp: sec(NOW) - 3000 });
+  expect((await pushRun(b.ctx())).code).toBe("done"); // no consent: the gap row is discarded (T-A1)
+  b.intake.grant("13");
+  b.store.add({ session_id: "s-1", role: "user", content: words("after"), timestamp: sec(NOW) - 5 });
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  const under13 = b.intake.objects.filter((o) => o.interval === "13").flatMap((o) => o.lines.map((l) => l.content));
+  expect(under13.length).toBe(3);
+  expect(under13).toContain(early);
+  expect(readMark(b.home)).toEqual({ mark: 3, intervals: ["12", "13"] });
+});
+
+test("reach_from non-null (an answer from an intake built to the superseded rule): still honoured, nothing before it is sent; the mark moves past it", async () => {
   const b = box();
   b.store.session({ id: "s-1", source: "discord" });
   const before = words("before-withdrawal");

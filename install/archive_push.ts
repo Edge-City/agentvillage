@@ -22,9 +22,13 @@
  * - One pusher under a lock file (`state/archive.lock`); the two triggers queue behind it.
  * - Offer, then rows. Each start sends the empty offer (`sessions: []`, from = to = the mark). A batch is at most 500
  *   rows of the store and 1 MiB of plain JSONL; the offer lists the sessions of the rows that could be sent, with no
- *   text. Rows sent are `user` and `assistant` only, of the sessions `take` lists, off `skip_platforms`, at or after
- *   `reach_from` (errata (2)), redacted (archive_redaction.ts; with no pinned copy nothing is sent), and gzip, base64,
- *   with `plain_sha`. Everything else in the batch is discarded when the answer arrives.
+ *   text. Rows sent are `user` and `assistant` only, of the sessions `take` lists, off `skip_platforms`, redacted
+ *   (archive_redaction.ts; with no pinned copy nothing is sent), and gzip, base64, with `plain_sha`. Everything else in
+ *   the batch is discarded when the answer arrives. `reach_from`: null means no bound, and the paired cp always
+ *   answers null (A137, the spec's 4 Dec 02:47Z consolidation item 6: a new agreement reaches the resident's own
+ *   still-held material past any withdrawal). A non-null one (an older intake's answer, errata 21:22Z (2)) is still
+ *   honoured: rows before it are not sent. That conditional filter is kept on purpose (Codex L73687): removing it
+ *   would widen an answer given under the old wording.
  * - A11 (errata (5), RULED L73293, this lane's first test): a `user` row is sent only when the pusher can show it is
  *   the resident's own; what it cannot tell stays out, counted. See `residentOwn`.
  * - Triggers (D15 "When the pusher runs"): never on a timer that could wake anything, never in front of a sleep. Once
@@ -460,7 +464,7 @@ export function parseAnswer(body: unknown): Answer | null {
   return { take: { ...(t as unknown as Take), reach_from: reach as string | null, sessions: t.sessions as string[] }, skip_platforms: skip as string[] };
 }
 
-/** The lines a take answer takes: of the listed sessions, off the skipped platforms, at or after `reach_from`. */
+/** The lines a take answer takes: of the listed sessions, off the skipped platforms, and at or after `reach_from` when it is not null (null: no bound). */
 export function takenLines(batch: Batch, answer: { take: Take; skip_platforms: string[] }): Line[] {
   const listed = new Set(answer.take.sessions);
   const skip = new Set(answer.skip_platforms);
