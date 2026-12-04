@@ -274,6 +274,13 @@ test("7.0: the store's path swapped for another file once SQLite has opened the 
       renameSync(storePath(other), storePath(home));
     },
   })).toThrow(new StoreReadError("store_swapped"));
+  // The same at the -wal and the -shm, which SQLite's own moved-file check (the main file only) does not watch.
+  for (const side of ["-wal", "-shm"]) {
+    const o = scratch();
+    const ow = liveStore(o);
+    expect(() => openStore(home, { afterOpen: () => renameSync(`${storePath(o)}${side}`, `${storePath(home)}${side}`) })).toThrow(new StoreReadError("store_swapped"));
+    ow.close();
+  }
   writer.close();
   otherWriter.close();
 });

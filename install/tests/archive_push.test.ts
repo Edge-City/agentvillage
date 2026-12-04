@@ -283,19 +283,19 @@ test("T-A14's brief change: a second grant under an R2 brief: the rewind, and th
   expect(readMark(b.home)).toEqual({ mark: 3, intervals: ["20", "21"] });
 });
 
-test("the guard: an intake that replays a take of an older interval (the cp before its A2/A3 fold) is never sent rows under it: the batch is offered one row shorter", async () => {
+test("the guard: an intake that replays a take of an older interval (the cp before its A2/A3 fold) is never sent rows under it: the batch is offered one row shorter (mutant: the stale guard removed)", async () => {
   const b = box();
   b.store.session({ id: "d-1", source: "discord" });
   for (let i = 0; i < 2; i += 1) b.store.add({ session_id: "d-1", role: "user", content: words(`g${i}`), timestamp: sec(NOW) - 600 + i });
   b.intake.grant("20");
-  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect((await pushRun(b.ctx())).code).toBe("done"); // (0, 2) taken and written under 20
   b.intake.legacyReplay = true;
   b.intake.grant("21");
-  b.store.add({ session_id: "d-1", role: "user", content: words("g2"), timestamp: sec(NOW) - 5 });
+  // the start learns 21, rewinds; (0, 2) is replayed as 20's take: stale, so (0, 1) then (1, 2) under 21
   expect((await pushRun(b.ctx(), { emptyOffer: true })).code).toBe("done");
-  expect(b.intake.objects.filter((o) => o.interval === "20").length).toBe(1); // no rows ever sent under 20 after 21 was seen
-  expect(b.intake.objects.filter((o) => o.interval === "21").flatMap((o) => o.lines).length).toBe(3);
-  expect(readMark(b.home)).toEqual({ mark: 3, intervals: ["20", "21"] });
+  expect(b.intake.requests.filter((q) => q.path.endsWith("rows") && q.body.grant === "20").length).toBe(1); // only the first push's
+  expect(b.intake.objects.filter((o) => o.interval === "21").flatMap((o) => o.lines).length).toBe(2);
+  expect(readMark(b.home)).toEqual({ mark: 2, intervals: ["20", "21"] });
 });
 
 test("A2 (Codex L73685): a quiet box: G1 takes everything; a withdrawal; G2 with NO new message: the start's empty offer at the unchanged mark learns G2, one rewind, every row sent again under G2; the next start does not rewind", async () => {
