@@ -248,7 +248,12 @@ export function writeFileAtomic(dir: string, name: string, text: string, mode: n
   syncDir(dir);
 }
 
-/** Whether `pid` is a live installer other than this process (Linux: its /proc cmdline runs install/install.ts). */
+/**
+ * Whether `pid` may be a live installer other than this process. It is not only when the pid is unusable or
+ * this process, is gone (kill gives ESRCH), or is live with a /proc cmdline read whole, non-empty and naming
+ * no install/install.ts; a holder that cannot be identified (any other kill error, a cmdline unreadable,
+ * empty or past the bound) is alive.
+ */
 export function installerAlive(pid: unknown): boolean {
   if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return false;
   // A pid reused after a restart can be this very process: it holds no lock yet, so the holder is gone.
@@ -256,12 +261,15 @@ export function installerAlive(pid: unknown): boolean {
   try {
     process.kill(pid, 0);
   } catch (err) {
-    if (errCode(err) !== "EPERM") return false;
+    const code = errCode(err);
+    if (code === "ESRCH") return false;
+    if (code !== "EPERM") return true;
   }
   const proc = lstatOrNull(PROC_ROOT);
   if (proc === null || !proc.isDirectory()) return true;
-  const cmdline = readSmallFile(join(PROC_ROOT, String(pid), "cmdline"), 1 << 16);
-  if (cmdline === null) return false;
+  const max = 1 << 16;
+  const cmdline = readSmallFile(join(PROC_ROOT, String(pid), "cmdline"), max);
+  if (cmdline === null || cmdline.length === 0 || cmdline.length > max) return true;
   return cmdline
     .toString("utf8")
     .split("\0")
