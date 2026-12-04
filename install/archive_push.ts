@@ -281,18 +281,24 @@ const YAML_FALSE = /^(no|No|NO|false|False|FALSE|off|Off|OFF)$/;
 export const RETENTION_UNREADABLE = "unreadable" as const;
 export type BoxRetention = number | null | typeof RETENTION_UNREADABLE;
 
+/** The managed scope could not be looked up (a stat error other than absence: EACCES, EIO, ...). */
+export const MANAGED_SCOPE_UNKNOWN = "unknown" as const;
+
 /**
  * Hermes's managed scope (v2026.9.24 hermes_cli/managed_scope.py:45 get_managed_dir: `$HERMES_MANAGED_DIR` when non-empty
  * and a directory, else /etc/hermes when a directory), whose config.yaml load_config merges over the user's
- * (hermes_cli/config.py:2029). Its path, or null when there is no scope.
+ * (hermes_cli/config.py:2029). Returns its config.yaml's path; null when there is no scope (the directory is confirmed
+ * absent, ENOENT or ENOTDIR, or is not a directory); MANAGED_SCOPE_UNKNOWN when the lookup failed any other way
+ * (Codex HOLD L74971: unknown is never read as absent; the retention is then unreadable, and counted, L74871 (3)).
  */
-export function hermesManagedConfig(env: NodeJS.ProcessEnv = process.env): string | null {
+export function hermesManagedConfig(env: NodeJS.ProcessEnv = process.env, stat: (p: string) => { isDirectory(): boolean } = statSync): string | null | typeof MANAGED_SCOPE_UNKNOWN {
   const override = (env.HERMES_MANAGED_DIR ?? "").trim();
   const dir = override !== "" ? override : "/etc/hermes";
   try {
-    return statSync(dir).isDirectory() ? join(dir, "config.yaml") : null;
-  } catch {
-    return null;
+    return stat(dir).isDirectory() ? join(dir, "config.yaml") : null;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    return code === "ENOENT" || code === "ENOTDIR" ? null : MANAGED_SCOPE_UNKNOWN;
   }
 }
 
@@ -308,14 +314,16 @@ export function hermesManagedConfig(env: NodeJS.ProcessEnv = process.env): strin
  *   null: auto_prune off (or a negative retention): the store prunes nothing, so it keeps its history;
  *   RETENTION_UNREADABLE: this reader cannot tell. A config.yaml it cannot read: a flow mapping, a duplicate key, an
  *   anchor, `${VAR}` (Hermes expands it; this reader does not), a value that is not a plain whole number or boolean, a
- *   link, a larger file. Or a managed-scope config.yaml present (hermesManagedConfig: Hermes merges it over the user's,
- *   and this reader does not read it). The offer then says `retention_unreadable: true`; the control plane keeps its
+ *   link, a larger file; `${...}` in either key's value, quoted or not (Hermes expands it in any string value,
+ *   config.py:1604 _expand_env_vars). Or a managed-scope config.yaml present (hermesManagedConfig: Hermes merges it
+ *   over the user's, and this reader does not read it), or a scope that could not be looked up (Codex HOLD L74971). The offer then says `retention_unreadable: true`; the control plane keeps its
  *   own 90 days and counts the box on its status read.
  * Read by text, as archive_option.ts reads the relay's files: this script stays package-free. The control plane bounds
  * whatever is sent (archive-records.js OWED_EXPIRE_MS below, OWED_EXPIRE_MAX_MS above), so a wrong read can neither
  * shorten an owed entry's life below 90 days nor keep it for ever.
  */
-export function historyRetentionDays(home: string, managed: string | null = hermesManagedConfig()): BoxRetention {
+export function historyRetentionDays(home: string, managed: string | null | typeof MANAGED_SCOPE_UNKNOWN = hermesManagedConfig()): BoxRetention {
+  if (managed === MANAGED_SCOPE_UNKNOWN) return RETENTION_UNREADABLE; // the scope's lookup failed: never read as absent
   if (managed !== null) {
     try {
       lstatSync(managed);
@@ -356,6 +364,8 @@ export function historyRetentionDays(home: string, managed: string | null = herm
     if (!m) return RETENTION_UNREADABLE;
     if (m[1] !== "auto_prune" && m[1] !== "retention_days") continue;
     if (keys.has(m[1]!)) return RETENTION_UNREADABLE;
+    // `${VAR}`, quoted or not: Hermes expands it (config.py:1604) to a value this reader cannot know (Codex HOLD L74971)
+    if ((m[2] ?? "").includes("${")) return RETENTION_UNREADABLE;
     keys.set(m[1]!, m[2] ?? "");
   }
   const prune = keys.get("auto_prune");

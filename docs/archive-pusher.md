@@ -93,8 +93,10 @@ sleeps with an unpushed delta exactly as without one: it goes after the next wak
   reads it (`sessions.retention_days`, default 90; `null` when `sessions.auto_prune` is off or the retention negative:
   the store keeps its history; `install/archive_push.ts` `historyRetentionDays`, which cites the Hermes lines). When
   the pusher cannot read it (lead ANSWER L74871 (3): a `config.yaml` its text reader does not parse, such as a flow
-  mapping or `${VAR}`, or a managed-scope `config.yaml` in `$HERMES_MANAGED_DIR` or `/etc/hermes`, which Hermes merges
-  over the box's own), the offer says `retention_unreadable: true` instead, with no `retention_days`. The control plane
+  mapping, or `${VAR}` in the value, quoted or not, which Hermes expands; or a managed-scope `config.yaml` in
+  `$HERMES_MANAGED_DIR` or `/etc/hermes`, which Hermes merges over the box's own; or a scope whose lookup failed with
+  anything but "absent", such as EACCES or an I/O error: Codex HOLD L74971), the offer says
+  `retention_unreadable: true` instead, with no `retention_days`. The control plane
   keeps the box's owed entries for max(90 days, these days), never longer than 365 days; an unreadable box's for 90
   days, and it counts the box on its status read.
 

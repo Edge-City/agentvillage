@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,7 +16,7 @@ import {
   LOCK_REL, connectorBase, formBatch, pushRun, readMark, relayFor, relayFromEnv, runArchiveCommand, sign, signedPost, signedString, tryFileLock, trigger, watch,
   takenLines, parseAnswer, processIdentity, type LeaseAnswer, type Post, type PushContext,
   DM_PROOF_VERSION, OWED_PER_RUN, OWED_IDLE_MIN_MS, OWED_IDLE_MAX_MS, dmProvable, type RunResult,
-  HERMES_RETENTION_DAYS_DEFAULT, historyRetentionDays, hermesManagedConfig, RETENTION_UNREADABLE, type BoxRetention,
+  HERMES_RETENTION_DAYS_DEFAULT, historyRetentionDays, hermesManagedConfig, MANAGED_SCOPE_UNKNOWN, RETENTION_UNREADABLE, type BoxRetention,
 } from "../archive_push";
 import { loadRedaction, moduleSha, REDACTION_PIN, redactionDir, type Redaction } from "../archive_redaction";
 import { LINEAGE_MAX_DEPTH, lineageRoot, StoreReadError, storePath, withStore } from "../archive_store";
@@ -1520,6 +1520,9 @@ test("lead ANSWER L74842 (1): the box's history retention as the pinned Hermes r
     ["sessions:\n\tretention_days: 365\n", U],
     ["sessions:\n  retention_days: \"${DAYS}\"\n", U],
     ["sessions:\n  auto_prune: ${PRUNE}\n", U],
+    ["sessions:\n  auto_prune: \"${PRUNE}\"\n", U], // Codex HOLD L74971: quoted, still expanded by Hermes
+    ["sessions:\n  auto_prune: '${PRUNE}'\n  retention_days: 30\n", U],
+    ["sessions:\n  auto_prune: true\n  retention_days: '${DAYS}'\n", U],
   ];
   for (const [text, want] of cases) {
     writeFileSync(cfg, text);
@@ -1572,6 +1575,7 @@ test("lead ANSWER L74871 (3): the three cases on the wire, each offer exactly: r
     ["sessions: {retention_days: 200}\n", { retention_unreadable: true }, "unreadable"],
     ["sessions:\n  retention_days: ${DAYS}\n", { retention_unreadable: true }, "unreadable"],
     ["sessions:\n  auto_prune: ${PRUNE}\n", { retention_unreadable: true }, "unreadable"],
+    ["sessions:\n  auto_prune: \"${PRUNE}\"\n", { retention_unreadable: true }, "unreadable"],
   ];
   let k = 0;
   for (const [text, said, kept] of cases) {
@@ -1618,4 +1622,64 @@ test("lead ANSWER L74871 (3): a managed-scope config.yaml (Hermes managed_scope.
   expect(offers.length).toBeGreaterThanOrEqual(1);
   for (const o of offers) expect([(o.body as Record<string, unknown>).retention_unreadable, "retention_days" in (o.body as object)]).toEqual([true, false]);
   expect(b.intake.retentionDays).toBe("unreadable");
+});
+
+// ── Codex HOLD L74971: a managed scope that cannot be looked up is unknown, never absent ─────────────────────────────
+
+test("Codex HOLD L74971: the managed scope's lookup: only ENOENT or ENOTDIR (or a non-directory) is no scope; EACCES, EIO or any other stat error is unknown, and the retention is then unreadable, whatever the box's own file says (mutant: the stat error read as absent)", () => {
+  const home = scratch();
+  writeFileSync(join(home, "config.yaml"), "sessions:\n  retention_days: 200\n");
+  const throwing = (code: string) => () => { throw Object.assign(new Error(code), { code }); };
+  for (const code of ["ENOENT", "ENOTDIR"]) expect([code, hermesManagedConfig({ HERMES_MANAGED_DIR: "/x" }, throwing(code))]).toEqual([code, null]);
+  for (const code of ["EACCES", "EIO", "ELOOP", "EPERM"]) expect([code, hermesManagedConfig({ HERMES_MANAGED_DIR: "/x" }, throwing(code))]).toEqual([code, MANAGED_SCOPE_UNKNOWN]);
+  expect(hermesManagedConfig({}, throwing("EACCES"))).toBe(MANAGED_SCOPE_UNKNOWN); // /etc/hermes too
+  expect(hermesManagedConfig({}, () => { throw new Error("no code"); })).toBe(MANAGED_SCOPE_UNKNOWN);
+  expect(hermesManagedConfig({ HERMES_MANAGED_DIR: "/x" }, () => ({ isDirectory: () => false }))).toBeNull();
+  expect(historyRetentionDays(home, MANAGED_SCOPE_UNKNOWN)).toBe(RETENTION_UNREADABLE);
+  expect(historyRetentionDays(home, null)).toBe(200);
+  // a real EACCES: the override under a directory this process cannot search
+  const scope = scratch();
+  const locked = join(scope, "locked");
+  mkdirSync(locked);
+  chmodSync(locked, 0o000);
+  try {
+    expect(hermesManagedConfig({ HERMES_MANAGED_DIR: join(locked, "inner") })).toBe(MANAGED_SCOPE_UNKNOWN);
+    // and a scope directory that is there but cannot be searched: its config.yaml is unknown, so unreadable
+    expect(hermesManagedConfig({ HERMES_MANAGED_DIR: locked })).toBe(join(locked, "config.yaml"));
+    expect(historyRetentionDays(home, join(locked, "config.yaml"))).toBe(RETENTION_UNREADABLE);
+  } finally {
+    chmodSync(locked, 0o700);
+  }
+});
+
+test("Codex HOLD L74971: through a run with the default reader, a managed scope whose lookup fails with EACCES sends retention_unreadable and no retention_days; once the scope is confirmed absent, the box's own days are sent", async () => {
+  const b = box();
+  b.store.session({ id: "g", source: "discord", chat_type: "group" });
+  b.intake.grant("1");
+  writeFileSync(join(b.home, "config.yaml"), "sessions:\n  retention_days: 200\n");
+  const scope = scratch();
+  const locked = join(scope, "locked");
+  mkdirSync(locked);
+  const before = process.env.HERMES_MANAGED_DIR;
+  const run = async (k: number) => {
+    b.store.add({ session_id: "g", role: "user", content: words(`g${k}`), timestamp: sec(NOW) - 60 + k });
+    const n = b.intake.requests.length;
+    await pushRun(b.ctx());
+    const offers = b.intake.requests.slice(n).filter((r) => r.path === "/relay/archive/offer");
+    expect(offers.length).toBeGreaterThanOrEqual(1);
+    return offers.map((o) => Object.fromEntries(Object.entries(o.body as Record<string, unknown>).filter(([key]) => key.startsWith("retention"))));
+  };
+  process.env.HERMES_MANAGED_DIR = join(locked, "inner");
+  chmodSync(locked, 0o000);
+  try {
+    for (const said of await run(0)) expect(said).toEqual({ retention_unreadable: true });
+    expect(b.intake.retentionDays).toBe("unreadable");
+    chmodSync(locked, 0o700); // now searchable: inner is confirmed absent (ENOENT), so no scope
+    for (const said of await run(1)) expect(said).toEqual({ retention_days: 200 });
+    expect(b.intake.retentionDays).toBe(200);
+  } finally {
+    chmodSync(locked, 0o700);
+    if (before === undefined) delete process.env.HERMES_MANAGED_DIR;
+    else process.env.HERMES_MANAGED_DIR = before;
+  }
 });
