@@ -82,7 +82,11 @@ export function lineageRoot(id: string, parentOf: (x: string) => string | null |
     seen.add(parent);
     cur = parent;
   }
-  return { root: cur, cut: parentOf(cur) != null && parentOf(cur) !== "" };
+  // At the cap: a parent still named is a cut, and so is a session the walk reached that has no row (as at :79; Codex
+  // VERDICT on eeb26135: the missing session read as undefined must not end uncut at exactly the cap).
+  const last = parentOf(cur);
+  if (last === undefined) return { root: cur, cut: cur !== id };
+  return { root: cur, cut: last !== null && last !== "" };
 }
 
 /** The child's output is refused past this. */

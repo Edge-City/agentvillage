@@ -830,6 +830,16 @@ test("lineage (lead ANSWER L74302 (3)): lineageRoot walks parent_session_id to t
   expect(lineageRoot("c", chain({ c: "gone", }))).toEqual({ root: "gone", cut: true });
   // a parent id not shaped as a session id: the walk stops where it was
   expect(lineageRoot("c", chain({ c: "bad id!" }))).toEqual({ root: "c", cut: true });
+  // at exactly the cap, the walk ends on a session with no row: cut, as a shorter chain to a missing session is (Codex VERDICT on eeb26135)
+  const atCap: Record<string, string | null> = {};
+  for (let i = 0; i < LINEAGE_MAX_DEPTH; i += 1) atCap[`s${i}`] = `s${i + 1}`;
+  expect(lineageRoot("s0", chain(atCap))).toEqual({ root: `s${LINEAGE_MAX_DEPTH}`, cut: true });
+  // and one short of a missing session's cap: the same answer
+  const under: Record<string, string | null> = {};
+  for (let i = 0; i < LINEAGE_MAX_DEPTH - 1; i += 1) under[`s${i}`] = `s${i + 1}`;
+  expect(lineageRoot("s0", chain(under))).toEqual({ root: `s${LINEAGE_MAX_DEPTH - 1}`, cut: true });
+  // at exactly the cap, the walk ends on a true root: not cut
+  expect(lineageRoot("s0", chain({ ...atCap, [`s${LINEAGE_MAX_DEPTH}`]: null }))).toEqual({ root: `s${LINEAGE_MAX_DEPTH}`, cut: false });
   // the cap: a chain longer than LINEAGE_MAX_DEPTH stops at it; exactly as long, a true root
   expect(LINEAGE_MAX_DEPTH).toBe(64);
   const long = (n: number) => { const m: Record<string, string | null> = {}; for (let i = 0; i < n; i += 1) m[`s${i}`] = `s${i + 1}`; m[`s${n}`] = null; return m; };
