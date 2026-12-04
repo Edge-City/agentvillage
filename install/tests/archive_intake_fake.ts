@@ -163,7 +163,7 @@ export class FakeIntake {
       if (reach !== null && (m.timestamp as number) * 1000 < reach) return [422, { code: "row_before_reach" }, plain];
       last = m.id as number;
     }
-    const object = `c/popup/${this.tenant}/delta.${from}-${to}.${b.plain_sha}.jsonl.gz.age`;
+    const object = `c/popup/${this.tenant}/delta.${from}-${to}.i${grant}.${b.plain_sha}.jsonl.gz.age`; // the cp's name: one object per grant (cp 1686a27d)
     this.objects.push({ from, to, interval: answer.take.interval_id, redaction: String(b.redaction), lines });
     const receipt = { acked_through: to, kept: lines.length, plain_sha: b.plain_sha, object };
     this.batches.set(key, { plainSha: String(b.plain_sha), receipt });
