@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { pushRun, readMark, sign, signedPost } from "../archive_push";
-import { loadRedaction, REDACTION_PIN, redactionDir, type RedactionPin } from "../archive_redaction";
+import { loadRedaction, moduleSha, REDACTION_PIN, redactionDir, type RedactionPin } from "../archive_redaction";
 import { DIR_MODE, FILE_MODE, installRedaction, REDACTION_ROUTE } from "../archive_redaction_install";
 import { withStore } from "../archive_store";
 import { FakeStore } from "./archive_fixtures";
@@ -180,4 +180,67 @@ test("the real pin: two files, the rule the cp serves, the signature the pusher'
   const want = createHmac("sha256", Buffer.from(secret, "utf8")).update(`GET\n${REDACTION_ROUTE}\n1\n${sha(Buffer.alloc(0))}`, "utf8").digest("hex");
   expect(sign(secret, "GET", REDACTION_ROUTE, "1", Buffer.alloc(0))).toBe(want);
   expect(readMark(scratch())).toEqual({ mark: 0, intervals: [] });
+});
+
+/** The module sha's definition, computed by hand: each file's "<file> <sha256>\n" in pin order, then "rule <rule>\n". */
+const byHand = (rule: string, entries: readonly { file: string; sha256: string }[]) => sha(`${entries.map((f) => `${f.file} ${f.sha256}\n`).join("")}rule ${rule}\n`);
+const MODULE_SHA_CP = "e34f25f2a9330db11868bb51d1bb8c6d77c283d6661bbfba21c840d93a9f2e20"; // the control plane's test pins the same hex
+
+test("the module sha (Codex HOLD L74259; lead RULED L74139 S1): one definition on both sides; the image pin's digest is the control plane's MODULE_SHA; a loaded module's sha is computed from the bytes it verified, in pin order, never from the image's constant (mutant: the digest taken from REDACTION_PIN)", async () => {
+  expect(byHand(REDACTION_PIN.rule, REDACTION_PIN.files)).toBe(MODULE_SHA_CP);
+  const b = box();
+  const cp = fakeCp(b.tenant, b.secret, () => ({ status: 200, body: files() }));
+  expect(await installRedaction({ relay: b.relay, home: b.home, fetchFn: cp.fetchFn, clock: () => NOW, pin: PIN })).toBe("installed");
+  const loaded = await loadRedaction(redactionDir(b.home), PIN);
+  if ("error" in loaded) throw new Error(loaded.error);
+  expect(loaded.sha).toBe(byHand(PIN.rule, PIN.files));
+  expect(loaded.sha).not.toBe(MODULE_SHA_CP); // another module, another sha
+  expect(moduleSha(PIN.rule, Object.entries(MODULE).map(([file, text]) => ({ file, bytes: Buffer.from(text) })))).toBe(loaded.sha);
+  // the order is the pin's, and the rule is in it
+  expect(byHand(PIN.rule, [...PIN.files].reverse())).not.toBe(loaded.sha);
+  expect(byHand("synthetic_redaction_v2", PIN.files)).not.toBe(loaded.sha);
+  // the real module, when the lane points at a pinned copy: its loaded sha is the control plane's
+  const real = process.env.AV_ARCHIVE_REDACT_TEST_DIR ?? "";
+  if (real !== "" && existsSync(join(real, "redact.ts"))) {
+    const r = await loadRedaction(real);
+    if ("error" in r) throw new Error(r.error);
+    expect(r.sha).toBe(MODULE_SHA_CP);
+  }
+});
+
+test("the batch carries the module sha: a match is stored with it; an intake serving another module refuses 422 redaction_pin_mismatch and the mark stays; a body without the sha is refused; an intake that cannot read its served module answers 503 and the mark stays (retried)", async () => {
+  const b = box();
+  const cp = fakeCp(b.tenant, b.secret, () => ({ status: 200, body: files() }));
+  expect(await installRedaction({ relay: b.relay, home: b.home, fetchFn: cp.fetchFn, clock: () => NOW, pin: PIN })).toBe("installed");
+  const loaded = await loadRedaction(redactionDir(b.home), PIN);
+  if ("error" in loaded) throw new Error(loaded.error);
+  const store = new FakeStore(b.home);
+  store.session({ id: "s-1", source: "discord" });
+  store.add({ session_id: "s-1", role: "user", content: `synthetic ${randomBytes(4).toString("hex")}`, timestamp: NOW / 1000 - 5 });
+  const intake = new FakeIntake(b.tenant, b.secret, () => NOW);
+  intake.grant("1");
+  const run = () => pushRun({ home: b.home, post: signedPost(b.relay, intake.fetch, () => NOW), redaction: loaded, clock: () => NOW,
+    read: (h, mark, limit) => withStore(h, (s) => s.rowsAfter(mark, limit)), log: () => {} });
+  // another module served: refused, nothing stored, the mark unmoved
+  intake.redactionSha = MODULE_SHA_CP;
+  expect(await run()).toMatchObject({ code: "http_422_redaction_pin_mismatch", retryable: false });
+  expect([intake.objects.length, readMark(b.home).mark]).toEqual([0, 0]);
+  const sent = intake.requests.filter((q) => q.path === "/relay/archive/rows").map((q) => q.body.redaction_sha);
+  expect(sent).toEqual([loaded.sha]);
+  // the served module unreadable: 503, retryable, the mark unmoved
+  intake.redactionSha = loaded.sha;
+  intake.moduleUnreadable = true;
+  expect(await run()).toMatchObject({ code: "http_503_redaction_unavailable", retryable: true });
+  expect([intake.objects.length, readMark(b.home).mark]).toEqual([0, 0]);
+  // a body without the sha (an older pusher): refused by the intake
+  const post = signedPost(b.relay, intake.fetch, () => NOW);
+  intake.moduleUnreadable = false;
+  const last = intake.requests.filter((q) => q.path === "/relay/archive/rows").at(-1)!.body;
+  const { redaction_sha: _drop, ...without } = last;
+  expect(await post("/relay/archive/rows", without)).toEqual({ status: 422, body: { code: "redaction_pin_mismatch" } });
+  // the match: stored, with the sha
+  expect((await run()).code).toBe("done");
+  expect(intake.objects.map((o) => o.redactionSha)).toEqual([loaded.sha]);
+  expect(readMark(b.home).mark).toBe(1);
+  store.close();
 });

@@ -36,6 +36,11 @@
  * - `messages.id` is `INTEGER PRIMARY KEY AUTOINCREMENT`: it only grows and is never reused, so it is the mark
  *   (7.5b). `sessions` holds the platform (`source`), the chat type and the start time. Content in list or dict form
  *   is stored as `"\x00json:" + JSON` (hermes_state.py `_CONTENT_JSON_PREFIX`); it is decoded here.
+ * - Lineage (lead ANSWER L74302 (3)): each row carries the root of its session's `sessions.parent_session_id` chain
+ *   (`lineageRoot`): a session with no parent is its own root. The walk takes at most LINEAGE_MAX_DEPTH parent steps
+ *   and never visits a session twice; when it breaks (the cap reached, a cycle, a parent id with no session row or not
+ *   shaped as a session id) the root is the last id it reached and `lineage_cut` is set (sent, and counted in the
+ *   status as `lineage_cut`).
  */
 import { Database, constants as SQL } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
@@ -56,6 +61,30 @@ export const BUSY_TIMEOUT_MS = 200;
 export const READ_TIMEOUT_MS = 10_000;
 /** Text cap, in characters: per row (longer: `too_large`), and a read stops once its rows' text passes it. The wire's 1 MiB a batch. */
 export const CONTENT_CAP = 1024 * 1024;
+/** The most parent steps a lineage walk takes (lineageRoot); past it the root is the id reached, marked cut. */
+export const LINEAGE_MAX_DEPTH = 64;
+/** A session id as the wire takes it (the intake's SESSION). */
+const LINEAGE_ID = /^[A-Za-z0-9_.:@-]{1,128}$/;
+
+/**
+ * The root of `id`'s parent chain. `parentOf(x)`: the parent_session_id of session x (null or "" for none), or
+ * undefined when there is no session row for x. Never more than LINEAGE_MAX_DEPTH steps, never a session twice:
+ * { root, cut } with cut true when the walk broke (cap, cycle, a missing row above the start, a malformed id).
+ */
+export function lineageRoot(id: string, parentOf: (x: string) => string | null | undefined, maxDepth: number = LINEAGE_MAX_DEPTH): { root: string; cut: boolean } {
+  const seen = new Set<string>([id]);
+  let cur = id;
+  for (let step = 0; step < maxDepth; step += 1) {
+    const parent = parentOf(cur);
+    if (parent === undefined) return { root: cur, cut: cur !== id }; // no row: the start's own absence is not a break here (the row is left out elsewhere)
+    if (parent === null || parent === "") return { root: cur, cut: false };
+    if (!LINEAGE_ID.test(parent) || seen.has(parent)) return { root: cur, cut: true };
+    seen.add(parent);
+    cur = parent;
+  }
+  return { root: cur, cut: parentOf(cur) != null && parentOf(cur) !== "" };
+}
+
 /** The child's output is refused past this. */
 export const READ_MAX_OUTPUT = 32 * 1024 * 1024;
 
@@ -111,6 +140,9 @@ export interface StoreRow {
   platform: string | null;
   chat_type: string | null;
   started_at: number | null;
+  /** The root of the session's parent chain (lineageRoot), and whether the walk broke. */
+  lineage_root?: string;
+  lineage_cut?: boolean;
 }
 
 export type StoreError =
@@ -284,11 +316,17 @@ export function openStore(home: string, hooks: { beforeOpen?: () => void; afterO
   }
   const rows = db.query(ROWS_SQL);
   const max = db.query("SELECT COALESCE(MAX(id), 0) AS n FROM messages");
+  const parentQ = db.query("SELECT parent_session_id AS p FROM sessions WHERE id = ?");
+  const parentOf = (x: string): string | null | undefined => {
+    const r = parentQ.get(x) as { p: unknown } | null;
+    return r === null ? undefined : typeof r.p === "string" ? r.p : null;
+  };
   return {
     db,
     maxId: () => Number((retrying(() => max.get()) as { n: number }).n),
     rowsAfter: (mark: number, limit: number) => retrying(() => {
       const out: StoreRow[] = [];
+      const lineage = new Map<string, { root: string; cut: boolean }>();
       let text = 0;
       for (const r of rows.iterate(mark, limit) as IterableIterator<Record<string, unknown>>) {
         // Bytes, cut in SQL (a text function would stop at the NUL of Hermes's JSON prefix); UTF-8 as Hermes wrote it.
@@ -310,6 +348,11 @@ export function openStore(home: string, hooks: { beforeOpen?: () => void; afterO
           chat_type: typeof r.chat_type === "string" ? r.chat_type : null,
           started_at: typeof r.started_at === "number" ? r.started_at : null,
         });
+        const sid = String(r.session_id);
+        if (!lineage.has(sid)) lineage.set(sid, lineageRoot(sid, parentOf));
+        const l = lineage.get(sid)!;
+        out[out.length - 1]!.lineage_root = l.root;
+        out[out.length - 1]!.lineage_cut = l.cut;
         text += bytes === null ? 0 : bytes.length;
         if (text > CONTENT_CAP) break; // the wire's 1 MiB a batch: rows past it are the next batch's
       }
@@ -318,6 +361,7 @@ export function openStore(home: string, hooks: { beforeOpen?: () => void; afterO
     close: () => {
       rows.finalize();
       max.finalize();
+      parentQ.finalize();
       db.close();
     },
   };

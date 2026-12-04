@@ -15,10 +15,11 @@ import { createHash, createHmac } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 
 const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
-const LINE_KEYS = new Set(["id", "session_id", "role", "content", "timestamp", "platform", "chat_type", "session_started_at"]);
+const LINE_KEYS = new Set(["id", "session_id", "role", "content", "timestamp", "platform", "chat_type", "session_started_at", "lineage_root", "lineage_cut"]);
+const SESSION = /^[A-Za-z0-9_.:@-]{1,128}$/;
 
 export interface Interval { id: string; brief: string; fromAt: string; reachFrom: string | null; gaps: { from: string; to: string }[] }
-export interface StoredObject { from: number; to: number; interval: string; redaction: string; lines: Record<string, unknown>[] }
+export interface StoredObject { from: number; to: number; interval: string; redaction: string; redactionSha: string; lines: Record<string, unknown>[] }
 
 export class FakeIntake {
   tenant: string;
@@ -42,6 +43,13 @@ export class FakeIntake {
   /** Called just before a rows request is checked (a withdrawal between offer and rows). */
   beforeRows: (() => void) | null = null;
   down = false;
+  /**
+   * The module sha this intake serves (the cp computes it from its pin): a rows request with a missing, malformed or
+   * other `redaction_sha` is refused 422 `redaction_pin_mismatch`, as the cp does. null: any well-formed sha.
+   */
+  redactionSha: string | null = null;
+  /** The intake cannot read its own served module: rows refused 503 `redaction_unavailable`, as the cp does. */
+  moduleUnreadable = false;
 
   constructor(tenant: string, secret: string, clock: () => number) {
     this.tenant = tenant;
@@ -131,6 +139,9 @@ export class FakeIntake {
   }
 
   private rows(b: Record<string, unknown>): [number, unknown, string?] {
+    if (this.moduleUnreadable) return [503, { code: "redaction_unavailable" }];
+    const rsha = b.redaction_sha;
+    if (typeof rsha !== "string" || !/^[0-9a-f]{64}$/.test(rsha) || (this.redactionSha !== null && rsha !== this.redactionSha)) return [422, { code: "redaction_pin_mismatch" }];
     const from = b.from_mark as number;
     const to = b.to_mark as number;
     const grant = String(b.grant);
@@ -160,13 +171,15 @@ export class FakeIntake {
       if (answer.skip_platforms.includes(m.platform as string)) return [422, { code: "row_platform" }, plain];
       if (m.role !== "user" && m.role !== "assistant") return [422, { code: "row_role" }, plain];
       if (typeof m.content !== "string") return [422, { code: "row_fields" }, plain];
+      if (m.lineage_root !== undefined && (typeof m.lineage_root !== "string" || !SESSION.test(m.lineage_root))) return [422, { code: "row_lineage" }, plain];
+      if (m.lineage_cut !== undefined && (m.lineage_cut !== true || m.lineage_root === undefined)) return [422, { code: "row_lineage" }, plain];
       if (reach !== null && (m.timestamp as number) * 1000 < reach) return [422, { code: "row_before_reach" }, plain];
       const ts = (m.timestamp as number) * 1000;
       if ((answer.take.withdrawn_gaps ?? []).some((g) => ts >= Date.parse(g.from) && ts < Date.parse(g.to))) return [422, { code: "row_in_withdrawn_gap" }, plain];
       last = m.id as number;
     }
     const object = `c/popup/${this.tenant}/delta.${from}-${to}.i${grant}.${b.plain_sha}.jsonl.gz.age`; // the cp's name: one object per grant (cp 1686a27d)
-    this.objects.push({ from, to, interval: answer.take.interval_id, redaction: String(b.redaction), lines });
+    this.objects.push({ from, to, interval: answer.take.interval_id, redaction: String(b.redaction), redactionSha: rsha, lines });
     const receipt = { acked_through: to, kept: lines.length, plain_sha: b.plain_sha, object };
     this.batches.set(key, { plainSha: String(b.plain_sha), receipt });
     return [200, receipt, plain];

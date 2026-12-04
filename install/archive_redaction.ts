@@ -12,6 +12,15 @@
  * Otherwise the seam answers an error code and the pusher sends no row: it still offers (an offer carries no text)
  * and still discards what an answer does not take, but a batch with rows to send is held, its mark unmoved. Text
  * leaves the box redacted, never raw.
+ *
+ * THE MODULE SHA. Every batch names the module that redacted it (`redaction_sha` on the rows request), and the control
+ * plane refuses any other (422 `redaction_pin_mismatch`). One digest, computed the same way on both sides:
+ *   module_sha = hex SHA-256 of the UTF-8 bytes of, for each pinned file IN PIN ORDER, the line "<file> <sha256>\n"
+ *                (the file's name, one space, its 64 lowercase hex sha256, a newline), then one last line
+ *                "rule <rule>\n".
+ * Here it is computed from the files readPinned verified (each file's sha256 taken from the bytes read, never from a
+ * constant alone: `moduleSha`); the control plane computes it from the pin it serves. For the pin below it is
+ * e34f25f2a9330db11868bb51d1bb8c6d77c283d6661bbfba21c840d93a9f2e20 (the tests pin that hex on both sides).
  */
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -54,12 +63,22 @@ export interface RedactionDecision {
 
 export interface Redaction {
   rule: string;
+  /** The module sha (above) of the files this module was loaded from. */
+  sha: string;
   transcript(messages: readonly Record<string, unknown>[]): RedactionDecision[];
 }
 
 export type RedactionUnavailable = "redaction_missing" | "redaction_pin_mismatch" | "redaction_rule_mismatch" | "redaction_load_failed";
 
 const sha256hex = (b: Buffer): string => createHash("sha256").update(b).digest("hex");
+
+/**
+ * The module sha (the definition above) of `files`, in their order: each file's name and the sha256 of its bytes, then
+ * the rule.
+ */
+export function moduleSha(rule: string, files: readonly { file: string; bytes: Buffer }[]): string {
+  return sha256hex(Buffer.from(`${files.map((f) => `${f.file} ${sha256hex(f.bytes)}\n`).join("")}rule ${rule}\n`, "utf8"));
+}
 
 /** Each pinned file's bytes from `dir`, checked against its pin, or why not. */
 export function readPinned(dir: string, pin: RedactionPin = REDACTION_PIN): Map<string, Buffer> | { error: "redaction_missing" | "redaction_pin_mismatch" } {
@@ -94,5 +113,7 @@ export async function loadRedaction(dir: string = redactionDir(), pin: Redaction
   }
   if (mod.REDACTION_RULE !== pin.rule || typeof mod.redactTranscript !== "function") return { error: "redaction_rule_mismatch" };
   const transcript = mod.redactTranscript as (m: readonly Record<string, unknown>[]) => RedactionDecision[];
-  return { rule: pin.rule, transcript: (messages) => transcript(messages) };
+  // the sha of the bytes verified and loaded, in pin order (Map keeps readPinned's order)
+  const sha = moduleSha(pin.rule, [...files].map(([file, bytes]) => ({ file, bytes })));
+  return { rule: pin.rule, sha, transcript: (messages) => transcript(messages) };
 }

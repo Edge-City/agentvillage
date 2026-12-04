@@ -17,7 +17,7 @@ export function hermesDdl(): string[] {
   ];
 }
 
-export interface SessionSpec { id: string; source: string; chat_type?: string | null; started_at?: number }
+export interface SessionSpec { id: string; source: string; chat_type?: string | null; started_at?: number; parent_session_id?: string | null }
 export interface MessageSpec {
   session_id: string;
   role: string;
@@ -41,8 +41,8 @@ export class FakeStore {
     if (!existing) for (const ddl of hermesDdl()) this.db.exec(ddl);
   }
   session(s: SessionSpec): this {
-    this.db.query("INSERT INTO sessions (id, source, chat_type, started_at) VALUES (?, ?, ?, ?)")
-      .run(s.id, s.source, s.chat_type === undefined ? "dm" : s.chat_type, s.started_at ?? 1_000);
+    this.db.query("INSERT INTO sessions (id, source, chat_type, started_at, parent_session_id) VALUES (?, ?, ?, ?, ?)")
+      .run(s.id, s.source, s.chat_type === undefined ? "dm" : s.chat_type, s.started_at ?? 1_000, s.parent_session_id ?? null);
     return this;
   }
   /** Append one message; its id. Content in list or dict form is stored the way Hermes stores it. */

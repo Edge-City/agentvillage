@@ -16,8 +16,8 @@ import {
   LOCK_REL, connectorBase, formBatch, pushRun, readMark, relayFor, relayFromEnv, runArchiveCommand, sign, signedPost, signedString, tryFileLock, trigger, watch,
   takenLines, type LeaseAnswer, type Post, type PushContext,
 } from "../archive_push";
-import { loadRedaction, REDACTION_PIN, type Redaction } from "../archive_redaction";
-import { storePath, withStore } from "../archive_store";
+import { loadRedaction, moduleSha, REDACTION_PIN, type Redaction } from "../archive_redaction";
+import { LINEAGE_MAX_DEPTH, lineageRoot, storePath, withStore } from "../archive_store";
 import { hermesJobCommand, jobsBusy } from "../sleep";
 import { FakeIntake } from "./archive_intake_fake";
 import { FakeStore } from "./archive_fixtures";
@@ -43,6 +43,7 @@ const REAL_DIR = process.env.AV_ARCHIVE_REDACT_TEST_DIR ?? "";
 const VENDORED = REAL_DIR !== "" && existsSync(join(REAL_DIR, "redact.ts"));
 const SYNTHETIC_REDACTION: Redaction = {
   rule: "archive_redaction_test",
+  sha: moduleSha("archive_redaction_test", [{ file: "synthetic.ts", bytes: Buffer.from("synthetic stand-in", "utf8") }]),
   transcript: (messages) => messages.map((m) => ({ kept: { ...m }, rule: null, split: false, withheld: false, urls_stripped: 0 })),
 };
 let redaction: Redaction | null = null;
@@ -63,6 +64,7 @@ function box(opts: { now?: number } = {}) {
   const tenant = randomUUID();
   const secret = randomBytes(32).toString("hex");
   const intake = new FakeIntake(tenant, secret, () => clock.now);
+  intake.redactionSha = redaction?.sha ?? null; // the cp's served module: the box's must match it
   const relay = { base: "https://connector.test", id: tenant, secret };
   const ctx = (over: Partial<PushContext> = {}): PushContext => ({
     home, post: signedPost(relay, intake.fetch, () => clock.now), redaction, clock: () => clock.now,
@@ -771,7 +773,7 @@ test("the command: refused off, as root and with no relay key; on, it pushes", a
 test("N1 (review-b's surviving mutants): the summary flag reaches the redaction; skip_platforms is honoured by the box itself; a 200 that is not this batch's receipt never moves the mark", async () => {
   // m09: the module decides on `_compressed_summary`, so the flag must reach it as Hermes stored it.
   const seen: Record<string, unknown>[] = [];
-  const capture: Redaction = { rule: "archive_redaction_test", transcript: (ms) => { seen.push(...(ms as Record<string, unknown>[])); return SYNTHETIC_REDACTION.transcript(ms); } };
+  const capture: Redaction = { rule: "archive_redaction_test", sha: redaction!.sha, transcript: (ms) => { seen.push(...(ms as Record<string, unknown>[])); return SYNTHETIC_REDACTION.transcript(ms); } };
   const a = box();
   a.store.session({ id: "s-1", source: "discord" });
   a.store.add({ session_id: "s-1", role: "assistant", content: words("summary"), timestamp: sec(NOW) - 60, compressed_summary: true });
@@ -814,4 +816,48 @@ test("formBatch: rows a take could never send are counted by reason; sessions li
   expect(batch.leftOut).toEqual({ tool: 1, not_shown: 1, session_unreadable: 1 });
   expect(batch.sessions).toEqual([{ session_id: "s-1", platform: "discord", started_at: 1, first_id: 4, last_id: 4, count: 1, oldest_at: 4, newest_at: 4, chat_type: "dm" }]);
   expect([batch.from, batch.to, batch.redacted]).toEqual([0, 4, false]);
+});
+
+test("lineage (lead ANSWER L74302 (3)): lineageRoot walks parent_session_id to the root, a session with no parent its own root; capped at LINEAGE_MAX_DEPTH steps, never a session twice; a broken walk gives the last id reached and cut", () => {
+  const chain = (m: Record<string, string | null>) => (x: string) => (x in m ? m[x] : undefined);
+  expect(lineageRoot("a", chain({ a: null }))).toEqual({ root: "a", cut: false });
+  expect(lineageRoot("a", chain({ a: "" }))).toEqual({ root: "a", cut: false });
+  expect(lineageRoot("c", chain({ c: "b", b: "a", a: null }))).toEqual({ root: "a", cut: false });
+  // a cycle: stops before visiting a session twice
+  expect(lineageRoot("c", chain({ c: "b", b: "a", a: "c" }))).toEqual({ root: "a", cut: true });
+  expect(lineageRoot("s", chain({ s: "s" }))).toEqual({ root: "s", cut: true });
+  // a parent with no session row (deleted): the parent id named is the last reached
+  expect(lineageRoot("c", chain({ c: "gone", }))).toEqual({ root: "gone", cut: true });
+  // a parent id not shaped as a session id: the walk stops where it was
+  expect(lineageRoot("c", chain({ c: "bad id!" }))).toEqual({ root: "c", cut: true });
+  // the cap: a chain longer than LINEAGE_MAX_DEPTH stops at it; exactly as long, a true root
+  expect(LINEAGE_MAX_DEPTH).toBe(64);
+  const long = (n: number) => { const m: Record<string, string | null> = {}; for (let i = 0; i < n; i += 1) m[`s${i}`] = `s${i + 1}`; m[`s${n}`] = null; return m; };
+  expect(lineageRoot("s0", chain(long(64)))).toEqual({ root: "s64", cut: false });
+  expect(lineageRoot("s0", chain(long(65)))).toEqual({ root: "s64", cut: true });
+  let calls = 0;
+  lineageRoot("s0", (x) => { calls += 1; return chain(long(1000))(x); });
+  expect(calls).toBeLessThanOrEqual(LINEAGE_MAX_DEPTH + 2);
+});
+
+test("lineage on the wire: each row carries its session's lineage_root from the store's parent chain (a child of a compression or branch: its root; a session with no parent: itself); a broken walk sends the last id reached with lineage_cut and counts it in the status (mutant: the root replaced by the session's own id)", async () => {
+  const b = box();
+  b.store.session({ id: "root-1", source: "discord" });
+  b.store.session({ id: "mid-1", source: "discord", parent_session_id: "root-1" });
+  b.store.session({ id: "leaf-1", source: "discord", parent_session_id: "mid-1" });
+  b.store.session({ id: "orphan-1", source: "discord", parent_session_id: "gone-1" });
+  b.store.session({ id: "loop-a", source: "discord", parent_session_id: "loop-b" });
+  b.store.session({ id: "loop-b", source: "discord", parent_session_id: "loop-a" });
+  const t = sec(NOW) - 60;
+  for (const id of ["root-1", "leaf-1", "orphan-1", "loop-a"]) b.store.add({ session_id: id, role: "user", content: words(id), timestamp: t });
+  b.intake.grant("70");
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect(b.intake.lines().map((l) => [l.session_id, l.lineage_root, l.lineage_cut])).toEqual([
+    ["root-1", "root-1", undefined],
+    ["leaf-1", "root-1", undefined],
+    ["orphan-1", "gone-1", true],
+    ["loop-a", "loop-b", true],
+  ]);
+  const status = JSON.parse(readFileSync(join(b.home, STATUS_REL), "utf8"));
+  expect(status.lineage_cut).toBe(2);
 });

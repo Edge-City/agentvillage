@@ -46,8 +46,13 @@
  *   (`sleep.ts hold`) is taken on the FIRST attempt of a trigger only; `busy` from it: nothing this time. A failure
  *   (no network, 5xx, 408, 409, 429) is retried at 30 s, then 2 minutes, then left for the next trigger; any other
  *   refusal is left for the next trigger. The mark never moves on a failure.
+ * - Each line carries `lineage_root`, the root of its session's parent_session_id chain (archive_store.ts lineageRoot,
+ *   lead ANSWER L74302 (3)), and `lineage_cut: true` when that walk broke (counted in the status). Each rows request
+ *   carries `redaction_sha`, the module sha of the redaction module that made it (archive_redaction.ts); the paired cp
+ *   refuses any other (422 `redaction_pin_mismatch`), and the mark does not move.
  * - What the operator sees (D15): `$HERMES_HOME/av-events/archive-status.json`: batches, messages and bytes today,
- *   the oldest take still without a receipt, the last answer and error codes, the rows left out by reason. Codes and
+ *   the oldest take still without a receipt, the last answer and error codes, the rows left out by reason, the rows
+ *   sent with a broken lineage walk. Codes and
  *   counts only: no text, no session or interval id. stderr lines are codes and counts too; never the key or text.
  */
 import { createHash, createHmac, randomBytes } from "node:crypto";
@@ -327,12 +332,14 @@ export interface Status {
   mark: number;
   /** Rows the pusher did not send, by reason, since the status file began. */
   left_out: Record<string, number>;
+  /** Rows sent whose lineage walk broke (lineage_cut), since the status file began. */
+  lineage_cut: number;
 }
 
 function readStatus(home: string, now: Date): Status {
   const day = now.toISOString().slice(0, 10);
   const blank: Status = { v: 1, day, batches_today: 0, messages_today: 0, bytes_today: 0, oldest_take_unreceipted_at: null, last_offer_at: null,
-    last_answer: null, last_receipt_at: null, last_error: null, start_offers: 0, rewinds: 0, mark: 0, left_out: {} };
+    last_answer: null, last_receipt_at: null, last_error: null, start_offers: 0, rewinds: 0, mark: 0, left_out: {}, lineage_cut: 0 };
   const raw = readSmall(join(home, STATUS_REL));
   let s: Status = blank;
   try {
@@ -364,6 +371,10 @@ export interface Line {
   platform: string;
   chat_type?: string;
   session_started_at: number;
+  /** The root of the session's parent chain on the box (archive_store.ts lineageRoot; lead ANSWER L74302 (3)). */
+  lineage_root?: string;
+  /** Present, true, only when the walk broke: lineage_root is then the last id it reached. */
+  lineage_cut?: true;
 }
 
 export interface OfferSession {
@@ -466,7 +477,8 @@ export function formBatch(rows: StoreRow[], from: number, redaction: Redaction |
       else {
         line = { id: row.id, session_id: row.session_id, role: row.role as "user" | "assistant", content: text, timestamp: row.timestamp,
           platform: row.platform!, ...(row.chat_type && CHAT_TYPE_RE.test(row.chat_type) ? { chat_type: row.chat_type } : {}),
-          session_started_at: row.started_at! };
+          session_started_at: row.started_at!,
+          ...(typeof row.lineage_root === "string" && SESSION_RE.test(row.lineage_root) ? { lineage_root: row.lineage_root, ...(row.lineage_cut ? { lineage_cut: true as const } : {}) } : {}) };
         if (lineBytes(line) > MAX_PLAIN) {
           reason.set(row.id, "too_large");
           line = null;
@@ -711,7 +723,7 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     const plain = Buffer.from(send.map((l) => `${JSON.stringify(l)}\n`).join(""), "utf8");
     const res = await ctx.post(ROWS_PATH, {
       from_mark: batch.from, to_mark: batch.to, grant: a.take.interval_id, plain_sha: sha256hex(plain), redaction: ctx.redaction!.rule,
-      gz: gzipSync(plain).toString("base64"),
+      redaction_sha: ctx.redaction!.sha, gz: gzipSync(plain).toString("base64"),
     });
     if ("error" in res) return finish({ code: "network", retryable: true, batches });
     if (res.status !== 200) return finish({ code: httpCode(res), retryable: res.status >= 500 || RETRYABLE_STATUS.has(res.status), batches });
@@ -719,6 +731,7 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     if (!receipt || receipt.acked_through !== batch.to || typeof receipt.kept !== "number") return finish({ code: "receipt_invalid", retryable: false, batches });
     move(batch.to, "receipt");
     tally(status, batch.leftOut);
+    status.lineage_cut = (status.lineage_cut ?? 0) + send.filter((l) => l.lineage_cut).length;
     if (receipt.kept > 0) {
       status.batches_today += 1;
       status.messages_today += receipt.kept;
