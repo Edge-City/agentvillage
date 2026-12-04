@@ -28,6 +28,8 @@ export interface MessageSpec {
   compacted?: boolean;
   compressed_summary?: boolean;
   display_kind?: string | null;
+  /** messages.platform_message_id: on a relay-delivered resident row, the relay's own id for it (the per-row DM proof). */
+  platform_message_id?: string | null;
 }
 
 /** A live store: the writer connection stays open (the gateway's), so the WAL sidecars exist. */
@@ -48,9 +50,9 @@ export class FakeStore {
   /** Append one message; its id. Content in list or dict form is stored the way Hermes stores it. */
   add(m: MessageSpec): number {
     const content = m.content === undefined ? null : typeof m.content === "string" || m.content === null ? m.content : `${CONTENT_JSON_PREFIX}${JSON.stringify(m.content)}`;
-    const r = this.db.query(`INSERT INTO messages (session_id, role, content, timestamp, observed, active, compacted, _compressed_summary, display_kind)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(m.session_id, m.role, content as string | null, m.timestamp, m.observed ? 1 : 0,
-      m.active === false ? 0 : 1, m.compacted ? 1 : 0, m.compressed_summary ? 1 : 0, m.display_kind ?? null);
+    const r = this.db.query(`INSERT INTO messages (session_id, role, content, timestamp, observed, active, compacted, _compressed_summary, display_kind, platform_message_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(m.session_id, m.role, content as string | null, m.timestamp, m.observed ? 1 : 0,
+      m.active === false ? 0 : 1, m.compacted ? 1 : 0, m.compressed_summary ? 1 : 0, m.display_kind ?? null, m.platform_message_id ?? null);
     return Number(r.lastInsertRowid);
   }
   close(): void {

@@ -55,10 +55,10 @@ sleeps with an unpushed delta exactly as without one: it goes after the next wak
 | The redaction | The data repo's `src/archive/redact.ts` (`archive_redaction_v5`) is private and never in this repo. The box fetches it at install from the control plane, `GET /relay/archive/redaction`, signed with its relay key like the offer and rows (`install/archive_redaction_install.ts`, run by `install.ts` with the switch on, and again by the pusher's `start` when it is missing), into `$HERMES_HOME/archive-redact/` (0700, files 0600, the pusher's user's). `install/archive_redaction.ts` holds the image's pin (each file's sha256) and loads only bytes that match it; without them no row is sent |
 | The module sha | Every rows request carries `redaction_sha`, the sha of the redaction module that made the batch: the hex SHA-256 of the UTF-8 bytes of, for each pinned file in pin order, `<file> <sha256>\n` (name, one space, its 64 lowercase hex sha256, a newline), then `rule <rule>\n`. The box computes it from the files it verified against its pin (`moduleSha`), the control plane from the pin it serves; for the current pin it is `e34f25f2a9330db11868bb51d1bb8c6d77c283d6661bbfba21c840d93a9f2e20`. Another sha is refused 422 `redaction_pin_mismatch` (the mark stays; the box sends again once it holds the served module; the box reports it as `http_422_redaction_pin_mismatch`, and its own copy failing its pin at load is named apart, `redaction_module_pin_mismatch`, review-b N7); a control plane that cannot read its own module answers 503 `redaction_unavailable` (retried) |
 | Lineage | Each line carries `lineage_root`: the root of its session's `sessions.parent_session_id` chain (a session with no parent is its own root), walked at most `LINEAGE_MAX_DEPTH` (64) steps, never through a session twice. When the walk breaks (the cap, a cycle, a parent with no session row or a malformed id) the root sent is the last id reached, with `lineage_cut: true`, counted in the status as `lineage_cut` |
-| The mark | `$HERMES_HOME/state/archive.mark`: `{"v":1,"mark":<messages.id>,"intervals":[...]}`, with `"held":[{"s":<session id>,"f":<first id>,"t":<last id>}]` while a DM session awaits the DM proof (below), written temp, fsync, rename |
+| The mark | `$HERMES_HOME/state/archive.mark`: `{"v":1,"mark":<messages.id>,"intervals":[...]}` and nothing else (what is still owed is the control plane's, below), written temp, fsync, rename |
 | One pusher | `$HERMES_HOME/state/archive.lock`; the watcher's own `state/archive.watch`. Each holds `<pid> <token> <identity>`, the identity on Linux the boot id and the process's start time (`/proc`). A lock is taken over when its pid is dead, or alive but another process (another identity: a pid reused after a stop or restart, pid 1 included), or this process's own pid in a lock it does not hold (review-b VERDICT L74480 S4); an older pusher's lock with no identity is judged by its pid alone |
 | The agent's DM rows | Only on a platform the resident's brief names as a way the agent connects (lead ANSWER L74485): the take's `dm_platforms`, from the cp's `AGENT_DM_PLATFORMS_BY_BRIEF` (the Mox brief Discord and Telegram, India's av2 briefs Telegram). An agent row of a DM, or of any session off Discord, on another platform stays out, counted `left_out.platform_not_in_brief`; a take with no list (an older cp) names none; a malformed list is no answer. The cp refuses such a row too (422 `row_platform_not_in_brief`) |
-| What the operator sees | `$HERMES_HOME/av-events/archive-status.json`: batches, messages and bytes today, the oldest take with no receipt, the last answer and error, the rows left out by reason (with the DM proof's `dm_unproven`, `dm_platform_unprovable`, `dm_refused_unknown`, `dm_held_dropped`), the rows sent with a broken lineage walk (`lineage_cut`), the runs ended on a refused store by code (`store_refused`), the DM sessions held for the catch-up (`dm_held`) and the rows it got admitted (`dm_admitted_late`), the mark. Codes and counts only |
+| What the operator sees | `$HERMES_HOME/av-events/archive-status.json`: batches, messages and bytes today, the oldest take with no receipt, the last answer and error, the rows left out by reason (with the control plane's per-row codes, below), the rows sent with a broken lineage walk (`lineage_cut`), the runs ended on a refused store by code (`store_refused`), the last run's owed entries served (`owed_served`) and still waiting (`owed_waiting`), the code that ended its catch-up early (`owed_error`), the rows supplements got admitted (`owed_admitted`), the mark. Codes and counts only |
 
 **Triggers.** Never a timer that could wake anything, never in front of a sleep:
 
@@ -111,37 +111,41 @@ sessions, cron, api, cli, webhook and local sessions, email, and any platform or
 out on every platform, counted (`left_out.assistant_not_own_conversation`): the agent's reply there restates other
 people's words, and one person's consent never takes another's.
 
-**The DM proof (lead RULED L74580).** The control plane, not the box, decides whether a direct conversation's rows go
-to the R2 archive: it admits a row of a session typed `dm` (and any row off Discord) only when its own relay recorded
-that conversation (`channel_conversations`: the tenant, the platform, the chat id, typed `dm`). Only Discord can be
-proven: no relay carries Telegram, so Telegram DM rows are refused (`dm_platform_unprovable`) and stay out, counted,
-until a Telegram relay exists. The box's part:
+**The DM proof, per row (lead RULED L74580, L74751, L74765; Discord spec switch 9 row 3 restated).** The control
+plane, not the box, decides whether a row goes to the R2 archive, by its own judgement, never by the row's labels alone:
+only a row typed exactly `dm` on a platform it can prove (the take's `dm_provable`: Discord only), each resident row
+tied to the message the relay itself delivered (the relay's own id for it, recorded by the relay when it accepted the
+message), each agent row inside a session so tied. The box's part:
 
-- **The chat id travels once per session, beside the rows.** Each rows request carries `dm_chats`, `{ <session id>:
-  <chat id> }`, one entry per DM session whose rows it sends, read from Hermes's own `sessions.chat_id`
-  (`install/archive_store.ts`). It is in no line: a line is stored as sent, and the chat id must never reach the archive
-  object (the control plane refuses a line that holds it). `session_started_at` and `platform` travel in every line,
-  and per session in the offer; the chat id goes in neither, only in the rows request, where the control plane compares
-  it and keeps nothing. A DM session with no chat id sends none, and its rows are refused.
-- **A refused row moves the mark.** The control plane refuses per row, not per batch: the receipt names the sessions
-  it could not prove (`unproven_sessions`) and counts the refusals (`left_out`), and the batch's other rows are
-  written. The mark moves past the whole batch, so no later row waits on a conversation the relay has not recorded.
-- **How the earlier rows come back (the catch-up).** Each session refused as unproven (with a chat id) is kept in the
-  mark file's `held` list with the first and last ids of its refused rows, written before the mark moves. Each later
-  run, before its delta, offers the held sessions' rows again, oldest first: the session's rows in that span at or
-  below the mark, read from the store again, alone in a batch at marks `(first - 1, last]`, offered and sent with the
-  session's chat id. Until the relay records the conversation (when it accepts the resident's message) the receipt
-  refuses them again and the session goes to the back of the list, tried once a run, at most four batches a run. Once
-  it has, the receipt admits them and the session leaves the list. A new consent interval's rewind re-sends everything
-  from the store's start and empties the list. If those marks were already a written batch's, the control plane answers
-  that batch's stored receipt (no `unproven_sessions`, another `plain_sha`); the pusher then tries other marks
-  (`catchUpMarks`: the from mark lowered, past 0 the to mark raised; every line stays inside them).
-- **A short receipt that names nothing.** A stored receipt (the first answer was lost after the write) carries no
-  list: if its `kept` is short of the rows sent, every DM session sent with a chat id is held (`dm_refused_unknown`
-  counts the rows). Rows admitted twice are repeats the estate drops: over-send, never lose.
-- **Bounds.** At most 100 sessions are held (`MAX_HELD_DM`); past it the longest held go, counted
-  `left_out.dm_held_dropped`. A conversation the relay never records (an agent's first message nobody answers, a native
-  adapter) is tried once a run for as long as it is held.
+- **The proof capability.** Every offer and rows request says `dm_proof: 1`. A control plane at this proof holds a box
+  without it at the offer (409 `dm_proof_required`, retried like any 409), so an older pusher's mark never moves past
+  rows it could only have had refused; once the pusher is updated they are sent and proven.
+- **What travels beside the rows, never in them.** Each rows request carries, only for lines typed `dm` on the take's
+  `dm_provable` platforms and only for lines it sends: `dm_chats` (each session's chat id once, Hermes's
+  `sessions.chat_id`) and `dm_msgs` (each resident row's relay id, Hermes's `messages.platform_message_id`: Hermes's
+  relay adapter takes the relay frame's `message_id`, the connector's own row id, and the gateway keeps it on the user
+  row it stores). Neither is in a line, an offer, the mark file, the status or a log line. A Telegram chat id, which is
+  the resident's own Telegram user id, never leaves the box.
+- **A refused row moves the mark.** The refusal is per row and counted on the receipt (`left_out`, tallied into the
+  status); the batch's other rows are written, and the mark moves past the whole batch, so no later row waits.
+- **What comes back: what is owed.** The only refusal that can change is an agent row whose session is not tied yet
+  (`dm_unproven`: the agent wrote first and the resident has not answered). The control plane keeps it, per batch
+  (`archive_owed`), recorded with the batch's own confirm: the box keeps nothing, so nothing on the box can be evicted
+  or lost with a receipt. Each take answer lists some of it (`owed`: `{ from, to, sessions, supplement }`, at most 8,
+  least recently tried first, and `owed_count`). After its forward delta, each run answers up to `OWED_PER_RUN` (4)
+  entries with a SUPPLEMENT: the store read again from the entry's from mark, only the owed sessions' rows in
+  `(from, to]`, offered at those marks, sent with `supplement: n` as listed. The control plane keys it as its own batch
+  (marks, interval, n), so it never meets the original's stored receipt, admits only the owed sessions' rows that are
+  now proven, and lists the rest again with the next n. An entry the store no longer holds is sent empty, so it goes to
+  the back. A supplement's failure ends the catch-up, never the run (`owed_error`): the delta is already sent.
+- **What never comes back** (counted in `left_out` by the control plane's codes; only a new grant's rewind sends any of
+  them again, under the same rules): rows off the provable platforms, Telegram and every other
+  (`dm_platform_unprovable`); Discord rows typed group, thread, channel or forum, or untyped (`dm_unproven_label`), at
+  any role; rows of a session Hermes kept no chat id for (`dm_no_chat_id`); a resident row Hermes kept no relay id for
+  (`dm_no_relay_id`: a message merged into another's turn or steered into a running one), and with it that batch's
+  rows of its session; a resident row the relay did not deliver there, or whose id another row already used
+  (`dm_untied`); a label the control plane does not know (`row_label_unknown`). Owed rows of a closed interval are not
+  served again: a new grant's rewind re-sends them and they are owed again under it.
 
 ## Reading the store (7.0)
 
@@ -181,8 +185,10 @@ store). The box image's Hermes links 3.53.4, outside that range.
   silent to the control plane.
 - A Hermes upgrade that changes `messages` or `sessions` stops the read (`store_schema`) until the column lists in
   `install/archive_store.ts` are updated.
-- The DM proof on a live box: the chat id Hermes keeps on a Discord DM session through the relay is the channel id the
-  relay records (`channel_conversations.chat_id`, the DM channel's snowflake), so the two match. Not yet seen live.
+- The DM proof on a live box (switch 9 checklist, row 3b): the chat id Hermes keeps on a Discord DM session through the
+  relay is the channel id the relay records, and a resident row's `messages.platform_message_id` is the connector's
+  row id it was delivered under. Read from Hermes v2026.9.24's code, not yet seen live; until it is, the control plane
+  admits nothing, which is the safe failure.
 - The install exec carries `GATEWAY_RELAY_URL` and the switch, the `.env` it reads holds the relay pair, and it runs
   as the agent's user, so `install.ts` fetches the
   redaction module (`agentvillage-install: archive_redaction=installed`). As root the step refuses

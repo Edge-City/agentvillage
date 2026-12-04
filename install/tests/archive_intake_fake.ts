@@ -19,7 +19,7 @@ const LINE_KEYS = new Set(["id", "session_id", "role", "content", "timestamp", "
 const SESSION = /^[A-Za-z0-9_.:@-]{1,128}$/;
 
 export interface Interval { id: string; brief: string; fromAt: string; reachFrom: string | null; gaps: { from: string; to: string }[] }
-export interface StoredObject { from: number; to: number; interval: string; redaction: string; redactionSha: string; lines: Record<string, unknown>[] }
+export interface StoredObject { from: number; to: number; interval: string; redaction: string; redactionSha: string; lines: Record<string, unknown>[]; supplement?: number }
 
 export class FakeIntake {
   tenant: string;
@@ -58,12 +58,22 @@ export class FakeIntake {
   dmPlatforms: string[] | null = ["discord", "telegram", "whatsapp", "whatsapp_cloud", "slack", "signal", "mattermost", "matrix", "sms", "dingtalk", "feishu",
     "wecom", "weixin", "bluebubbles", "qqbot", "yuanbao"];
   /**
-   * The DM proof (lead RULED L74580; cp archive-intake.js proveDm), as the cp does it: a line typed `dm`, or off Discord,
-   * is kept only when its platform is in `provable` and `recorded` holds "<platform>\n<the session's chat id from the
-   * body's dm_chats>" (the relay's channel_conversations); others are refused per row, counted in the fresh receipt
-   * (left_out, unproven_sessions) and not stored; a stored receipt carries no such keys. null: no proof (a cp without it).
+   * The per-row DM proof (lead RULED L74765; cp archive-intake.js proveDm), as the cp does it: every line on a platform in
+   * `provable`, typed exactly `dm`, its session's chat id sent (dm_chats); each resident row's relay id (dm_msgs) among
+   * `delivered` ("<platform>\n<chat>\n<relay id>", the relay's record) and unbound or bound to this row; each agent row in a
+   * session tied (now, or in `tied`) to that conversation. Refused per row, counted in the fresh receipt (left_out), not
+   * stored; agent rows of an untied session are OWED (below). null: no proof (a cp without it: every line kept).
    */
-  dmProof: { provable: string[]; recorded: Set<string> } | null = null;
+  dmProof: { provable: string[]; delivered: Set<string>; bound: Map<string, string>; tied: Map<string, string> } | null = null;
+  /** What the cp owes the box (lead RULED L74751), by "<from>-<to>-<grant>": the sessions, the next supplement, the turn. */
+  owed = new Map<string, { from: number; to: number; grant: string; sessions: Set<string>; next: number; owedAt: number; triedAt: number | null }>();
+  /** OWED_PER_ANSWER as the cp has it. */
+  owedPerAnswer = 8;
+  /** The take's dm_provable (the cp's R2_PROVABLE_DM_PLATFORMS), carried at every take answer. */
+  dmProvable: string[] = ["discord"];
+  /** Rows requests that carried no proof capability are refused 409 (the cp's DM_PROOF_VERSION). */
+  requireProof = true;
+  private tick = 0;
 
   constructor(tenant: string, secret: string, clock: () => number) {
     this.tenant = tenant;
@@ -79,10 +89,15 @@ export class FakeIntake {
     this.open = null;
   }
 
-  /** The relay records a direct conversation (relay-outbound.js note), for the DM proof. */
-  recordDm(platform: string, chat: string): void {
-    this.dmProof ??= { provable: ["discord"], recorded: new Set() };
-    this.dmProof.recorded.add(`${platform}\n${chat}`);
+  /** The per-row proof on (the cp at #738 round 2). */
+  proofOn(): NonNullable<FakeIntake["dmProof"]> {
+    this.dmProof ??= { provable: ["discord"], delivered: new Set(), bound: new Map(), tied: new Map() };
+    return this.dmProof;
+  }
+
+  /** The relay delivered message `relayId` to the box in that DM (relay-outbound.js note writes relay_dm_deliveries). */
+  recordDelivery(platform: string, chat: string, relayId: string): void {
+    this.proofOn().delivered.add(`${platform}\n${chat}\n${relayId}`);
   }
 
   /** Every line the estate holds, in object order. */
@@ -131,6 +146,7 @@ export class FakeIntake {
     const from = b.from_mark as number;
     const to = b.to_mark as number;
     const sessions = b.sessions as Record<string, unknown>[];
+    if (Array.isArray(sessions) && sessions.length && this.requireProof && b.dm_proof !== 1) return [409, { code: "dm_proof_required" }];
     if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || to < from || !Array.isArray(sessions)) return [400, { code: "marks_invalid" }];
     for (const s of sessions) {
       if (Object.keys(s).some((k) => !["session_id", "platform", "started_at", "first_id", "last_id", "count", "oldest_at", "newest_at", "chat_type"].includes(k))) return [400, { code: "sessions_invalid" }];
@@ -141,7 +157,7 @@ export class FakeIntake {
     this.offers.set(key, byInterval);
     if (this.legacyReplay) {
       const anyTake = [...byInterval.entries()].find(([i]) => i !== "0");
-      if (anyTake) return [200, anyTake[1]];
+      if (anyTake) return [200, this.withOwed(anyTake[1])];
     }
     if (!this.open) {
       const wait = { take: null, wait: { settle_s: this.settleS } };
@@ -149,26 +165,59 @@ export class FakeIntake {
       return [200, wait];
     }
     const recorded = byInterval.get(this.open.id);
-    if (recorded) return [200, recorded];
+    if (recorded) return [200, this.withOwed(recorded)];
     const skip = this.briefsR2.includes(this.open.brief) ? [] : ["discord"];
     const reach = this.open.reachFrom ? Date.parse(this.open.reachFrom) : null;
     const listed = sessions.filter((s) => !skip.includes(s.platform as string) && !(reach !== null && (s.newest_at as number) * 1000 < reach)).map((s) => s.session_id);
     const answer = { take: { interval_id: this.open.id, brief_version: this.open.brief, from_at: this.open.fromAt, reach_from: this.open.reachFrom, withdrawn_gaps: this.open.gaps, sessions: listed,
       ...(this.dmPlatforms ? { dm_platforms: [...this.dmPlatforms] } : {}) }, skip_platforms: skip };
     byInterval.set(this.open.id, answer);
-    return [200, answer];
+    return [200, this.withOwed(answer)];
+  }
+
+  /** Owed sessions recorded for a batch (merged, never dropped); a new entry's next supplement past any at its marks. */
+  private owe(key: string, from: number, to: number, grant: string, sessions: Set<string>): void {
+    const cur = this.owed.get(key);
+    if (cur) { for (const sid of sessions) cur.sessions.add(sid); return; }
+    const used = [...this.batches.keys()].filter((k) => k === key || k.startsWith(`${key}-s`)).map((k) => (k.includes("-s") ? Number(k.split("-s")[1]) : 0));
+    this.owed.set(key, { from, to, grant, sessions: new Set(sessions), next: 1 + Math.max(0, ...used), owedAt: ++this.tick, triedAt: null });
+  }
+
+  /** A take answer as sent: dm_provable, and what is owed under its interval, least recently tried first (never recorded). */
+  private withOwed(a: unknown): unknown {
+    const ans = a as { take: Record<string, unknown> | null };
+    if (!ans.take) return a;
+    const grant = String(ans.take.interval_id);
+    const all = [...this.owed.values()].filter((o) => o.grant === grant)
+      .sort((x, y) => (x.triedAt ?? -1) - (y.triedAt ?? -1) || x.owedAt - y.owedAt || x.from - y.from);
+    const t = { ...ans, take: { ...ans.take, dm_provable: [...this.dmProvable] } };
+    if (!all.length) return t;
+    return { ...t, owed: all.slice(0, this.owedPerAnswer).map((o) => ({ from: o.from, to: o.to, sessions: [...o.sessions].sort(), supplement: o.next })), owed_count: all.length };
   }
 
   private rows(b: Record<string, unknown>): [number, unknown, string?] {
     if (this.moduleUnreadable) return [503, { code: "redaction_unavailable" }];
     const rsha = b.redaction_sha;
+    if (this.requireProof && b.dm_proof !== 1) return [409, { code: "dm_proof_required" }];
+    const chats = b.dm_chats ?? {};
+    if (!chats || typeof chats !== "object" || Array.isArray(chats) || Object.keys(chats).length > 500
+      || Object.entries(chats).some(([sid, c]) => !SESSION.test(sid) || typeof c !== "string" || !/^-?[A-Za-z0-9_.:@]{1,64}$/.test(c))) return [400, { code: "dm_chats_invalid" }];
+    const msgs = b.dm_msgs ?? {};
+    if (!msgs || typeof msgs !== "object" || Array.isArray(msgs) || Object.keys(msgs).length > 500
+      || Object.entries(msgs).some(([id, r]) => !/^[1-9][0-9]{0,15}$/.test(id) || typeof r !== "string" || !/^[A-Za-z0-9_.:-]{1,64}$/.test(r))) return [400, { code: "dm_msgs_invalid" }];
+    const n = b.supplement === undefined ? 0 : b.supplement;
+    if (!Number.isSafeInteger(n) || (n as number) < 0 || (b.supplement !== undefined && (n as number) < 1)) return [400, { code: "supplement_invalid" }];
     if (typeof rsha !== "string" || !/^[0-9a-f]{64}$/.test(rsha) || (this.redactionSha !== null && rsha !== this.redactionSha)) return [422, { code: "redaction_pin_mismatch" }];
     const from = b.from_mark as number;
     const to = b.to_mark as number;
     const grant = String(b.grant);
-    const key = `${from}-${to}-${grant}`;
+    const key = `${from}-${to}-${grant}${n ? `-s${n}` : ""}`;
+    const sup = n ? { supplement: n } : {};
     const written = this.batches.get(key);
     if (written) return [200, written.receipt];
+    const owedKey = `${from}-${to}-${grant}`;
+    const owedHere = n ? this.owed.get(owedKey) ?? null : null;
+    if (owedHere) owedHere.triedAt = ++this.tick; // the turn, whatever comes of the try
     const byInterval = this.offers.get(`${from}-${to}`);
     const answer = byInterval?.get(grant) as { take: { interval_id: string; sessions: string[]; reach_from: string | null; withdrawn_gaps: { from: string; to: string }[] }; skip_platforms: string[] } | undefined;
     if (!answer || grant === "0") {
@@ -179,8 +228,10 @@ export class FakeIntake {
     this.beforeRows = null;
     const plainBuf = gunzipSync(Buffer.from(String(b.gz), "base64"));
     const plain = plainBuf.toString("utf8");
-    if (!this.open || this.open.id !== answer.take.interval_id) return [200, { acked_through: to, kept: 0 }, plain];
+    if (!this.open || this.open.id !== answer.take.interval_id) return [200, { acked_through: to, kept: 0, ...sup }, plain];
     if (sha(plainBuf) !== b.plain_sha) return [400, { code: "plain_sha_mismatch" }, plain];
+    if (n && owedHere && owedHere.next !== n) return [409, { code: "supplement_not_next" }, plain];
+    if (n && plainBuf.length === 0) return [200, { acked_through: to, kept: 0, ...sup }, plain];
     const lines = plain.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
     if (lines.length === 0 || lines.length > 500 || plainBuf.length > 1024 * 1024) return [422, { code: "rows_too_many" }, plain];
     const reach = answer.take.reach_from ? Date.parse(answer.take.reach_from) : null;
@@ -205,32 +256,79 @@ export class FakeIntake {
     let kept = lines;
     let keptSha = String(b.plain_sha);
     let dm: Record<string, unknown> = {};
-    if (this.dmProof) {
-      const chats = b.dm_chats ?? {};
-      if (!chats || typeof chats !== "object" || Array.isArray(chats)
-        || Object.entries(chats).some(([sid, c]) => !SESSION.test(sid) || typeof c !== "string" || !/^-?[A-Za-z0-9_.:@]{1,64}$/.test(c))) return [400, { code: "dm_chats_invalid" }, plain];
+    const pays = new Set<string>();
+    const ties: [string, string][] = [];
+    const binds: [string, string][] = [];
+    const owes = new Set<string>();
+    if (this.dmProof || n) {
+      const proof = this.proofOn();
       const text = plain.split("\n").filter(Boolean);
       const left: Record<string, number> = {};
-      const unproven = new Set<string>();
-      const keep: number[] = [];
+      const out = (code: string) => { left[code] = (left[code] ?? 0) + 1; };
+      const chatOf = (m: Record<string, unknown>) => (chats as Record<string, string>)[m.session_id as string];
+      const keep = new Set<number>();
+      const untied = new Set<string>();
+      const tiedNow = new Map<string, string>();
+      const pending: number[] = [];
       lines.forEach((m, i) => {
-        if (!(m.chat_type === "dm" || m.platform !== "discord")) return void keep.push(i);
-        if (!this.dmProof!.provable.includes(m.platform as string)) return void (left.dm_platform_unprovable = (left.dm_platform_unprovable ?? 0) + 1);
-        const chat = (chats as Record<string, string>)[m.session_id as string];
-        if (chat !== undefined && this.dmProof!.recorded.has(`${m.platform}\n${chat}`)) return void keep.push(i);
-        left.dm_unproven = (left.dm_unproven ?? 0) + 1;
-        unproven.add(m.session_id as string);
+        if (n && !(owedHere?.sessions.has(m.session_id as string))) return out("supplement_not_owed");
+        if (!proof.provable.includes(m.platform as string)) return out("dm_platform_unprovable");
+        if (m.chat_type !== "dm") return out("dm_unproven_label");
+        if (chatOf(m) === undefined) return out("dm_no_chat_id");
+        pending.push(i);
       });
-      if (keep.length !== lines.length) {
-        dm = { left_out: left, unproven_sessions: [...unproven].sort() };
-        if (!keep.length) return [200, { acked_through: to, kept: 0, ...dm }, plain];
-        kept = keep.map((i) => lines[i]!);
-        keptSha = sha(keep.map((i) => `${text[i]}\n`).join(""));
+      for (const i of pending) {
+        const m = lines[i]!;
+        if (m.role !== "user") continue;
+        const sid = m.session_id as string;
+        const conv = `${m.platform}\n${chatOf(m)}`;
+        const relayId = (msgs as Record<string, string>)[String(m.id)];
+        if (relayId === undefined) { untied.add(sid); out("dm_no_relay_id"); continue; }
+        const d = `${conv}\n${relayId}`;
+        const bind = `${sid}\n${m.id}`;
+        const bound = proof.bound.get(d);
+        if (!proof.delivered.has(d) || (bound !== undefined && bound !== bind) || (proof.tied.has(sid) && proof.tied.get(sid) !== conv)) { untied.add(sid); out("dm_untied"); continue; }
+        keep.add(i);
+        tiedNow.set(sid, conv);
+        if (bound === undefined) binds.push([d, bind]);
+      }
+      for (const i of pending) {
+        const m = lines[i]!;
+        if (m.role === "user") continue;
+        const sid = m.session_id as string;
+        const conv = `${m.platform}\n${chatOf(m)}`;
+        if (untied.has(sid) || (proof.tied.has(sid) && proof.tied.get(sid) !== conv)) out("dm_untied");
+        else if (proof.tied.get(sid) === conv || tiedNow.get(sid) === conv) keep.add(i);
+        else { out("dm_unproven"); owes.add(sid); }
+      }
+      for (const i of [...keep]) if (untied.has(lines[i]!.session_id as string)) { keep.delete(i); out("dm_untied"); }
+      for (const [sid, conv] of tiedNow) if (!untied.has(sid)) ties.push([sid, conv]);
+      const idx = [...keep].sort((x, y) => x - y);
+      for (const i of idx) pays.add(lines[i]!.session_id as string);
+      if (idx.length !== lines.length) {
+        dm = { left_out: left };
+        if (!idx.length) {
+          if (!n && owes.size) this.owe(owedKey, from, to, grant, owes);
+          return [200, { acked_through: to, kept: 0, ...dm, ...sup }, plain];
+        }
+        kept = idx.map((i) => lines[i]!);
+        keptSha = sha(idx.map((i) => `${text[i]}\n`).join(""));
       }
     }
-    const object = `c/popup/${this.tenant}/delta.${from}-${to}.i${grant}.${keptSha}.jsonl.gz.age`; // the cp's name: one object per grant (cp 1686a27d)
-    this.objects.push({ from, to, interval: answer.take.interval_id, redaction: String(b.redaction), redactionSha: rsha, lines: kept });
-    const receipt = { acked_through: to, kept: kept.length, plain_sha: keptSha, object };
+    // the confirm: the tie made durable, what is owed moved
+    if (this.dmProof) {
+      for (const [sid, conv] of ties) if (!this.dmProof.tied.has(sid)) this.dmProof.tied.set(sid, conv);
+      for (const [d, bind] of binds) if (!this.dmProof.bound.has(d)) this.dmProof.bound.set(d, bind);
+    }
+    if (!n && owes.size) this.owe(owedKey, from, to, grant, owes);
+    if (n && owedHere) {
+      for (const sid of pays) owedHere.sessions.delete(sid);
+      owedHere.next = Math.max(owedHere.next, n + 1);
+      if (!owedHere.sessions.size) this.owed.delete(owedKey);
+    }
+    const object = `c/popup/${this.tenant}/delta.${from}-${to}.i${grant}${n ? `.s${n}` : ""}.${keptSha}.jsonl.gz.age`; // the cp's name: one object per grant (cp 1686a27d), a supplement's .s<n>
+    this.objects.push({ from, to, interval: answer.take.interval_id, redaction: String(b.redaction), redactionSha: rsha, lines: kept, supplement: n as number });
+    const receipt = { acked_through: to, kept: kept.length, plain_sha: keptSha, object, ...sup };
     this.batches.set(key, { plainSha: keptSha, receipt });
     return [200, { ...receipt, ...dm }, plain];
   }

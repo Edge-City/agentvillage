@@ -50,18 +50,28 @@
  *   (`sleep.ts hold`) is taken on the FIRST attempt of a trigger only; `busy` from it: nothing this time. A failure
  *   (no network, 5xx, 408, 409, 429) is retried at 30 s, then 2 minutes, then left for the next trigger; any other
  *   refusal is left for the next trigger. The mark never moves on a failure.
- * - THE DM PROOF (lead RULED L74580; cp archive-intake.js proveDm): the control plane admits a row of a session typed
- *   `dm`, and any row off Discord, only when its own relay recorded that conversation (Discord only; Telegram DM rows
- *   are refused, `dm_platform_unprovable`). Each rows request carries `dm_chats`, every DM session's chat id once (Hermes
- *   `sessions.chat_id`, archive_store.ts), beside the plain rows and never in a line: lines are stored as sent. The
- *   refusal is per row: the receipt names the unproven sessions (`unproven_sessions`) and counts by code (`left_out`),
- *   tallied into the status; the mark moves past the whole batch, so no later row waits on an unrecorded conversation.
- *   Each unproven session with a chat id is HELD in the mark file (`held`: first and last refused ids), written before
- *   the mark moves, and each later run's CATCH-UP offers its rows again (alone, at marks of their own, catchUpMarks)
- *   until a receipt admits them, i.e. once the relay has recorded the conversation: that is how a conversation's
- *   earlier rows come back. A stored receipt (an answer replayed for marks already written) names no session: if its
- *   `kept` is short of the rows sent, every DM session sent with a chat id is held (over-send, never lose; repeats are
- *   the estate's to drop). A new interval's rewind re-sends from the store's start and empties the list.
+ * - THE DM PROOF, PER ROW (lead RULED L74580, L74751, L74765; Discord spec switch 9 row 3 restated; cp archive-intake.js
+ *   proveDm): the control plane admits a row only as a proven direct conversation's: on a platform it can prove (the
+ *   take's `dm_provable`, Discord today), typed exactly `dm`, each resident row tied to the message the relay itself
+ *   delivered (the relay's own id, which Hermes keeps on the user row as messages.platform_message_id), each agent row
+ *   inside a session so tied. Every offer and rows request says `dm_proof: DM_PROOF_VERSION` (a cp holds a box without
+ *   it at the offer, 409, so its mark never passes rows it could only refuse). Each rows request carries, beside the
+ *   plain rows and never in a line, `dm_chats` (each sent DM session's chat id, Hermes `sessions.chat_id`) and `dm_msgs`
+ *   (each sent resident DM row's relay id), ONLY for the take's dm_provable platforms: a Telegram chat id, which is the
+ *   resident's own Telegram user id, is never sent (review-b L74763 S2). The refusal is per row and counted (the
+ *   receipt's `left_out`, tallied into the status); the mark moves past the batch, so no later row waits on another.
+ *   WHAT COMES BACK (lead RULED L74751): the control plane, not the box, keeps what is owed: the agent rows of a session
+ *   not yet tied (the agent wrote first, the resident has not answered). Each take answer lists some of it (`owed`,
+ *   least recently tried first) with the supplement number to use; after its forward delta each run answers up to
+ *   OWED_PER_RUN entries with a SUPPLEMENT: the same marks, only the owed sessions' rows, read again from the store, and
+ *   `supplement: n`. The box keeps nothing for it: no list in the mark file, nothing to evict, a lost answer loses
+ *   nothing. A supplement's failure ends the catch-up, never the run (its delta is already sent).
+ *   WHAT NEVER COMES BACK (each counted in the status's left_out): rows off the provable platforms (Telegram and every
+ *   other: `dm_platform_unprovable`); Discord rows typed group, thread, channel, forum or untyped (`dm_unproven_label`);
+ *   rows of a session Hermes kept no chat id for (`dm_no_chat_id`); resident rows Hermes kept no relay id for (a message
+ *   merged into another's turn, or a steer: `dm_no_relay_id`), and with them that batch's rows of their session; rows the
+ *   relay never delivered there (`dm_untied`); rows with a label the control plane does not know (`row_label_unknown`).
+ *   Only a new grant's rewind sends any of them again, and the same rules apply then.
  * - Each line carries `lineage_root`, the root of its session's parent_session_id chain (archive_store.ts lineageRoot,
  *   lead ANSWER L74302 (3)), and `lineage_cut: true` when that walk broke (counted in the status). Each rows request
  *   carries `redaction_sha`, the module sha of the redaction module that made it (archive_redaction.ts); the paired cp
@@ -102,19 +112,18 @@ export const TURN_QUIET_MS = 20_000;
 /** How often the watcher looks at the store's files (a stat each; the store is opened only when they change). */
 export const WATCH_POLL_MS = 5_000;
 export const REQUEST_TIMEOUT_MS = 30_000;
-export const MAX_ANSWER_BYTES = 64 * 1024;
+/** An answer read whole up to this (a take of 500 sessions plus its owed list stays far inside it; longer is no answer). */
+export const MAX_ANSWER_BYTES = 256 * 1024;
 /** A run gives the lock back after this many batches; the watcher goes on at once. */
 export const MAX_BATCHES_PER_RUN = 40;
 /** How long `start` waits for the lock. */
 export const START_LOCK_WAIT_MS = 300_000;
 /** Seen intervals kept in the mark file. */
 export const MAX_INTERVALS = 50;
-/** DM sessions whose rows the control plane could not prove yet, kept in the mark file for the catch-up (the oldest dropped past it). */
-export const MAX_HELD_DM = 100;
-/** Catch-up batches a run sends at most (held sessions still unproven go to the back of the list). */
-export const CATCHUP_PER_RUN = 4;
-/** Marks a catch-up tries when the first are a written batch's (catchUpMarks). */
-export const CATCHUP_MARK_TRIES = 4;
+/** Owed entries (the take's `owed`) a run answers with a supplement at most, after its forward delta (lead RULED L74751). */
+export const OWED_PER_RUN = 4;
+/** The DM proof this pusher speaks (cp archive-intake.js DM_PROOF_VERSION): dm_chats and dm_msgs for the take's dm_provable. */
+export const DM_PROOF_VERSION = 1;
 
 /**
  * A11: the platforms whose `user` rows the box can show are its resident's own. Discord: the connector routes by
@@ -150,6 +159,8 @@ const CHAT_TYPE_RE = /^[a-z_]{1,32}$/;
 const INTERVAL_RE = /^[0-9]{1,19}$/;
 /** A session's chat id as the rows body's dm_chats carries it (the cp's CHAT_ID). */
 const CHAT_ID_RE = /^-?[A-Za-z0-9_.:@]{1,64}$/;
+/** The relay's id for a delivered message as dm_msgs carries it (the cp's RELAY_ID). */
+const RELAY_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 const sha256hex = (b: Buffer | string): string => createHash("sha256").update(b).digest("hex");
 /** Store errors a later attempt may not meet (a busy store, one no gateway has open yet, a read past its time). */
 const STORE_RETRYABLE: ReadonlySet<string> = new Set(["store_busy", "store_unopenable", "store_timeout"]);
@@ -272,45 +283,30 @@ function readSmall(path: string, max = 64 * 1024): string | null {
   }
 }
 
-/**
- * A DM session the control plane did not prove yet (the DM proof, lead RULED L74580): its rows in [f, t] at or below
- * the mark were refused `dm_unproven` and are offered again by the catch-up until a receipt admits them.
- */
-export interface HeldDm { s: string; f: number; t: number }
-
 export interface MarkState {
   mark: number;
   /** Consent intervals seen in a take, oldest first; the last is the current one. */
   intervals: string[];
-  /** DM sessions held for the catch-up, oldest first (absent in the file when none). */
-  held?: HeldDm[];
 }
-
-const heldValid = (h: unknown): h is HeldDm => {
-  const x = h as HeldDm;
-  return !!x && typeof x === "object" && typeof x.s === "string" && SESSION_RE.test(x.s) && Number.isSafeInteger(x.f) && Number.isSafeInteger(x.t) && x.f >= 1 && x.f <= x.t;
-};
 
 export function readMark(home: string): MarkState {
   const raw = readSmall(join(home, MARK_REL));
   if (raw === null) return { mark: 0, intervals: [] };
   try {
-    const v = JSON.parse(raw) as { v?: unknown; mark?: unknown; intervals?: unknown; held?: unknown };
+    const v = JSON.parse(raw) as { v?: unknown; mark?: unknown; intervals?: unknown };
     if (v.v === 1 && Number.isSafeInteger(v.mark) && (v.mark as number) >= 0 && Array.isArray(v.intervals)
-      && v.intervals.every((i) => typeof i === "string" && INTERVAL_RE.test(i))
-      && (v.held === undefined || (Array.isArray(v.held) && v.held.every(heldValid)))) {
-      return { mark: v.mark as number, intervals: v.intervals as string[], ...(Array.isArray(v.held) && v.held.length ? { held: v.held as HeldDm[] } : {}) };
+      && v.intervals.every((i) => typeof i === "string" && INTERVAL_RE.test(i))) {
+      return { mark: v.mark as number, intervals: v.intervals as string[] };
     }
   } catch {
-    // a mark that does not read starts again from the store's start: the estate drops repeats (held rows are re-sent too)
+    // a mark that does not read starts again from the store's start: the estate drops repeats
   }
   return { mark: 0, intervals: [] };
 }
 
 export function writeMark(home: string, state: MarkState): void {
   ownDir(home, "state");
-  const held = state.held ?? [];
-  writeAtomic(join(home, MARK_REL), `${JSON.stringify({ v: 1, mark: state.mark, intervals: state.intervals.slice(-MAX_INTERVALS), ...(held.length ? { held } : {}) })}\n`);
+  writeAtomic(join(home, MARK_REL), `${JSON.stringify({ v: 1, mark: state.mark, intervals: state.intervals.slice(-MAX_INTERVALS) })}\n`);
 }
 
 const pidAlive = (pid: number): boolean => {
@@ -429,25 +425,30 @@ export interface Status {
   relay_refused: Record<string, number>;
   last_relay_refusal: { code: string; at: string } | null;
   /**
-   * The DM proof (lead RULED L74580): DM sessions held for the catch-up now (rows the control plane refused
-   * `dm_unproven`, offered again each run until admitted), and rows the catch-up got admitted, since the status began.
-   * The refusals themselves are counted in left_out (dm_unproven, dm_platform_unprovable; dm_refused_unknown when a
-   * stored receipt was short and named none).
+   * What is owed (lead RULED L74751): in the last run, the owed entries answered with a supplement (owed_served) and those
+   * still waiting after it (owed_waiting: the control plane's count in the answer the run used, less those served);
+   * owed_error: the code that ended the last run's catch-up early, or null; owed_admitted: rows supplements got admitted,
+   * since the status began. The refusals themselves are counted in left_out by the control plane's codes.
    */
-  dm_held: number;
-  dm_admitted_late: number;
+  owed_served: number;
+  owed_waiting: number;
+  owed_error: string | null;
+  owed_admitted: number;
 }
 
 function readStatus(home: string, now: Date): Status {
   const day = now.toISOString().slice(0, 10);
   const blank: Status = { v: 1, day, batches_today: 0, messages_today: 0, bytes_today: 0, oldest_take_unreceipted_at: null, last_offer_at: null,
     last_answer: null, last_receipt_at: null, last_error: null, start_offers: 0, rewinds: 0, mark: 0, left_out: {}, lineage_cut: 0, store_refused: {}, relay_refused: {}, last_relay_refusal: null,
-    dm_held: 0, dm_admitted_late: 0 };
+    owed_served: 0, owed_waiting: 0, owed_error: null, owed_admitted: 0 };
   const raw = readSmall(join(home, STATUS_REL));
   let s: Status = blank;
   try {
     const v = raw ? (JSON.parse(raw) as Status) : null;
-    if (v && v.v === 1 && typeof v.left_out === "object") s = { ...blank, ...v };
+    if (v && v.v === 1 && typeof v.left_out === "object") {
+      s = { ...blank, ...v };
+      for (const k of ["dm_held", "dm_admitted_late"]) delete (s as unknown as Record<string, unknown>)[k]; // round 1's, gone
+    }
   } catch { /* a status that does not read starts again */ }
   if (s.day !== day) s = { ...s, day, batches_today: 0, messages_today: 0, bytes_today: 0 };
   return s;
@@ -521,18 +522,18 @@ export interface Batch {
   /** False when there is no pinned redaction: then nothing is sent. */
   redacted: boolean;
   /**
-   * The DM proof (lead RULED L74580): each DM session's chat id (Hermes `sessions.chat_id`), once per session, for the
-   * rows request's `dm_chats`, beside the plain rows and never in a line. A DM session with no chat id has none here
-   * and the control plane refuses its rows.
+   * The DM proof's facts from the store, never in a line: each session's chat id (`sessions.chat_id`) and each row's relay
+   * id (`messages.platform_message_id`). postRows sends only those of sent DM lines on the take's dm_provable platforms.
    */
-  dmChats: Record<string, string>;
+  chats: Record<string, string>;
+  relayIds: Record<number, string>;
 }
 
 /**
- * Whether the control plane proves a line against its relay's record (archive-intake.js needsDmProof): a row of a session
- * typed `dm`, and any row off Discord (the box sends no other there).
+ * Whether a line's session chat id and relay id may go to the control plane (lead RULED L74765 (2); review-b L74763 S2):
+ * a line typed `dm` on a platform the take names as provable (`dm_provable`; absent: none). Nothing else is sent.
  */
-export const needsDmProof = (l: { platform: string; chat_type?: string }): boolean => l.chat_type === "dm" || l.platform !== "discord";
+export const dmProvable = (l: { platform: string; chat_type?: string }, provable: readonly string[]): boolean => l.chat_type === "dm" && provable.includes(l.platform);
 
 /**
  * A11 (errata 21:22Z (5), RULED L73293): whether a `user` row is shown to be the resident's own. Not when Hermes
@@ -626,11 +627,13 @@ export function formBatch(rows: StoreRow[], from: number, redaction: Redaction |
     const why = reason.get(row.id);
     if (why) out(why);
   }
-  const dmChats: Record<string, string> = {};
-  const chatOf = new Map(rows.map((r) => [r.session_id, r.chat_id ?? null]));
+  const chats: Record<string, string> = {};
+  const relayIds: Record<number, string> = {};
+  const rowOf = new Map(rows.map((r) => [r.id, r]));
   for (const l of lines) {
-    const chat = chatOf.get(l.session_id);
-    if (needsDmProof(l) && typeof chat === "string" && CHAT_ID_RE.test(chat)) dmChats[l.session_id] = chat;
+    const r = rowOf.get(l.id)!;
+    if (typeof r.chat_id === "string" && CHAT_ID_RE.test(r.chat_id)) chats[l.session_id] = r.chat_id;
+    if (l.role === "user" && typeof r.relay_id === "string" && RELAY_ID_RE.test(r.relay_id)) relayIds[l.id] = r.relay_id;
   }
   const bySession = new Map<string, OfferSession>();
   for (const l of lines) {
@@ -644,19 +647,21 @@ export function formBatch(rows: StoreRow[], from: number, redaction: Redaction |
       s.newest_at = Math.max(s.newest_at, l.timestamp);
     }
   }
-  return { from, to, rows: rows.filter((r) => r.id <= to), lines, sessions: [...bySession.values()], leftOut, redacted: redaction !== null, dmChats };
+  return { from, to, rows: rows.filter((r) => r.id <= to), lines, sessions: [...bySession.values()], leftOut, redacted: redaction !== null, chats, relayIds };
 }
 
 // ── the wire ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export interface Gap { from: string; to: string }
-export interface Take { interval_id: string; brief_version?: string; from_at?: string; reach_from: string | null; withdrawn_gaps: Gap[]; sessions: string[]; dm_platforms: string[] }
-export type Answer = { take: Take; skip_platforms: string[] } | { take: null; wait: { settle_s: number } };
+export interface Take { interval_id: string; brief_version?: string; from_at?: string; reach_from: string | null; withdrawn_gaps: Gap[]; sessions: string[]; dm_platforms: string[]; dm_provable: string[] }
+/** One entry the control plane owes the box an answer for (lead RULED L74751): a batch's marks, the sessions, the supplement n to use. */
+export interface Owed { from: number; to: number; sessions: string[]; supplement: number }
+export type Answer = { take: Take; skip_platforms: string[]; owed: Owed[]; owed_count: number } | { take: null; wait: { settle_s: number } };
 
 /** The intake's answer to an offer, checked; null when it is not one. */
 export function parseAnswer(body: unknown): Answer | null {
   if (!body || typeof body !== "object") return null;
-  const b = body as { take?: unknown; wait?: unknown; skip_platforms?: unknown };
+  const b = body as { take?: unknown; wait?: unknown; skip_platforms?: unknown; owed?: unknown; owed_count?: unknown };
   if (b.take === null) {
     const settle = (b.wait as { settle_s?: unknown } | undefined)?.settle_s;
     return typeof settle === "number" && Number.isFinite(settle) && settle >= 0 ? { take: null, wait: { settle_s: settle } } : null;
@@ -675,8 +680,22 @@ export function parseAnswer(body: unknown): Answer | null {
   // dm_platforms (lead ANSWER L74485): absent means none (fail closed); a malformed one is no answer
   const dm = t.dm_platforms ?? [];
   if (!Array.isArray(dm) || !dm.every((p) => typeof p === "string" && PLATFORM_RE.test(p))) return null;
-  return { take: { ...(t as unknown as Take), reach_from: reach as string | null, withdrawn_gaps: gaps as Gap[], sessions: t.sessions as string[], dm_platforms: dm as string[] },
-    skip_platforms: skip as string[] };
+  // dm_provable (lead RULED L74765 (2)): absent means none (no chat id or relay id is sent); a malformed one is no answer
+  const provable = t.dm_provable ?? [];
+  if (!Array.isArray(provable) || !provable.every((p) => typeof p === "string" && PLATFORM_RE.test(p))) return null;
+  // owed (lead RULED L74751): absent means none; a malformed one is no answer
+  const owed = b.owed ?? [];
+  const owedOk = (o: unknown): o is Owed => {
+    const x = o as Owed;
+    return !!x && typeof x === "object" && Number.isSafeInteger(x.from) && Number.isSafeInteger(x.to) && x.from >= 0 && x.to > x.from
+      && Array.isArray(x.sessions) && x.sessions.length > 0 && x.sessions.every((sid) => typeof sid === "string" && SESSION_RE.test(sid))
+      && Number.isSafeInteger(x.supplement) && x.supplement >= 1;
+  };
+  if (!Array.isArray(owed) || !owed.every(owedOk)) return null;
+  const count = b.owed_count ?? owed.length;
+  if (!Number.isSafeInteger(count) || (count as number) < owed.length) return null;
+  return { take: { ...(t as unknown as Take), reach_from: reach as string | null, withdrawn_gaps: gaps as Gap[], sessions: t.sessions as string[], dm_platforms: dm as string[],
+    dm_provable: provable as string[] }, skip_platforms: skip as string[], owed: owed as Owed[], owed_count: count as number };
 }
 
 /**
@@ -729,19 +748,8 @@ export function signedPost(relay: Relay, fetchFn: typeof fetch = fetch, clock: (
 
 const RETRYABLE_STATUS = new Set([408, 409, 429]);
 
-/**
- * The marks of a catch-up batch (the DM proof): (first row - 1, last row] of the held session's rows it carries, or, on
- * try `k` after the control plane answered a written batch's stored receipt for those marks (a batch of the forward pass
- * can have had exactly them), marks no earlier try used: the from mark lowered by k, and past 0 the to mark raised.
- * Neither ever cuts the rows sent: every line stays in (from, to].
- */
-export function catchUpMarks(from: number, to: number, k: number): [number, number] {
-  const back = Math.min(k, from);
-  return [from - back, to + (k - back)];
-}
-
 /** A receipt as the pusher reads it. */
-interface Receipt { acked_through?: unknown; kept?: unknown; plain_sha?: unknown; left_out?: unknown; unproven_sessions?: unknown }
+interface Receipt { acked_through?: unknown; kept?: unknown; plain_sha?: unknown; left_out?: unknown; supplement?: unknown }
 
 export interface RunResult {
   /** done: nothing past the mark; more: the batch cap; held_*: rows kept for later; else an error code. */
@@ -798,7 +806,6 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
   let batches = 0;
   const finish = (r: RunResult): RunResult => {
     status.mark = state.mark;
-    status.dm_held = (state.held ?? []).length;
     status.last_error = r.retryable || !["done", "more", "held_young"].includes(r.code) ? r.code : null;
     writeStatus(ctx.home, status);
     log(`archive-push: run code=${r.code} batches=${r.batches}`);
@@ -838,63 +845,29 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     return answer;
   };
 
-  // ── the DM proof (lead RULED L74580): held sessions and the receipt's answer ──
-  const heldOf = (): HeldDm[] => state.held ?? [];
-  const setHeld = (held: HeldDm[]) => {
-    let h = held;
-    if (h.length > MAX_HELD_DM) {
-      // past the cap the sessions held longest go (their rows stay out, counted)
-      status.left_out.dm_held_dropped = (status.left_out.dm_held_dropped ?? 0) + (h.length - MAX_HELD_DM);
-      h = h.slice(h.length - MAX_HELD_DM);
-    }
-    state = { ...state, held: h };
-    writeMark(ctx.home, state);
-  };
-  /** Hold `sessions`' rows among `sent` (only a session with a chat id: one without can never be proven). */
-  const hold = (sent: Line[], sessions: Set<string>, dmChats: Record<string, string>) => {
-    const held = [...heldOf()];
-    for (const sid of sessions) {
-      if (!dmChats[sid]) continue;
-      const ids = sent.filter((l) => l.session_id === sid).map((l) => l.id);
-      if (!ids.length) continue;
-      const i = held.findIndex((h) => h.s === sid);
-      if (i >= 0) held[i] = { s: sid, f: Math.min(held[i]!.f, ...ids), t: Math.max(held[i]!.t, ...ids) };
-      else held.push({ s: sid, f: Math.min(...ids), t: Math.max(...ids) });
-    }
-    setHeld(held);
-  };
+  // ── the DM proof (lead RULED L74580, L74765): the rows request and the receipt's counts ──
   /**
-   * The sessions a receipt for `sent` leaves unproven. A fresh receipt with any row refused names them
-   * (`unproven_sessions`) and counts the refusals by code (`left_out`, tallied when `count`). A receipt without the list
-   * (a stored one, answered again for marks already written, or a control plane without the proof) whose `kept` is short
-   * of the lines sent: every DM session sent with a chat id, as the rows it refused cannot be told apart (over-send,
-   * never lose: a row admitted twice is a repeat the estate drops).
+   * The rows request: the plain lines; beside them, never in them, each sent DM session's chat id (dm_chats) and each
+   * sent resident DM row's relay id (dm_msgs), only for lines `dmProvable` under the take (review-b L74763 S2: no Telegram
+   * chat id ever leaves); `supplement` for an owed entry's answer.
    */
-  const unprovenIn = (receipt: Receipt, sent: Line[], dmChats: Record<string, string>, count: boolean): Set<string> => {
-    const list = receipt.unproven_sessions;
-    if (Array.isArray(list) && list.every((x) => typeof x === "string")) {
-      const left = receipt.left_out;
-      if (count && left && typeof left === "object") {
-        for (const [k, n] of Object.entries(left as Record<string, unknown>)) {
-          if (/^dm_[a-z_]{1,36}$/.test(k) && Number.isSafeInteger(n) && (n as number) > 0) status.left_out[k] = (status.left_out[k] ?? 0) + (n as number);
-        }
-      }
-      return new Set(list as string[]);
-    }
-    const kept = receipt.kept as number;
-    if (kept < sent.length) {
-      if (count) status.left_out.dm_refused_unknown = (status.left_out.dm_refused_unknown ?? 0) + (sent.length - kept);
-      return new Set(sent.filter((l) => dmChats[l.session_id]).map((l) => l.session_id));
-    }
-    return new Set();
-  };
-  /** The rows request: the plain lines, and each DM session's chat id once (dm_chats), beside them and never in them. */
-  const postRows = (from: number, to: number, grant: string, sent: Line[], dmChats: Record<string, string>, plain: Buffer) => {
-    const chats = Object.fromEntries(Object.entries(dmChats).filter(([sid]) => sent.some((l) => l.session_id === sid)));
+  const postRows = (from: number, to: number, take: Take, sent: Line[], batch: Batch, plain: Buffer, supplement = 0) => {
+    const proven = sent.filter((l) => dmProvable(l, take.dm_provable ?? []));
+    const chats = Object.fromEntries([...new Set(proven.map((l) => l.session_id))].filter((sid) => batch.chats[sid] !== undefined).map((sid) => [sid, batch.chats[sid]!]));
+    const msgs = Object.fromEntries(proven.filter((l) => l.role === "user" && batch.relayIds[l.id] !== undefined).map((l) => [String(l.id), batch.relayIds[l.id]!]));
     return ctx.post(ROWS_PATH, {
-      from_mark: from, to_mark: to, grant, plain_sha: sha256hex(plain), redaction: ctx.redaction!.rule,
-      redaction_sha: ctx.redaction!.sha, gz: gzipSync(plain).toString("base64"), ...(Object.keys(chats).length ? { dm_chats: chats } : {}),
+      from_mark: from, to_mark: to, grant: take.interval_id, plain_sha: sha256hex(plain), redaction: ctx.redaction!.rule,
+      redaction_sha: ctx.redaction!.sha, gz: gzipSync(plain).toString("base64"), dm_proof: DM_PROOF_VERSION,
+      ...(Object.keys(chats).length ? { dm_chats: chats } : {}), ...(Object.keys(msgs).length ? { dm_msgs: msgs } : {}), ...(supplement ? { supplement } : {}),
     });
+  };
+  /** A fresh receipt's per-row refusals, by the control plane's codes, into the status's left_out. */
+  const tallyRefused = (receipt: Receipt) => {
+    const left = receipt.left_out;
+    if (!left || typeof left !== "object") return;
+    for (const [k, n] of Object.entries(left as Record<string, unknown>)) {
+      if (/^(dm|row|supplement)_[a-z_]{1,36}$/.test(k) && Number.isSafeInteger(n) && (n as number) > 0) status.left_out[k] = (status.left_out[k] ?? 0) + (n as number);
+    }
   };
   const counted = (receipt: Receipt, plain: Buffer) => {
     if ((receipt.kept as number) > 0) {
@@ -903,6 +876,11 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
       status.bytes_today += plain.length;
       status.last_receipt_at = new Date(clock()).toISOString();
     }
+  };
+  /** What is owed, as the latest take answer of this run lists it, under the interval it was given for. */
+  let owedSeen: { interval: string; owed: Owed[]; count: number } | null = null;
+  const noteOwed = (a: Answer) => {
+    if (a.take) owedSeen = { interval: a.take.interval_id, owed: a.owed, count: a.owed_count };
   };
 
   let offCode: string | null = null;
@@ -935,84 +913,65 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     } catch (err) {
       if (!(err instanceof StoreReadError) || !STORE_RETRYABLE.has(err.code)) return storeEnd(err);
     }
-    const a = await offer({ from_mark: state.mark, to_mark: state.mark, sessions: [] });
+    const a = await offer({ from_mark: state.mark, to_mark: state.mark, sessions: [], dm_proof: DM_PROOF_VERSION });
     if (!("take" in a)) return finish(a);
     status.start_offers += 1;
     if (a.take) interval(a.take.interval_id);
+    noteOwed(a);
   }
 
   /**
-   * THE CATCH-UP (the DM proof, lead RULED L74580: a conversation's earlier rows are admitted once the relay records it).
-   * Each run, before the delta, the held sessions are offered again, the oldest first, at most CATCHUP_PER_RUN batches:
-   * a held session's rows in [f, t] at or below the mark, read from the store again (from f - 1) and nothing else, at the
-   * marks catchUpMarks gives, offered, then sent under the take with their chat id. A receipt that admits them moves the
-   * session's f past the batch (gone once past t); one that still refuses it puts the session at the back of the list,
-   * not tried again this run.
-   * The mark never moves here. A stored receipt for other rows (the marks were a written batch's: no unproven list and
-   * another plain_sha) is answered by other marks, up to CATCHUP_MARK_TRIES. No grant open, a new or a stale interval,
-   * or an error ends the catch-up for this run (a new interval has rewound to the store's start: nothing is held then).
+   * THE SUPPLEMENTS (lead RULED L74751; Codex VERDICT L74749 H1, H2): after the forward delta, the owed entries of the
+   * latest take answer (the control plane's list, least recently tried first), at most OWED_PER_RUN: for each, the store
+   * read again from the entry's from mark, only the owed sessions' rows in (from, to], formed and redacted as any batch,
+   * offered at the entry's marks (a repeat the cp answers as recorded), then sent with `supplement: n` as the cp named it.
+   * An entry the store no longer holds (or the take takes none of) is sent empty, so the cp turns it. The mark never
+   * moves here, and nothing is written on the box: what is still owed, the cp says again. Any failure (an error answer,
+   * no grant, a new interval, a store error) ends the catch-up and is noted (owed_error), never the run: its delta is
+   * already sent (review-b L74763 S3).
    */
   const catchUp = async (): Promise<RunResult | null> => {
-    let sent = 0;
-    let reads = 0;
-    let k = 0;
-    const rest = (h: HeldDm, f: number) => setHeld(f > h.t ? heldOf().slice(1) : [{ ...h, f }, ...heldOf().slice(1)]);
-    const refused = new Set<string>(); // sessions still unproven this run: each is tried once a run
-    const toBack = () => { const [h, ...more] = heldOf(); refused.add(h!.s); setHeld([...more, h!]); k = 0; };
-    while (heldOf().length && sent < CATCHUP_PER_RUN && reads < MAX_BATCHES_PER_RUN && batches < MAX_BATCHES_PER_RUN) {
+    const seen = owedSeen as { interval: string; owed: Owed[]; count: number } | null;
+    status.owed_served = 0;
+    status.owed_waiting = seen ? seen.count : 0;
+    status.owed_error = null;
+    if (!seen || !seen.owed.length || state.intervals[state.intervals.length - 1] !== seen.interval) return null;
+    const stop = (code: string): null => { status.owed_error = code; return null; };
+    for (const entry of seen.owed.slice(0, OWED_PER_RUN)) {
       if (off()) return finish(offResult());
-      const h = heldOf()[0]!;
-      if (refused.has(h.s)) break; // every held session tried this run
-      const top = Math.min(h.t, state.mark);
-      if (h.f > top) { setHeld(heldOf().slice(1)); continue; }
       let rows: StoreRow[];
       try {
-        rows = read(ctx.home, h.f - 1, MAX_ROWS);
+        rows = read(ctx.home, entry.from, MAX_ROWS);
       } catch (err) {
-        return storeEnd(err);
+        return stop(err instanceof StoreReadError ? err.code : "store_read_failed");
       }
-      reads += 1;
-      const pick = rows.filter((r) => r.session_id === h.s && r.id >= h.f && r.id <= top);
-      if (!pick.length) { // none of its rows in this window (or none left in the store): past it
-        rest(h, rows.length ? rows[rows.length - 1]!.id + 1 : top + 1);
-        continue;
-      }
-      const batch = formBatch(pick, pick[0]!.id - 1, ctx.redaction);
-      if (!batch.lines.length) { rest(h, batch.to + 1); continue; }
-      const [from, to] = catchUpMarks(batch.from, batch.to, k);
-      const a = await offer({ from_mark: from, to_mark: to, sessions: batch.sessions });
-      if (!("take" in a)) return finish(a);
-      batches += 1;
-      sent += 1;
-      if (!a.take || interval(a.take.interval_id) !== "current") return null;
-      const send = takenLines(batch, a);
-      if (!send.length) { rest(h, batch.to + 1); k = 0; continue; } // this grant takes none of them: as the delta would
-      if (!batch.redacted) return finish({ code: "held_redaction_unavailable", retryable: false, batches });
+      const owedSet = new Set(entry.sessions);
+      const pick = rows.filter((r) => r.id > entry.from && r.id <= entry.to && owedSet.has(r.session_id));
+      const batch = formBatch(pick, entry.from, ctx.redaction);
+      const a = await offer({ from_mark: entry.from, to_mark: entry.to, sessions: batch.sessions, dm_proof: DM_PROOF_VERSION });
+      if (!("take" in a)) return stop(a.code);
+      if (!a.take) return stop("wait");
+      if (interval(a.take.interval_id) !== "current") return stop("interval_changed");
+      const send = batch.lines.length ? takenLines(batch, a) : [];
+      if (send.length && !batch.redacted) return stop("held_redaction_unavailable");
       const plain = Buffer.from(send.map((l) => `${JSON.stringify(l)}\n`).join(""), "utf8");
-      const res = await postRows(from, to, a.take.interval_id, send, batch.dmChats, plain);
-      if ("error" in res) return finish({ code: "network", retryable: true, batches });
-      if (res.status !== 200) return finish({ code: httpCode(res), retryable: res.status >= 500 || RETRYABLE_STATUS.has(res.status), batches });
+      const res = await postRows(entry.from, entry.to, a.take, send, batch, plain, entry.supplement);
+      if ("error" in res) return stop("network");
+      if (res.status !== 200) return stop(httpCode(res));
       const receipt = res.body as Receipt | null;
-      if (!receipt || receipt.acked_through !== to || typeof receipt.kept !== "number") return finish({ code: "receipt_invalid", retryable: false, batches });
-      if (!Array.isArray(receipt.unproven_sessions) && receipt.plain_sha !== sha256hex(plain)) {
-        k += 1; // another batch's stored receipt: these marks were written; other marks
-        if (k >= CATCHUP_MARK_TRIES) toBack();
-        continue;
-      }
-      k = 0;
+      if (!receipt || receipt.acked_through !== entry.to || typeof receipt.kept !== "number") return stop("receipt_invalid");
+      status.owed_served += 1;
+      status.owed_waiting = Math.max(0, status.owed_waiting - 1);
+      status.owed_admitted = (status.owed_admitted ?? 0) + receipt.kept;
       counted(receipt, plain);
-      if (unprovenIn(receipt, send, batch.dmChats, false).has(h.s)) toBack();
-      else {
-        status.dm_admitted_late += receipt.kept;
-        rest(h, batch.to + 1);
-      }
     }
     return null;
   };
-  if (heldOf().length) {
-    const ended = await catchUp();
-    if (ended) return ended;
-  }
+  /** A run that ends with its delta sent ("done" or "more") answers what is owed first. */
+  const ended = async (r: RunResult): Promise<RunResult> => {
+    const c = await catchUp();
+    return finish(c ?? r);
+  };
 
   let limit = MAX_ROWS;
   while (batches < MAX_BATCHES_PER_RUN) {
@@ -1023,11 +982,12 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     } catch (err) {
       return storeEnd(err);
     }
-    if (rows.length === 0) return finish({ code: "done", retryable: false, batches });
+    if (rows.length === 0) return ended({ code: "done", retryable: false, batches });
     const batch = formBatch(rows, state.mark, ctx.redaction);
-    const a = await offer({ from_mark: batch.from, to_mark: batch.to, sessions: batch.sessions });
+    const a = await offer({ from_mark: batch.from, to_mark: batch.to, sessions: batch.sessions, dm_proof: DM_PROOF_VERSION });
     if (!("take" in a)) return finish(a);
     batches += 1;
+    noteOwed(a);
     if (!a.take) {
       // `wait`: discard only rows older than settle_s; the mark stops in front of the first younger row (D15, T-A18).
       const cutoff = clock() / 1000 - a.wait.settle_s;
@@ -1065,21 +1025,20 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     if (!batch.redacted) return finish({ code: "held_redaction_unavailable", retryable: false, batches });
     status.oldest_take_unreceipted_at ??= new Date(clock()).toISOString();
     const plain = Buffer.from(send.map((l) => `${JSON.stringify(l)}\n`).join(""), "utf8");
-    const res = await postRows(batch.from, batch.to, a.take.interval_id, send, batch.dmChats, plain);
+    const res = await postRows(batch.from, batch.to, a.take, send, batch, plain);
     if ("error" in res) return finish({ code: "network", retryable: true, batches });
     if (res.status !== 200) return finish({ code: httpCode(res), retryable: res.status >= 500 || RETRYABLE_STATUS.has(res.status), batches });
     const receipt = res.body as Receipt | null;
     if (!receipt || receipt.acked_through !== batch.to || typeof receipt.kept !== "number") return finish({ code: "receipt_invalid", retryable: false, batches });
-    // The DM proof: rows the control plane refused as unproven are held (in the mark file, written before the mark moves)
-    // and offered again by the catch-up; the mark moves past them, so no later row waits on an unrecorded conversation.
-    const unproven = unprovenIn(receipt, send, batch.dmChats, true);
-    if (unproven.size) hold(send, unproven, batch.dmChats);
+    // The DM proof: rows the control plane refused are counted by its codes; the mark moves past them, so no later row
+    // waits on another; what can still come back is the control plane's to keep and to list (owed).
+    tallyRefused(receipt);
     move(batch.to, "receipt");
     tally(status, batch.leftOut);
     status.lineage_cut = (status.lineage_cut ?? 0) + send.filter((l) => l.lineage_cut).length;
     counted(receipt, plain);
   }
-  return finish({ code: "more", retryable: false, batches });
+  return ended({ code: "more", retryable: false, batches });
 }
 
 function tally(status: Status, leftOut: Record<string, number>): void {

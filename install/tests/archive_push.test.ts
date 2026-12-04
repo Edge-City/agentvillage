@@ -15,7 +15,7 @@ import {
   AUTHOR_ROUTED_PLATFORMS, LEASE_S, MARK_REL, MAX_PLAIN, RETRY_MS, STATUS_REL, TURN_QUIET_MS, WATCH_POLL_MS,
   LOCK_REL, connectorBase, formBatch, pushRun, readMark, relayFor, relayFromEnv, runArchiveCommand, sign, signedPost, signedString, tryFileLock, trigger, watch,
   takenLines, parseAnswer, processIdentity, type LeaseAnswer, type Post, type PushContext,
-  CATCHUP_MARK_TRIES, MAX_HELD_DM, catchUpMarks, needsDmProof,
+  DM_PROOF_VERSION, OWED_PER_RUN, dmProvable,
 } from "../archive_push";
 import { loadRedaction, moduleSha, REDACTION_PIN, redactionDir, type Redaction } from "../archive_redaction";
 import { LINEAGE_MAX_DEPTH, lineageRoot, StoreReadError, storePath, withStore } from "../archive_store";
@@ -249,7 +249,7 @@ test("T-A1: no consent, nothing leaves: offers carry no text, no rows request, a
   const r = await pushRun(b.ctx(), { emptyOffer: true });
   expect(r.code).toBe("done");
   expect(b.intake.requests.map((q) => q.path)).toEqual(["/relay/archive/offer", "/relay/archive/offer"]);
-  expect(b.intake.requests[0]!.body).toEqual({ from_mark: 0, to_mark: 0, sessions: [] }); // the empty offer at a start
+  expect(b.intake.requests[0]!.body).toEqual({ from_mark: 0, to_mark: 0, sessions: [], dm_proof: DM_PROOF_VERSION }); // the empty offer at a start
   for (const text of texts) expect(b.sent().includes(text)).toBe(false);
   expect(b.mark()).toBe(3);
 });
@@ -730,7 +730,7 @@ test("the start trigger sends the empty offer once, then the delta; a second pus
   const r = await trigger({ ...b.ctx(), lease: async () => "ok" as LeaseAnswer, sleep: async () => {} }, "start");
   expect([r.code, r.attempts]).toEqual(["done", 2]);
   const offers = b.intake.requests.filter((q) => q.path.endsWith("offer") && q.status === 200).map((q) => q.body);
-  expect(offers[0]).toEqual({ from_mark: 0, to_mark: 0, sessions: [] });
+  expect(offers[0]).toEqual({ from_mark: 0, to_mark: 0, sessions: [], dm_proof: DM_PROOF_VERSION });
   expect(offers.filter((o) => (o.sessions as unknown[]).length === 0 && o.from_mark === o.to_mark).length).toBe(1);
   expect(b.mark()).toBe(1);
 });
@@ -992,146 +992,213 @@ test("lineage on the wire: each row carries its session's lineage_root from the 
 const chatId = () => `9${randomBytes(8).readBigUInt64BE().toString().padStart(17, "0").slice(0, 17)}`;
 const rowsReqs = (b: ReturnType<typeof box>) => b.intake.requests.filter((r) => r.path === "/relay/archive/rows");
 const statusOf = (b: ReturnType<typeof box>) => JSON.parse(readFileSync(join(b.home, STATUS_REL), "utf8"));
+let relayNext = 7_000_000;
+/** A resident's DM row the relay delivered: its relay id kept by Hermes (platform_message_id), and the relay's record of it. */
+const delivered = (b: ReturnType<typeof box>, session: string, chat: string, t: number, content = words(session)) => {
+  const relayId = String((relayNext += 1));
+  b.intake.recordDelivery("discord", chat, relayId);
+  return b.store.add({ session_id: session, role: "user", content, timestamp: t, platform_message_id: relayId });
+};
 
-test("the DM proof on the wire: each DM session's chat id (sessions.chat_id) goes once per session in the rows body's dm_chats, never in a line or an offer; a Discord group or untyped session sends none; a Telegram DM row is refused by the cp (dm_platform_unprovable), counted, and not held (mutants: the chat id in the line; dm_chats not sent)", async () => {
+test("the per-row DM proof on the wire (lead RULED L74765; review-b L74763 S2): dm_proof on every offer and rows request; beside the plain rows, never in a line or an offer, dm_chats only for DM sessions on the take's dm_provable platforms (a Telegram chat id never leaves) and only for sessions sent, and dm_msgs each sent resident DM row's relay id (mutants: the chat id in the line; a Telegram chat id sent; every session's chat id sent)", async () => {
   const b = box();
-  const [dmChat, groupChat, tgChat] = [chatId(), chatId(), chatId()];
-  b.store
-    .session({ id: "disc-dm", source: "discord", chat_type: "dm", chat_id: dmChat })
-    .session({ id: "disc-guild", source: "discord", chat_type: "group", chat_id: groupChat })
-    .session({ id: "tg-dm", source: "telegram", chat_type: "dm", chat_id: tgChat });
+  b.intake.proofOn();
   const t = sec(NOW) - 60;
-  const dmU = words("dm-user");
-  b.store.add({ session_id: "disc-dm", role: "user", content: dmU, timestamp: t });
-  b.store.add({ session_id: "disc-dm", role: "assistant", content: words("dm-agent"), timestamp: t });
-  b.store.add({ session_id: "disc-guild", role: "user", content: words("guild"), timestamp: t });
-  b.store.add({ session_id: "tg-dm", role: "assistant", content: words("tg-agent"), timestamp: t });
-  b.intake.recordDm("discord", dmChat); // the relay recorded the Discord DM; no relay carries Telegram
-  b.intake.grant("1", "r2-brief");
-  const r = await pushRun(b.ctx());
-  expect([r.code, b.mark()]).toEqual(["done", 4]);
-  const [req] = rowsReqs(b);
-  expect(req!.body.dm_chats).toEqual({ "disc-dm": dmChat, "tg-dm": tgChat });
-  for (const l of (req!.plain ?? "").split("\n").filter(Boolean)) expect(Object.keys(JSON.parse(l))).not.toContain("chat_id");
-  for (const o of b.intake.requests.filter((x) => x.path === "/relay/archive/offer")) for (const c of [dmChat, groupChat, tgChat]) expect(JSON.stringify(o.body).includes(c)).toBe(false);
-  for (const c of [dmChat, groupChat, tgChat]) expect((req!.plain ?? "").includes(c)).toBe(false);
-  expect(JSON.stringify(req!.body).includes(groupChat)).toBe(false);
-  expect(b.intake.lines().map((l) => l.session_id)).toEqual(["disc-dm", "disc-dm", "disc-guild"]);
-  const st = statusOf(b);
-  expect([st.left_out.dm_platform_unprovable, st.left_out.dm_unproven, st.dm_held]).toEqual([1, undefined, 0]);
-  expect(readMark(b.home).held).toBeUndefined(); // Telegram can never be proven: not held
-  expect([needsDmProof({ platform: "discord", chat_type: "dm" }), needsDmProof({ platform: "discord", chat_type: "group" }), needsDmProof({ platform: "discord" }), needsDmProof({ platform: "telegram", chat_type: "group" })])
-    .toEqual([true, false, false, true]);
-});
-
-test("an unrecorded Discord DM: its rows are refused (dm_unproven) and the mark moves past them, so later rows are never held up; the session is held in the mark file, offered again once a run (counted once), and once the relay records the conversation its earlier rows are admitted and it is held no longer (mutants: the session not held; the catch-up never run)", async () => {
-  const b = box();
-  const c = chatId();
-  b.store.session({ id: "disc-new", source: "discord", chat_type: "dm", chat_id: c }).session({ id: "disc-guild", source: "discord", chat_type: "group" });
-  const t = sec(NOW) - 60;
-  const first = words("agent-first"); // the agent wrote first: no resident message yet, so the relay has no record
-  b.store.add({ session_id: "disc-new", role: "assistant", content: first, timestamp: t });
-  b.store.add({ session_id: "disc-guild", role: "user", content: words("guild-1"), timestamp: t });
-  b.intake.dmProof = { provable: ["discord"], recorded: new Set() };
-  b.intake.grant("1", "r2-brief");
-  expect((await pushRun(b.ctx())).code).toBe("done");
-  expect(b.mark()).toBe(2);
-  expect(b.intake.lines().map((l) => l.session_id)).toEqual(["disc-guild"]);
-  expect(readMark(b.home).held).toEqual([{ s: "disc-new", f: 1, t: 1 }]);
-  expect([statusOf(b).left_out.dm_unproven, statusOf(b).dm_held]).toEqual([1, 1]);
-  // a later run: the catch-up offers disc-new's row again (refused again, not counted again), the delta goes on
-  b.store.add({ session_id: "disc-guild", role: "user", content: words("guild-2"), timestamp: t });
-  expect((await pushRun(b.ctx())).code).toBe("done");
-  expect(b.mark()).toBe(3);
-  const tries = rowsReqs(b).filter((x) => (x.plain ?? "").includes(first));
-  expect(tries.map((x) => [x.body.from_mark, x.body.to_mark, x.status])).toEqual([[0, 2, 200], [0, 1, 200]]);
-  expect(b.intake.lines().map((l) => l.session_id)).toEqual(["disc-guild", "disc-guild"]);
-  expect([statusOf(b).left_out.dm_unproven, readMark(b.home).held]).toEqual([1, [{ s: "disc-new", f: 1, t: 1 }]]);
-  // the resident answers: the relay records the conversation; the next run admits the earlier row and the answer
-  b.intake.recordDm("discord", c);
-  const reply = words("resident-reply");
-  b.store.add({ session_id: "disc-new", role: "user", content: reply, timestamp: t });
-  expect((await pushRun(b.ctx())).code).toBe("done");
-  expect(b.intake.lines().map((l) => l.content).slice(2)).toEqual([first, reply]);
-  expect([b.mark(), readMark(b.home).held, statusOf(b).dm_admitted_late, statusOf(b).dm_held]).toEqual([4, undefined, 1, 0]);
-  // nothing more to catch up: a run sends no catch-up
-  const n = b.intake.requests.length;
-  expect((await pushRun(b.ctx())).code).toBe("done");
-  expect(b.intake.requests.length).toBe(n);
-});
-
-test("the catch-up's marks: when (first - 1, last] of the held rows is a batch already written (the forward batch held the same span), the cp answers that batch's stored receipt, and the pusher takes other marks until its rows are admitted (mutant: a stored receipt taken as the catch-up's)", async () => {
-  expect([0, 1, 2, 3].map((k) => catchUpMarks(0, 3, k))).toEqual([[0, 3], [0, 4], [0, 5], [0, 6]]);
-  expect([0, 1, 2, 3].map((k) => catchUpMarks(2, 9, k))).toEqual([[2, 9], [1, 9], [0, 9], [0, 10]]);
-  expect(CATCHUP_MARK_TRIES).toBe(4);
-  const b = box();
-  const c = chatId();
-  b.store.session({ id: "disc-new", source: "discord", chat_type: "dm", chat_id: c }).session({ id: "disc-guild", source: "discord", chat_type: "group" });
-  const t = sec(NOW) - 60;
-  const a1 = words("a1");
-  const a3 = words("a3");
-  b.store.add({ session_id: "disc-new", role: "assistant", content: a1, timestamp: t });
+  const dmChat = chatId();
+  const tgChat = chatId();
+  b.store.session({ id: "disc-dm", source: "discord", chat_type: "dm", chat_id: dmChat })
+    .session({ id: "disc-guild", source: "discord", chat_type: "group", chat_id: chatId() })
+    .session({ id: "tg-dm", source: "telegram", chat_type: "dm", chat_id: tgChat })
+    .session({ id: "disc-other", source: "discord", chat_type: "dm", chat_id: chatId() });
+  const u = delivered(b, "disc-dm", dmChat, t);
+  b.store.add({ session_id: "disc-dm", role: "assistant", content: words("a"), timestamp: t });
   b.store.add({ session_id: "disc-guild", role: "user", content: words("g"), timestamp: t });
-  b.store.add({ session_id: "disc-new", role: "assistant", content: a3, timestamp: t });
-  b.intake.dmProof = { provable: ["discord"], recorded: new Set() };
-  b.intake.grant("1", "r2-brief");
-  await pushRun(b.ctx());
-  expect(readMark(b.home).held).toEqual([{ s: "disc-new", f: 1, t: 3 }]);
-  b.intake.recordDm("discord", c);
+  b.store.add({ session_id: "tg-dm", role: "assistant", content: words("t"), timestamp: t });
+  b.store.add({ session_id: "disc-other", role: "user", content: words("o"), timestamp: t, observed: true }); // left out by the box: never sent
+  b.intake.grant("1");
   expect((await pushRun(b.ctx())).code).toBe("done");
-  const tries = rowsReqs(b).slice(1).map((x) => [x.body.from_mark, x.body.to_mark]);
-  expect(tries).toEqual([[0, 3], [0, 4]]); // (0, 3] answered with the forward batch's stored receipt; (0, 4] admitted
-  expect(b.intake.lines().map((l) => l.content).slice(1)).toEqual([a1, a3]);
-  expect([readMark(b.home).held, statusOf(b).dm_admitted_late]).toEqual([undefined, 2]);
-});
-
-test("a stored receipt short of the rows sent names no session (the first answer was lost after the write): every DM session sent with a chat id is held, the refusals counted dm_refused_unknown, and the catch-up offers them again: over-send, never lose (mutant: a short stored receipt read as all admitted)", async () => {
-  const b = box();
-  const [ok, nu] = [chatId(), chatId()];
-  b.store.session({ id: "disc-ok", source: "discord", chat_type: "dm", chat_id: ok }).session({ id: "disc-new", source: "discord", chat_type: "dm", chat_id: nu });
-  const t = sec(NOW) - 60;
-  const okText = words("ok");
-  const nuText = words("new");
-  b.store.add({ session_id: "disc-ok", role: "user", content: okText, timestamp: t });
-  b.store.add({ session_id: "disc-new", role: "assistant", content: nuText, timestamp: t });
-  b.intake.recordDm("discord", ok);
-  b.intake.grant("1", "r2-brief");
-  b.intake.drop = { path: "/relay/archive/rows", afterWrite: true }; // written; the fresh receipt (with its list) lost
-  expect((await pushRun(b.ctx())).code).toBe("network");
-  expect(b.mark()).toBe(0);
-  expect((await pushRun(b.ctx())).code).toBe("done"); // the stored receipt: kept 1 of 2, no list
-  expect(b.mark()).toBe(2);
-  expect(readMark(b.home).held).toEqual([{ s: "disc-ok", f: 1, t: 1 }, { s: "disc-new", f: 2, t: 2 }]);
-  expect(statusOf(b).left_out.dm_refused_unknown).toBe(1);
-  b.intake.recordDm("discord", nu);
-  expect((await pushRun(b.ctx())).code).toBe("done");
-  expect(b.intake.lines().map((l) => l.content)).toEqual([okText, okText, nuText]); // disc-ok's row a repeat the estate drops
-  expect(readMark(b.home).held).toBeUndefined();
-});
-
-test("a DM session Hermes kept no chat id for sends none and is not held (it can never be proven); the held list is capped at MAX_HELD_DM, the longest held dropped and counted; a mark file whose held list does not read starts again from the store's start", async () => {
-  const b = box();
-  b.store.session({ id: "disc-nochat", source: "discord", chat_type: "dm" });
-  const t = sec(NOW) - 60;
-  b.store.add({ session_id: "disc-nochat", role: "user", content: words("nochat"), timestamp: t });
-  b.intake.dmProof = { provable: ["discord"], recorded: new Set() };
-  b.intake.grant("1", "r2-brief");
-  expect((await pushRun(b.ctx())).code).toBe("done");
-  expect(rowsReqs(b)[0]!.body.dm_chats).toBeUndefined();
-  expect([b.mark(), readMark(b.home).held, statusOf(b).left_out.dm_unproven]).toEqual([1, undefined, 1]);
-  // the cap
-  const c = box();
-  const n = MAX_HELD_DM + 1;
-  for (let i = 0; i < n; i += 1) {
-    c.store.session({ id: `dm-${i}`, source: "discord", chat_type: "dm", chat_id: chatId() });
-    c.store.add({ session_id: `dm-${i}`, role: "user", content: words(`u${i}`), timestamp: t });
+  const offers = b.intake.requests.filter((r) => r.path.endsWith("offer"));
+  expect(offers.every((r) => r.body.dm_proof === DM_PROOF_VERSION)).toBe(true);
+  const req = rowsReqs(b)[0]!;
+  expect([req.body.dm_proof, req.body.dm_chats, req.body.dm_msgs]).toEqual([DM_PROOF_VERSION, { "disc-dm": dmChat }, { [String(u)]: String(relayNext) }]);
+  expect(b.sent().includes(tgChat)).toBe(false);
+  for (const r of b.intake.requests) {
+    expect(JSON.stringify(r.body.sessions ?? []).includes(dmChat)).toBe(false);
+    expect((r.plain ?? "").includes(dmChat) || (r.plain ?? "").includes(String(relayNext))).toBe(false);
   }
-  c.intake.dmProof = { provable: ["discord"], recorded: new Set() };
-  c.intake.grant("1", "r2-brief");
-  expect((await pushRun(c.ctx())).code).toBe("done");
-  const held = readMark(c.home).held!;
-  expect([held.length, held[0]!.s, statusOf(c).left_out.dm_held_dropped]).toEqual([MAX_HELD_DM, "dm-1", 1]);
-  // an unreadable held list: the whole mark reads as unreadable (back to the store's start; repeats the estate drops)
-  writeFileSync(join(c.home, MARK_REL), `${JSON.stringify({ v: 1, mark: 101, intervals: ["1"], held: [{ s: "dm-1", f: 5, t: 2 }] })}\n`);
-  expect(readMark(c.home)).toEqual({ mark: 0, intervals: [] });
+  const st = statusOf(b);
+  expect([st.left_out.dm_unproven_label, st.left_out.dm_platform_unprovable, b.intake.lines().length]).toEqual([1, 1, 2]);
+  expect([dmProvable({ platform: "discord", chat_type: "dm" }, ["discord"]), dmProvable({ platform: "discord", chat_type: "group" }, ["discord"]),
+    dmProvable({ platform: "telegram", chat_type: "dm" }, ["discord"]), dmProvable({ platform: "discord", chat_type: "dm" }, [])]).toEqual([true, false, false, false]);
+});
+
+test("S5 (lead RULED L74765 (2)): a box without the proof capability (a pusher at #666) is held at the offer, 409 dm_proof_required, and its mark does not move past the rows; once the pusher is updated the same rows are sent, proven and admitted", async () => {
+  const b = box();
+  b.intake.proofOn();
+  const t = sec(NOW) - 60;
+  const chat = chatId();
+  b.store.session({ id: "disc-dm", source: "discord", chat_type: "dm", chat_id: chat });
+  delivered(b, "disc-dm", chat, t);
+  b.store.add({ session_id: "disc-dm", role: "assistant", content: words("a"), timestamp: t });
+  b.intake.grant("1");
+  // the older pusher: no dm_proof, no dm_chats, no dm_msgs
+  const strip = (post: Post): Post => async (path, body) => {
+    const { dm_proof: _p, dm_chats: _c, dm_msgs: _m, ...rest } = body as Record<string, unknown>;
+    return post(path, rest);
+  };
+  const ctx = b.ctx();
+  const old = await pushRun({ ...ctx, post: strip(ctx.post) });
+  expect([old.code, old.retryable, b.mark(), b.intake.lines().length]).toEqual(["http_409_dm_proof_required", true, 0, 0]);
+  const r = await pushRun(b.ctx());
+  expect([r.code, b.mark(), b.intake.lines().length]).toEqual(["done", 2, 2]);
+});
+
+test("WHAT IS OWED (lead RULED L74751; Codex L74749 H1): the agent wrote first: its rows are refused dm_unproven and the mark moves past them; the box keeps nothing (no list in the mark file); the next take lists the entry; after the resident answers, the run sends its delta first and then supplement 1, which is admitted under its own name; the status counts served, waiting and admitted (mutant: the catch-up ignoring owed)", async () => {
+  const b = box();
+  b.intake.proofOn();
+  const t = sec(NOW) - 60;
+  const chat = chatId();
+  b.store.session({ id: "disc-new", source: "discord", chat_type: "dm", chat_id: chat });
+  const first = b.store.add({ session_id: "disc-new", role: "assistant", content: words("first"), timestamp: t });
+  b.intake.grant("1");
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect([b.mark(), b.intake.lines().length, statusOf(b).left_out.dm_unproven]).toEqual([1, 0, 1]);
+  expect(Object.keys(JSON.parse(readFileSync(join(b.home, MARK_REL), "utf8"))).sort()).toEqual(["intervals", "mark", "v"]);
+  expect([...b.intake.owed.values()].map((o) => [o.from, o.to, [...o.sessions], o.next])).toEqual([[0, 1, ["disc-new"], 1]]);
+  // a run before the resident answers: the supplement is refused, nothing written, still owed
+  b.store.session({ id: "disc-x", source: "discord", chat_type: "dm", chat_id: chatId() });
+  b.store.add({ session_id: "disc-x", role: "assistant", content: words("x"), timestamp: t });
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect([statusOf(b).owed_served, b.intake.lines().length, b.intake.owed.size]).toEqual([1, 0, 2]);
+  // the resident answers (the relay delivered it and recorded the delivery)
+  const reply = delivered(b, "disc-new", chat, t + 1);
+  const before = rowsReqs(b).length;
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  const order = rowsReqs(b).slice(before).map((r) => r.body.supplement ?? 0);
+  expect(order).toEqual([0, 1, 1]); // the delta first, then the supplements (each entry's n is 1)
+  expect(b.intake.lines().map((l) => l.id)).toEqual([reply, first]);
+  expect(b.intake.objects.at(-1)!.supplement).toBe(1);
+  const st = statusOf(b);
+  expect([st.owed_served, st.owed_waiting, st.owed_admitted, st.owed_error]).toEqual([2, 0, 1, null]);
+  expect([...b.intake.owed.values()].map((o) => [...o.sessions])).toEqual([["disc-x"]]);
+});
+
+test("Codex H1 acceptance (L74749): 101 sessions the agent wrote first, over 101 runs: the mark advances past each, nothing is evicted (the cp keeps all 101 owed); the first one's resident answers; its original rows arrive by supplement within the rotation's bound, with no new grant and no reset (mutant: the rotation removed, in the fake as in the cp)", async () => {
+  const b = box();
+  b.intake.proofOn();
+  const t = sec(NOW) - 60;
+  const chats: string[] = [];
+  const firsts: number[] = [];
+  b.intake.grant("1");
+  for (let i = 0; i < 101; i += 1) {
+    chats.push(chatId());
+    b.store.session({ id: `dm-${i}`, source: "discord", chat_type: "dm", chat_id: chats[i]! });
+    firsts.push(b.store.add({ session_id: `dm-${i}`, role: "assistant", content: words(`dm-${i}`), timestamp: t }));
+    await pushRun(b.ctx());
+  }
+  expect([b.mark(), b.intake.owed.size, b.intake.lines().length]).toEqual([101, 101, 0]);
+  delivered(b, "dm-0", chats[0]!, t + 1);
+  let runs = 0;
+  while (!b.intake.lines().some((l) => l.id === firsts[0]) && runs < 40) {
+    runs += 1;
+    b.store.session({ id: `fill-${runs}`, source: "discord", chat_type: "group" });
+    b.store.add({ session_id: `fill-${runs}`, role: "user", content: words("fill"), timestamp: t }); // a turn: a run
+    await pushRun(b.ctx());
+  }
+  expect(b.intake.lines().some((l) => l.id === firsts[0])).toBe(true);
+  expect(runs).toBeLessThanOrEqual(Math.ceil(101 / OWED_PER_RUN) + 1);
+  expect([b.intake.owed.size, statusOf(b).rewinds]).toEqual([100, 0]);
+});
+
+test("Codex H2 acceptance (L74749): stored receipts with other bytes already exist at the original's marks and at the obvious alternative marks (4, 9], (3, 9], (2, 9], (1, 9]; a later run still makes progress, because the supplement has its own identity (marks, grant, n) (mutant: a supplement keyed like the original)", async () => {
+  const b = box();
+  b.intake.proofOn();
+  const t = sec(NOW) - 60;
+  const chat = chatId();
+  b.store.session({ id: "disc-new", source: "discord", chat_type: "dm", chat_id: chat }).session({ id: "g", source: "discord", chat_type: "group" });
+  b.intake.grant("1");
+  for (let i = 0; i < 5; i += 1) b.store.add({ session_id: "g", role: "user", content: words("g"), timestamp: t });
+  await pushRun(b.ctx()); // (0, 5]
+  const owedRow = b.store.add({ session_id: "disc-new", role: "assistant", content: words("owed"), timestamp: t });
+  for (let i = 0; i < 3; i += 1) b.store.add({ session_id: "g", role: "user", content: words("g"), timestamp: t });
+  await pushRun(b.ctx()); // (5, 9]: the owed row refused
+  expect([...b.intake.owed.keys()]).toEqual(["5-9-1"]);
+  for (const from of [5, 4, 3, 2, 1]) b.intake.batches.set(`${from}-9-1`, { plainSha: "f".repeat(64), receipt: { acked_through: 9, kept: 3, plain_sha: "f".repeat(64), object: `other-${from}` } });
+  delivered(b, "disc-new", chat, t + 1);
+  await pushRun(b.ctx());
+  expect(b.intake.lines().some((l) => l.id === owedRow)).toBe(true);
+  expect(b.intake.owed.size).toBe(0);
+});
+
+test("review-b L74763 S3: a supplement answered with a non-retryable refusal does not end the run before its delta: the delta is sent first, the catch-up stops and notes owed_error, the run answers done; the next run serves the entry", async () => {
+  const b = box();
+  b.intake.proofOn();
+  const t = sec(NOW) - 60;
+  const chat = chatId();
+  b.store.session({ id: "disc-new", source: "discord", chat_type: "dm", chat_id: chat }).session({ id: "g", source: "discord", chat_type: "group" });
+  b.intake.grant("1");
+  const first = b.store.add({ session_id: "disc-new", role: "assistant", content: words("first"), timestamp: t });
+  await pushRun(b.ctx());
+  delivered(b, "disc-new", chat, t + 1);
+  const fetch0 = b.intake.fetch;
+  let rowsSeen = 0;
+  const ctx = b.ctx({ post: signedPost(b.relay, (async (input: string | URL | Request, init?: RequestInit) => {
+    if (String(input).endsWith("/rows") && (rowsSeen += 1) === 2) return new Response(JSON.stringify({ code: "row_fields" }), { status: 422 });
+    return fetch0(input, init);
+  }) as typeof fetch, () => b.clock.now) });
+  const r = await pushRun(ctx);
+  expect([r.code, b.mark(), statusOf(b).owed_error, statusOf(b).last_error]).toEqual(["done", 2, "http_422_row_fields", null]);
+  expect(b.intake.lines().some((l) => l.id === first)).toBe(false);
+  b.store.add({ session_id: "g", role: "user", content: words("g"), timestamp: t });
+  await pushRun(b.ctx());
+  expect(b.intake.lines().some((l) => l.id === first)).toBe(true);
+});
+
+test("review-b L74763 S1, under owed: a receipt lost after the write (the mark not moved) loses nothing: the retry gets the stored receipt, the mark moves, and the cp already holds what is owed; a new grant's rewind re-sends from the store's start, the old interval's entries are not served, and the rows are owed again under the new grant until proven", async () => {
+  const b = box();
+  b.intake.proofOn();
+  const t = sec(NOW) - 60;
+  const chat = chatId();
+  b.store.session({ id: "disc-new", source: "discord", chat_type: "dm", chat_id: chat });
+  b.intake.grant("1");
+  const first = b.store.add({ session_id: "disc-new", role: "assistant", content: words("first"), timestamp: t });
+  b.intake.drop = { path: "/relay/archive/rows", afterWrite: true };
+  expect((await pushRun(b.ctx())).code).toBe("network");
+  expect([b.mark(), b.intake.owed.size]).toEqual([0, 1]); // the cp recorded what is owed before it answered
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect([b.mark(), b.intake.owed.size]).toEqual([1, 1]);
+  // a new grant: the rewind; grant 1's entry is never served under grant 2; the rows are refused and owed under grant 2
+  const g1Supplements = rowsReqs(b).filter((r) => r.body.supplement !== undefined && r.body.grant === "1").length;
+  b.clock.now += 60_000;
+  b.intake.grant("2");
+  await pushRun(b.ctx(), { emptyOffer: true }); // a start: the empty offer learns grant 2
+  expect([statusOf(b).rewinds, [...b.intake.owed.keys()].sort()]).toEqual([1, ["0-1-1", "0-1-2"]]);
+  expect(rowsReqs(b).filter((r) => r.body.supplement !== undefined && r.body.grant === "1").length).toBe(g1Supplements);
+  delivered(b, "disc-new", chat, t + 1);
+  await pushRun(b.ctx());
+  expect(b.intake.lines().filter((l) => l.id === first).length).toBe(1);
+  expect([...b.intake.owed.keys()]).toEqual(["0-1-1"]); // grant 1's, never served again (no row of it can be written)
+});
+
+test("an owed entry the box no longer holds (Hermes deleted the session) is sent empty, so the cp turns it and the rest are served; it stays owed; a Telegram DM row is refused and never owed", async () => {
+  const b = box();
+  b.intake.proofOn();
+  const t = sec(NOW) - 60;
+  b.intake.grant("1");
+  const chats = [chatId(), chatId(), chatId()];
+  for (let i = 0; i < 3; i += 1) {
+    b.store.session({ id: `dm-${i}`, source: "discord", chat_type: "dm", chat_id: chats[i]! });
+    b.store.add({ session_id: `dm-${i}`, role: "assistant", content: words(`dm-${i}`), timestamp: t });
+    await pushRun(b.ctx());
+  }
+  b.store.db.query("DELETE FROM messages WHERE session_id = 'dm-0'").run();
+  b.store.session({ id: "tg", source: "telegram", chat_type: "dm", chat_id: chatId() });
+  b.store.add({ session_id: "tg", role: "assistant", content: words("tg"), timestamp: t });
+  const before = rowsReqs(b).length;
+  await pushRun(b.ctx());
+  expect(rowsReqs(b).slice(before).filter((r) => r.body.supplement !== undefined).map((r) => r.body.from_mark).sort()).toEqual([0, 1, 2]); // every entry served
+  const empty = rowsReqs(b).filter((r) => r.body.supplement !== undefined && r.body.from_mark === 0).at(-1)!;
+  expect([empty.plain, empty.status]).toEqual(["", 200]);
+  expect([...b.intake.owed.keys()].sort()).toEqual(["0-1-1", "1-2-1", "2-3-1"]);
+  expect(statusOf(b).left_out.dm_platform_unprovable).toBe(1);
 });
