@@ -275,11 +275,16 @@ test("7.0: the store's path swapped for another file once SQLite has opened the 
     },
   })).toThrow(new StoreReadError("store_swapped"));
   // The same at the -wal and the -shm, which SQLite's own moved-file check (the main file only) does not watch.
+  // Each side on a fresh, whole store: reusing the one swapped above left a mix of three stores' files, which SQLite
+  // could answer busy before the hook ran (seen once in four local runs as `store_busy`).
   for (const side of ["-wal", "-shm"]) {
+    const h = scratch();
+    const hw = liveStore(h);
     const o = scratch();
     const ow = liveStore(o);
-    expect(() => openStore(home, { afterOpen: () => renameSync(`${storePath(o)}${side}`, `${storePath(home)}${side}`) })).toThrow(new StoreReadError("store_swapped"));
+    expect(() => openStore(h, { afterOpen: () => renameSync(`${storePath(o)}${side}`, `${storePath(h)}${side}`) })).toThrow(new StoreReadError("store_swapped"));
     ow.close();
+    hw.close();
   }
   writer.close();
   otherWriter.close();
