@@ -6,6 +6,15 @@ address, so nothing can pull its sessions: the box pushes the new part of Hermes
 archive intake (control plane `src/archive-intake.js`, which holds the wire in its header). The intake checks consent,
 writes the batch to the archive bucket encrypted to the research estate's key, and answers.
 
+**What relay-only is, and is not (review-b VERDICT L74573 S1, lead ANSWER L74575).** Every relay-only check below reads
+text in the box's own files, which the agent's own user can change (a YAML key split by an escaped line break, or
+`ALLOW_DIRECT=true` in another env file, passes them). So these checks guard against an accident: they are not proof that
+a row came through the relay. A box refused by them writes its reason into `archive-status.json` (`relay_refused`, by code:
+`relay_url_unset`, `allow_direct_env`, `allow_direct_dotenv`, `relay_url_dotenv`, `relay_in_config`; and
+`last_relay_refusal`), and the command's answer names it. The proof is the control plane's, and it is a switch-on gate: before the
+pusher is on for any tenant, the control plane admits a direct-conversation row only when it can tie the row's session to a
+conversation its own relay recorded as that tenant's direct conversation.
+
 **Off by default.** Slice 4's overlay relay-only option is not in this repo, so the pusher has its own switch:
 `AV_ARCHIVE_PUSH` (`1`, `true`, `yes` or `on`), read from the process environment only (the control plane's create
 env), never from `$HERMES_HOME/.env`, and only on a relay-only box (`GATEWAY_RELAY_URL` set in the process

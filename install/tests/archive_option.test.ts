@@ -152,3 +152,31 @@ test("S1 (review-b VERDICT L74480): GATEWAY_RELAY_URL named in $HERMES_HOME/.env
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("N1 (review-b VERDICT L74573, lead ANSWER L74575): with the switch word on, a box that does not read as relay-only is refused with its reason, counted in archive-status.json (relay_refused, last_relay_refusal) and named in the command's answer; with the switch word off nothing is noted (mutants: no note; the reason dropped from the answer)", async () => {
+  const { runArchiveCommand, noteRelayRefusal } = await import("../archive_push");
+  const { relayOffReason } = await import("../archive_option");
+  const home = mkdtempSync(join(tmpdir(), "av-test-archive-option-n1-"));
+  const status = () => JSON.parse(readFileSync(join(home, "av-events", "archive-status.json"), "utf8"));
+  try {
+    const on = { ...RELAY, [ARCHIVE_PUSH_ENV]: "1" };
+    expect(relayOffReason(on, home)).toBe(null);
+    expect(relayOffReason({ [ARCHIVE_PUSH_ENV]: "1" }, home)).toBe("relay_url_unset");
+    expect(relayOffReason({ ...on, GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS: "telegram" }, home)).toBe("allow_direct_env");
+    writeFileSync(join(home, "config.yaml"), "platforms:\n  relay:\n    enabled: false\n");
+    expect(relayOffReason(on, home)).toBe("relay_in_config");
+    // the switch off: not a refusal, nothing written
+    expect(noteRelayRefusal(home, { ...RELAY }, new Date("2026-12-04T12:00:00Z"))).toBe(null);
+    expect(() => status()).toThrow();
+    // the command, switch on, config naming the relay: refused, the reason answered and counted
+    const r = await runArchiveCommand(["push"], on, home);
+    expect(r).toEqual({ code: 2, out: { ok: false, error: "archive-push-off", reason: "relay_in_config" } });
+    expect(status().relay_refused).toEqual({ relay_in_config: 1 });
+    expect(status().last_relay_refusal.code).toBe("relay_in_config");
+    expect(noteRelayRefusal(home, on, new Date("2026-12-04T12:01:00Z"))).toBe("relay_in_config");
+    expect(status().relay_refused).toEqual({ relay_in_config: 2 });
+    expect(JSON.stringify(status())).not.toContain("enabled");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

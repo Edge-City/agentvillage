@@ -66,7 +66,7 @@ import { gzipSync } from "node:zlib";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { archivePushOn } from "./archive_option";
+import { archivePushOn, archiveSwitchWordOn, relayOffReason } from "./archive_option";
 import { loadRedaction, redactionDir, type Redaction } from "./archive_redaction";
 import { readStore, StoreReadError, type StoreRow, storePath } from "./archive_store";
 import { hermesHome } from "./paths";
@@ -384,12 +384,19 @@ export interface Status {
    * plane sees the box silent (archive_silent, 48 hours).
    */
   store_refused: Record<string, number>;
+  /**
+   * Runs refused because the box did not read as relay-only while the switch word was on (review-b VERDICT L74573 N1,
+   * lead ANSWER L74575), by reason (archive_option.ts relayOffReason), since the status file began; and the last one.
+   * A guard against an accident, from text the agent's own user can change: not proof of relay routing.
+   */
+  relay_refused: Record<string, number>;
+  last_relay_refusal: { code: string; at: string } | null;
 }
 
 function readStatus(home: string, now: Date): Status {
   const day = now.toISOString().slice(0, 10);
   const blank: Status = { v: 1, day, batches_today: 0, messages_today: 0, bytes_today: 0, oldest_take_unreceipted_at: null, last_offer_at: null,
-    last_answer: null, last_receipt_at: null, last_error: null, start_offers: 0, rewinds: 0, mark: 0, left_out: {}, lineage_cut: 0, store_refused: {} };
+    last_answer: null, last_receipt_at: null, last_error: null, start_offers: 0, rewinds: 0, mark: 0, left_out: {}, lineage_cut: 0, store_refused: {}, relay_refused: {}, last_relay_refusal: null };
   const raw = readSmall(join(home, STATUS_REL));
   let s: Status = blank;
   try {
@@ -398,6 +405,16 @@ function readStatus(home: string, now: Date): Status {
   } catch { /* a status that does not read starts again */ }
   if (s.day !== day) s = { ...s, day, batches_today: 0, messages_today: 0, bytes_today: 0 };
   return s;
+}
+
+/** A switch-on run refused for relay-only: its reason counted and kept as the last (never a value, only a code). */
+export function noteRelayRefusal(home: string, env: NodeJS.ProcessEnv, now: Date = new Date()): string | null {
+  if (!archiveSwitchWordOn(env)) return null; // the switch is off: not a refusal
+  const code = relayOffReason(env, home);
+  if (!code) return null;
+  const s = readStatus(home, now);
+  writeStatus(home, { ...s, relay_refused: { ...s.relay_refused, [code]: (s.relay_refused?.[code] ?? 0) + 1 }, last_relay_refusal: { code, at: now.toISOString() } });
+  return code;
 }
 
 function writeStatus(home: string, s: Status): void {
@@ -1004,7 +1021,10 @@ export async function runArchiveCommand(argv: string[], env: NodeJS.ProcessEnv =
     return { code: 2, out: { ok: false, error: "usage" } };
   }
   if (typeof process.geteuid === "function" && process.geteuid() === 0) return { code: 2, out: { ok: false, error: "as-root" } };
-  if (!archivePushOn(env, home)) return { code: 2, out: { ok: false, error: "archive-push-off" } };
+  if (!archivePushOn(env, home)) {
+    const reason = noteRelayRefusal(home, env);
+    return { code: 2, out: { ok: false, error: "archive-push-off", ...(reason ? { reason } : {}) } };
+  }
   const relay = relayFor(home, env);
   if (!relay) return { code: 2, out: { ok: false, error: "relay-unset" } };
   let loaded = await loadRedaction(redactionDir(home));
@@ -1017,7 +1037,11 @@ export async function runArchiveCommand(argv: string[], env: NodeJS.ProcessEnv =
   const redaction = "error" in loaded ? null : loaded;
   if ("error" in loaded) console.error(`archive-push: redaction code=${loaded.error}`);
   const deps: TriggerDeps = { home, post: signedPost(relay), redaction, lockWaitMs: command === "start" ? START_LOCK_WAIT_MS : 0,
-    stillOn: () => archivePushOn(env, home) };
+    stillOn: () => {
+      if (archivePushOn(env, home)) return true;
+      noteRelayRefusal(home, env);
+      return false;
+    } };
   const r = await trigger(deps, command === "start" ? "start" : "turn");
   const out = { ok: !r.retryable && !r.code.startsWith("http_") && !["network", "answer_invalid", "receipt_invalid", "archive_push_off"].includes(r.code), code: r.code, batches: r.batches, attempts: r.attempts };
   if (command === "start" && !rest.includes("--no-watch")) {

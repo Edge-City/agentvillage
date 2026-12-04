@@ -91,10 +91,27 @@ export const dotenvSilentOnRelayUrl = (home: string): boolean => fileSilentOn(jo
  */
 export const configSilentOnRelay = (home: string): boolean => RELAY_CONFIG_FILES.every((f) => fileSilentOn(join(home, f), (t) => /relay/i.test(t) || /\\[xuUN]/.test(t)));
 
-export function relayOnly(env: NodeJS.ProcessEnv = process.env, home: string = hermesHome()): boolean {
-  if (!env[RELAY_URL_ENV]?.trim() || env[ALLOW_DIRECT_ENV]?.trim()) return false;
-  return dotenvLeavesUnset(ALLOW_DIRECT_ENV, home) && dotenvSilentOnRelayUrl(home) && configSilentOnRelay(home);
+/**
+ * Why the box does not read as relay-only, by code, or null when it does (review-b VERDICT L74573 N1; lead ANSWER
+ * L74575). This is a guard against an accident, read from text the agent's own user can change: never proof that every
+ * row came through the relay. The proof is the control plane's, before switch-on.
+ */
+export type RelayOffReason = "relay_url_unset" | "allow_direct_env" | "allow_direct_dotenv" | "relay_url_dotenv" | "relay_in_config";
+export function relayOffReason(env: NodeJS.ProcessEnv = process.env, home: string = hermesHome()): RelayOffReason | null {
+  if (!env[RELAY_URL_ENV]?.trim()) return "relay_url_unset";
+  if (env[ALLOW_DIRECT_ENV]?.trim()) return "allow_direct_env";
+  if (!dotenvLeavesUnset(ALLOW_DIRECT_ENV, home)) return "allow_direct_dotenv";
+  if (!dotenvSilentOnRelayUrl(home)) return "relay_url_dotenv";
+  if (!configSilentOnRelay(home)) return "relay_in_config";
+  return null;
 }
+
+export function relayOnly(env: NodeJS.ProcessEnv = process.env, home: string = hermesHome()): boolean {
+  return relayOffReason(env, home) === null;
+}
+
+/** The switch word alone (AV_ARCHIVE_PUSH truthy in the process environment), whatever relay-only reads. */
+export const archiveSwitchWordOn = (env: NodeJS.ProcessEnv = process.env): boolean => TRUTHY.has((env[ARCHIVE_PUSH_ENV] ?? "").trim().toLowerCase());
 
 export function archivePushOn(env: NodeJS.ProcessEnv = process.env, home: string = hermesHome()): boolean {
   return TRUTHY.has((env[ARCHIVE_PUSH_ENV] ?? "").trim().toLowerCase()) && relayOnly(env, home);

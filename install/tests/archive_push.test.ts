@@ -847,7 +847,7 @@ test("the command: refused off, as root and with no relay key; on, it pushes", a
   const b = box();
   const env = { AV_ARCHIVE_PUSH: "1", GATEWAY_RELAY_URL: "wss://c.example/relay", GATEWAY_RELAY_ID: b.relay.id, GATEWAY_RELAY_SECRET: b.relay.secret };
   expect((await runArchiveCommand(["push"], { ...env, AV_ARCHIVE_PUSH: "" }, b.home)).out).toEqual({ ok: false, error: "archive-push-off" });
-  expect((await runArchiveCommand(["push"], { ...env, GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS: "telegram" }, b.home)).out).toEqual({ ok: false, error: "archive-push-off" });
+  expect((await runArchiveCommand(["push"], { ...env, GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS: "telegram" }, b.home)).out).toEqual({ ok: false, error: "archive-push-off", reason: "allow_direct_env" });
   expect((await runArchiveCommand(["push"], { ...env, GATEWAY_RELAY_SECRET: "" }, b.home)).out).toEqual({ ok: false, error: "relay-unset" });
   expect((await runArchiveCommand(["bogus"], env, b.home)).out).toEqual({ ok: false, error: "usage" });
   expect((await runArchiveCommand(["status"], env, b.home)).out.ok).toBe(true);
