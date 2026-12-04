@@ -1371,7 +1371,7 @@ test("Codex H3, the cadence's bounds: with nothing owed the watcher sends nothin
   const cr = [...new Set(cz.log.map((r) => r.at))].map((x) => x - t0);
   expect(cr.length).toBe(2);
   expect(cr[1]! - cr[0]!).toBe(H);
-});
+}, 120_000); // review-b VERDICT L75094 N12: over 5 s under load (5.67 s at load 46; it timed out here at load 45)
 
 // ── Codex L74836 (the H3 residual): a run that got no answer is no word that nothing is owed ─────────────────────────
 
