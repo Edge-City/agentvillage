@@ -76,13 +76,24 @@ sleeps with an unpushed delta exactly as without one: it goes after the next wak
   watcher runs such a push on the OWED CADENCE (`OWED_IDLE_MIN_MS`, `OWED_IDLE_MAX_MS`): at the next poll after a run
   whose supplements got rows admitted, while the control plane still lists something; 30 seconds, then 2 minutes, after
   a supplement that failed; else, while something is owed, after 1 hour, doubling after each such run that admitted
-  nothing, up to 24 hours, back to 1 hour at any forward push or admission; with nothing owed, never. Such a run takes
+  nothing, up to 24 hours, back to 1 hour at any forward push or admission; with nothing owed, never. Only the
+  control plane says nothing is owed (an answer listing no entry, or a wait: no grant). An owed run that got no answer
+  (its store read failed first, `store_busy`, `store_unopenable` or `store_timeout` among them, or a request failed)
+  learnt nothing: what was known owed stays owed, and it is tried again on a failed supplement's backoff (30 seconds,
+  2 minutes, then the idle wait; Codex L74836). So is a start whose run got no answer at all. Such a run takes
   no lease and never runs while rows wait past the mark. Why this and not a request per poll: an owed entry becomes
   payable only when the resident writes in its session, which reaches the box as a new row whose own push asks and
   serves (the control plane lists the payable entries, a session of them tied, first); the idle cadence catches only
   what that misses (a supplement failed past its retries, an answer lost, a batch confirmed later). Each owed run is one
   empty offer and at most 4 supplements (8 requests): at most 9 requests an hour from a box owed rows it cannot pay,
-  falling to 9 a day, until the entries expire (90 days, the control plane's purge horizon).
+  falling to 9 a day, until the entries expire (90 days, the control plane's purge horizon, or the box's own retention
+  when longer, at most 365 days: below).
+- **The box's history retention (lead ANSWER L74842 (1)).** Every offer carries `retention_days`: how many days the
+  box's Hermes keeps an ended session's messages, read once a run from `$HERMES_HOME/config.yaml` as Hermes v2026.9.24
+  reads it (`sessions.retention_days`, default 90; `null` when `sessions.auto_prune` is off or the retention negative:
+  the store keeps its history; `install/archive_push.ts` `historyRetentionDays`, which cites the Hermes lines). A file
+  the pusher's text reader cannot read sends no key. The control plane keeps the box's owed entries for max(90 days,
+  these days), never longer than 365 days.
 
 The first attempt of a trigger takes the overlay's keep-awake lease for 30 seconds (`sleep.ts hold --for 30`, under
 sleep mode), once it holds the pusher's lock: a trigger that finds another pusher at work takes no lease while it
@@ -147,7 +158,7 @@ message), each agent row inside a session so tied. The box's part:
   (`archive_owed`), recorded with the batch's own confirm: the box keeps nothing, so nothing on the box can be evicted
   or lost with a receipt. Each take answer lists some of it (`owed`: `{ from, to, sessions, supplement }`, at most 8,
   the entries a supplement can pay now first, each part least recently tried first, and `owed_count`; an entry expires
-  90 days after it was owed, counted). After its forward delta, or idle (above), each run answers up to `OWED_PER_RUN` (4)
+  90 days after it was owed, or at the box's longer retention, at most 365 days, counted). After its forward delta, or idle (above), each run answers up to `OWED_PER_RUN` (4)
   entries with a SUPPLEMENT: the store read again from the entry's from mark, only the owed sessions' rows in
   `(from, to]`, offered at those marks, sent with `supplement: n` as listed. The control plane keys it as its own batch
   (marks, interval, n), so it never meets the original's stored receipt, admits only the owed sessions' rows that are

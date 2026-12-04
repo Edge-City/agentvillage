@@ -16,6 +16,7 @@ import {
   LOCK_REL, connectorBase, formBatch, pushRun, readMark, relayFor, relayFromEnv, runArchiveCommand, sign, signedPost, signedString, tryFileLock, trigger, watch,
   takenLines, parseAnswer, processIdentity, type LeaseAnswer, type Post, type PushContext,
   DM_PROOF_VERSION, OWED_PER_RUN, OWED_IDLE_MIN_MS, OWED_IDLE_MAX_MS, dmProvable, type RunResult,
+  HERMES_RETENTION_DAYS_DEFAULT, historyRetentionDays,
 } from "../archive_push";
 import { loadRedaction, moduleSha, REDACTION_PIN, redactionDir, type Redaction } from "../archive_redaction";
 import { LINEAGE_MAX_DEPTH, lineageRoot, StoreReadError, storePath, withStore } from "../archive_store";
@@ -249,7 +250,7 @@ test("T-A1: no consent, nothing leaves: offers carry no text, no rows request, a
   const r = await pushRun(b.ctx(), { emptyOffer: true });
   expect(r.code).toBe("done");
   expect(b.intake.requests.map((q) => q.path)).toEqual(["/relay/archive/offer", "/relay/archive/offer"]);
-  expect(b.intake.requests[0]!.body).toEqual({ from_mark: 0, to_mark: 0, sessions: [], dm_proof: DM_PROOF_VERSION }); // the empty offer at a start
+  expect(b.intake.requests[0]!.body).toEqual({ from_mark: 0, to_mark: 0, sessions: [], dm_proof: DM_PROOF_VERSION, retention_days: 90 }); // the empty offer at a start
   for (const text of texts) expect(b.sent().includes(text)).toBe(false);
   expect(b.mark()).toBe(3);
 });
@@ -730,7 +731,7 @@ test("the start trigger sends the empty offer once, then the delta; a second pus
   const r = await trigger({ ...b.ctx(), lease: async () => "ok" as LeaseAnswer, sleep: async () => {} }, "start");
   expect([r.code, r.attempts]).toEqual(["done", 2]);
   const offers = b.intake.requests.filter((q) => q.path.endsWith("offer") && q.status === 200).map((q) => q.body);
-  expect(offers[0]).toEqual({ from_mark: 0, to_mark: 0, sessions: [], dm_proof: DM_PROOF_VERSION });
+  expect(offers[0]).toEqual({ from_mark: 0, to_mark: 0, sessions: [], dm_proof: DM_PROOF_VERSION, retention_days: 90 });
   expect(offers.filter((o) => (o.sessions as unknown[]).length === 0 && o.from_mark === o.to_mark).length).toBe(1);
   expect(b.mark()).toBe(1);
 });
@@ -1115,7 +1116,7 @@ test("Codex H1 acceptance (L74749), with no filler (Codex L74804): 101 sessions 
   const idle = await pushRun(b.ctx());
   expect([idle.code, idle.owed]).toEqual(["done", { count: 100, served: OWED_PER_RUN, error: null, admitted: 0 }]);
   expect(b.intake.requests.length - before).toBe(1 + 2 * OWED_PER_RUN);
-  expect(b.intake.requests[before]!.body).toEqual({ from_mark: b.mark(), to_mark: b.mark(), sessions: [], dm_proof: DM_PROOF_VERSION });
+  expect(b.intake.requests[before]!.body).toEqual({ from_mark: b.mark(), to_mark: b.mark(), sessions: [], dm_proof: DM_PROOF_VERSION, retention_days: 90 });
   expect([b.intake.owed.size, statusOf(b).rewinds, statusOf(b).owed_fetches]).toEqual([100, 0, 2]); // asked after the delta (its admitted row tied dm-0), then by the idle run
 });
 
@@ -1355,4 +1356,202 @@ test("Codex H3, the cadence's bounds: with nothing owed the watcher sends nothin
   const cr = [...new Set(cz.log.map((r) => r.at))].map((x) => x - t0);
   expect(cr.length).toBe(2);
   expect(cr[1]! - cr[0]!).toBe(H);
+});
+
+// ── Codex L74836 (the H3 residual): a run that got no answer is no word that nothing is owed ─────────────────────────
+
+/**
+ * Owed work known to the watcher (13 entries, 10 of them payable once the resident's row ties disc-w), the box at its
+ * mark: returns the box, the start's own run (it pushed the resident's row and served what it could, so an owed run is
+ * due at the next poll), the owed rows and the store's max.
+ */
+async function owedAtMark() {
+  const b = box();
+  b.intake.proofOn();
+  const t = sec(NOW) - 600;
+  const chatW = chatId();
+  b.store.session({ id: "disc-w", source: "discord", chat_type: "dm", chat_id: chatW }).session({ id: "disc-z", source: "discord", chat_type: "dm", chat_id: chatId() });
+  b.intake.grant("1");
+  const owedW: number[] = [];
+  for (let i = 0; i < 10; i += 1) {
+    owedW.push(b.store.add({ session_id: "disc-w", role: "assistant", content: words(`w${i}`), timestamp: t }));
+    await pushRun(b.ctx());
+  }
+  for (let i = 0; i < 3; i += 1) {
+    b.store.add({ session_id: "disc-z", role: "assistant", content: words(`z${i}`), timestamp: t }); // never answered: never payable
+    await pushRun(b.ctx());
+  }
+  const reply = delivered(b, "disc-w", chatW, t + 1);
+  const first = await pushRun(b.ctx()); // the start's run: the resident's row forward, then what it can of the owed
+  const max = withStore(b.home, (s) => s.maxId());
+  return { b, first, owedW, reply, max };
+}
+
+test("Codex L74836 acceptance (the H3 residual): the watcher has payable owed entries and an owed run due, the box at its mark; that run's first store read fails once (store_busy, store_unopenable, store_timeout), the next would succeed; with no new message, no restart, no filler and no grant change, the watcher still tries again (at 30 s, a failed supplement's backoff) and every proven earlier row is admitted; the max and the mark never move; a bounded number of requests, no lease (mutant: the retryable error setting the schedule to never)", async () => {
+  for (const code of ["store_busy", "store_unopenable", "store_timeout"] as const) {
+    const { b, first, owedW, reply, max } = await owedAtMark();
+    expect([first.code, first.owed!.error, first.owed!.admitted > 0, first.owed!.count > first.owed!.served]).toEqual(["done", null, true, true]);
+    expect(b.mark()).toBe(max);
+    const left = owedW.filter((id) => !new Set(b.intake.lines().map((l) => l.id as number)).has(id));
+    expect(left.length).toBeGreaterThan(0); // payable owed rows still to come
+    const mark = b.mark();
+    const start = b.clock.now;
+    // the store: the first read of the watcher's runs fails, every later one succeeds
+    let reads = 0;
+    let failed = 0;
+    const real = b.ctx().read!;
+    const read = (h: string, m: number, limit: number) => {
+      reads += 1;
+      if (reads === 1) { failed += 1; throw new StoreReadError(code); }
+      return real(h, m, limit);
+    };
+    const log: { at: number; path: string }[] = [];
+    const post = signedPost(b.relay, b.intake.fetch, () => b.clock.now);
+    let leases = 0;
+    await watch({
+      ...b.ctx({ read }), first, polls: Math.ceil((OWED_IDLE_MIN_MS + 10 * 60_000) / WATCH_POLL_MS), lease: async () => { leases += 1; return "ok"; },
+      sleep: async (ms) => { b.clock.now += ms; },
+      maxId: (h) => withStore(h, (s) => s.maxId()),
+      post: async (path, body) => { log.push({ at: b.clock.now, path }); return post(path, body); },
+    });
+    // the one failed read was the first owed run's, at the first poll; the next try came 30 s later, by the watcher alone
+    expect([code, failed, log[0]!.at - start]).toEqual([code, 1, RETRY_MS[0]!]);
+    // every proven earlier row arrived; the store, the mark, the grant unchanged; no rewind, no lease
+    const got = new Set(b.intake.lines().map((l) => l.id as number));
+    expect([code, [reply, ...owedW].filter((id) => !got.has(id))]).toEqual([code, []]);
+    expect([withStore(b.home, (s) => s.maxId()), b.mark(), mark, statusOf(b).rewinds, b.intake.open!.id, leases]).toEqual([max, max, max, 0, "1", 0]);
+    expect([...b.intake.owed.values()].map((o) => [...o.sessions])).toEqual([["disc-z"], ["disc-z"], ["disc-z"]]);
+    // bounded: each owed run one empty offer and at most OWED_PER_RUN supplements; a handful of runs, then the idle wait
+    const runs = [...new Set(log.map((r) => r.at))];
+    for (const at of runs) expect(log.filter((r) => r.at === at).length).toBeLessThanOrEqual(1 + 2 * OWED_PER_RUN);
+    expect(runs.length).toBeLessThanOrEqual(Math.ceil(13 / OWED_PER_RUN) + 2);
+    expect(runs.at(-1)! - runs.at(-2)!).toBeGreaterThanOrEqual(OWED_IDLE_MIN_MS); // only unpayable entries left: an hour on, not a poll
+  }
+}, 120_000);
+
+test("Codex L74836: only the control plane says nothing is owed: an owed run whose store keeps failing is tried again on the failed supplement's backoff (30 s, 2 min, then 1 h doubling), never left at never; an owed run answered wait (the grant withdrawn: no grant, nothing owed) ends the cadence; a start that got no answer at all asks on the same backoff (mutant: the retryable error setting the schedule to never)", async () => {
+  // the store fails at every owed run: no request at all, and yet the tries go on (bounded: 30 s, 2 min, 1 h, 30 s, ...)
+  const a = await owedAtMark();
+  const start = a.b.clock.now;
+  const tries: number[] = [];
+  const res: { at: number }[] = [];
+  const post = signedPost(a.b.relay, a.b.intake.fetch, () => a.b.clock.now);
+  await watch({
+    ...a.b.ctx({ read: () => { tries.push(a.b.clock.now - start); throw new StoreReadError("store_busy"); } }), first: a.first,
+    polls: Math.ceil(4 * 3600_000 / WATCH_POLL_MS), lease: async () => "ok", sleep: async (ms) => { a.b.clock.now += ms; },
+    maxId: (h) => withStore(h, (s) => s.maxId()), post: async (path, body) => { res.push({ at: a.b.clock.now }); return post(path, body); },
+  });
+  const H = 3600_000;
+  const R0 = RETRY_MS[0]!;
+  const R1 = RETRY_MS[1]!;
+  // at the first poll; then 30 s, 2 min, an hour; then 30 s, 2 min, two hours ...
+  expect(tries.slice(0, 7)).toEqual([0, R0, R0 + R1, R0 + R1 + H, R0 + R1 + H + R0, R0 + R1 + H + R0 + R1, R0 + R1 + H + R0 + R1 + 2 * H]);
+  expect(res.length).toBe(0);
+  // an owed run answered wait: the control plane's word that nothing is owed (no grant); no owed run after it
+  const w = await owedAtMark();
+  w.b.intake.withdraw();
+  const wl: number[] = [];
+  const wpost = signedPost(w.b.relay, w.b.intake.fetch, () => w.b.clock.now);
+  await watch({
+    ...w.b.ctx(), first: w.first, polls: Math.ceil(30 * 3600_000 / WATCH_POLL_MS), lease: async () => "ok", sleep: async (ms) => { w.b.clock.now += ms; },
+    maxId: (h) => withStore(h, (s) => s.maxId()), post: async (path, body) => { wl.push(w.b.clock.now); return wpost(path, body); },
+  });
+  expect(wl.length).toBe(1); // the one owed run's empty offer, answered wait; nothing for 30 hours after it
+  expect(w.b.intake.requests.at(-1)!.body).toMatchObject({ sessions: [] });
+  // a start whose run got no answer (its store busy through every try): nothing known, so an owed run asks at 30 s
+  const s = await owedAtMark();
+  const startNo: RunResult = { code: "store_busy", retryable: true, batches: 0 };
+  const sl: number[] = [];
+  const s0 = s.b.clock.now;
+  const spost = signedPost(s.b.relay, s.b.intake.fetch, () => s.b.clock.now);
+  await watch({
+    ...s.b.ctx(), first: startNo, polls: Math.ceil(10 * 60_000 / WATCH_POLL_MS), lease: async () => "ok", sleep: async (ms) => { s.b.clock.now += ms; },
+    maxId: (h) => withStore(h, (x) => x.maxId()), post: async (path, body) => { sl.push(s.b.clock.now - s0); return spost(path, body); },
+  });
+  expect(sl[0]).toBe(R0);
+  const got = new Set(s.b.intake.lines().map((l) => l.id as number));
+  expect(s.owedW.filter((id) => !got.has(id))).toEqual([]);
+}, 120_000);
+
+// ── lead ANSWER L74842 (1): the box's history retention, read as the pinned Hermes reads it, sent in every offer ────────
+
+/** Hermes's own reading of a config.yaml (PyYAML, its defaults deep-merged, gateway/run.py:4723-4734), when PyYAML is here. */
+function hermesReads(text: string): number | null | "no_pyyaml" {
+  const py = [
+    "import sys, yaml",
+    "cfg = yaml.safe_load(sys.stdin.read()) or {}",
+    "s = {'auto_prune': True, 'retention_days': 90}",
+    "v = cfg.get('sessions')",
+    "s.update(v if isinstance(v, dict) else {})",
+    "d = int(s.get('retention_days', 90)) if s.get('auto_prune', False) else None",
+    "print('null' if d is None or d < 0 else d)",
+  ].join("\n");
+  const r = Bun.spawnSync(["python3", "-I", "-c", py], { stdin: Buffer.from(text, "utf8") });
+  if (r.exitCode !== 0) return String(r.stderr).includes("No module named 'yaml'") ? "no_pyyaml" : (() => { throw new Error(String(r.stderr)); })();
+  const out = String(r.stdout).trim();
+  return out === "null" ? null : Number(out);
+}
+
+test("lead ANSWER L74842 (1): the box's history retention as the pinned Hermes reads it: no config.yaml or no sessions key is Hermes's default (90); sessions.retention_days in days; auto_prune off (or a negative retention) is null, the store keeps its history; what this reader cannot read is not known; each known answer is Hermes's own (PyYAML over its defaults, when present) (mutant: the box's retention ignored)", () => {
+  const home = scratch();
+  const cfg = join(home, "config.yaml");
+  expect(historyRetentionDays(home)).toBe(HERMES_RETENTION_DAYS_DEFAULT);
+  const cases: [string, number | null | undefined][] = [
+    ["model: x\n", 90],
+    ["sessions:\n  retention_days: 365\n", 365],
+    ["model:\n  default: x\nsessions:   # history\n  auto_prune: true\n  retention_days: 400  # days\n  vacuum_after_prune: false\nother: 1\n", 400],
+    ["sessions:\n    retention_days: '30'\n", 30],
+    ["sessions:\n  auto_prune: false\n  retention_days: 365\n", null],
+    ["sessions:\n  auto_prune: off\n", null],
+    ["sessions:\n  auto_prune: \"false\"\n  retention_days: 120\n", 120], // a quoted string is true to Hermes
+    ["sessions:\n  retention_days: -1\n", null],
+    ["sessions:\n  retention_days: 0\n", 0],
+    ["sessions:\n", 90],
+    ["sessions: {}\n", 90],
+    ["sessions:\n  min_interval_hours: 24\n  extra:\n    retention_days: 9\n", 90],
+    ["sessions: {retention_days: 365}\n", undefined],
+    ["sessions:\n  retention_days: 365\nsessions:\n  retention_days: 30\n", undefined],
+    ["sessions:\n  retention_days: 365\n  retention_days: 30\n", undefined],
+    ["sessions:\n  retention_days: 1e3\n", undefined],
+    ["sessions:\n  retention_days: ${DAYS}\n", undefined],
+    ["sessions:\n  auto_prune: maybe\n", undefined],
+    ["\"sessions\":\n  retention_days: 365\n", undefined],
+    ["sessions:\n\tretention_days: 365\n", undefined],
+  ];
+  for (const [text, want] of cases) {
+    writeFileSync(cfg, text);
+    expect([text, historyRetentionDays(home)]).toEqual([text, want]);
+    const hermes = want === undefined ? "unknown" : hermesReads(text);
+    if (hermes !== "no_pyyaml" && hermes !== "unknown") expect([text, hermes]).toEqual([text, want]);
+  }
+  // Hermes's own example file, as shipped (its sessions block commented out): the default (with the pinned checkout)
+  const ref = process.env.AV_HERMES_JOBAPI_TEST_DIR;
+  if (ref && existsSync(join(ref, "cli-config.yaml.example"))) {
+    writeFileSync(cfg, readFileSync(join(ref, "cli-config.yaml.example"), "utf8"));
+    expect(historyRetentionDays(home)).toBe(90);
+  }
+});
+
+test("lead ANSWER L74842 (1): every offer carries the box's retention as read once a run (the forward offer, the empty offer, a supplement's); not known: the key is absent; the fake intake keeps the latest", async () => {
+  const b = box();
+  writeFileSync(join(b.home, "config.yaml"), "sessions:\n  retention_days: 200\n");
+  b.store.session({ id: "g", source: "discord", chat_type: "group" });
+  b.intake.grant("1");
+  b.store.add({ session_id: "g", role: "user", content: words("g"), timestamp: sec(NOW) - 60 });
+  await trigger({ ...b.ctx(), lease: async () => "ok" }, "start");
+  const offers = b.intake.requests.filter((r) => r.path === "/relay/archive/offer");
+  expect(offers.length).toBeGreaterThanOrEqual(2);
+  expect(offers.map((r) => (r.body as { retention_days?: unknown }).retention_days)).toEqual(offers.map(() => 200));
+  expect(b.intake.retentionDays).toBe(200);
+  writeFileSync(join(b.home, "config.yaml"), "sessions:\n  auto_prune: false\n");
+  b.store.add({ session_id: "g", role: "user", content: words("g2"), timestamp: sec(NOW) - 30 });
+  await pushRun(b.ctx());
+  expect(b.intake.retentionDays).toBeNull();
+  writeFileSync(join(b.home, "config.yaml"), "sessions: {retention_days: 9}\n");
+  const n = b.intake.requests.length;
+  await pushRun(b.ctx());
+  const later = b.intake.requests.slice(n).filter((r) => r.path === "/relay/archive/offer");
+  expect(later.length).toBe(1);
+  expect("retention_days" in (later[0]!.body as object)).toBe(false);
+  expect(b.intake.retentionDays).toBeNull(); // not said: the last word stands
 });

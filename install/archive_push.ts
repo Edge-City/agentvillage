@@ -133,13 +133,17 @@ export const OWED_PER_RUN = 4;
  * control plane lists entries whose session is tied, the payable ones, first). A supplement that failed is tried again
  * at RETRY_MS (30 s, 2 min). Otherwise, while the control plane still says something is owed, once after OWED_IDLE_MIN_MS
  * (1 hour), doubling after each such run that admitted nothing, up to OWED_IDLE_MAX_MS (24 hours); back to 1 hour at
- * any forward push or any admission. Nothing owed: no owed run at all. Why not a request per poll: an owed entry becomes
+ * any forward push or any admission. Nothing owed: no owed run at all; and only the control plane says so (an answer
+ * listing no entry, or a wait: no grant). An owed run that got no answer (a store read that failed first, store_busy,
+ * store_unopenable or store_timeout among them; a request that failed) learnt nothing: it is tried again on the failed
+ * supplement's backoff, and what was known owed stays owed (Codex L74836). Why not a request per poll: an owed entry becomes
  * payable only when the resident writes in its session, and that message reaches the box as a new row, whose forward
  * push asks for and serves what is owed in the same run; the idle cadence is only a bounded catch for what that misses
  * (a supplement that failed past its retries, an answer lost, a batch the control plane confirmed later). Each owed run
  * sends one empty offer (a repeat of a recorded answer: nothing recorded or charged) and at most OWED_PER_RUN supplements
  * (an offer and a rows request each), so at most 9 requests an hour, falling to 9 a day, from a box owed rows it cannot
- * pay; and owed entries expire at the control plane's purge horizon (archive-records.js OWED_EXPIRE_MS, 90 days).
+ * pay; and owed entries expire at the control plane's purge horizon (archive-records.js OWED_EXPIRE_MS, 90 days, or the
+ * box's own retention when longer, at most OWED_EXPIRE_MAX_MS, 365 days: historyRetentionDays below, lead ANSWER L74842 (1)).
  */
 export const OWED_IDLE_MIN_MS = 3_600_000;
 export const OWED_IDLE_MAX_MS = 86_400_000;
@@ -257,6 +261,82 @@ export const signedString = (method: string, path: string, ts: string, bodySha: 
 /** Hex HMAC-SHA256 under the relay secret as UTF-8 bytes (relay-boxes.js `hmacHex`). */
 export function sign(secret: string, method: string, path: string, ts: string, body: Buffer): string {
   return createHmac("sha256", Buffer.from(secret, "utf8")).update(signedString(method, path, ts, sha256hex(body)), "utf8").digest("hex");
+}
+
+// ── the box's history retention (lead ANSWER L74842 (1)) ────────────────────────────────────────────────────────────
+
+/** Hermes's own default (v2026.9.24 hermes_cli/config_defaults.py:2236 `auto_prune: True`, :2245 `retention_days: 90`). */
+export const HERMES_RETENTION_DAYS_DEFAULT = 90;
+/** config.yaml read at most this large (a larger one: the retention is not known, and none is sent). */
+const CONFIG_MAX_BYTES = 1024 * 1024;
+/** PyYAML's booleans (YAML 1.1 resolver: yes/no, true/false, on/off, three casings each; not y or n). */
+const YAML_TRUE = /^(yes|Yes|YES|true|True|TRUE|on|On|ON)$/;
+const YAML_FALSE = /^(no|No|NO|false|False|FALSE|off|Off|OFF)$/;
+
+/**
+ * THE BOX'S HISTORY RETENTION, as the pinned Hermes reads it (lead ANSWER L74842 (1)): how many days the store keeps an
+ * ended session's messages, so how long a supplement can still be served. Hermes v2026.9.24 prunes at each gateway start
+ * (gateway/run.py:4723 `_load_full_config().get("sessions") or {}`; :4733-4734 `maybe_auto_prune_and_vacuum(
+ * retention_days=int(_sess_cfg.get("retention_days", 90)))`, only when `sessions.auto_prune` is true, :4732), reading
+ * `$HERMES_HOME/config.yaml` over its defaults (hermes_cli/config.py:2028 load_config; :1508 _deep_merge: an unset key
+ * keeps the default, an empty section is the defaults; config_defaults.py:2236 auto_prune True, :2245 retention_days 90);
+ * a negative retention skips the prune (hermes_state_maintenance.py:396). Not read: a managed-scope config over it and
+ * `${VAR}` expansion (both read here as not known). Returns:
+ *   a whole number of days: what the store keeps (no file, or no `sessions` key: the default, 90);
+ *   null: the store prunes nothing (auto_prune false, or a negative retention), so it keeps its history;
+ *   undefined: not known (a file this reader cannot read: a flow mapping, a duplicate key, an anchor, a value that is
+ *   not a plain whole number or boolean, a link, a larger file): nothing is sent, and the control plane keeps its own 90.
+ * Read by text, as archive_option.ts reads the relay's files: this script stays package-free. The control plane bounds
+ * whatever is sent (archive-records.js OWED_EXPIRE_MS below, OWED_EXPIRE_MAX_MS above), so a wrong read can neither
+ * shorten an owed entry's life below 90 days nor keep it for ever.
+ */
+export function historyRetentionDays(home: string): number | null | undefined {
+  const path = join(home, "config.yaml");
+  let meta;
+  try {
+    meta = lstatSync(path);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? HERMES_RETENTION_DAYS_DEFAULT : undefined;
+  }
+  if (!meta.isFile() || meta.size > CONFIG_MAX_BYTES) return undefined;
+  const text = readSmall(path, CONFIG_MAX_BYTES);
+  if (text === null) return undefined;
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+  // the top-level `sessions:` key: exactly one, a block mapping (nothing after the colon but a comment)
+  const tops = lines.map((l, i) => [l, i] as const).filter(([l]) => /^["']?sessions["']?\s*:/.test(l));
+  if (tops.length === 0) return HERMES_RETENTION_DAYS_DEFAULT;
+  if (tops.length > 1 || !/^sessions\s*:/.test(tops[0]![0])) return undefined;
+  const [head, at] = tops[0]!;
+  const rest = head.replace(/^sessions\s*:/, "").replace(/\s+#.*$/, "").trim();
+  if (rest === "~" || rest === "null" || rest === "{}") return HERMES_RETENTION_DAYS_DEFAULT; // `or {}`: the defaults
+  if (rest !== "") return undefined;
+  const keys = new Map<string, string>();
+  let indent: number | null = null;
+  for (const line of lines.slice(at + 1)) {
+    if (/^\s*(#.*)?$/.test(line)) continue;
+    const lead = line.length - line.trimStart().length;
+    if (lead === 0) break; // the next top-level key
+    if (/^\s*\t/.test(line)) return undefined;
+    indent ??= lead;
+    if (lead !== indent) { if (lead > indent) continue; return undefined; } // a deeper value of another key; a shallower one: unreadable
+    const m = /^\s+([A-Za-z_][A-Za-z0-9_]*)\s*:(?:\s+(.*?))?\s*$/.exec(line.replace(/\s+#.*$/, ""));
+    if (!m) return undefined;
+    if (m[1] !== "auto_prune" && m[1] !== "retention_days") continue;
+    if (keys.has(m[1]!)) return undefined;
+    keys.set(m[1]!, m[2] ?? "");
+  }
+  const prune = keys.get("auto_prune");
+  if (prune !== undefined) {
+    const quoted = /^(["'])(.*)\1$/.exec(prune);
+    // Hermes tests the value's truth (`if not cfg.get("auto_prune")`): a quoted string is true unless empty
+    if (quoted ? quoted[2] === "" : YAML_FALSE.test(prune) || /^(|~|null|Null|NULL)$/.test(prune)) return null;
+    if (!quoted && !YAML_TRUE.test(prune)) return undefined;
+  }
+  const days = keys.get("retention_days")?.replace(/^(["'])(.*)\1$/, "$2"); // int("365") is 365
+  if (days === undefined) return HERMES_RETENTION_DAYS_DEFAULT;
+  if (!/^-?[0-9]{1,9}$/.test(days)) return undefined;
+  const n = Number(days);
+  return n < 0 ? null : n;
 }
 
 // ── files: the mark, the lock, the status ───────────────────────────────────────────────────────────────────────────
@@ -789,7 +869,11 @@ export interface OwedRun {
 export interface RunResult {
   /** done: nothing past the mark; more: the batch cap; held_*: rows kept for later; else an error code. */
   code: string;
-  /** What is owed, as this run's catch-up left it; absent when the run saw no owed answer (Codex L74804 H3: the watcher's cadence). */
+  /**
+   * What is owed, as this run's catch-up left it (Codex L74804 H3: the watcher's cadence); count 0 when every answer of
+   * the run was a wait (no grant: nothing is owed); absent when no offer of the run was answered (a store error first, a
+   * failed request): nothing learnt, so the watcher keeps what it knew (Codex L74836).
+   */
   owed?: OwedRun;
   retryable: boolean;
   batches: number;
@@ -818,6 +902,8 @@ export interface PushContext {
    * L74581, Codex L74582): a code, counted into the run's own status (never a second writer of the status file).
    */
   offReason?: () => string | null;
+  /** The box's history retention in days, null for none, undefined when not known (default: historyRetentionDays(home)). */
+  retention?: () => number | null | undefined;
 }
 
 const defaultRead = (home: string, mark: number, limit: number): StoreRow[] => {
@@ -847,10 +933,15 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean; fe
   let owedOut: OwedRun | null = null;
   /** An offer of this run was answered (a take, or a wait: with no grant nothing is owed). */
   let answered = false;
+  /** An answer of this run was a take. Answered with waits alone, the control plane has said nothing is owed (no grant). */
+  let tookAny = false;
   /** Rows this run's forward receipts admitted (a resident row among them can tie a session owed entries wait on). */
   let admittedForward = 0;
   const finish = (r0: RunResult): RunResult => {
-    const r = owedOut ? { ...r0, owed: owedOut } : r0;
+    // RunResult.owed: what the catch-up left; or, when every answer of this run was a wait, the control plane's own word
+    // that nothing is owed (no grant: count 0, the one result that ends the watcher's owed cadence, Codex L74836); absent
+    // when no offer of this run was answered (nothing learnt).
+    const r = owedOut ? { ...r0, owed: owedOut } : answered && !tookAny ? { ...r0, owed: { count: 0, served: 0, error: null, admitted: 0 } } : r0;
     status.mark = state.mark;
     status.last_error = r.retryable || !["done", "more", "held_young"].includes(r.code) ? r.code : null;
     writeStatus(ctx.home, status);
@@ -880,13 +971,18 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean; fe
     log("archive-push: rewind to=0");
     return "new";
   };
-  const offer = async (body: unknown): Promise<Answer | RunResult> => {
-    const res = await ctx.post(OFFER_PATH, body);
+  // the box's history retention (lead ANSWER L74842 (1)), read once a run and sent in every offer: the control plane keeps
+  // an owed entry while the store can still serve it (max(90 days, this), bounded); not known: not sent
+  const retention = (ctx.retention ?? (() => historyRetentionDays(ctx.home)))();
+  const kept = retention === undefined ? {} : { retention_days: retention };
+  const offer = async (body: Record<string, unknown>): Promise<Answer | RunResult> => {
+    const res = await ctx.post(OFFER_PATH, { ...body, ...kept });
     if ("error" in res) return { code: "network", retryable: true, batches };
     if (res.status !== 200) return { code: httpCode(res), retryable: res.status >= 500 || RETRYABLE_STATUS.has(res.status), batches };
     const answer = parseAnswer(res.body);
     if (!answer) return { code: "answer_invalid", retryable: false, batches };
     answered = true;
+    if (answer.take) tookAny = true;
     status.last_offer_at = new Date(clock()).toISOString();
     status.last_answer = answer.take ? "take" : "wait";
     return answer;
@@ -1216,8 +1312,9 @@ export interface WatchDeps extends TriggerDeps {
  * of young rows held by `wait` is offered again when they are old enough (a new trigger, with its lease).
  * WHAT IS OWED (Codex VERDICT L74804 H3): with nothing past the mark, the watcher still runs a push for what is owed
  * while the control plane says something is (each run's RunResult.owed), on the owed cadence (OWED_IDLE_MIN_MS above):
- * at the next poll after a run that admitted owed rows, at 30 s and 2 minutes after a failed supplement, else after
- * an idle wait from 1 hour doubling to 24. Such a run takes no lease (it never holds a box awake) and never runs while
+ * at the next poll after a run that admitted owed rows, at 30 s and 2 minutes after a failed supplement or an owed run
+ * that got no answer (Codex L74836: a store error first is no word that nothing is owed), else after an idle wait from
+ * 1 hour doubling to 24; never, once the control plane says nothing is owed. Such a run takes no lease (it never holds a box awake) and never runs while
  * rows wait past the mark (the forward push serves what is owed after its delta).
  */
 export async function watch(deps: WatchDeps): Promise<void> {
@@ -1237,28 +1334,42 @@ export async function watch(deps: WatchDeps): Promise<void> {
   let owedAt = Number.POSITIVE_INFINITY;
   let owedIdle = OWED_IDLE_MIN_MS;
   let owedTries = 0;
+  /** A try that failed: 30 s, 2 minutes, then the idle wait (doubling to 24 hours), and round again. */
+  const retry = (now: number) => {
+    if (owedTries < RETRY_MS.length) { owedAt = now + RETRY_MS[owedTries]!; owedTries += 1; return; }
+    owedTries = 0;
+    owedAt = now + owedIdle;
+    owedIdle = Math.min(owedIdle * 2, OWED_IDLE_MAX_MS);
+  };
   const schedule = (r: RunResult, now: number, forward: boolean) => {
     if (forward) owedIdle = OWED_IDLE_MIN_MS; // a forward push may have tied a session: back to the shortest wait
     const o = r.owed;
     if (!o) {
-      if (!forward) owedAt = Number.POSITIVE_INFINITY; // an owed run that saw no owed answer (no grant): nothing known owed
+      // No answer from the control plane in this run (a store error before any request, a refused request): nothing was
+      // learnt, so what was known owed is still owed (Codex L74836, the H3 residual). A forward push that failed is tried
+      // again on its own cadence; an owed run that failed is tried again on a failed supplement's backoff, retryable or
+      // not (store_busy, store_unopenable, store_timeout among them). Only the control plane's own answer (o.count 0: no
+      // entry, or a wait: no grant) ends the owed cadence.
+      if (!forward) retry(now);
       return;
     }
     if (o.error) {
       // a failed supplement (or the idle offer): 30 s, 2 minutes, then the idle wait
-      if (owedTries < RETRY_MS.length) { owedAt = now + RETRY_MS[owedTries]!; owedTries += 1; return; }
-      owedTries = 0;
-      owedAt = now + owedIdle;
-      owedIdle = Math.min(owedIdle * 2, OWED_IDLE_MAX_MS);
+      retry(now);
       return;
     }
     owedTries = 0;
-    if (o.count <= 0) { owedAt = Number.POSITIVE_INFINITY; return; } // nothing owed: no owed run until a forward push says otherwise
+    if (o.count <= 0) { owedAt = Number.POSITIVE_INFINITY; return; } // nothing owed, the control plane said: no owed run until a forward push says otherwise
     if (o.admitted > 0) { owedIdle = OWED_IDLE_MIN_MS; owedAt = now; return; } // progress: go on at the next poll
     owedAt = now + owedIdle;
     owedIdle = Math.min(owedIdle * 2, OWED_IDLE_MAX_MS);
   };
-  if (deps.first) schedule(deps.first, clock(), true);
+  // The start's own run seeds the cadence. A start that got no answer at all (its store unreadable or its requests failed
+  // through every retry) learnt nothing: an owed run asks, on the failed supplement's backoff (Codex L74836).
+  if (deps.first) {
+    if (!deps.first.owed && deps.first.retryable) retry(clock());
+    else schedule(deps.first, clock(), true);
+  }
   for (let poll = 0; deps.polls === undefined || poll < deps.polls; poll += 1) {
     const now = clock();
     const s = storeSignature(deps.home);
