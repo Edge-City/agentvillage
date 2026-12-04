@@ -26,7 +26,8 @@
  * - Offer, then rows. Each start sends the empty offer (`sessions: []`, from = to = the mark). A batch is at most 500
  *   rows of the store and 1 MiB of plain JSONL; the offer lists the sessions of the rows that could be sent, with no
  *   text. Rows sent are `user` and `assistant` only, of the sessions `take` lists, off `skip_platforms`, redacted
- *   (archive_redaction.ts; with no pinned copy nothing is sent), and gzip, base64, with `plain_sha`. Everything else in
+ *   (archive_redaction.ts: the data estate's module, fetched from the control plane at install and checked against
+ *   the image's pin; with no matching copy nothing is sent), and gzip, base64, with `plain_sha`. Everything else in
  *   the batch is discarded when the answer arrives. `reach_from`: null means no bound, and the paired cp always
  *   answers null (A137, the spec's 4 Dec 02:47Z consolidation item 6: a new agreement reaches the resident's own
  *   still-held material past any withdrawal). A non-null one (an older intake's answer, errata 21:22Z (2)) is still
@@ -53,7 +54,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { archivePushOn } from "./archive_option";
-import { loadRedaction, type Redaction } from "./archive_redaction";
+import { loadRedaction, redactionDir, type Redaction } from "./archive_redaction";
 import { readStore, StoreReadError, type StoreRow, storePath } from "./archive_store";
 import { hermesHome } from "./paths";
 import { sleepModeOn } from "./sleep_switch";
@@ -831,7 +832,13 @@ export async function runArchiveCommand(argv: string[], env: NodeJS.ProcessEnv =
   if (!archivePushOn(env)) return { code: 2, out: { ok: false, error: "archive-push-off" } };
   const relay = relayFromEnv(env);
   if (!relay) return { code: 2, out: { ok: false, error: "relay-unset" } };
-  const loaded = await loadRedaction();
+  let loaded = await loadRedaction(redactionDir(home));
+  if ("error" in loaded && command === "start" && (loaded.error === "redaction_missing" || loaded.error === "redaction_pin_mismatch")) {
+    // Not installed (or not the pinned bytes): fetch it again from the control plane, over the relay signature.
+    const { installRedaction } = await import("./archive_redaction_install");
+    console.error(`archive-push: redaction_install code=${await installRedaction({ relay, home })}`);
+    loaded = await loadRedaction(redactionDir(home));
+  }
   const redaction = "error" in loaded ? null : loaded;
   if ("error" in loaded) console.error(`archive-push: redaction code=${loaded.error}`);
   const deps: TriggerDeps = { home, post: signedPost(relay), redaction, lockWaitMs: command === "start" ? START_LOCK_WAIT_MS : 0 };

@@ -25,7 +25,7 @@ sleeps with an unpushed delta exactly as without one: it goes after the next wak
 |---|---|
 | The pusher | `install/archive_push.ts`, run as the agent from the overlay checkout; refused as root |
 | The store read | `install/archive_store.ts`: `$HERMES_HOME/state.db` opened read-only in a child process (below) |
-| The redaction | `install/archive_redaction.ts`: the data repo's `src/archive/redact.ts` (`archive_redaction_v5`), vendored in `install/vendor/archive-redact/` and loaded only at its pinned sha256; without it no row is sent |
+| The redaction | The data repo's `src/archive/redact.ts` (`archive_redaction_v5`) is private and never in this repo. The box fetches it at install from the control plane, `GET /relay/archive/redaction`, signed with its relay key like the offer and rows (`install/archive_redaction_install.ts`, run by `install.ts` with the switch on, and again by the pusher's `start` when it is missing), into `$HERMES_HOME/archive-redact/`. `install/archive_redaction.ts` holds the image's pin (each file's sha256) and loads only bytes that match it; without them no row is sent |
 | The mark | `$HERMES_HOME/state/archive.mark`: `{"v":1,"mark":<messages.id>,"intervals":[...]}`, written temp, fsync, rename |
 | One pusher | `$HERMES_HOME/state/archive.lock`; the watcher's own `state/archive.watch` |
 | What the operator sees | `$HERMES_HOME/av-events/archive-status.json`: batches, messages and bytes today, the oldest take with no receipt, the last answer and error, the rows left out by reason, the mark. Codes and counts only |
@@ -92,3 +92,7 @@ The read:
 - U21: a delta left unpushed across a real suspend arrives after the wake.
 - A Hermes upgrade that changes `messages` or `sessions` stops the read (`store_schema`) until the column lists in
   `install/archive_store.ts` are updated.
+- The install exec carries the relay key and the switch, so `install.ts` fetches the redaction module
+  (`agentvillage-install: archive_redaction=installed`); if it runs as root the module's files are root's (0644 in a
+  0755 directory), which the pusher reads and the agent cannot change. Either way the pusher's `start` fetches it
+  again when it is missing, and every load checks the pin.

@@ -32,19 +32,23 @@ const scratch = (): string => {
   return root;
 };
 
-const VENDORED = existsSync(join(import.meta.dir, "..", "vendor", "archive-redact", "redact.ts"));
 /**
- * The redaction module is the private data repo's and is never in this public repo (lead ANSWER L73733). Where no
- * pinned copy is present, the push tests run with this synthetic stand-in: it keeps every message as it is, under a
- * rule name of its own, so the wire, the mark and A11 are exercised; T-A20 tests the real rules only with a copy.
+ * The redaction module is the private data repo's and is never in this public repo (lead ANSWER L73733): a box gets
+ * it from the control plane at install (archive_redaction_install.ts). A run with a copy of the pinned files points
+ * AV_ARCHIVE_REDACT_TEST_DIR at them (the lane uses the cp's own copy); then T-A20 tests the real rules. Otherwise
+ * the push tests run with this synthetic stand-in: it keeps every message as it is, under a rule name of its own, so
+ * the wire, the mark and A11 are exercised.
  */
+const REAL_DIR = process.env.AV_ARCHIVE_REDACT_TEST_DIR ?? "";
+const VENDORED = REAL_DIR !== "" && existsSync(join(REAL_DIR, "redact.ts"));
 const SYNTHETIC_REDACTION: Redaction = {
   rule: "archive_redaction_test",
   transcript: (messages) => messages.map((m) => ({ kept: { ...m }, rule: null, split: false, withheld: false, urls_stripped: 0 })),
 };
 let redaction: Redaction | null = null;
 beforeEach(async () => {
-  const r = await loadRedaction();
+  const r = VENDORED ? await loadRedaction(REAL_DIR) : { error: "redaction_missing" as const };
+  if (VENDORED && "error" in r) throw new Error(`AV_ARCHIVE_REDACT_TEST_DIR is not the pinned module: ${r.error}`);
   redaction = "error" in r ? SYNTHETIC_REDACTION : r;
 });
 
@@ -379,8 +383,16 @@ test("T-A20: a signed Index link and a one-time sign-in link leave the box cut, 
 test("the redaction seam refuses a copy that does not match its pin, and the pusher then sends nothing", async () => {
   const dir = scratch();
   expect(await loadRedaction(dir)).toEqual({ error: "redaction_missing" });
-  writeFileSync(join(dir, "redact.ts"), "export const REDACTION_RULE = 'archive_redaction_v5'; export function redactTranscript(m) { return m.map((message) => ({ message, kept: message, rule: null, split: false, withheld: false, urls_stripped: 0 })); }\n");
+  for (const f of ["redact.ts", "dashboard.ts"]) writeFileSync(join(dir, f), "export const REDACTION_RULE = 'archive_redaction_v5'; export function redactTranscript(m) { return m.map((message) => ({ message, kept: message, rule: null, split: false, withheld: false, urls_stripped: 0 })); }\n");
   expect(await loadRedaction(dir)).toEqual({ error: "redaction_pin_mismatch" });
+  // with no module the pusher holds every batch with rows to send, whatever the vendored state of the run
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  const text = words("held");
+  b.store.add({ session_id: "s-1", role: "user", content: text, timestamp: sec(NOW) - 5 });
+  b.intake.grant("1");
+  expect((await pushRun(b.ctx({ redaction: null }))).code).toBe("held_redaction_unavailable");
+  expect([b.mark(), b.sent().includes(text), b.intake.requests.filter((q) => q.path.endsWith("rows")).length]).toEqual([0, false, 0]);
 });
 
 test("T-A21: a restored volume: the mark goes back and ids repeat for new messages; a new object holds them and the estate sees the clash", async () => {

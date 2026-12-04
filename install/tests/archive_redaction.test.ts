@@ -1,0 +1,160 @@
+/**
+ * The archive redaction module's box path (lead ANSWER L73733): the module is the private data repo's, so the box
+ * fetches it from the control plane over its relay signature (install/archive_redaction_install.ts), checks every
+ * file against the image's pin, and the pusher loads only a matching copy (install/archive_redaction.ts). Here the
+ * module is a synthetic one with a pin of its own (the real one is never in this repo): a sha mismatch refuses, a
+ * missing module refuses, a good module is used. Every text is synthetic.
+ */
+import { afterEach, expect, test } from "bun:test";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { pushRun, readMark, sign, signedPost } from "../archive_push";
+import { loadRedaction, REDACTION_PIN, redactionDir, type RedactionPin } from "../archive_redaction";
+import { installRedaction, REDACTION_ROUTE } from "../archive_redaction_install";
+import { withStore } from "../archive_store";
+import { FakeStore } from "./archive_fixtures";
+import { FakeIntake } from "./archive_intake_fake";
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+const scratch = (): string => {
+  const root = mkdtempSync(join(tmpdir(), "av-test-archive-redact-"));
+  roots.push(root);
+  return root;
+};
+const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
+const NOW = Date.parse("2026-12-03T20:00:00Z");
+
+/** A synthetic module in the real one's shape: redact.ts imports ArchiveError from dashboard.ts beside it. */
+const MODULE = {
+  "redact.ts": [
+    'import { ArchiveError } from "./dashboard.ts";',
+    'export const REDACTION_RULE = "synthetic_redaction_v1";',
+    "export function redactTranscript(messages) {",
+    '  if (!Array.isArray(messages)) throw new ArchiveError("not_a_list");',
+    '  return messages.map((m) => ({ kept: { ...m, content: String(m.content).replaceAll("CAPABILITY", "[cut]") }, rule: null, split: false, withheld: false, urls_stripped: 0 }));',
+    "}",
+    "",
+  ].join("\n"),
+  "dashboard.ts": 'export class ArchiveError extends Error { constructor(readonly code: string) { super(code); } }\n',
+};
+const PIN: RedactionPin = {
+  rule: "synthetic_redaction_v1", data_commit: "0".repeat(40), entry: "redact.ts",
+  files: Object.entries(MODULE).map(([file, text]) => ({ file, sha256: sha(text) })),
+};
+
+/** A fake control plane route: checks the box's relay signature exactly as the intake does, then answers. */
+function fakeCp(tenant: string, secret: string, serve: () => { status: number; body: unknown }) {
+  const calls: { method: string; path: string; ok: boolean }[] = [];
+  const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const h = new Headers(init?.headers);
+    const ts = h.get("x-relay-ts") ?? "";
+    const want = createHmac("sha256", Buffer.from(secret, "utf8")).update(`${init?.method}\n${url.pathname}\n${ts}\n${sha(Buffer.alloc(0))}`, "utf8").digest("hex");
+    const ok = h.get("x-relay-id") === tenant && h.get("x-relay-sig") === want && init?.body === undefined;
+    calls.push({ method: String(init?.method), path: url.pathname, ok });
+    if (!ok) return new Response(JSON.stringify({ code: "unauthorized" }), { status: 401 });
+    const r = serve();
+    return new Response(JSON.stringify(r.body), { status: r.status });
+  }) as typeof fetch;
+  return { fetchFn, calls };
+}
+const files = (over: Record<string, string> = {}) => ({ rule: PIN.rule, data_commit: PIN.data_commit,
+  files: Object.entries({ ...MODULE, ...over }).map(([name, text]) => ({ name, sha256: sha(text), b64: Buffer.from(text).toString("base64") })) });
+
+function box() {
+  const home = scratch();
+  const tenant = randomUUID();
+  const secret = randomBytes(32).toString("hex");
+  const relay = { base: "https://connector.test", id: tenant, secret };
+  return { home, tenant, secret, relay };
+}
+
+test("a good module: fetched over the relay signature (GET, no body), each file checked against the pin, written, and used: the pusher sends only redacted text", async () => {
+  const b = box();
+  const cp = fakeCp(b.tenant, b.secret, () => ({ status: 200, body: files() }));
+  expect(await installRedaction({ relay: b.relay, home: b.home, fetchFn: cp.fetchFn, clock: () => NOW, pin: PIN })).toBe("installed");
+  expect(cp.calls).toEqual([{ method: "GET", path: REDACTION_ROUTE, ok: true }]);
+  expect(readdirSync(redactionDir(b.home)).sort()).toEqual(["dashboard.ts", "redact.ts"]);
+  // already there and matching: nothing fetched
+  expect(await installRedaction({ relay: b.relay, home: b.home, fetchFn: cp.fetchFn, clock: () => NOW, pin: PIN })).toBe("present");
+  expect(cp.calls.length).toBe(1);
+  const loaded = await loadRedaction(redactionDir(b.home), PIN);
+  if ("error" in loaded) throw new Error(loaded.error);
+  expect(loaded.rule).toBe("synthetic_redaction_v1");
+  // the pusher, with it: the capability is cut before anything leaves
+  const store = new FakeStore(b.home);
+  store.session({ id: "s-1", source: "discord" });
+  const tag = randomBytes(4).toString("hex");
+  store.add({ session_id: "s-1", role: "user", content: `synthetic CAPABILITY ${tag}`, timestamp: NOW / 1000 - 5 });
+  const intake = new FakeIntake(b.tenant, b.secret, () => NOW);
+  intake.grant("1");
+  const r = await pushRun({ home: b.home, post: signedPost(b.relay, intake.fetch, () => NOW), redaction: loaded, clock: () => NOW,
+    read: (h, mark, limit) => withStore(h, (s) => s.rowsAfter(mark, limit)), log: () => {} });
+  expect(r.code).toBe("done");
+  expect(intake.lines().map((l) => l.content)).toEqual([`synthetic [cut] ${tag}`]);
+  expect(intake.objects[0]!.redaction).toBe("synthetic_redaction_v1");
+  expect(intake.requests.some((q) => (q.plain ?? "").includes("CAPABILITY"))).toBe(false);
+  store.close();
+});
+
+test("a sha mismatch refuses: a served file that is not the pin's bytes writes nothing, and the pusher then sends nothing", async () => {
+  const b = box();
+  const cp = fakeCp(b.tenant, b.secret, () => ({ status: 200, body: files({ "redact.ts": `${MODULE["redact.ts"]}// changed\n` }) }));
+  expect(await installRedaction({ relay: b.relay, home: b.home, fetchFn: cp.fetchFn, clock: () => NOW, pin: PIN })).toBe("redaction_sha_mismatch");
+  expect(existsSync(redactionDir(b.home))).toBe(false);
+  expect(await loadRedaction(redactionDir(b.home), PIN)).toEqual({ error: "redaction_missing" });
+  // the answer's own sha256 field is never trusted: a file whose claimed hash matches the pin but whose bytes do not
+  const lying = files();
+  lying.files[0]!.b64 = Buffer.from("export const REDACTION_RULE = 'synthetic_redaction_v1'; export function redactTranscript(m) { return m.map((x) => ({ kept: x })); }\n").toString("base64");
+  const cp2 = fakeCp(b.tenant, b.secret, () => ({ status: 200, body: lying }));
+  expect(await installRedaction({ relay: b.relay, home: b.home, fetchFn: cp2.fetchFn, clock: () => NOW, pin: PIN })).toBe("redaction_sha_mismatch");
+  // installed, then a file changed on disk: the pusher's load refuses it (mutant: the pusher sends with a mismatched sha)
+  const cp3 = fakeCp(b.tenant, b.secret, () => ({ status: 200, body: files() }));
+  expect(await installRedaction({ relay: b.relay, home: b.home, fetchFn: cp3.fetchFn, clock: () => NOW, pin: PIN })).toBe("installed");
+  appendFileSync(join(redactionDir(b.home), "redact.ts"), "export const changed = 1;\n");
+  expect(await loadRedaction(redactionDir(b.home), PIN)).toEqual({ error: "redaction_pin_mismatch" });
+  appendFileSync(join(redactionDir(b.home), "dashboard.ts"), "\n");
+  expect(await loadRedaction(redactionDir(b.home), PIN)).toEqual({ error: "redaction_pin_mismatch" });
+});
+
+test("a missing module refuses: nothing installed, a cp that answers 503 or another key, a file left out of the answer, a link in place of the directory", async () => {
+  const b = box();
+  expect(await loadRedaction(redactionDir(b.home), PIN)).toEqual({ error: "redaction_missing" });
+  const down = fakeCp(b.tenant, b.secret, () => ({ status: 503, body: { code: "redaction_unavailable" } }));
+  expect(await installRedaction({ relay: b.relay, home: b.home, fetchFn: down.fetchFn, clock: () => NOW, pin: PIN })).toBe("redaction_http_503");
+  const other = fakeCp(b.tenant, randomBytes(32).toString("hex"), () => ({ status: 200, body: files() }));
+  expect(await installRedaction({ relay: b.relay, home: b.home, fetchFn: other.fetchFn, clock: () => NOW, pin: PIN })).toBe("redaction_http_401");
+  const half = files();
+  half.files = half.files.filter((f) => f.name === "redact.ts");
+  const partial = fakeCp(b.tenant, b.secret, () => ({ status: 200, body: half }));
+  expect(await installRedaction({ relay: b.relay, home: b.home, fetchFn: partial.fetchFn, clock: () => NOW, pin: PIN })).toBe("redaction_answer_invalid");
+  const thrown = (async () => { throw new TypeError("connect ECONNREFUSED"); }) as unknown as typeof fetch;
+  expect(await installRedaction({ relay: b.relay, home: b.home, fetchFn: thrown, clock: () => NOW, pin: PIN })).toBe("redaction_fetch_failed");
+  expect(existsSync(redactionDir(b.home))).toBe(false);
+  const elsewhere = scratch();
+  symlinkSync(elsewhere, redactionDir(b.home));
+  const good = fakeCp(b.tenant, b.secret, () => ({ status: 200, body: files() }));
+  expect(await installRedaction({ relay: b.relay, home: b.home, fetchFn: good.fetchFn, clock: () => NOW, pin: PIN })).toBe("redaction_write_failed");
+  expect(readdirSync(elsewhere)).toEqual([]);
+  // a module that names another rule set is refused too
+  const wrongRule = { ...PIN, rule: "archive_redaction_v4" };
+  const d = scratch();
+  for (const [name, text] of Object.entries(MODULE)) writeFileSync(join(d, name), text);
+  expect(await loadRedaction(d, wrongRule)).toEqual({ error: "redaction_rule_mismatch" });
+});
+
+test("the real pin: two files, the rule the cp serves, the signature the pusher's own (sign over GET and no bytes)", () => {
+  expect(REDACTION_PIN.rule).toBe("archive_redaction_v5");
+  expect(REDACTION_PIN.files.map((f) => f.file)).toEqual(["redact.ts", "dashboard.ts"]);
+  for (const f of REDACTION_PIN.files) expect(f.sha256).toMatch(/^[0-9a-f]{64}$/);
+  const secret = randomBytes(32).toString("hex");
+  const want = createHmac("sha256", Buffer.from(secret, "utf8")).update(`GET\n${REDACTION_ROUTE}\n1\n${sha(Buffer.alloc(0))}`, "utf8").digest("hex");
+  expect(sign(secret, "GET", REDACTION_ROUTE, "1", Buffer.alloc(0))).toBe(want);
+  expect(readMark(scratch())).toEqual({ mark: 0, intervals: [] });
+});

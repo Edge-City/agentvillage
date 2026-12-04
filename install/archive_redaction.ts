@@ -2,31 +2,48 @@
  * The redaction seam (Discord spec v2.2 D15 "Redaction before the offer", 7.5b, T-A20). Every row the pusher sends
  * passes the data repo's own redaction (agentvillage-data `src/archive/redact.ts`, rule set `archive_redaction_v5`:
  * signed capabilities in Index and portal links cut, one-time sign-in links cut, compaction summaries dropped, the
- * village-memory profile dropped), from a byte copy of that module vendored at a pinned version in
- * `install/vendor/archive-redact/` (with `dashboard.ts`, the one class the module imports, `ArchiveError`).
+ * village-memory profile dropped). That module is private and is never in this public repo, in any branch (lead
+ * ANSWER L73733). The box gets it at install from the control plane, over the channel it already authenticates on
+ * (the archive intake's relay signature: `archive_redaction_install.ts`), into `$HERMES_HOME/archive-redact/`.
  *
- * The copy is used only when its bytes hash to REDACTION_PIN.sha256 and it names REDACTION_PIN.rule. Otherwise the
- * seam answers an error code, and the pusher sends no row: it still offers (an offer carries no text) and still
- * discards what an answer does not take, but a batch with rows to send is held, its mark unmoved, until a copy that
- * passes is in the overlay. Nothing is ever sent unredacted.
+ * REDACTION_PIN below is the image's manifest of it: each file's sha256 (a hash, not the code). The module is used
+ * only when every file's bytes hash to its pin and it names REDACTION_PIN.rule; the bytes that were hashed are the
+ * bytes loaded (copied into a fresh private directory first, so a file changed after the check is never imported).
+ * Otherwise the seam answers an error code and the pusher sends no row: it still offers (an offer carries no text)
+ * and still discards what an answer does not take, but a batch with rows to send is held, its mark unmoved. Text
+ * leaves the box redacted, never raw.
  */
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-/** The data repo's module at data main 627594c9 (3 Dec 2026), its sha256 and the rule set it names. */
-export const REDACTION_PIN = Object.freeze({
-  file: "redact.ts",
-  data_commit: "627594c99e4f28b4f251c0ea60518c7fed3e0a7c",
-  data_path: "src/archive/redact.ts",
-  sha256: "ad1bba455838d10edb36495e9168b35c93988735d1b134f433832b69b26e1771",
+import { hermesHome } from "./paths";
+
+export interface RedactionPin {
+  rule: string;
+  data_commit: string;
+  /** The file the module is imported from; it imports the others beside it. */
+  entry: string;
+  files: readonly { file: string; sha256: string }[];
+}
+
+/** The data repo's module at data main 627594c9 (3 Dec 2026), as the control plane serves it (its archive-redaction-module.js PIN). */
+export const REDACTION_PIN: RedactionPin = Object.freeze({
   rule: "archive_redaction_v5",
+  data_commit: "627594c99e4f28b4f251c0ea60518c7fed3e0a7c",
+  entry: "redact.ts",
+  files: Object.freeze([
+    Object.freeze({ file: "redact.ts", sha256: "ad1bba455838d10edb36495e9168b35c93988735d1b134f433832b69b26e1771" }),
+    Object.freeze({ file: "dashboard.ts", sha256: "0ce5a812e318e75318b8179f48b3966596a739659957b0404a98953880b0c487" }),
+  ]),
 });
 
-export const REDACTION_VENDOR_DIR = join(dirname(fileURLToPath(import.meta.url)), "vendor", "archive-redact");
+/** Where the install step puts the module, under the home. */
+export const REDACTION_REL = "archive-redact";
+export const redactionDir = (home: string = hermesHome()): string => join(home, REDACTION_REL);
 
-/** One message's decision, as the vendored `redactTranscript` returns it (only the fields the pusher reads). */
+/** One message's decision, as `redactTranscript` returns it (only the fields the pusher reads). */
 export interface RedactionDecision {
   kept: Record<string, unknown> | null;
   rule: string | null;
@@ -42,23 +59,40 @@ export interface Redaction {
 
 export type RedactionUnavailable = "redaction_missing" | "redaction_pin_mismatch" | "redaction_rule_mismatch" | "redaction_load_failed";
 
-/** The vendored module, checked against its pin, or why not. */
-export async function loadRedaction(dir: string = REDACTION_VENDOR_DIR): Promise<Redaction | { error: RedactionUnavailable }> {
-  const path = join(dir, REDACTION_PIN.file);
-  let bytes: Buffer;
-  try {
-    bytes = readFileSync(path);
-  } catch {
-    return { error: "redaction_missing" };
+const sha256hex = (b: Buffer): string => createHash("sha256").update(b).digest("hex");
+
+/** Each pinned file's bytes from `dir`, checked against its pin, or why not. */
+export function readPinned(dir: string, pin: RedactionPin = REDACTION_PIN): Map<string, Buffer> | { error: "redaction_missing" | "redaction_pin_mismatch" } {
+  const out = new Map<string, Buffer>();
+  for (const f of pin.files) {
+    let bytes: Buffer;
+    try {
+      bytes = readFileSync(join(dir, f.file));
+    } catch {
+      return { error: "redaction_missing" };
+    }
+    if (sha256hex(bytes) !== f.sha256) return { error: "redaction_pin_mismatch" };
+    out.set(f.file, bytes);
   }
-  if (createHash("sha256").update(bytes).digest("hex") !== REDACTION_PIN.sha256) return { error: "redaction_pin_mismatch" };
+  return out;
+}
+
+/** The installed module, checked against its pin, or why not. */
+export async function loadRedaction(dir: string = redactionDir(), pin: RedactionPin = REDACTION_PIN): Promise<Redaction | { error: RedactionUnavailable }> {
+  const files = readPinned(dir, pin);
+  if (!(files instanceof Map)) return files;
+  // Import the bytes that were hashed: a fresh private copy, removed once the module is loaded.
+  const copy = mkdtempSync(join(tmpdir(), "av-archive-redact-"));
   let mod: { REDACTION_RULE?: unknown; redactTranscript?: unknown };
   try {
-    mod = await import(path);
+    for (const [name, bytes] of files) writeFileSync(join(copy, name), bytes, { mode: 0o600, flag: "wx" });
+    mod = await import(join(copy, pin.entry));
   } catch {
     return { error: "redaction_load_failed" };
+  } finally {
+    rmSync(copy, { recursive: true, force: true });
   }
-  if (mod.REDACTION_RULE !== REDACTION_PIN.rule || typeof mod.redactTranscript !== "function") return { error: "redaction_rule_mismatch" };
+  if (mod.REDACTION_RULE !== pin.rule || typeof mod.redactTranscript !== "function") return { error: "redaction_rule_mismatch" };
   const transcript = mod.redactTranscript as (m: readonly Record<string, unknown>[]) => RedactionDecision[];
-  return { rule: REDACTION_PIN.rule, transcript: (messages) => transcript(messages) };
+  return { rule: pin.rule, transcript: (messages) => transcript(messages) };
 }
