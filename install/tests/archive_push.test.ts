@@ -717,6 +717,47 @@ test("S2 (review-b): while another pusher holds the lock, neither the watcher no
   expect(b.mark()).toBe(2);
 });
 
+test("the switch and relay-only are read again before each batch, trigger attempt and watcher push: when either turns false nothing more is sent and the watcher ends (mutant: checked only at start)", async () => {
+  // Between batches: 600 rows are two batches; the switch goes off after the first.
+  const a = box();
+  a.store.session({ id: "s-1", source: "discord" });
+  for (let i = 0; i < 600; i += 1) a.store.add({ session_id: "s-1", role: "user", content: `row ${i}`, timestamp: sec(NOW) - 600 });
+  a.intake.grant("90");
+  let checks = 0;
+  const r = await pushRun(a.ctx({ stillOn: () => (checks += 1) <= 2 })); // at the run's start and before batch 1
+  expect([r.code, r.batches, a.mark(), a.intake.objects.length]).toEqual(["archive_push_off", 1, 500, 1]);
+  // A trigger with the switch off: no lock, no lease, nothing sent.
+  let leases = 0;
+  const t = await trigger({ ...a.ctx({ stillOn: () => false }), lease: async () => { leases += 1; return "ok" as LeaseAnswer; }, sleep: async () => {} }, "turn");
+  expect([t.code, leases, a.intake.objects.length]).toEqual(["archive_push_off", 0, 1]);
+  // The watcher: on for its first push, then the box stops being relay-only; the store grows; the watcher ends.
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  b.intake.grant("91");
+  let on = true;
+  let poll = 0;
+  const pushedAt: number[] = [];
+  const growth = [1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2];
+  await watch({
+    ...b.ctx({ stillOn: () => on }), polls: 40, lease: async () => "ok",
+    sleep: async (ms) => {
+      b.clock.now += ms;
+      poll += 1;
+      if (pushedAt.length === 1) on = false;
+      const want = growth[poll] ?? 2;
+      while (withStore(b.home, (s) => s.maxId()) < want) b.store.add({ session_id: "s-1", role: "user", content: words("w"), timestamp: sec(b.clock.now) });
+    },
+    maxId: (h) => withStore(h, (s) => s.maxId()),
+    post: async (path, body) => {
+      if (path.endsWith("rows")) pushedAt.push(poll);
+      return signedPost(b.relay, b.intake.fetch, () => b.clock.now)(path, body);
+    },
+  });
+  expect(pushedAt.length).toBe(1);
+  expect(b.mark()).toBe(1);
+  expect(poll).toBeLessThan(40); // it returned, not ran out its polls
+});
+
 test("the command: refused off, as root and with no relay key; on, it pushes", async () => {
   const b = box();
   const env = { AV_ARCHIVE_PUSH: "1", GATEWAY_RELAY_URL: "wss://c.example/relay", GATEWAY_RELAY_ID: b.relay.id, GATEWAY_RELAY_SECRET: b.relay.secret };

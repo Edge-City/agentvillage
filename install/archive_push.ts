@@ -581,6 +581,12 @@ export interface PushContext {
   /** The store read (default: archive_store.ts readStore, in a child process). */
   read?: (home: string, mark: number, limit: number) => StoreRow[];
   log?: (line: string) => void;
+  /**
+   * The switch and relay-only, read again before each batch, each trigger attempt and each watcher push (the running
+   * command passes `archivePushOn(env, home)`; `.env` can change under a long-lived watcher). False: nothing more is
+   * sent (`archive_push_off`), and the watcher ends. Absent (tests): always on.
+   */
+  stillOn?: () => boolean;
 }
 
 const defaultRead = (home: string, mark: number, limit: number): StoreRow[] => {
@@ -644,6 +650,8 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     return answer;
   };
 
+  const off = (): boolean => ctx.stillOn !== undefined && !ctx.stillOn();
+  if (off()) return finish({ code: "archive_push_off", retryable: false, batches });
   if (opts.emptyOffer) {
     const a = await offer({ from_mark: state.mark, to_mark: state.mark, sessions: [] });
     if (!("take" in a)) return finish(a);
@@ -653,6 +661,7 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
 
   let limit = MAX_ROWS;
   while (batches < MAX_BATCHES_PER_RUN) {
+    if (off()) return finish({ code: "archive_push_off", retryable: false, batches });
     let rows: StoreRow[];
     try {
       rows = read(ctx.home, state.mark, limit);
@@ -757,6 +766,7 @@ export async function trigger(deps: TriggerDeps, kind: "start" | "turn"): Promis
   let last: RunResult = { code: "lock_busy", retryable: true, batches: 0 };
   for (let attempt = 0; attempt <= RETRY_MS.length; attempt += 1) {
     if (attempt > 0) await sleep(RETRY_MS[attempt - 1]!);
+    if (deps.stillOn && !deps.stillOn()) return { code: "archive_push_off", retryable: false, batches: 0, attempts: attempt, lease };
     const lock = await waitLock(deps.home, deps.lockWaitMs ?? 0, sleep, clock);
     if (!lock) {
       last = { code: "lock_busy", retryable: false, batches: 0 };
@@ -847,6 +857,7 @@ export async function watch(deps: WatchDeps): Promise<void> {
     if (max > readMark(deps.home).mark && now - grewAt >= TURN_QUIET_MS && now >= nextAt) {
       // The lock first, then the lease (review-b S2): a poll that finds another pusher at work takes no lease, so the
       // trigger's one lease is taken when it really runs, never once per 5 s poll while it waits.
+      if (deps.stillOn && !deps.stillOn()) return; // the switch went off, or the box is no longer relay-only: the watcher ends
       let r: RunResult;
       const lock = tryFileLock(join(ownDir(deps.home, "state"), "archive.lock"));
       if (!lock) r = { code: "lock_busy", retryable: false, batches: 0 };
@@ -859,6 +870,7 @@ export async function watch(deps: WatchDeps): Promise<void> {
           lock.release();
         }
       }
+      if (r.code === "archive_push_off") return;
       if (r.code === "lock_busy") nextAt = now + WATCH_POLL_MS;
       else if (r.code === "more") { nextAt = now; continuing = true; }
       else if (r.code === "held_young") { nextAt = r.holdUntilMs ?? now + 600_000; attempt = 0; }
@@ -909,9 +921,10 @@ export async function runArchiveCommand(argv: string[], env: NodeJS.ProcessEnv =
   }
   const redaction = "error" in loaded ? null : loaded;
   if ("error" in loaded) console.error(`archive-push: redaction code=${loaded.error}`);
-  const deps: TriggerDeps = { home, post: signedPost(relay), redaction, lockWaitMs: command === "start" ? START_LOCK_WAIT_MS : 0 };
+  const deps: TriggerDeps = { home, post: signedPost(relay), redaction, lockWaitMs: command === "start" ? START_LOCK_WAIT_MS : 0,
+    stillOn: () => archivePushOn(env, home) };
   const r = await trigger(deps, command === "start" ? "start" : "turn");
-  const out = { ok: !r.retryable && !r.code.startsWith("http_") && !["network", "answer_invalid", "receipt_invalid"].includes(r.code), code: r.code, batches: r.batches, attempts: r.attempts };
+  const out = { ok: !r.retryable && !r.code.startsWith("http_") && !["network", "answer_invalid", "receipt_invalid", "archive_push_off"].includes(r.code), code: r.code, batches: r.batches, attempts: r.attempts };
   if (command === "start" && !rest.includes("--no-watch")) {
     const watcher = tryFileLock(join(ownDir(home, "state"), "archive.watch"));
     if (watcher) {

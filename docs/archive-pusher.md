@@ -11,7 +11,11 @@ writes the batch to the archive bucket encrypted to the research estate's key, a
 env), never from `$HERMES_HOME/.env`, and only on a relay-only box (`GATEWAY_RELAY_URL` set in the process
 environment, `GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS` unset both there and in `$HERMES_HOME/.env`, which Hermes loads over
 its environment). Off, nothing changes: the installer writes nothing for the pusher, and `bun install/sleep.ts wake`
-prints and does exactly what it did before.
+prints and does exactly what it did before. The `.env` side is read failing closed: the overlay does not parse `.env` as
+python-dotenv does, so only the name's absence, or exactly one plain `GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=` line in a
+file with no unterminated quote, counts as unset; any other form (quoted, exported, spaced, a second assignment, a
+multi-line value) turns the pusher off. Both are read again before each batch, each retry and each watcher push: when
+either turns false nothing more is sent and the watcher ends.
 
 **The relay key.** The pusher signs with the box's relay enrolment pair, `GATEWAY_RELAY_ID` and `GATEWAY_RELAY_SECRET`,
 read where the control plane puts them and where Hermes's relay adapter reads them: `$HERMES_HOME/.env` (the control

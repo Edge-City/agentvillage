@@ -4,7 +4,7 @@
  * nothing and imports no pusher module, and the installer reaches no archive module at all.
  */
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -21,23 +21,45 @@ test("the switch: on only for a truthy AV_ARCHIVE_PUSH in the process environmen
   expect(relayOnly({ ...RELAY, GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS: " " })).toBe(true);
 });
 
-test("S3 (review-b): GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS in $HERMES_HOME/.env (which Hermes loads over its environment) also turns the switch off; the switch word itself is never read from .env", () => {
+test("S3 (review-b): GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS in $HERMES_HOME/.env (which Hermes loads over its environment) also turns the switch off, read failing closed; the switch word itself is never read from .env (mutant: .env ignored)", () => {
   const home = mkdtempSync(join(tmpdir(), "av-test-archive-option-"));
   try {
     const on = { ...RELAY, [ARCHIVE_PUSH_ENV]: "1" };
     expect(archivePushOn(on, home)).toBe(true); // no .env
+    const N = "GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS";
     for (const [text, want] of [
-      ["GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true\n", false],
-      ["export GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=telegram # direct again\n", false],
-      ["GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true\nGATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=\n", true], // last wins: blank
-      ["GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=\nOTHER=1\n", true],
-      ["AV_ARCHIVE_PUSH=0\n", true], // the switch is the process environment's
+      [`${N}=true\n`, false],
+      [`export ${N}=telegram # direct again\n`, false],
+      [`${N}=\nOTHER=1\n`, true], // the one form read as unset: a plain blank line
+      [`${N}=\r\nOTHER=1\r\n`, true],
+      ["AV_ARCHIVE_PUSH=0\nOTHER='x'\n", true], // the name absent; the switch is the process environment's
+      ["OTHER=\"a\nb\"\n", true], // a multi-line value, but the name nowhere: nothing can set it
+      // Every other form refuses, whatever our reader would make of it (python-dotenv may read it as set):
+      [`${N}=true\n${N}=\n`, false], // a second assignment, last blank
+      [`${N}=\n${N}=\n`, false],
+      [`'${N}'=true\n`, false], // a quoted key
+      [`"${N}"=\n`, false],
+      [`export ${N}=\n`, false],
+      [` ${N}=\n`, false],
+      [`${N} =\n`, false],
+      [`${N}= \n`, false],
+      [`${N}=''\n`, false],
+      [`${N}=""\n`, false],
+      [`${N}="\ntrue"\n`, false], // a multi-line quoted value
+      [`OTHER="a\n${N}=\n"\n`, false], // the clean line inside another key's multi-line value
+      [`${N}=\nOTHER="unterminated\n`, false], // an unterminated quote anywhere
+      [`# ${N}=true\n${N}=\n`, false],
+      [`\uFEFF${N}=\n`, false],
     ] as const) {
       writeFileSync(join(home, ".env"), text);
       expect([text, archivePushOn(on, home), relayOnly(RELAY, home)]).toEqual([text, want, want]);
     }
     writeFileSync(join(home, ".env"), "AV_ARCHIVE_PUSH=1\n");
     expect(archivePushOn(RELAY, home)).toBe(false);
+    // A .env that exists but cannot be read (here a directory): refused.
+    rmSync(join(home, ".env"));
+    mkdirSync(join(home, ".env"));
+    expect(archivePushOn(on, home)).toBe(false);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
