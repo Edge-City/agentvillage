@@ -60,9 +60,11 @@ with no text, the sessions of the rows that could be sent. On `take` the pusher 
 of the listed sessions, off `skip_platforms`, redacted, gzip and base64, with `plain_sha`; everything else in the batch
 is discarded. There is no lower bound in time: a new research agreement reaches the resident's own still-held
 conversations before it and across earlier withdrawals (Carter's A137; the spec's 4 Dec consolidation, item 6), and
-the paired control plane answers `reach_from: null`. A non-null `reach_from` (an answer from an intake built to the
-earlier "reach stops at the last withdrawal" rule, or under a brief whose text limits time) is honoured, rows before
-it left out, and so are `withdrawn_gaps` (under a brief whose own text keeps withdrawn time out of research, Agent
+the paired control plane answers `reach_from: null`, except after a withdrawal whose deletion of the research copies the
+control plane records as executed: then what that deletion removed does not come back (lead ANSWER of 4 Dec, S5), and
+the take carries `reach_from` = that withdrawal's instant + 1 ms, so the rewind sends nothing at or before it. A
+non-null `reach_from` (that, an answer from an intake built to the earlier "reach stops at the last withdrawal" rule,
+or under a brief whose text limits time) is honoured, rows before it left out, and so are `withdrawn_gaps` (under a brief whose own text keeps withdrawn time out of research, Agent
 Village's av2 notice): rows inside a gap are left out. The pusher never widens an answer it was given. What keeps an old consent from being widened is the control plane's brief-version gate
 (`skip_platforms`) and its consent check at rows, not the pusher. On `wait` it discards only rows older than `settle_s` and
 holds the rest until they are that old. At a take naming a consent interval it has not seen, it rewinds the mark to

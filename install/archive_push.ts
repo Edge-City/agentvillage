@@ -30,8 +30,9 @@
  *   the image's pin; with no matching copy nothing is sent), and gzip, base64, with `plain_sha`. Everything else in
  *   the batch is discarded when the answer arrives. `reach_from`: null means no bound, and the paired cp always
  *   answers null (A137, the spec's 4 Dec 02:47Z consolidation item 6: a new agreement reaches the resident's own
- *   still-held material past any withdrawal). A non-null one (an older intake's answer, errata 21:22Z (2), or a
- *   brief whose text limits time) is honoured: rows before it are not sent. `withdrawn_gaps` (a brief whose text keeps
+ *   still-held material past any withdrawal). A non-null one (an older intake's answer, errata 21:22Z (2), a
+ *   brief whose text limits time, or, lead ANSWER L74148 S5, an executed withdrawal deletion: the cp answers that
+ *   withdrawal's instant + 1 ms, so nothing at or before it returns) is honoured: rows before it are not sent. `withdrawn_gaps` (a brief whose text keeps
  *   withdrawn intervals out, Agent Village's av2 notice) are honoured too: rows inside one are not sent. That conditional filter is kept on purpose (Codex L73687): removing it
  *   would widen an answer given under the old wording.
  * - A11 (errata (5), RULED L73293, this lane's first test): a `user` row is sent only when the pusher can show it is

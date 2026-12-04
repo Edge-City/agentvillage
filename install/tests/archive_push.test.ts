@@ -326,6 +326,31 @@ test("reach_from non-null (an answer from an intake built to the superseded rule
   expect(b.mark()).toBe(2);
 });
 
+test("S5 (lead ANSWER L74148): after an executed withdrawal deletion the cp bounds the regrant's take by reach_from = the withdrawal instant + 1 ms; the rewind sends nothing at or before that instant, the mark moves past it", async () => {
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  const W = NOW - 3600_000; // the withdrawal instant, in ms
+  const before = words("before-withdrawal");
+  const atW = words("at-the-withdrawal-instant");
+  const out = words("while-withdrawn");
+  b.store.add({ session_id: "s-1", role: "user", content: before, timestamp: sec(W) - 600 });
+  b.store.add({ session_id: "s-1", role: "assistant", content: atW, timestamp: sec(W) });
+  b.store.add({ session_id: "s-1", role: "user", content: out, timestamp: sec(W) + 600 });
+  b.intake.grant("70");
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect(b.intake.lines().map((l) => l.content)).toEqual([before, atW, out]);
+  // Withdrawn; the estate's deletion of the research copies executed; then a new grant: the cp's archive-reach.js (iii).
+  b.intake.withdraw();
+  b.intake.grant("71", "r2-brief", new Date(W + 1).toISOString());
+  const fresh = words("after-regrant");
+  b.store.add({ session_id: "s-1", role: "user", content: fresh, timestamp: sec(NOW) - 30 });
+  expect((await pushRun(b.ctx(), { emptyOffer: true })).code).toBe("done");
+  const underG2 = b.intake.objects.filter((o) => o.interval === "71").flatMap((o) => o.lines.map((l) => l.content));
+  // The rewind ran (the row after the instant goes again under the new grant), but nothing at or before W returns.
+  expect(underG2).toEqual([out, fresh]);
+  expect(readMark(b.home)).toEqual({ mark: 4, intervals: ["70", "71"] });
+});
+
 test("T-A14's brief change: a second grant under an R2 brief: the rewind, and the marks the first grant answered are answered afresh under the second; Discord rows are sent", async () => {
   const b = box();
   b.store.session({ id: "d-1", source: "discord" }).session({ id: "c-1", source: "telegram", chat_type: "dm" });
