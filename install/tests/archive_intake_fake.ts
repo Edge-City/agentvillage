@@ -57,6 +57,13 @@ export class FakeIntake {
    */
   dmPlatforms: string[] | null = ["discord", "telegram", "whatsapp", "whatsapp_cloud", "slack", "signal", "mattermost", "matrix", "sms", "dingtalk", "feishu",
     "wecom", "weixin", "bluebubbles", "qqbot", "yuanbao"];
+  /**
+   * The DM proof (lead RULED L74580; cp archive-intake.js proveDm), as the cp does it: a line typed `dm`, or off Discord,
+   * is kept only when its platform is in `provable` and `recorded` holds "<platform>\n<the session's chat id from the
+   * body's dm_chats>" (the relay's channel_conversations); others are refused per row, counted in the fresh receipt
+   * (left_out, unproven_sessions) and not stored; a stored receipt carries no such keys. null: no proof (a cp without it).
+   */
+  dmProof: { provable: string[]; recorded: Set<string> } | null = null;
 
   constructor(tenant: string, secret: string, clock: () => number) {
     this.tenant = tenant;
@@ -70,6 +77,12 @@ export class FakeIntake {
 
   withdraw(): void {
     this.open = null;
+  }
+
+  /** The relay records a direct conversation (relay-outbound.js note), for the DM proof. */
+  recordDm(platform: string, chat: string): void {
+    this.dmProof ??= { provable: ["discord"], recorded: new Set() };
+    this.dmProof.recorded.add(`${platform}\n${chat}`);
   }
 
   /** Every line the estate holds, in object order. */
@@ -189,11 +202,37 @@ export class FakeIntake {
       if ((answer.take.withdrawn_gaps ?? []).some((g) => ts >= Date.parse(g.from) && ts < Date.parse(g.to))) return [422, { code: "row_in_withdrawn_gap" }, plain];
       last = m.id as number;
     }
-    const object = `c/popup/${this.tenant}/delta.${from}-${to}.i${grant}.${b.plain_sha}.jsonl.gz.age`; // the cp's name: one object per grant (cp 1686a27d)
-    this.objects.push({ from, to, interval: answer.take.interval_id, redaction: String(b.redaction), redactionSha: rsha, lines });
-    const receipt = { acked_through: to, kept: lines.length, plain_sha: b.plain_sha, object };
-    this.batches.set(key, { plainSha: String(b.plain_sha), receipt });
-    return [200, receipt, plain];
+    let kept = lines;
+    let keptSha = String(b.plain_sha);
+    let dm: Record<string, unknown> = {};
+    if (this.dmProof) {
+      const chats = b.dm_chats ?? {};
+      if (!chats || typeof chats !== "object" || Array.isArray(chats)
+        || Object.entries(chats).some(([sid, c]) => !SESSION.test(sid) || typeof c !== "string" || !/^-?[A-Za-z0-9_.:@]{1,64}$/.test(c))) return [400, { code: "dm_chats_invalid" }, plain];
+      const text = plain.split("\n").filter(Boolean);
+      const left: Record<string, number> = {};
+      const unproven = new Set<string>();
+      const keep: number[] = [];
+      lines.forEach((m, i) => {
+        if (!(m.chat_type === "dm" || m.platform !== "discord")) return void keep.push(i);
+        if (!this.dmProof!.provable.includes(m.platform as string)) return void (left.dm_platform_unprovable = (left.dm_platform_unprovable ?? 0) + 1);
+        const chat = (chats as Record<string, string>)[m.session_id as string];
+        if (chat !== undefined && this.dmProof!.recorded.has(`${m.platform}\n${chat}`)) return void keep.push(i);
+        left.dm_unproven = (left.dm_unproven ?? 0) + 1;
+        unproven.add(m.session_id as string);
+      });
+      if (keep.length !== lines.length) {
+        dm = { left_out: left, unproven_sessions: [...unproven].sort() };
+        if (!keep.length) return [200, { acked_through: to, kept: 0, ...dm }, plain];
+        kept = keep.map((i) => lines[i]!);
+        keptSha = sha(keep.map((i) => `${text[i]}\n`).join(""));
+      }
+    }
+    const object = `c/popup/${this.tenant}/delta.${from}-${to}.i${grant}.${keptSha}.jsonl.gz.age`; // the cp's name: one object per grant (cp 1686a27d)
+    this.objects.push({ from, to, interval: answer.take.interval_id, redaction: String(b.redaction), redactionSha: rsha, lines: kept });
+    const receipt = { acked_through: to, kept: kept.length, plain_sha: keptSha, object };
+    this.batches.set(key, { plainSha: keptSha, receipt });
+    return [200, { ...receipt, ...dm }, plain];
   }
 }
 

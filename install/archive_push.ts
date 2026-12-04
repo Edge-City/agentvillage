@@ -50,6 +50,18 @@
  *   (`sleep.ts hold`) is taken on the FIRST attempt of a trigger only; `busy` from it: nothing this time. A failure
  *   (no network, 5xx, 408, 409, 429) is retried at 30 s, then 2 minutes, then left for the next trigger; any other
  *   refusal is left for the next trigger. The mark never moves on a failure.
+ * - THE DM PROOF (lead RULED L74580; cp archive-intake.js proveDm): the control plane admits a row of a session typed
+ *   `dm`, and any row off Discord, only when its own relay recorded that conversation (Discord only; Telegram DM rows
+ *   are refused, `dm_platform_unprovable`). Each rows request carries `dm_chats`, every DM session's chat id once (Hermes
+ *   `sessions.chat_id`, archive_store.ts), beside the plain rows and never in a line: lines are stored as sent. The
+ *   refusal is per row: the receipt names the unproven sessions (`unproven_sessions`) and counts by code (`left_out`),
+ *   tallied into the status; the mark moves past the whole batch, so no later row waits on an unrecorded conversation.
+ *   Each unproven session with a chat id is HELD in the mark file (`held`: first and last refused ids), written before
+ *   the mark moves, and each later run's CATCH-UP offers its rows again (alone, at marks of their own, catchUpMarks)
+ *   until a receipt admits them, i.e. once the relay has recorded the conversation: that is how a conversation's
+ *   earlier rows come back. A stored receipt (an answer replayed for marks already written) names no session: if its
+ *   `kept` is short of the rows sent, every DM session sent with a chat id is held (over-send, never lose; repeats are
+ *   the estate's to drop). A new interval's rewind re-sends from the store's start and empties the list.
  * - Each line carries `lineage_root`, the root of its session's parent_session_id chain (archive_store.ts lineageRoot,
  *   lead ANSWER L74302 (3)), and `lineage_cut: true` when that walk broke (counted in the status). Each rows request
  *   carries `redaction_sha`, the module sha of the redaction module that made it (archive_redaction.ts); the paired cp
@@ -97,6 +109,12 @@ export const MAX_BATCHES_PER_RUN = 40;
 export const START_LOCK_WAIT_MS = 300_000;
 /** Seen intervals kept in the mark file. */
 export const MAX_INTERVALS = 50;
+/** DM sessions whose rows the control plane could not prove yet, kept in the mark file for the catch-up (the oldest dropped past it). */
+export const MAX_HELD_DM = 100;
+/** Catch-up batches a run sends at most (held sessions still unproven go to the back of the list). */
+export const CATCHUP_PER_RUN = 4;
+/** Marks a catch-up tries when the first are a written batch's (catchUpMarks). */
+export const CATCHUP_MARK_TRIES = 4;
 
 /**
  * A11: the platforms whose `user` rows the box can show are its resident's own. Discord: the connector routes by
@@ -130,6 +148,8 @@ const SESSION_RE = /^[A-Za-z0-9_.:@-]{1,128}$/;
 const PLATFORM_RE = /^[a-z][a-z0-9_]{0,31}$/;
 const CHAT_TYPE_RE = /^[a-z_]{1,32}$/;
 const INTERVAL_RE = /^[0-9]{1,19}$/;
+/** A session's chat id as the rows body's dm_chats carries it (the cp's CHAT_ID). */
+const CHAT_ID_RE = /^-?[A-Za-z0-9_.:@]{1,64}$/;
 const sha256hex = (b: Buffer | string): string => createHash("sha256").update(b).digest("hex");
 /** Store errors a later attempt may not meet (a busy store, one no gateway has open yet, a read past its time). */
 const STORE_RETRYABLE: ReadonlySet<string> = new Set(["store_busy", "store_unopenable", "store_timeout"]);
@@ -252,28 +272,45 @@ function readSmall(path: string, max = 64 * 1024): string | null {
   }
 }
 
+/**
+ * A DM session the control plane did not prove yet (the DM proof, lead RULED L74580): its rows in [f, t] at or below
+ * the mark were refused `dm_unproven` and are offered again by the catch-up until a receipt admits them.
+ */
+export interface HeldDm { s: string; f: number; t: number }
+
 export interface MarkState {
   mark: number;
   /** Consent intervals seen in a take, oldest first; the last is the current one. */
   intervals: string[];
+  /** DM sessions held for the catch-up, oldest first (absent in the file when none). */
+  held?: HeldDm[];
 }
+
+const heldValid = (h: unknown): h is HeldDm => {
+  const x = h as HeldDm;
+  return !!x && typeof x === "object" && typeof x.s === "string" && SESSION_RE.test(x.s) && Number.isSafeInteger(x.f) && Number.isSafeInteger(x.t) && x.f >= 1 && x.f <= x.t;
+};
 
 export function readMark(home: string): MarkState {
   const raw = readSmall(join(home, MARK_REL));
   if (raw === null) return { mark: 0, intervals: [] };
   try {
-    const v = JSON.parse(raw) as { v?: unknown; mark?: unknown; intervals?: unknown };
+    const v = JSON.parse(raw) as { v?: unknown; mark?: unknown; intervals?: unknown; held?: unknown };
     if (v.v === 1 && Number.isSafeInteger(v.mark) && (v.mark as number) >= 0 && Array.isArray(v.intervals)
-      && v.intervals.every((i) => typeof i === "string" && INTERVAL_RE.test(i))) return { mark: v.mark as number, intervals: v.intervals as string[] };
+      && v.intervals.every((i) => typeof i === "string" && INTERVAL_RE.test(i))
+      && (v.held === undefined || (Array.isArray(v.held) && v.held.every(heldValid)))) {
+      return { mark: v.mark as number, intervals: v.intervals as string[], ...(Array.isArray(v.held) && v.held.length ? { held: v.held as HeldDm[] } : {}) };
+    }
   } catch {
-    // a mark that does not read starts again from the store's start: the estate drops repeats
+    // a mark that does not read starts again from the store's start: the estate drops repeats (held rows are re-sent too)
   }
   return { mark: 0, intervals: [] };
 }
 
 export function writeMark(home: string, state: MarkState): void {
   ownDir(home, "state");
-  writeAtomic(join(home, MARK_REL), `${JSON.stringify({ v: 1, mark: state.mark, intervals: state.intervals.slice(-MAX_INTERVALS) })}\n`);
+  const held = state.held ?? [];
+  writeAtomic(join(home, MARK_REL), `${JSON.stringify({ v: 1, mark: state.mark, intervals: state.intervals.slice(-MAX_INTERVALS), ...(held.length ? { held } : {}) })}\n`);
 }
 
 const pidAlive = (pid: number): boolean => {
@@ -391,12 +428,21 @@ export interface Status {
    */
   relay_refused: Record<string, number>;
   last_relay_refusal: { code: string; at: string } | null;
+  /**
+   * The DM proof (lead RULED L74580): DM sessions held for the catch-up now (rows the control plane refused
+   * `dm_unproven`, offered again each run until admitted), and rows the catch-up got admitted, since the status began.
+   * The refusals themselves are counted in left_out (dm_unproven, dm_platform_unprovable; dm_refused_unknown when a
+   * stored receipt was short and named none).
+   */
+  dm_held: number;
+  dm_admitted_late: number;
 }
 
 function readStatus(home: string, now: Date): Status {
   const day = now.toISOString().slice(0, 10);
   const blank: Status = { v: 1, day, batches_today: 0, messages_today: 0, bytes_today: 0, oldest_take_unreceipted_at: null, last_offer_at: null,
-    last_answer: null, last_receipt_at: null, last_error: null, start_offers: 0, rewinds: 0, mark: 0, left_out: {}, lineage_cut: 0, store_refused: {}, relay_refused: {}, last_relay_refusal: null };
+    last_answer: null, last_receipt_at: null, last_error: null, start_offers: 0, rewinds: 0, mark: 0, left_out: {}, lineage_cut: 0, store_refused: {}, relay_refused: {}, last_relay_refusal: null,
+    dm_held: 0, dm_admitted_late: 0 };
   const raw = readSmall(join(home, STATUS_REL));
   let s: Status = blank;
   try {
@@ -474,7 +520,19 @@ export interface Batch {
   leftOut: Record<string, number>;
   /** False when there is no pinned redaction: then nothing is sent. */
   redacted: boolean;
+  /**
+   * The DM proof (lead RULED L74580): each DM session's chat id (Hermes `sessions.chat_id`), once per session, for the
+   * rows request's `dm_chats`, beside the plain rows and never in a line. A DM session with no chat id has none here
+   * and the control plane refuses its rows.
+   */
+  dmChats: Record<string, string>;
 }
+
+/**
+ * Whether the control plane proves a line against its relay's record (archive-intake.js needsDmProof): a row of a session
+ * typed `dm`, and any row off Discord (the box sends no other there).
+ */
+export const needsDmProof = (l: { platform: string; chat_type?: string }): boolean => l.chat_type === "dm" || l.platform !== "discord";
 
 /**
  * A11 (errata 21:22Z (5), RULED L73293): whether a `user` row is shown to be the resident's own. Not when Hermes
@@ -568,6 +626,12 @@ export function formBatch(rows: StoreRow[], from: number, redaction: Redaction |
     const why = reason.get(row.id);
     if (why) out(why);
   }
+  const dmChats: Record<string, string> = {};
+  const chatOf = new Map(rows.map((r) => [r.session_id, r.chat_id ?? null]));
+  for (const l of lines) {
+    const chat = chatOf.get(l.session_id);
+    if (needsDmProof(l) && typeof chat === "string" && CHAT_ID_RE.test(chat)) dmChats[l.session_id] = chat;
+  }
   const bySession = new Map<string, OfferSession>();
   for (const l of lines) {
     const s = bySession.get(l.session_id);
@@ -580,7 +644,7 @@ export function formBatch(rows: StoreRow[], from: number, redaction: Redaction |
       s.newest_at = Math.max(s.newest_at, l.timestamp);
     }
   }
-  return { from, to, rows: rows.filter((r) => r.id <= to), lines, sessions: [...bySession.values()], leftOut, redacted: redaction !== null };
+  return { from, to, rows: rows.filter((r) => r.id <= to), lines, sessions: [...bySession.values()], leftOut, redacted: redaction !== null, dmChats };
 }
 
 // ── the wire ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -665,6 +729,20 @@ export function signedPost(relay: Relay, fetchFn: typeof fetch = fetch, clock: (
 
 const RETRYABLE_STATUS = new Set([408, 409, 429]);
 
+/**
+ * The marks of a catch-up batch (the DM proof): (first row - 1, last row] of the held session's rows it carries, or, on
+ * try `k` after the control plane answered a written batch's stored receipt for those marks (a batch of the forward pass
+ * can have had exactly them), marks no earlier try used: the from mark lowered by k, and past 0 the to mark raised.
+ * Neither ever cuts the rows sent: every line stays in (from, to].
+ */
+export function catchUpMarks(from: number, to: number, k: number): [number, number] {
+  const back = Math.min(k, from);
+  return [from - back, to + (k - back)];
+}
+
+/** A receipt as the pusher reads it. */
+interface Receipt { acked_through?: unknown; kept?: unknown; plain_sha?: unknown; left_out?: unknown; unproven_sessions?: unknown }
+
 export interface RunResult {
   /** done: nothing past the mark; more: the batch cap; held_*: rows kept for later; else an error code. */
   code: string;
@@ -720,6 +798,7 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
   let batches = 0;
   const finish = (r: RunResult): RunResult => {
     status.mark = state.mark;
+    status.dm_held = (state.held ?? []).length;
     status.last_error = r.retryable || !["done", "more", "held_young"].includes(r.code) ? r.code : null;
     writeStatus(ctx.home, status);
     log(`archive-push: run code=${r.code} batches=${r.batches}`);
@@ -740,6 +819,7 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     if (state.intervals[state.intervals.length - 1] === id) return "current";
     if (state.intervals.includes(id)) return "stale";
     const moved = state.mark > 0;
+    // a rewind re-sends every row from the store's start under the new grant: no session is held any more
     state = { mark: 0, intervals: [...state.intervals, id].slice(-MAX_INTERVALS) };
     writeMark(ctx.home, state);
     if (!moved) return "current"; // already at the store's start: this answer is the new interval's
@@ -756,6 +836,73 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     status.last_offer_at = new Date(clock()).toISOString();
     status.last_answer = answer.take ? "take" : "wait";
     return answer;
+  };
+
+  // ── the DM proof (lead RULED L74580): held sessions and the receipt's answer ──
+  const heldOf = (): HeldDm[] => state.held ?? [];
+  const setHeld = (held: HeldDm[]) => {
+    let h = held;
+    if (h.length > MAX_HELD_DM) {
+      // past the cap the sessions held longest go (their rows stay out, counted)
+      status.left_out.dm_held_dropped = (status.left_out.dm_held_dropped ?? 0) + (h.length - MAX_HELD_DM);
+      h = h.slice(h.length - MAX_HELD_DM);
+    }
+    state = { ...state, held: h };
+    writeMark(ctx.home, state);
+  };
+  /** Hold `sessions`' rows among `sent` (only a session with a chat id: one without can never be proven). */
+  const hold = (sent: Line[], sessions: Set<string>, dmChats: Record<string, string>) => {
+    const held = [...heldOf()];
+    for (const sid of sessions) {
+      if (!dmChats[sid]) continue;
+      const ids = sent.filter((l) => l.session_id === sid).map((l) => l.id);
+      if (!ids.length) continue;
+      const i = held.findIndex((h) => h.s === sid);
+      if (i >= 0) held[i] = { s: sid, f: Math.min(held[i]!.f, ...ids), t: Math.max(held[i]!.t, ...ids) };
+      else held.push({ s: sid, f: Math.min(...ids), t: Math.max(...ids) });
+    }
+    setHeld(held);
+  };
+  /**
+   * The sessions a receipt for `sent` leaves unproven. A fresh receipt with any row refused names them
+   * (`unproven_sessions`) and counts the refusals by code (`left_out`, tallied when `count`). A receipt without the list
+   * (a stored one, answered again for marks already written, or a control plane without the proof) whose `kept` is short
+   * of the lines sent: every DM session sent with a chat id, as the rows it refused cannot be told apart (over-send,
+   * never lose: a row admitted twice is a repeat the estate drops).
+   */
+  const unprovenIn = (receipt: Receipt, sent: Line[], dmChats: Record<string, string>, count: boolean): Set<string> => {
+    const list = receipt.unproven_sessions;
+    if (Array.isArray(list) && list.every((x) => typeof x === "string")) {
+      const left = receipt.left_out;
+      if (count && left && typeof left === "object") {
+        for (const [k, n] of Object.entries(left as Record<string, unknown>)) {
+          if (/^dm_[a-z_]{1,36}$/.test(k) && Number.isSafeInteger(n) && (n as number) > 0) status.left_out[k] = (status.left_out[k] ?? 0) + (n as number);
+        }
+      }
+      return new Set(list as string[]);
+    }
+    const kept = receipt.kept as number;
+    if (kept < sent.length) {
+      if (count) status.left_out.dm_refused_unknown = (status.left_out.dm_refused_unknown ?? 0) + (sent.length - kept);
+      return new Set(sent.filter((l) => dmChats[l.session_id]).map((l) => l.session_id));
+    }
+    return new Set();
+  };
+  /** The rows request: the plain lines, and each DM session's chat id once (dm_chats), beside them and never in them. */
+  const postRows = (from: number, to: number, grant: string, sent: Line[], dmChats: Record<string, string>, plain: Buffer) => {
+    const chats = Object.fromEntries(Object.entries(dmChats).filter(([sid]) => sent.some((l) => l.session_id === sid)));
+    return ctx.post(ROWS_PATH, {
+      from_mark: from, to_mark: to, grant, plain_sha: sha256hex(plain), redaction: ctx.redaction!.rule,
+      redaction_sha: ctx.redaction!.sha, gz: gzipSync(plain).toString("base64"), ...(Object.keys(chats).length ? { dm_chats: chats } : {}),
+    });
+  };
+  const counted = (receipt: Receipt, plain: Buffer) => {
+    if ((receipt.kept as number) > 0) {
+      status.batches_today += 1;
+      status.messages_today += receipt.kept as number;
+      status.bytes_today += plain.length;
+      status.last_receipt_at = new Date(clock()).toISOString();
+    }
   };
 
   let offCode: string | null = null;
@@ -792,6 +939,79 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     if (!("take" in a)) return finish(a);
     status.start_offers += 1;
     if (a.take) interval(a.take.interval_id);
+  }
+
+  /**
+   * THE CATCH-UP (the DM proof, lead RULED L74580: a conversation's earlier rows are admitted once the relay records it).
+   * Each run, before the delta, the held sessions are offered again, the oldest first, at most CATCHUP_PER_RUN batches:
+   * a held session's rows in [f, t] at or below the mark, read from the store again (from f - 1) and nothing else, at the
+   * marks catchUpMarks gives, offered, then sent under the take with their chat id. A receipt that admits them moves the
+   * session's f past the batch (gone once past t); one that still refuses it puts the session at the back of the list,
+   * not tried again this run.
+   * The mark never moves here. A stored receipt for other rows (the marks were a written batch's: no unproven list and
+   * another plain_sha) is answered by other marks, up to CATCHUP_MARK_TRIES. No grant open, a new or a stale interval,
+   * or an error ends the catch-up for this run (a new interval has rewound to the store's start: nothing is held then).
+   */
+  const catchUp = async (): Promise<RunResult | null> => {
+    let sent = 0;
+    let reads = 0;
+    let k = 0;
+    const rest = (h: HeldDm, f: number) => setHeld(f > h.t ? heldOf().slice(1) : [{ ...h, f }, ...heldOf().slice(1)]);
+    const refused = new Set<string>(); // sessions still unproven this run: each is tried once a run
+    const toBack = () => { const [h, ...more] = heldOf(); refused.add(h!.s); setHeld([...more, h!]); k = 0; };
+    while (heldOf().length && sent < CATCHUP_PER_RUN && reads < MAX_BATCHES_PER_RUN && batches < MAX_BATCHES_PER_RUN) {
+      if (off()) return finish(offResult());
+      const h = heldOf()[0]!;
+      if (refused.has(h.s)) break; // every held session tried this run
+      const top = Math.min(h.t, state.mark);
+      if (h.f > top) { setHeld(heldOf().slice(1)); continue; }
+      let rows: StoreRow[];
+      try {
+        rows = read(ctx.home, h.f - 1, MAX_ROWS);
+      } catch (err) {
+        return storeEnd(err);
+      }
+      reads += 1;
+      const pick = rows.filter((r) => r.session_id === h.s && r.id >= h.f && r.id <= top);
+      if (!pick.length) { // none of its rows in this window (or none left in the store): past it
+        rest(h, rows.length ? rows[rows.length - 1]!.id + 1 : top + 1);
+        continue;
+      }
+      const batch = formBatch(pick, pick[0]!.id - 1, ctx.redaction);
+      if (!batch.lines.length) { rest(h, batch.to + 1); continue; }
+      const [from, to] = catchUpMarks(batch.from, batch.to, k);
+      const a = await offer({ from_mark: from, to_mark: to, sessions: batch.sessions });
+      if (!("take" in a)) return finish(a);
+      batches += 1;
+      sent += 1;
+      if (!a.take || interval(a.take.interval_id) !== "current") return null;
+      const send = takenLines(batch, a);
+      if (!send.length) { rest(h, batch.to + 1); k = 0; continue; } // this grant takes none of them: as the delta would
+      if (!batch.redacted) return finish({ code: "held_redaction_unavailable", retryable: false, batches });
+      const plain = Buffer.from(send.map((l) => `${JSON.stringify(l)}\n`).join(""), "utf8");
+      const res = await postRows(from, to, a.take.interval_id, send, batch.dmChats, plain);
+      if ("error" in res) return finish({ code: "network", retryable: true, batches });
+      if (res.status !== 200) return finish({ code: httpCode(res), retryable: res.status >= 500 || RETRYABLE_STATUS.has(res.status), batches });
+      const receipt = res.body as Receipt | null;
+      if (!receipt || receipt.acked_through !== to || typeof receipt.kept !== "number") return finish({ code: "receipt_invalid", retryable: false, batches });
+      if (!Array.isArray(receipt.unproven_sessions) && receipt.plain_sha !== sha256hex(plain)) {
+        k += 1; // another batch's stored receipt: these marks were written; other marks
+        if (k >= CATCHUP_MARK_TRIES) toBack();
+        continue;
+      }
+      k = 0;
+      counted(receipt, plain);
+      if (unprovenIn(receipt, send, batch.dmChats, false).has(h.s)) toBack();
+      else {
+        status.dm_admitted_late += receipt.kept;
+        rest(h, batch.to + 1);
+      }
+    }
+    return null;
+  };
+  if (heldOf().length) {
+    const ended = await catchUp();
+    if (ended) return ended;
   }
 
   let limit = MAX_ROWS;
@@ -845,23 +1065,19 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     if (!batch.redacted) return finish({ code: "held_redaction_unavailable", retryable: false, batches });
     status.oldest_take_unreceipted_at ??= new Date(clock()).toISOString();
     const plain = Buffer.from(send.map((l) => `${JSON.stringify(l)}\n`).join(""), "utf8");
-    const res = await ctx.post(ROWS_PATH, {
-      from_mark: batch.from, to_mark: batch.to, grant: a.take.interval_id, plain_sha: sha256hex(plain), redaction: ctx.redaction!.rule,
-      redaction_sha: ctx.redaction!.sha, gz: gzipSync(plain).toString("base64"),
-    });
+    const res = await postRows(batch.from, batch.to, a.take.interval_id, send, batch.dmChats, plain);
     if ("error" in res) return finish({ code: "network", retryable: true, batches });
     if (res.status !== 200) return finish({ code: httpCode(res), retryable: res.status >= 500 || RETRYABLE_STATUS.has(res.status), batches });
-    const receipt = res.body as { acked_through?: unknown; kept?: unknown } | null;
+    const receipt = res.body as Receipt | null;
     if (!receipt || receipt.acked_through !== batch.to || typeof receipt.kept !== "number") return finish({ code: "receipt_invalid", retryable: false, batches });
+    // The DM proof: rows the control plane refused as unproven are held (in the mark file, written before the mark moves)
+    // and offered again by the catch-up; the mark moves past them, so no later row waits on an unrecorded conversation.
+    const unproven = unprovenIn(receipt, send, batch.dmChats, true);
+    if (unproven.size) hold(send, unproven, batch.dmChats);
     move(batch.to, "receipt");
     tally(status, batch.leftOut);
     status.lineage_cut = (status.lineage_cut ?? 0) + send.filter((l) => l.lineage_cut).length;
-    if (receipt.kept > 0) {
-      status.batches_today += 1;
-      status.messages_today += receipt.kept;
-      status.bytes_today += plain.length;
-      status.last_receipt_at = new Date(clock()).toISOString();
-    }
+    counted(receipt, plain);
   }
   return finish({ code: "more", retryable: false, batches });
 }
