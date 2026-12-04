@@ -133,6 +133,36 @@ with open(os.path.join(net, "unix")) as handle:
 for line in found:
     print(line)'
 
+# The supervisor's pidfile against the processes: <proc> (/proc in the container; a test runs it on copies), the file,
+# then the entry point's argv. Exactly one process whose cmdline is that argv (found through <proc>, never assumed to be
+# pid 1: on a host with its own init it is not), and the file holds that pid and one newline. Prints `ok` or what is
+# wrong.
+SUPERVISOR_PID_PY='import os, sys
+proc, path, want = sys.argv[1], sys.argv[2], [arg.encode() for arg in sys.argv[3:]]
+found = []
+for name in os.listdir(proc):
+    if not name.isdigit():
+        continue
+    try:
+        with open(os.path.join(proc, name, "cmdline"), "rb") as handle:
+            argv = handle.read().split(b"\0")
+    except OSError:
+        continue
+    if argv[-1:] == [b""]:
+        argv = argv[:-1]
+    if argv == want:
+        found.append(int(name))
+if len(found) != 1:
+    print("%d processes run the entry point, not 1: %s" % (len(found), sorted(found)))
+    sys.exit(0)
+try:
+    with open(path, "rb") as handle:
+        got = handle.read(64)
+except OSError:
+    print("missing")
+    sys.exit(0)
+print("ok" if got == b"%d\n" % found[0] else "it holds %r, not the entry point pid %d" % (got[:40], found[0]))'
+
 # The two Hermes patches' own markers, each written once by its patch: the shell_hooks patch's comment line
 # (box-image/vendor/hermes-shell-hooks-fail-closed.py, MARKER) and the Telegram patch's (patch_telegram_conflict.py,
 # PATCH_MARKER). A test holds both equal to the scripts'. A base with upstream's Telegram fix has no marker and the
@@ -150,6 +180,10 @@ COMMUNITY_JSON='{"version": 1, "audience_id": "agentvillage/imagecheck", "share_
 POLICY_JSON='{"version": 1, "enabled": ["daily_digest"]}'
 # approvald's PATH, the supervisor's own (APPROVALD_PATH).
 APPROVALD_PATH='/usr/local/bin:/usr/bin:/bin'
+# The supervisor's pidfile (PID_FILE) and the image's entry point, word by word (a test holds both equal to
+# supervisor.py's and the Dockerfile's ENTRYPOINT).
+PID_FILE='/run/av-supervisor.pid'
+ENTRY_POINT='/usr/bin/python3 -I /opt/av-box/supervisor.py'
 # The supervisor's HOLD line for an unprovisioned volume, its exit on the image's STOPSIGNAL (SIGINT: 128 + 2) and
 # its refusal (78).
 HOLD_LINE='av-box: hold reason=store-missing'
@@ -380,7 +414,7 @@ wait_stopped() {
 }
 
 # THE START's checks, in the order they print: when its `docker run` fails, each prints one FAILED line.
-START_CHECKS='start_hold start_running start_community_file start_policy_file start_home start_agent_env_on_volume start_no_listener start_stop'
+START_CHECKS='start_hold start_running start_community_file start_policy_file start_pidfile start_home start_agent_env_on_volume start_no_listener start_stop'
 
 # As the control plane starts a box on a fresh volume, with no capability added: the community pair, sleep mode on,
 # one job, and an empty anonymous volume at /home/hermes that Docker does not fill from the image (volume-nocopy),
@@ -432,6 +466,23 @@ else
       failed "$1" "docker exec failed: $(err_tail)"
     fi
   done
+
+  # The supervisor's pidfile, which the host's go signal reads (supervisor.py write_pidfile): root's and 0644, owner
+  # and mode in one read, then its content against the one process that runs the entry point, found by its command
+  # line through /proc as root (SUPERVISOR_PID_PY): pid 1 under plain docker, but not assumed.
+  # shellcheck disable=SC2086 # $ENTRY_POINT is the entry point's plain words, split on purpose
+  if got=$(docker exec -u 0 "$cid" /usr/bin/stat -c '%U %a' "$PID_FILE" 2>"$work/err"); then
+    if [ "$got" != "root 644" ]; then
+      failed start_pidfile "$PID_FILE is '$got' (owner and mode; want 'root 644')"
+    elif word=$(docker exec -u 0 "$cid" /usr/bin/python3 -I -c "$SUPERVISOR_PID_PY" /proc "$PID_FILE" $ENTRY_POINT \
+      2>"$work/err"); then
+      if [ "$word" = ok ]; then ok start_pidfile; else failed start_pidfile "$PID_FILE: $word"; fi
+    else
+      failed start_pidfile "docker exec failed: $(err_tail)"
+    fi
+  else
+    failed start_pidfile "$PID_FILE cannot be read (missing?): $(err_tail)"
+  fi
 
   # The fresh volume's top, root's 0755 when mounted, is hermes's and 0700 after the start, owner and mode in one
   # read, and the supervisor says it handed it over (ensure_home): so the check passes on the hand-over itself, not

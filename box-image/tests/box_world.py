@@ -143,6 +143,34 @@ if cfg.get("stop_at_restart"):
         os.kill(os.getpid(), signal.SIGTERM)
         return real_allow(self, now)
     sup.RestartWindow.allow = allow
+if cfg.get("pidfile_seen"):
+    # The hook for "the pidfile is written after arm()": the write, wrapped, records the handlers it finds installed
+    # (by their names), the wake-up fd, what the write returned and what the file then held.
+    import signal
+    seen_file = Path(cfg["pidfile_seen"])
+    real_write = sup.write_pidfile
+    def write_pidfile(path):
+        handlers = {}
+        for name in ("SIGUSR1", "SIGTERM", "SIGINT", "SIGCHLD"):
+            handler = signal.getsignal(getattr(signal, name))
+            handlers[name] = getattr(handler, "__name__", str(handler))
+        fd = signal.set_wakeup_fd(-1)
+        signal.set_wakeup_fd(fd, warn_on_full_buffer=False)
+        returned = real_write(path)
+        try:
+            content = Path(path).read_text()
+        except OSError:
+            content = None
+        seen_file.write_text(json.dumps({**handlers, "wakeup_fd": fd, "returned": returned, "content": content}))
+        return returned
+    sup.write_pidfile = write_pidfile
+if cfg.get("raise_in_main"):
+    # The hook for "an exception leaves main": the first one-time check raises what main does not catch.
+    def named_list(*_args):
+        raise RuntimeError("raised by the test")
+    sup.named_list = named_list
+if cfg.get("umask") is not None:
+    os.umask(cfg["umask"])
 sys.exit(sup.main([sys.argv[1], *sys.argv[3:]]))
 """
 
@@ -318,6 +346,14 @@ class World:
         self.hold_hook = False
         self.stop_at_restart = False
         self.reuse_pid = False
+        # The supervisor's pidfile: not written unless a test names a path (PID_FILE stays /run's, and PID_FILE_UID
+        # root's, so this unprivileged run skips it); named, it is written for this uid unless the test says not.
+        self.pidfile = None
+        self.pidfile_as_this_uid = True
+        self.pidfile_seen = False
+        self.pidfile_seen_file = self.stubs / "pidfile-seen.json"
+        self.raise_in_main = False
+        self.umask = None
         self.proc = None
 
     # The volume's contents, as the control plane would provision them.
@@ -368,6 +404,16 @@ class World:
             cfg["reuse_pid"] = str(self.stubs / "reuse.json")
         if self.hold_hook:
             cfg["hold_ready_until_approvald_exits"] = str(self.stubs)
+        if self.pidfile is not None:
+            settings["PID_FILE"] = str(self.pidfile)
+            if self.pidfile_as_this_uid:
+                settings["PID_FILE_UID"] = os.geteuid()
+        if self.pidfile_seen:
+            cfg["pidfile_seen"] = str(self.pidfile_seen_file)
+        if self.raise_in_main:
+            cfg["raise_in_main"] = True
+        if self.umask is not None:
+            cfg["umask"] = self.umask
         return cfg
 
     def gateway_command(self, mode="stay"):
