@@ -44,6 +44,9 @@ It owns two children, started in this order: approvald (the approval daemon's la
     goes to a root-owned file the plugins read and the agent cannot write (write_community). Without both: 78.
   - The community's job list (AV_COMMUNITY_JOBS from the host env, never passed on) goes to a root-owned policy
     file beside it, as AV_SLEEP_MODE says (write_policy). Sleep mode on and a malformed list: 78.
+  - The pidfile (PID_FILE, root's, 0644): its pid, written as root once SIGUSR1 is handled and before the checks,
+    removed on every way out of main, so the host's go signal finds the supervisor without assuming pid 1. A
+    failed write is one line and the box goes on (write_pidfile).
   - On Fly (v3 O1b), as root, after the home and before HOLD: the suspend-only proxy for Fly's machine socket
     (setup_fly_proxy). Fly's socket at /.fly/api is bind-mounted onto FLY_REAL in a folder only root can reach; a
     socket the supervisor makes (root, the gateway user's group, 0660) is bind-mounted over /.fly/api, and the proxy
@@ -186,6 +189,16 @@ SOCKET = "/run/av-approvald/serve.sock"
 #: TMPDIR and the env file it sources. The pin is made once per supervisor and detached on the way out.
 STORE_PIN = "/run/av-approvald-store"
 STORE_PIN_MODE = 0o755
+#: THE SUPERVISOR'S PIDFILE: this process's pid in decimal and one newline, root's, 0644, in the root-owned /run.
+#: The control plane sends SIGUSR1 to the pid it reads here: on a host that runs its own init the image's entry
+#: point is not pid 1. A pointer, not a proof: the reader still checks the process (argv, exe, uid 0) before it
+#: signals. Written as soon as SIGUSR1 is handled and removed on every way out of main; a supervisor killed by
+#: SIGKILL leaves it, which is why the reader checks. Like the paths above, only a test that imports the module
+#: points it elsewhere.
+PID_FILE = "/run/av-supervisor.pid"
+#: Written only by a supervisor running as this uid (root, in the image); any other skips it, silently. Only a test
+#: that imports the module sets it to its own uid.
+PID_FILE_UID = 0
 #: mount(2) and umount2(2) flags (Linux).
 MS_BIND = 4096
 MNT_DETACH = 2
@@ -319,6 +332,45 @@ def _replace_file(path, body):
     finally:
         os.close(fd)
     os.replace(temp, path)
+
+
+def write_pidfile(path=PID_FILE):
+    """This process's pid and one newline to `path` (_replace_file: a root file in the root-owned /run, 0644 whatever
+    the umask, a fresh temp renamed over the name, so a file left there by an earlier process, or a link, is replaced
+    and never followed). Returns the pid written. A failed write never stops the box: one line, the temp and any file
+    at the name removed (a stale pid is never left to be read), and None; the control plane then finds the
+    supervisor by its process match."""
+    path = Path(path)
+    pid = os.getpid()
+    try:
+        _replace_file(path, f"{pid}\n")
+    except OSError as err:
+        log(f"pidfile {path}: not written ({errno.errorcode.get(err.errno, err.errno)})")
+        for leftover in (path.with_name(f".{path.name}.tmp"), path):
+            try:
+                leftover.unlink()
+            except OSError:
+                pass
+        return None
+    return pid
+
+
+def remove_pidfile(pid, path=PID_FILE):
+    """Remove `path` on the way out, only from the process that wrote it (`pid`, write_pidfile's answer: a forked
+    child that fails before its exec must never remove it) and only while it still holds that pid (another
+    process's file, or a link, is left as it is). Best effort: an error is ignored."""
+    if pid is None or os.getpid() != pid:
+        return
+    try:
+        fd = os.open(path, FILE_FLAGS)
+        try:
+            held = os.read(fd, 64)
+        finally:
+            os.close(fd)
+        if held == f"{pid}\n".encode("ascii"):
+            os.unlink(path)
+    except OSError:
+        pass
 
 
 def sleep_mode_on(host_env):
@@ -1241,6 +1293,17 @@ class RestartWindow:
 def main(argv):
     events = Events()
     events.arm()  # first: a SIGUSR1 before this point would end the supervisor
+    # The pidfile next, before anything that can take time or fail: its presence means SIGUSR1 is handled from now
+    # on, so it is never written before arm() (the signal's default action would end the supervisor).
+    written = write_pidfile(PID_FILE) if os.geteuid() == PID_FILE_UID else None
+    try:
+        return supervise(events, argv)
+    finally:
+        remove_pidfile(written, PID_FILE)  # on every way out: a return, sys.exit, an exception
+
+
+def supervise(events, argv):
+    """Everything after the signals and the pidfile: the one-time checks, HOLD, the pin, then the children."""
     command = argv[1:] or DEFAULT_COMMAND
     try:  # THE ONE-TIME CHECKS: never run again
         env = child_env(os.environ, named_list())

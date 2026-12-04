@@ -25,12 +25,13 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { clearDeadLock } from "../install_attempt";
+import { clearDeadLock, UNPARSEABLE_LOCK_MAX_AGE_MS } from "../install_attempt";
 
 const REPO = join(import.meta.dir, "..", "..");
 const INSTALL = join(REPO, "install", "install.ts");
@@ -87,7 +88,7 @@ function installEnv(extra: Record<string, string> = {}): Record<string, string |
     AV_TEST_IMAGE_REF_FILE: join(aux, "OVERLAY_REF"),
     ...extra,
   };
-  for (const key of ["AV_APPROVAL_ENABLED", "AV_RECALL_ENABLED", "HERMES_TIMEZONE", "AV_APPROVAL_HERMES_PYTHON", "AV_GATE_NONCE", "AV_TEST_PROC_ROOT", "AV_TEST_INSTALL_THROW", "AV_TEST_INSTALL_REJECT"]) {
+  for (const key of ["AV_APPROVAL_ENABLED", "AV_RECALL_ENABLED", "HERMES_TIMEZONE", "AV_APPROVAL_HERMES_PYTHON", "AV_GATE_NONCE", "AV_TEST_PROC_ROOT", "AV_TEST_INSTALL_THROW", "AV_TEST_INSTALL_REJECT", "AV_TEST_KILL_ERROR"]) {
     if (!(key in extra)) delete env[key];
   }
   return env;
@@ -556,14 +557,6 @@ test("a lock whose holder is dead is taken over, with no marker or temp file lef
   expect(leftovers()).toEqual([]);
 }, 60_000);
 
-test("a lock that does not parse names no live holder and is taken over", () => {
-  mkdirSync(events, { mode: 0o700 });
-  writeFileSync(join(events, "install.lock"), "not json");
-  const out = run(["--attempt", "new-2"]);
-  expect(out.code).toBe(0);
-  expect(record()).toMatchObject({ attempt: "new-2", state: "succeeded" });
-}, 60_000);
-
 test("where /proc is absent, a live pid holds the lock: exit 4 with the holder's id, nothing changed", () => {
   mkdirSync(events, { mode: 0o700 });
   writeFileSync(join(events, "install.lock"), `${JSON.stringify({ attempt: "live-1", pid: process.pid, token: "t", started_at: "2026-12-01T00:00:00.000Z" })}\n`);
@@ -594,13 +587,164 @@ for (const [cmdline, live] of [
   }, 60_000);
 }
 
-test("with /proc, a pid with no /proc entry is dead: taken over", () => {
+test("with /proc, a live pid with no /proc entry cannot be identified: it holds the lock, exit 4 with its id, nothing changed", () => {
   const proc = join(aux, "proc");
   mkdirSync(proc);
   mkdirSync(events, { mode: 0o700 });
   writeFileSync(join(events, "install.lock"), `${JSON.stringify({ attempt: "live-3", pid: process.pid, token: "t", started_at: "2026-12-01T00:00:00.000Z" })}\n`);
+  const before = snapshot(home);
   const out = run(["--attempt", "new-5"], { AV_TEST_PROC_ROOT: proc });
-  expect(out.code).toBe(0);
+  expect(out).toEqual({ code: 4, stdout: runningLine("live-3"), stderr: "" });
+  expect(snapshot(home)).toEqual(before);
+}, 60_000);
+
+// ---- A holder that cannot be identified is alive: the lock is cleared only on a proven end ----
+//
+// Each holder is a real live process this test starts and ends by its saved pid; its /proc is a folder of
+// the test's (install_attempt_probe.ts runs the calls with it), so the same cases run on a Mac and on Linux.
+
+const PROBE = join(import.meta.dir, "install_attempt_probe.ts");
+const HOLDER_ATTEMPT = "held-1";
+const NOT_INSTALLER = "/bin/sleep\u000060\u0000";
+const INSTALLER = "/opt/av-box/bin/bun\u0000install/install.ts\u0000--attempt\u0000held-1\u0000";
+const asRoot = process.getuid?.() === 0;
+
+function probe(proc: string, args: string[], extra: Record<string, string> = {}): unknown {
+  const done = Bun.spawnSync(["bun", "--preload", PRELOAD, PROBE, ...args], {
+    cwd: REPO, env: installEnv({ AV_TEST_PROC_ROOT: proc, ...extra }), stdout: "pipe", stderr: "pipe",
+  });
+  expect({ code: done.exitCode, stderr: done.stderr.toString() }).toEqual({ code: 0, stderr: "" });
+  return JSON.parse(done.stdout.toString());
+}
+
+/** A live process for the test's body, ended by its saved pid (SIGTERM) however the body ends. */
+function withLiveHolder(body: (pid: number) => void): void {
+  const holder = Bun.spawn(["/bin/sleep", "60"], { stdout: "ignore", stderr: "ignore" });
+  children.push({ pid: holder.pid, exited: holder.exited });
+  try {
+    body(holder.pid);
+  } finally {
+    process.kill(holder.pid, "SIGTERM");
+  }
+}
+
+type CmdlineCase = "unreadable" | "absent" | "empty" | "past the bound" | "another program's" | "an installer's";
+
+/** The test's /proc, holding `pid`'s cmdline as `how` says. */
+function fakeProc(pid: number, how: CmdlineCase): string {
+  const proc = join(aux, "proc");
+  mkdirSync(proc);
+  if (how === "absent") return proc;
+  mkdirSync(join(proc, String(pid)));
+  const path = join(proc, String(pid), "cmdline");
+  const text = how === "empty" ? "" : how === "past the bound" ? `/bin/sleep\u0000${"6".repeat(1 << 16)}\u0000` : how === "an installer's" ? INSTALLER : NOT_INSTALLER;
+  writeFileSync(path, text);
+  if (how === "unreadable") chmodSync(path, 0o000);
+  return proc;
+}
+
+function holderLock(pid: number): string {
+  mkdirSync(events, { mode: 0o700 });
+  const raw = `${JSON.stringify({ attempt: HOLDER_ATTEMPT, pid, token: "t", started_at: "2026-12-01T00:00:00.000Z" })}\n`;
+  writeFileSync(join(events, "install.lock"), raw);
+  return raw;
+}
+
+const UNKNOWN_CMDLINES: [CmdlineCase, string][] = [
+  ["unreadable", `unreadable (mode 000${asRoot ? "; skipped: root reads it" : ""})`],
+  ["absent", "absent (no /proc entry: the holder went away mid-read)"],
+  ["empty", "empty (a zombie, or a process mid-exec)"],
+  ["past the bound", "past the 64 KiB bound (read, but not whole)"],
+];
+
+for (const [how, name] of UNKNOWN_CMDLINES) {
+  test.skipIf(how === "unreadable" && asRoot)(`a live holder whose cmdline is ${name} is alive: takeLock answers held: false with its id, the lock's bytes kept, no marker or temp file`, () => {
+    withLiveHolder((pid) => {
+      const proc = fakeProc(pid, how);
+      const raw = holderLock(pid);
+      expect(probe(proc, ["alive", String(pid)])).toBe(true);
+      expect(probe(proc, ["take", events])).toEqual({ held: false, attempt: HOLDER_ATTEMPT });
+      expect(readFileSync(join(events, "install.lock"), "utf8")).toBe(raw);
+      expect(leftovers()).toEqual([]);
+    });
+  }, 60_000);
+}
+
+test("control: a live holder whose cmdline is read whole and names another program is no installer: takeLock takes the lock", () => {
+  withLiveHolder((pid) => {
+    const proc = fakeProc(pid, "another program's");
+    holderLock(pid);
+    expect(probe(proc, ["alive", String(pid)])).toBe(false);
+    expect(probe(proc, ["take", events])).toMatchObject({ held: true });
+    expect(readJson(join(events, "install.lock"))).toMatchObject({ attempt: "probe-1" });
+    expect(leftovers()).toEqual([]);
+  });
+}, 60_000);
+
+test("control: a dead holder (kill answers ESRCH) is gone even where its old /proc entry names an installer: takeLock takes the lock", () => {
+  const dead = deadPid();
+  const proc = fakeProc(dead, "an installer's");
+  holderLock(dead);
+  expect(probe(proc, ["alive", String(dead)])).toBe(false);
+  expect(probe(proc, ["take", events])).toMatchObject({ held: true });
+  expect(readJson(join(events, "install.lock"))).toMatchObject({ attempt: "probe-1" });
+  expect(leftovers()).toEqual([]);
+}, 60_000);
+
+// The holder's cmdline is another program's, so only the kill's answer can make it alive.
+for (const [code, alive] of [["EINVAL", true], ["EIO", true], ["ESRCH", false], ["EPERM", false]] as const) {
+  test(`a kill that fails with ${code} ${alive ? "is no answer: the holder is alive and keeps the lock" : code === "ESRCH" ? "is a gone holder: the lock is taken" : "is someone else's live process, judged by its cmdline (another program's): the lock is taken"}`, () => {
+    withLiveHolder((pid) => {
+      const proc = fakeProc(pid, "another program's");
+      const raw = holderLock(pid);
+      const env = { AV_TEST_KILL_ERROR: code };
+      expect(probe(proc, ["alive", String(pid)], env)).toBe(alive);
+      const taken = probe(proc, ["take", events], env);
+      if (alive) {
+        expect(taken).toEqual({ held: false, attempt: HOLDER_ATTEMPT });
+        expect(readFileSync(join(events, "install.lock"), "utf8")).toBe(raw);
+      } else {
+        expect(taken).toMatchObject({ held: true });
+        expect(readJson(join(events, "install.lock"))).toMatchObject({ attempt: "probe-1" });
+      }
+      expect(leftovers()).toEqual([]);
+    });
+  }, 60_000);
+}
+
+for (const [how, name] of UNKNOWN_CMDLINES) {
+  test.skipIf(how === "unreadable" && asRoot)(`a takeover marker whose live maker's cmdline is ${name}: the clearer backs off, the lock keeps the dead bytes, the marker stays`, () => {
+    withLiveHolder((maker) => {
+      const proc = fakeProc(maker, how);
+      mkdirSync(events, { mode: 0o700 });
+      const lock = join(events, "install.lock");
+      const dead = `${JSON.stringify({ attempt: "old-5", pid: deadPid(), token: "t5" })}\n`;
+      const chain = `${lock}.takeover-${createHash("sha256").update(dead).digest("hex").slice(0, 32)}`;
+      const marker = `${JSON.stringify({ pid: maker })}\n`;
+      writeFileSync(lock, dead);
+      writeFileSync(chain, marker);
+      writeFileSync(join(aux, "dead.lock"), dead);
+      expect(probe(proc, ["clear", events, join(aux, "dead.lock")])).toBe(null);
+      expect([readFileSync(lock, "utf8"), readFileSync(chain, "utf8"), existsSync(`${chain}.1`)]).toEqual([dead, marker, false]);
+      expect(leftovers()).toEqual([chain.slice(events.length + 1)]);
+    });
+  }, 60_000);
+}
+
+test("control: a takeover marker whose live maker's cmdline names another program is passed over: the dead lock and the marker are removed", () => {
+  withLiveHolder((maker) => {
+    const proc = fakeProc(maker, "another program's");
+    mkdirSync(events, { mode: 0o700 });
+    const lock = join(events, "install.lock");
+    const dead = `${JSON.stringify({ attempt: "old-6", pid: deadPid(), token: "t6" })}\n`;
+    const chain = `${lock}.takeover-${createHash("sha256").update(dead).digest("hex").slice(0, 32)}`;
+    writeFileSync(lock, dead);
+    writeFileSync(chain, `${JSON.stringify({ pid: maker })}\n`);
+    writeFileSync(join(aux, "dead.lock"), dead);
+    expect(probe(proc, ["clear", events, join(aux, "dead.lock")])).toBe(null);
+    expect(existsSync(lock)).toBe(false);
+    expect(leftovers()).toEqual([]);
+  });
 }, 60_000);
 
 test("a lock naming the installer's own pid (a pid reused after a restart) is a dead holder, not install-running", () => {
@@ -615,14 +759,164 @@ test("a lock naming the installer's own pid (a pid reused after a restart) is a 
   expect(record()).toMatchObject({ attempt: "new-6", pid: done.pid, state: "succeeded" });
 }, 60_000);
 
-for (const pid of [0, -1, "123", null]) {
-  test(`a lock naming pid ${JSON.stringify(pid)} names no live holder and is taken over`, () => {
-    mkdirSync(events, { mode: 0o700 });
-    writeFileSync(join(events, "install.lock"), `${JSON.stringify({ attempt: "odd-1", pid, token: "t" })}\n`);
-    const out = run(["--attempt", "new-7"]);
-    expect(out.code).toBe(0);
+// ---- A lock file that cannot be read is held; one that cannot be parsed is held until it is old ----
+
+const BOUND_MS = UNPARSEABLE_LOCK_MAX_AGE_MS;
+const TAKEOVER_LINE = /^install lock: unparseable, (\d+) bytes, (\d+) s old: taken over$/;
+
+/** takeLock in the probe (no /proc: a live pid alone holds): its answer and its log lines (stderr). */
+function probeTake(extra: Record<string, string> = {}): { answer: unknown; log: string[] } {
+  const done = Bun.spawnSync(["bun", "--preload", PRELOAD, PROBE, "take", events], { cwd: REPO, env: installEnv(extra), stdout: "pipe", stderr: "pipe" });
+  expect(done.exitCode).toBe(0);
+  return { answer: JSON.parse(done.stdout.toString()), log: done.stderr.toString().split("\n").filter(Boolean) };
+}
+
+/** The lock file holding `raw`, its mtime `ageMs` ago (now when not given), or at `atSec` seconds since the epoch. */
+function lockFile(raw: string, at: { ageMs?: number; atSec?: number } = {}): string {
+  mkdirSync(events, { recursive: true, mode: 0o700 });
+  const lock = join(events, "install.lock");
+  writeFileSync(lock, raw);
+  const t = at.atSec ?? (at.ageMs === undefined ? null : (Date.now() - at.ageMs) / 1000);
+  if (t !== null) utimesSync(lock, t, t);
+  return lock;
+}
+
+test.skipIf(asRoot)(`a lock file that cannot be read (mode 000${asRoot ? "; skipped: root reads it" : ""}) is held, however old and whatever it names: exit 4 with attempt null, its bytes kept, no marker or temp file`, () => {
+  // Its bytes name a dead holder and it is past the age bound: read, it would be taken over at once.
+  const raw = `${JSON.stringify({ attempt: "old-7", pid: deadPid(), token: "t" })}\n`;
+  const lock = lockFile(raw, { ageMs: BOUND_MS + 60_000 });
+  // The snapshot reads every file, so it is taken while the lock is readable (a mode change keeps the mtime).
+  const before = snapshot(home);
+  chmodSync(lock, 0o000);
+  const out = run(["--attempt", "new-11"]);
+  const taken = probeTake();
+  const left = leftovers();
+  chmodSync(lock, 0o644);
+  expect(out).toEqual({ code: 4, stdout: runningLine(null), stderr: "" });
+  expect(taken).toEqual({ answer: { held: false, attempt: null }, log: [] });
+  expect(left).toEqual([]);
+  expect(snapshot(home)).toEqual(before);
+  expect(readFileSync(lock, "utf8")).toBe(raw);
+}, 60_000);
+
+test("a lock file past the 64 KiB read bound cannot be read whole: held with attempt null, however old, its bytes kept", () => {
+  const raw = `${JSON.stringify({ attempt: "big-1", pid: deadPid(), token: "t", pad: "x".repeat(1 << 16) })}\n`;
+  const lock = lockFile(raw, { ageMs: BOUND_MS + 60_000 });
+  const before = snapshot(home);
+  expect(probeTake()).toEqual({ answer: { held: false, attempt: null }, log: [] });
+  expect(snapshot(home)).toEqual(before);
+  expect(readFileSync(lock, "utf8")).toBe(raw);
+}, 60_000);
+
+test("a lock file removed between the lstat and the read is gone (a second lstat says so): the lock is then taken", () => {
+  // Its bytes name a live holder, so only a read that found nothing and then no file can take the lock.
+  lockFile(`${JSON.stringify({ attempt: "live-7", pid: process.pid, token: "t" })}\n`);
+  const taken = probeTake({ AV_TEST_LOCK_VANISH: "1" });
+  expect(taken).toEqual({ answer: { held: true, token: expect.stringMatching(/^[0-9a-f]{32}$/) }, log: [] });
+  expect(readJson(join(events, "install.lock"))).toMatchObject({ attempt: "probe-1" });
+  expect(leftovers()).toEqual([]);
+}, 60_000);
+
+const pidLock = (pid: unknown) => `${JSON.stringify({ attempt: "odd-1", pid, token: "t", started_at: "2026-12-01T00:00:00.000Z" })}\n`;
+
+/** Locks that are read but cannot be parsed, and the attempt id each is refused with while young. */
+const UNPARSEABLE: [string, string, string | null][] = [
+  ["empty (a write cut at nothing)", "", null],
+  ["half a JSON object cut inside the attempt id (a truncated write)", `{"attempt":"odd`, null],
+  ["valid JSON that is an array", `[${pidLock(4242).trim()}]\n`, null],
+  ["an object with pid \"12\"", pidLock("12"), "odd-1"],
+  ["an object with pid 0", pidLock(0), "odd-1"],
+  ["an object with pid -1", pidLock(-1), "odd-1"],
+  ["an object with pid 1.5", pidLock(1.5), "odd-1"],
+  ["an object with pid null", pidLock(null), "odd-1"],
+  ["an object with no pid", `${JSON.stringify({ attempt: "odd-1", token: "t" })}\n`, "odd-1"],
+];
+
+for (const [name, raw, attempt] of UNPARSEABLE) {
+  test(`a young lock that is ${name} is held: exit 4 with attempt ${JSON.stringify(attempt)}, its bytes kept, nothing left`, () => {
+    lockFile(raw);
+    const before = snapshot(home);
+    expect(run(["--attempt", "new-7"])).toEqual({ code: 4, stdout: runningLine(attempt), stderr: "" });
+    expect(snapshot(home)).toEqual(before);
+    expect(leftovers()).toEqual([]);
+  }, 60_000);
+
+  test(`an old lock (the bound and 1 s) that is ${name} is taken over, after one log line naming its length and age only`, () => {
+    lockFile(raw, { ageMs: BOUND_MS + 1000 });
+    const taken = probeTake();
+    expect(taken.answer).toMatchObject({ held: true });
+    expect(readJson(join(events, "install.lock"))).toMatchObject({ attempt: "probe-1" });
+    expect(taken.log.length).toBe(1);
+    const [, bytes, age] = TAKEOVER_LINE.exec(taken.log[0]) ?? [];
+    expect(Number(bytes)).toBe(Buffer.byteLength(raw));
+    expect(Math.abs(Number(age) - (BOUND_MS + 1000) / 1000)).toBeLessThanOrEqual(1);
+    expect(leftovers()).toEqual([]);
   }, 60_000);
 }
+
+test("a truncated lock that still carries a whole valid attempt id is refused with that id while young", () => {
+  const raw = `{"attempt":"cut-1","pid":4`;
+  lockFile(raw);
+  expect(probeTake()).toEqual({ answer: { held: false, attempt: "cut-1" }, log: [] });
+  expect(readFileSync(join(events, "install.lock"), "utf8")).toBe(raw);
+  expect(leftovers()).toEqual([]);
+}, 60_000);
+
+test("an old unparseable lock through the installer: taken over, the install runs, exactly one line on stderr with no byte of the lock in it", () => {
+  const raw = `{"attempt":"cut-2","pid":4`;
+  lockFile(raw, { ageMs: BOUND_MS + 1000 });
+  const out = run(["--attempt", "new-12"]);
+  expect(out.code).toBe(0);
+  const lines = out.stderr.split("\n").filter(Boolean);
+  expect(lines).toEqual([expect.stringMatching(TAKEOVER_LINE)]);
+  const [, bytes, age] = TAKEOVER_LINE.exec(lines[0]) ?? [];
+  expect([Number(bytes), Math.abs(Number(age) - (BOUND_MS + 1000) / 1000) <= 1]).toEqual([raw.length, true]);
+  expect(out.stdout).not.toContain("unparseable");
+  expect(record()).toMatchObject({ attempt: "new-12", state: "succeeded" });
+  expect(existsSync(join(events, "install.lock"))).toBe(false);
+  expect(leftovers()).toEqual([]);
+}, 60_000);
+
+// The probe's clock is set (AV_TEST_NOW), so each age is exact to the millisecond.
+const MTIME_SEC = Math.floor(Date.now() / 1000) - 3600;
+for (const [name, nowMs, held] of [
+  ["exactly at the bound: taken over", MTIME_SEC * 1000 + BOUND_MS, false],
+  ["one second under the bound: held", MTIME_SEC * 1000 + BOUND_MS - 1000, true],
+  ["an mtime the bound and 1 s in the future (a negative age): held", MTIME_SEC * 1000 - BOUND_MS - 1000, true],
+  ["an age that is not finite (a clock that answers Infinity): held", Number.POSITIVE_INFINITY, true],
+  ["an age that is not a number (a clock that answers NaN): held", Number.NaN, true],
+] as const) {
+  test(`an unparseable lock at ${name}`, () => {
+    const raw = `{"attempt":"cut-3","pid":4`;
+    lockFile(raw, { atSec: MTIME_SEC });
+    const before = snapshot(home);
+    const taken = probeTake({ AV_TEST_NOW: String(nowMs) });
+    if (held) {
+      expect(taken).toEqual({ answer: { held: false, attempt: "cut-3" }, log: [] });
+      expect(snapshot(home)).toEqual(before);
+    } else {
+      expect(taken.answer).toMatchObject({ held: true });
+      expect(taken.log).toEqual([`install lock: unparseable, ${raw.length} bytes, ${BOUND_MS / 1000} s old: taken over`]);
+      expect(readJson(join(events, "install.lock"))).toMatchObject({ attempt: "probe-1" });
+    }
+    expect(leftovers()).toEqual([]);
+  }, 60_000);
+}
+
+test("control: a young parseable lock with a dead pid is taken over at once, with no log line", () => {
+  lockFile(`${JSON.stringify({ attempt: "old-8", pid: deadPid(), token: "t" })}\n`);
+  expect(probeTake()).toEqual({ answer: { held: true, token: expect.any(String) }, log: [] });
+  expect(readJson(join(events, "install.lock"))).toMatchObject({ attempt: "probe-1" });
+  expect(leftovers()).toEqual([]);
+}, 60_000);
+
+test("control: an old parseable lock with a live installer is still refused with its id, with no log line", () => {
+  const raw = `${JSON.stringify({ attempt: "live-8", pid: process.pid, token: "t" })}\n`;
+  lockFile(raw, { ageMs: BOUND_MS + 60_000 });
+  expect(probeTake()).toEqual({ answer: { held: false, attempt: "live-8" }, log: [] });
+  expect(readFileSync(join(events, "install.lock"), "utf8")).toBe(raw);
+  expect(leftovers()).toEqual([]);
+}, 60_000);
 
 test("a killed installer (SIGKILL by its saved pid) leaves state running with its dead pid and the lock; the next attempt proceeds", async () => {
   const first = start(["--attempt", "killed-1"]);
@@ -736,7 +1030,7 @@ test("eight dead clearers' markers on one dead lock: attempt-setup-failed, the l
   expect(existsSync(`${chain}.8`)).toBe(false);
 });
 
-test("racers: 4 processes over 240 folders (a dead lock, an unreadable lock, a dead lock with a dead clearer's marker, no lock): every folder has exactly one holder", async () => {
+test("racers: 4 processes over 240 folders (a dead lock, an old unparseable lock, a dead lock with a dead clearer's marker, no lock): every folder has exactly one holder", async () => {
   const ROUNDS = 240;
   const RACERS = 4;
   const PERIOD_MS = 40;
@@ -750,6 +1044,11 @@ test("racers: 4 processes over 240 folders (a dead lock, an unreadable lock, a d
     const raw = kind === "garbage" ? "not json" : `${JSON.stringify({ attempt: `old-${r}`, pid: deadPid(), token: `t${r}` })}\n`;
     const lock = join(dir, "install.lock");
     writeFileSync(lock, raw);
+    if (kind === "garbage") {
+      // Unparseable locks are held until they are old: these are past the bound.
+      const t = (Date.now() - UNPARSEABLE_LOCK_MAX_AGE_MS - 60_000) / 1000;
+      utimesSync(lock, t, t);
+    }
     if (kind === "dead+marker") {
       const hash = createHash("sha256").update(raw).digest("hex").slice(0, 32);
       writeFileSync(`${lock}.takeover-${hash}`, `${JSON.stringify({ pid: deadPid() })}\n`);

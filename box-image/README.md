@@ -352,6 +352,17 @@ launcher) and the **Hermes gateway**. In order, at each start:
   - The root filesystem is fresh after every stop, so the file is written at every start. A refusal leaves a
     file from an earlier start as it was. The reader of this path in the overlay is a separate change; Railway
     boxes have no `/opt/av-box`, and nothing changes for them.
+- **Pidfile.** `/run/av-supervisor.pid` (root's, mode 0644 whatever the umask, in the root-owned `/run`) holds the
+  supervisor's pid in decimal and one newline. It is what the host's go signal (SIGUSR1) is sent by: on a host that
+  runs its own init the image's entry point is not pid 1, so the control plane reads the pid here instead of
+  assuming 1. The file is a pointer, not a proof: a reader must still verify the process (its argv, its executable,
+  uid 0) before it signals. The supervisor writes it as root, right after its signal handlers are installed (so
+  the file's presence means SIGUSR1 is handled) and before the one-time checks, as a fresh temp file renamed over
+  the name (a file left from an earlier start, or a link, is replaced, never followed). A failed write does not
+  stop the box: one line, `pidfile /run/av-supervisor.pid: not written (<errno name>)`, any file at the name
+  removed, and the control plane falls back to its process match. It is removed on every way out of the
+  supervisor (a refusal, a stop, an exception), only by the process that wrote it and only while it still holds
+  that pid. A supervisor killed by SIGKILL leaves it, which is why the reader verifies the process.
 - **Exit codes.** The host's restart policy decides what happens after any of them.
 
   | What happened | Exit |
@@ -565,6 +576,15 @@ has its listeners read from `/proc/net` (that read also runs here, on stand-in f
 that is empty or starts with `-` included) exits 2 and starts nothing; and a SIGTERM mid-run still removes every
 container it started, by id.
 
+`test_pidfile.py` holds the pidfile, through the supervisor in the stand-in box (the file in the box's own run
+folder, written for this uid in place of root's): the pid and one newline, 0644 under a umask of 077 and of 000,
+written with SIGUSR1's handler already installed, a leftover file or a link at the name replaced (its target
+untouched), a write that fails (a missing or unwritable folder, a temp that cannot be made) as one line with a stale
+file removed and the box running on, removed on each way out (a stop in HOLD, a refusal, a stop, the gateway's own
+exit, an exception), and left when it holds another pid or the process is not the one that wrote it (a fork). Not
+root, the supervisor skips it without a line. The image check's `start_pidfile` judge also runs on stand-in `/proc`
+trees in `test_ci_image_build.py`, with the entry point at pid 1 and at another pid.
+
 `test_policy.py` holds the job policy: each row of its table, called directly and end to end through the supervisor
 in the stand-in box (the file's exact bytes, or no file; 78 with nothing started; the box starting with one line), the
 malformed lists, a refusal that leaves an earlier file as it was, the list's value in no line and in neither child's
@@ -640,7 +660,10 @@ patches fitting and the shell_hooks patch's probe, better-sqlite3 compiling, app
   HOLD is the right answer, and HOLD comes before the store's pin, so no capability is needed: `start_hold`
   (stderr has `av-box: hold reason=store-missing` within 30 s), `start_running` (it stays up), `start_community_file`
   and `start_policy_file` (`/opt/av-box/community.json` and `/opt/av-box/post-village-policy.json` root's, 0644,
-  exactly the bytes the supervisor writes for those values), `start_home` (`/home/hermes` is `hermes`'s and
+  exactly the bytes the supervisor writes for those values), `start_pidfile` (`/run/av-supervisor.pid` is `root`'s
+  and 0644, owner and mode in one read, and holds the pid of the one process whose `/proc/<pid>/cmdline` is the
+  entry point, `/usr/bin/python3 -I /opt/av-box/supervisor.py`: found through `/proc`, not assumed to be 1, and
+  exactly one such process), `start_home` (`/home/hermes` is `hermes`'s and
   0700, owner and mode in one read, and the supervisor's stderr has `home /home/hermes: handed over`: the
   hand-over itself, not a directory the image already had),
   `start_agent_env_on_volume` (as the control plane's host exec becomes the agent, `HOME` is `/home/hermes`,
@@ -689,7 +712,8 @@ result on every run, so two kinds of item are shown each time it is green.
   `node_version`, `approval_version` (as `approvald`), `launcher`, `shell_hooks_patch`, `telegram_patch`,
   `hermes_cannot_write`, `bun_as_hermes`, `installer_import_as_hermes`, `hygiene`; and the supervisor's first
   start on an empty volume, which reaches HOLD and goes no further: `start_hold`, `start_running`,
-  `start_community_file`, `start_policy_file`, `start_home` (on Docker's empty volume, `hermes` 0700 after the
+  `start_community_file`, `start_policy_file`, `start_pidfile` (in HOLD, where the go signal is read),
+  `start_home` (on Docker's empty volume, `hermes` 0700 after the
   hand-over), `start_agent_env_on_volume`, `start_no_listener` (in HOLD, where only the supervisor runs),
   `start_stop` (a stop in HOLD, exit 130), `start_without_community`.
 
@@ -735,6 +759,9 @@ Each item below says which of the two it is, or what is still open.
   file and reading the enabled keys.
 - HOLD on an unprovisioned volume: `start_hold` and `start_running`. Then the control plane's exec and SIGUSR1,
   and the time to the first start: Fly.
+- The pidfile as root: `/run/av-supervisor.pid` root's, 0644, holding the entry point's pid (`start_pidfile`, in
+  HOLD, where under plain docker that pid is 1). Under a host's own init, with the entry point at another pid, and
+  the control plane's read and check of it before SIGUSR1: Fly.
 - The uid drop: Hermes's uid, gid and groups those of `hermes`, and approvald's those of `approvald`, under a
   real start: Fly.
 - approvald on the real image: the launcher binds `/run/av-approvald/serve.sock` as uid 10001 within the
