@@ -1235,7 +1235,7 @@ export async function runSleepCommand(argv: string[], home: string = hermesHome(
   const [command, ...rest] = argv;
   try {
     if (command === "jobs" && rest.length === 0) return ok(sleepJobs(home));
-    if (command === "wake") return withArchivePush(await wakeCommand(home, undefined, undefined, undefined, undefined, rest));
+    if (command === "wake") return await withArchivePush(await wakeCommand(home, undefined, undefined, undefined, undefined, rest)); // awaited inside the try (review-b N4)
     if (command === "quiesce" && rest.length === 0) return quiesceCommand(home);
     if (command === "hold") {
       // Exactly `--for <seconds>`, 1 to HOLD_MAX_S, digits only; then sleep mode, read as `fire` reads it.

@@ -14,7 +14,7 @@ import { join } from "node:path";
 import {
   AUTHOR_ROUTED_PLATFORMS, LEASE_S, MARK_REL, MAX_PLAIN, RETRY_MS, STATUS_REL, TURN_QUIET_MS, WATCH_POLL_MS,
   LOCK_REL, connectorBase, formBatch, pushRun, readMark, relayFor, relayFromEnv, runArchiveCommand, sign, signedPost, signedString, tryFileLock, trigger, watch,
-  type LeaseAnswer, type PushContext,
+  takenLines, type LeaseAnswer, type Post, type PushContext,
 } from "../archive_push";
 import { loadRedaction, REDACTION_PIN, type Redaction } from "../archive_redaction";
 import { storePath, withStore } from "../archive_store";
@@ -725,6 +725,41 @@ test("the command: refused off, as root and with no relay key; on, it pushes", a
   expect((await runArchiveCommand(["push"], { ...env, GATEWAY_RELAY_SECRET: "" }, b.home)).out).toEqual({ ok: false, error: "relay-unset" });
   expect((await runArchiveCommand(["bogus"], env, b.home)).out).toEqual({ ok: false, error: "usage" });
   expect((await runArchiveCommand(["status"], env, b.home)).out.ok).toBe(true);
+});
+
+test("N1 (review-b's surviving mutants): the summary flag reaches the redaction; skip_platforms is honoured by the box itself; a 200 that is not this batch's receipt never moves the mark", async () => {
+  // m09: the module decides on `_compressed_summary`, so the flag must reach it as Hermes stored it.
+  const seen: Record<string, unknown>[] = [];
+  const capture: Redaction = { rule: "archive_redaction_test", transcript: (ms) => { seen.push(...(ms as Record<string, unknown>[])); return SYNTHETIC_REDACTION.transcript(ms); } };
+  const a = box();
+  a.store.session({ id: "s-1", source: "discord" });
+  a.store.add({ session_id: "s-1", role: "assistant", content: words("summary"), timestamp: sec(NOW) - 60, compressed_summary: true });
+  a.store.add({ session_id: "s-1", role: "assistant", content: words("reply"), timestamp: sec(NOW) - 50 });
+  a.intake.grant("80");
+  expect((await pushRun(a.ctx({ redaction: capture }))).code).toBe("done");
+  expect(seen.map((m) => m._compressed_summary)).toEqual([true, false]);
+  // m13: a listed session on a platform the answer skips is not taken, even if the intake listed it.
+  const rows = [
+    { id: 1, session_id: "d-1", role: "user", content: "x", too_large: false, timestamp: 1, observed: false, shown: true, compressed_summary: false, display_kind: null, platform: "discord", chat_type: "dm", started_at: 1 },
+    { id: 2, session_id: "t-1", role: "assistant", content: "y", too_large: false, timestamp: 2, observed: false, shown: true, compressed_summary: false, display_kind: null, platform: "telegram", chat_type: "dm", started_at: 1 },
+  ];
+  const batch = formBatch(rows, 0, null);
+  const take = { interval_id: "1", reach_from: null, withdrawn_gaps: [], sessions: ["d-1", "t-1"] };
+  expect(takenLines(batch, { take, skip_platforms: ["discord"] }).map((l) => l.session_id)).toEqual(["t-1"]);
+  expect(takenLines(batch, { take, skip_platforms: [] }).map((l) => l.session_id)).toEqual(["d-1", "t-1"]);
+  // m16: a 200 to rows whose receipt names another mark (or none) is receipt_invalid, and the mark stays.
+  for (const bad of [{ acked_through: 99, kept: 1 }, { kept: 1 }, { acked_through: 1 }, null]) {
+    const c = box();
+    c.store.session({ id: "s-1", source: "discord" });
+    c.store.add({ session_id: "s-1", role: "user", content: words("r"), timestamp: sec(NOW) - 60 });
+    c.intake.grant("81");
+    const real = c.ctx().post;
+    const lying: Post = async (path, body) => {
+      const r = await real(path, body);
+      return path.endsWith("rows") && "status" in r ? { status: 200, body: bad } : r;
+    };
+    expect([(await pushRun(c.ctx({ post: lying }))).code, c.mark()]).toEqual(["receipt_invalid", 0]);
+  }
 });
 
 test("formBatch: rows a take could never send are counted by reason; sessions list only rows that could be sent", () => {
