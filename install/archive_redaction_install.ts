@@ -26,7 +26,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 
 import { archivePushOn } from "./archive_option";
-import { relayFromEnv, sign, type Relay } from "./archive_push";
+import { relayFor, sign, type Relay } from "./archive_push";
 import { readPinned, REDACTION_PIN, redactionDir, type RedactionPin } from "./archive_redaction";
 import { hermesHome } from "./paths";
 
@@ -128,9 +128,9 @@ export async function installRedaction(opts: { relay: Relay; home?: string; fetc
 if (import.meta.main) {
   console.log = console.error; // stdout carries only the result line
   let code: InstallCode | "off" | "relay-unset";
-  if (!archivePushOn(process.env)) code = "off";
+  if (!archivePushOn(process.env, hermesHome())) code = "off";
   else {
-    const relay = relayFromEnv(process.env);
+    const relay = relayFor(hermesHome(), process.env); // the id and secret from $HERMES_HOME/.env, as the pusher reads them
     code = relay ? await installRedaction({ relay }) : "relay-unset";
   }
   process.stdout.write(`${JSON.stringify({ archive_redaction: code })}\n`, () => process.exit(code === "installed" || code === "present" || code === "off" ? 0 : 1));

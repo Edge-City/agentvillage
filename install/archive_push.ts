@@ -58,7 +58,7 @@ import { archivePushOn } from "./archive_option";
 import { loadRedaction, redactionDir, type Redaction } from "./archive_redaction";
 import { readStore, StoreReadError, type StoreRow, storePath } from "./archive_store";
 import { hermesHome } from "./paths";
-import { sleepModeOn } from "./sleep_switch";
+import { dotenvFileValue, sleepModeOn } from "./sleep_switch";
 
 export const MARK_REL = "state/archive.mark";
 export const LOCK_REL = "state/archive.lock";
@@ -126,7 +126,7 @@ export function connectorBase(url: string): string {
   return raw.slice(0, -"/relay".length);
 }
 
-/** The relay key from the process environment, or null. Plain http only to this host (text goes over it). */
+/** The relay key from one environment, or null. Plain http only to this host (text goes over it). */
 export function relayFromEnv(env: NodeJS.ProcessEnv = process.env): Relay | null {
   const url = env.GATEWAY_RELAY_URL?.trim();
   const id = env.GATEWAY_RELAY_ID?.trim();
@@ -142,6 +142,32 @@ export function relayFromEnv(env: NodeJS.ProcessEnv = process.env): Relay | null
   const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname);
   if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) return null;
   return { base, id, secret };
+}
+
+/** The two relay names read from `$HERMES_HOME/.env` first (review-b S1). */
+export const RELAY_DOTENV_NAMES = ["GATEWAY_RELAY_ID", "GATEWAY_RELAY_SECRET"] as const;
+
+/**
+ * The relay key as the box really has it (review-b S1). The control plane writes GATEWAY_RELAY_ID and
+ * GATEWAY_RELAY_SECRET into `$HERMES_HOME/.env` only (cp fly-provision.js envStep, `driver.setEnv`; its create allow
+ * list refuses both), and Hermes's relay adapter reads them after loading that file over its environment
+ * (`load_hermes_dotenv`, override). So each of the two is that file's value when the file assigns it (even blank,
+ * which is unset, as Hermes then sees it), else the process environment's: the same source and order as the gateway,
+ * and the custody decision `hermes` in plugins/av-approval/custody_keys.json. GATEWAY_RELAY_URL stays the process
+ * environment's only (the machine's create env): `.env` is the agent's to write, and the URL decides where the text
+ * goes. A `.env` that cannot be read is as if it assigned nothing.
+ */
+export function relayFor(home: string, env: NodeJS.ProcessEnv = process.env): Relay | null {
+  const pick = (name: (typeof RELAY_DOTENV_NAMES)[number]): string | undefined => {
+    let fromFile: string | undefined;
+    try {
+      fromFile = dotenvFileValue(name, home);
+    } catch {
+      fromFile = undefined;
+    }
+    return fromFile !== undefined ? fromFile : env[name];
+  };
+  return relayFromEnv({ GATEWAY_RELAY_URL: env.GATEWAY_RELAY_URL, GATEWAY_RELAY_ID: pick("GATEWAY_RELAY_ID"), GATEWAY_RELAY_SECRET: pick("GATEWAY_RELAY_SECRET") });
 }
 
 /** The string a request's signature covers (archive-intake.js `signedString`). */
@@ -820,7 +846,8 @@ const SELF = fileURLToPath(import.meta.url);
 /**
  * `sleep.ts wake` calls this when the switch is on: the pusher's `start`, detached (its own session, no stdio), so
  * the wake ends at once and the pusher outlives the exec. It runs with the exec's environment: the machine's own,
- * which holds the relay key. Root never spawns it.
+ * which holds the switch and GATEWAY_RELAY_URL; the relay id and secret it reads from `$HERMES_HOME/.env` (`relayFor`).
+ * Root never spawns it.
  */
 export function spawnStart(env: NodeJS.ProcessEnv = process.env): "spawned" | "spawn-failed" | "as-root" {
   if (typeof process.geteuid === "function" && process.geteuid() === 0) return "as-root";
@@ -840,8 +867,8 @@ export async function runArchiveCommand(argv: string[], env: NodeJS.ProcessEnv =
     return { code: 2, out: { ok: false, error: "usage" } };
   }
   if (typeof process.geteuid === "function" && process.geteuid() === 0) return { code: 2, out: { ok: false, error: "as-root" } };
-  if (!archivePushOn(env)) return { code: 2, out: { ok: false, error: "archive-push-off" } };
-  const relay = relayFromEnv(env);
+  if (!archivePushOn(env, home)) return { code: 2, out: { ok: false, error: "archive-push-off" } };
+  const relay = relayFor(home, env);
   if (!relay) return { code: 2, out: { ok: false, error: "relay-unset" } };
   let loaded = await loadRedaction(redactionDir(home));
   if ("error" in loaded && command === "start" && (loaded.error === "redaction_missing" || loaded.error === "redaction_pin_mismatch")) {

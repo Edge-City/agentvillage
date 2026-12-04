@@ -13,7 +13,7 @@ import { join } from "node:path";
 
 import {
   AUTHOR_ROUTED_PLATFORMS, LEASE_S, MARK_REL, MAX_PLAIN, RETRY_MS, STATUS_REL, TURN_QUIET_MS, WATCH_POLL_MS,
-  connectorBase, formBatch, pushRun, readMark, relayFromEnv, runArchiveCommand, sign, signedPost, signedString, trigger, watch,
+  connectorBase, formBatch, pushRun, readMark, relayFor, relayFromEnv, runArchiveCommand, sign, signedPost, signedString, trigger, watch,
   type LeaseAnswer, type PushContext,
 } from "../archive_push";
 import { loadRedaction, REDACTION_PIN, type Redaction } from "../archive_redaction";
@@ -517,6 +517,36 @@ test("the relay key: the connector base as Hermes derives it; plain http only to
   expect(relayFromEnv({ GATEWAY_RELAY_URL: "ws://c.example/relay", GATEWAY_RELAY_ID: id, GATEWAY_RELAY_SECRET: secret })).toBeNull();
   expect(relayFromEnv({ GATEWAY_RELAY_URL: "wss://c.example/relay", GATEWAY_RELAY_ID: "not-a-uuid", GATEWAY_RELAY_SECRET: secret })).toBeNull();
   expect(relayFromEnv({ GATEWAY_RELAY_URL: "wss://c.example/relay", GATEWAY_RELAY_ID: id })).toBeNull();
+});
+
+test("S1 (review-b): the relay id and secret are read from $HERMES_HOME/.env, where the control plane writes them and Hermes reads them; the URL from the process environment only", async () => {
+  const home = scratch();
+  const id = randomUUID();
+  const secret = randomBytes(32).toString("hex");
+  const url = "wss://c.example/relay";
+  const dotenv = (text: string) => writeFileSync(join(home, ".env"), text, { mode: 0o600 });
+  // A v3 Fly box: the machine's environment has the URL (the create allow list) and the switch; the pair is in .env only.
+  dotenv(`OPENROUTER_API_KEY=x\nGATEWAY_RELAY_ID=${id}\nGATEWAY_RELAY_SECRET="${secret}"\n`);
+  expect(relayFor(home, { GATEWAY_RELAY_URL: url })).toEqual({ base: "https://c.example", id, secret });
+  // .env over the process environment, as load_hermes_dotenv(override) leaves the gateway's: the file's pair wins.
+  expect(relayFor(home, { GATEWAY_RELAY_URL: url, GATEWAY_RELAY_ID: randomUUID(), GATEWAY_RELAY_SECRET: "stale" })).toEqual({ base: "https://c.example", id, secret });
+  // The last assignment wins, as python-dotenv reads it.
+  const newer = randomBytes(32).toString("hex");
+  dotenv(`GATEWAY_RELAY_ID=${id}\nGATEWAY_RELAY_SECRET=${secret}\nGATEWAY_RELAY_SECRET=${newer}\n`);
+  expect(relayFor(home, { GATEWAY_RELAY_URL: url })?.secret).toBe(newer);
+  // A URL in .env never counts: the text's destination is the machine's environment's alone.
+  dotenv(`GATEWAY_RELAY_URL=wss://elsewhere.example/relay\nGATEWAY_RELAY_ID=${id}\nGATEWAY_RELAY_SECRET=${secret}\n`);
+  expect(relayFor(home, {})).toBeNull();
+  expect(relayFor(home, { GATEWAY_RELAY_URL: url })?.base).toBe("https://c.example");
+  // A blank assignment in .env is unset, as Hermes then sees it, whatever the process environment holds.
+  dotenv(`GATEWAY_RELAY_ID=${id}\nGATEWAY_RELAY_SECRET=\n`);
+  expect(relayFor(home, { GATEWAY_RELAY_URL: url, GATEWAY_RELAY_SECRET: secret })).toBeNull();
+  const env = { AV_ARCHIVE_PUSH: "1", GATEWAY_RELAY_URL: url, GATEWAY_RELAY_ID: id, GATEWAY_RELAY_SECRET: secret };
+  expect((await runArchiveCommand(["push"], env, home)).out).toEqual({ ok: false, error: "relay-unset" });
+  // No .env assignment: the process environment's (a box whose exec carries the pair).
+  rmSync(join(home, ".env"));
+  expect(relayFor(home, { GATEWAY_RELAY_URL: url, GATEWAY_RELAY_ID: id, GATEWAY_RELAY_SECRET: secret })).toEqual({ base: "https://c.example", id, secret });
+  expect(relayFor(home, { GATEWAY_RELAY_URL: url })).toBeNull();
 });
 
 test("T-A9: with the intake down the pusher takes one 30 s lease, retries at 30 s and 2 min with none, then stops; the delta stays on the volume and nothing it does is busy to the sleeper", async () => {

@@ -8,9 +8,18 @@ writes the batch to the archive bucket encrypted to the research estate's key, a
 
 **Off by default.** Slice 4's overlay relay-only option is not in this repo, so the pusher has its own switch:
 `AV_ARCHIVE_PUSH` (`1`, `true`, `yes` or `on`), read from the process environment only (the control plane's create
-env), never from `$HERMES_HOME/.env`, and only on a relay-only box (`GATEWAY_RELAY_URL` set,
-`GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS` unset). Off, nothing changes: the installer writes nothing for the pusher, and
-`bun install/sleep.ts wake` prints and does exactly what it did before.
+env), never from `$HERMES_HOME/.env`, and only on a relay-only box (`GATEWAY_RELAY_URL` set in the process
+environment, `GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS` unset both there and in `$HERMES_HOME/.env`, which Hermes loads over
+its environment). Off, nothing changes: the installer writes nothing for the pusher, and `bun install/sleep.ts wake`
+prints and does exactly what it did before.
+
+**The relay key.** The pusher signs with the box's relay enrolment pair, `GATEWAY_RELAY_ID` and `GATEWAY_RELAY_SECRET`,
+read where the control plane puts them and where Hermes's relay adapter reads them: `$HERMES_HOME/.env` (the control
+plane writes them there by `setEnv` and never into the machine's environment), the process environment only when the
+file does not assign them. `GATEWAY_RELAY_URL` is read from the process environment only (the machine's create env):
+the URL decides where the text goes, and `.env` is the agent's to write. The secret's custody decision is `hermes`
+(`plugins/av-approval/custody_keys.json`): Hermes keeps it out of every agent-run child; the pusher is started by the
+control plane's exec, not by the agent, and never logs it.
 
 ## The one rule
 
@@ -86,14 +95,17 @@ The read:
 
 ## What a live box must still prove
 
-- The exec that runs `sleep.ts wake` carries `GATEWAY_RELAY_URL`, `_ID` and `_SECRET` and `AV_ARCHIVE_PUSH` (the
-  machine's environment), and a detached child outlives that exec on Fly.
-- The keep-awake lease holds a real Hermes awake for the push; the added awake time after a turn is the 20 seconds of
-  quiet plus the lease, up to about 50 seconds beyond Hermes's own idle tail (a bound by design, not measured).
+- The exec that runs `sleep.ts wake` carries `GATEWAY_RELAY_URL` and `AV_ARCHIVE_PUSH` (the machine's environment),
+  the box's `$HERMES_HOME/.env` holds `GATEWAY_RELAY_ID` and `_SECRET` (the control plane's `setEnv`), and a detached
+  child outlives that exec on Fly. The control plane's create allow list does not yet carry `AV_ARCHIVE_PUSH`: until
+  it does, no box can turn the pusher on.
+- The keep-awake lease holds a real Hermes awake for the push: one lease of at most 30 seconds per trigger, so the box
+  is never held past Hermes's own idle tail by more than that lease (D15's bound; by design, not measured).
 - U21: a delta left unpushed across a real suspend arrives after the wake.
 - A Hermes upgrade that changes `messages` or `sessions` stops the read (`store_schema`) until the column lists in
   `install/archive_store.ts` are updated.
-- The install exec carries the relay key and the switch and runs as the agent's user, so `install.ts` fetches the
+- The install exec carries `GATEWAY_RELAY_URL` and the switch, the `.env` it reads holds the relay pair, and it runs
+  as the agent's user, so `install.ts` fetches the
   redaction module (`agentvillage-install: archive_redaction=installed`). As root the step refuses
   (`redaction_as_root`): root's files would be unreadable to the pusher. Either way the pusher's `start` (the agent's
   user) fetches it when it is missing, and every load checks the pin. The module is private code: its directory is

@@ -4,7 +4,8 @@
  * nothing and imports no pusher module, and the installer reaches no archive module at all.
  */
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 import { ARCHIVE_PUSH_ENV, archivePushOn, relayOnly } from "../archive_option";
@@ -18,6 +19,28 @@ test("the switch: on only for a truthy AV_ARCHIVE_PUSH in the process environmen
   expect(archivePushOn({ [ARCHIVE_PUSH_ENV]: "1" })).toBe(false); // no relay: not a relay-only box
   expect(archivePushOn({ ...RELAY, GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS: "telegram", [ARCHIVE_PUSH_ENV]: "1" })).toBe(false);
   expect(relayOnly({ ...RELAY, GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS: " " })).toBe(true);
+});
+
+test("S3 (review-b): GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS in $HERMES_HOME/.env (which Hermes loads over its environment) also turns the switch off; the switch word itself is never read from .env", () => {
+  const home = mkdtempSync(join(tmpdir(), "av-test-archive-option-"));
+  try {
+    const on = { ...RELAY, [ARCHIVE_PUSH_ENV]: "1" };
+    expect(archivePushOn(on, home)).toBe(true); // no .env
+    for (const [text, want] of [
+      ["GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true\n", false],
+      ["export GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=telegram # direct again\n", false],
+      ["GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true\nGATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=\n", true], // last wins: blank
+      ["GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=\nOTHER=1\n", true],
+      ["AV_ARCHIVE_PUSH=0\n", true], // the switch is the process environment's
+    ] as const) {
+      writeFileSync(join(home, ".env"), text);
+      expect([text, archivePushOn(on, home), relayOnly(RELAY, home)]).toEqual([text, want, want]);
+    }
+    writeFileSync(join(home, ".env"), "AV_ARCHIVE_PUSH=1\n");
+    expect(archivePushOn(RELAY, home)).toBe(false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("byte-equal off: a wake's result is returned as it is, nothing spawned; on, the start trigger is spawned and named", async () => {
