@@ -2,12 +2,21 @@
 
 Usage (the Dockerfile's, under the base's /usr/bin/python3 -I, as root):
   image_hygiene.py baseline <out.json>                 the first build step: what the base already has
-  image_hygiene.py check <baseline.json> [<path>...]   the last: <path>s are more files the build wrote (the
-                                                       patched Hermes files), held to the installed trees' rule
+  image_hygiene.py check <baseline.json> [--hermes-patched] [<path>...]
+                                                       the last: <path>s are more files the build wrote, held to the
+                                                       installed trees' rule; --hermes-patched adds the two Hermes
+                                                       files the build patches, found as the build finds them
+  image_hygiene.py hermes-patched                      prints those two files, one per line
+
+The build's last step and the image check (box-image/image_check.sh, run in the finished image) both run
+`check /opt/av-box/build/baseline.json --hermes-patched`, so the two judge the same files: the patched files' paths
+are found in one place (PATCHED_FILES_CODE), not written twice.
 
 `baseline` records every setuid or setgid file and every file with a file capability on the base's root
 filesystem, before this build changes anything, and prints `image_hygiene_baseline=taken`. `check` prints
-`image_hygiene=clean`, or `image_hygiene=dirty` with one stderr line per finding (`dirty <kind> <path>`), exit 1:
+`image_hygiene=clean`; or `image_hygiene=no-baseline` (the baseline cannot be read) or `image_hygiene=no-hermes`
+(--hermes-patched, and Hermes's interpreter does not name the two files), exit 1; or `image_hygiene=dirty` with one
+stderr line per finding (`dirty <kind> <path>`), exit 1:
 
   store         an approvald store, env file or token anywhere the image could carry one: /var/lib/approvald not
                 empty, /home/hermes/.approvald, the hook's /home/hermes/.hermes/approval, /run/av-approvald or
@@ -38,6 +47,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 
 ROOT = "/"
@@ -78,6 +88,21 @@ TOKEN_CONTENT = [re.compile(p) for p in (
 )]
 
 SETID = stat.S_ISUID | stat.S_ISGID
+
+#: The two Hermes files the build patches, found as the Dockerfile's patch steps find them: Hermes's own interpreter
+#: (an image path) is asked where hermes_cli is. The checkout is the folder above it, holding agent/shell_hooks.py
+#: (the shell_hooks patch); the Telegram adapter is plugins/platforms/telegram/adapter.py under HERMES_BUNDLED_PLUGINS
+#: when that is set, else under the checkout. A test runs this beside the Dockerfile's own snippets on a fake
+#: hermes_cli and holds the answers equal.
+HERMES_PYTHON = "/opt/hermes/.venv/bin/python"
+PATCHED_FILES_CODE = (
+    "import os, hermes_cli\n"
+    "root = os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__)))\n"
+    "plugins = os.environ.get('HERMES_BUNDLED_PLUGINS') or os.path.join(root, 'plugins')\n"
+    "print(os.path.join(root, 'agent', 'shell_hooks.py'))\n"
+    "print(os.path.join(plugins, 'platforms', 'telegram', 'adapter.py'))\n"
+)
+HERMES_PATCHED_FLAG = "--hermes-patched"
 
 
 def at(path):
@@ -321,6 +346,20 @@ def group_findings():
     return out
 
 
+def hermes_patched_files():
+    """The two patched files' image paths (shell_hooks.py, then adapter.py), from Hermes's own interpreter run -I.
+    ValueError when it cannot say: no interpreter, an error, or anything but two absolute paths."""
+    try:
+        proc = subprocess.run([at(HERMES_PYTHON), "-I", "-c", PATCHED_FILES_CODE], capture_output=True, text=True,
+                              timeout=300)
+    except (OSError, subprocess.SubprocessError) as err:
+        raise ValueError(f"{HERMES_PYTHON} could not be run: {err}") from None
+    paths = proc.stdout.splitlines()
+    if proc.returncode != 0 or len(paths) != 2 or not all(p.startswith("/") for p in paths):
+        raise ValueError(f"{HERMES_PYTHON} did not name the two patched files (exit {proc.returncode})")
+    return paths
+
+
 def check(before, extra=()):
     return (store_findings() + token_findings() + privilege_findings(before) + installed_findings(extra)
             + sudoers_findings() + group_findings())
@@ -334,6 +373,14 @@ def main(argv):
             handle.write("\n")
         print("image_hygiene_baseline=taken")
         return 0
+    if len(argv) == 2 and argv[1] == "hermes-patched":
+        try:
+            paths = hermes_patched_files()
+        except ValueError as err:
+            print(f"error: {err}", file=sys.stderr)
+            return 1
+        print("\n".join(paths))
+        return 0
     if len(argv) >= 3 and argv[1] == "check":
         try:
             with open(argv[2], encoding="utf-8") as handle:
@@ -341,7 +388,15 @@ def main(argv):
         except (OSError, ValueError):
             print("image_hygiene=no-baseline")
             return 1
-        findings = check(before, argv[3:])
+        extra = [a for a in argv[3:] if a != HERMES_PATCHED_FLAG]
+        if HERMES_PATCHED_FLAG in argv[3:]:
+            try:
+                extra = hermes_patched_files() + extra
+            except ValueError as err:
+                print(f"error: {err}", file=sys.stderr)
+                print("image_hygiene=no-hermes")
+                return 1
+        findings = check(before, extra)
         if findings:
             for kind, path in findings:
                 print(f"dirty {kind} {path}", file=sys.stderr)
@@ -349,7 +404,8 @@ def main(argv):
             return 1
         print("image_hygiene=clean")
         return 0
-    print("usage: image_hygiene.py baseline <out.json> | check <baseline.json> [<path>...]", file=sys.stderr)
+    print("usage: image_hygiene.py baseline <out.json> | check <baseline.json> [--hermes-patched] [<path>...] | "
+          "hermes-patched", file=sys.stderr)
     return 64
 
 

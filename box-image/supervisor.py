@@ -44,6 +44,9 @@ It owns two children, started in this order: approvald (the approval daemon's la
     goes to a root-owned file the plugins read and the agent cannot write (write_community). Without both: 78.
   - The community's job list (AV_COMMUNITY_JOBS from the host env, never passed on) goes to a root-owned policy
     file beside it, as AV_SLEEP_MODE says (write_policy). Sleep mode on and a malformed list: 78.
+  - The pidfile (PID_FILE, root's, 0644): its pid, written as root once SIGUSR1 is handled and before the checks,
+    removed on every way out of main, so the host's go signal finds the supervisor without assuming pid 1. A
+    failed write is one line and the box goes on (write_pidfile).
   - It opens no port and reads no input. Everything it runs as root it names by absolute path (/bin/sh).
 
 Standard library only: it runs before anything is installed for it.
@@ -130,8 +133,15 @@ JS_TRIM = ("\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2
 #: The Dockerfile makes it the user's passwd home (the pinned base had /opt/data). The child's HOME is that passwd
 #: home whatever the host env says (HOME is not on hermes-env.names), and so is its cwd. The control plane mounts the
 #: box's volume directly at /home/hermes, so at start it may be a fresh, root-owned mount hiding the image's
-#: directory: ensure_home hands its top to the user, as root, before the drop.
-HOME_MODE = 0o700  # a home made here: useradd -m's on Debian trixie, the base's distribution (Railway's, by cp notes)
+#: directory: ensure_home closes its top (HOME_MODE) and hands it to the user, as root, before the drop.
+#: HERMES'S DATA FOLDER (F-37 run 1c C24): <home>/.hermes, given to the child whatever the host env says, as HOME is.
+#: The pinned base's image config sets HERMES_HOME=/opt/data, a folder off the box's volume, and a container's
+#: processes inherit an image's ENV: passed on as it came, Hermes would read /opt/data/.env, never the
+#: $HOME/.hermes/.env the control plane's setEnv writes, and keep its state where a stop loses it. The Dockerfile sets
+#: the same value for the processes this supervisor does not start (the control plane's host exec).
+HERMES_DIR = ".hermes"
+#: A home made or handed over here: useradd -m's on Debian trixie, the base's distribution (Railway's, by cp notes).
+HOME_MODE = 0o700
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 #: A file opened for a look (fstat) or a short read: no link followed, and a fifo the agent planted never blocks.
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -170,6 +180,16 @@ SOCKET = "/run/av-approvald/serve.sock"
 #: TMPDIR and the env file it sources. The pin is made once per supervisor and detached on the way out.
 STORE_PIN = "/run/av-approvald-store"
 STORE_PIN_MODE = 0o755
+#: THE SUPERVISOR'S PIDFILE: this process's pid in decimal and one newline, root's, 0644, in the root-owned /run.
+#: The control plane sends SIGUSR1 to the pid it reads here: on a host that runs its own init the image's entry
+#: point is not pid 1. A pointer, not a proof: the reader still checks the process (argv, exe, uid 0) before it
+#: signals. Written as soon as SIGUSR1 is handled and removed on every way out of main; a supervisor killed by
+#: SIGKILL leaves it, which is why the reader checks. Like the paths above, only a test that imports the module
+#: points it elsewhere.
+PID_FILE = "/run/av-supervisor.pid"
+#: Written only by a supervisor running as this uid (root, in the image); any other skips it, silently. Only a test
+#: that imports the module sets it to its own uid.
+PID_FILE_UID = 0
 #: mount(2) and umount2(2) flags (Linux).
 MS_BIND = 4096
 MNT_DETACH = 2
@@ -280,6 +300,45 @@ def _replace_file(path, body):
     finally:
         os.close(fd)
     os.replace(temp, path)
+
+
+def write_pidfile(path=PID_FILE):
+    """This process's pid and one newline to `path` (_replace_file: a root file in the root-owned /run, 0644 whatever
+    the umask, a fresh temp renamed over the name, so a file left there by an earlier process, or a link, is replaced
+    and never followed). Returns the pid written. A failed write never stops the box: one line, the temp and any file
+    at the name removed (a stale pid is never left to be read), and None; the control plane then finds the
+    supervisor by its process match."""
+    path = Path(path)
+    pid = os.getpid()
+    try:
+        _replace_file(path, f"{pid}\n")
+    except OSError as err:
+        log(f"pidfile {path}: not written ({errno.errorcode.get(err.errno, err.errno)})")
+        for leftover in (path.with_name(f".{path.name}.tmp"), path):
+            try:
+                leftover.unlink()
+            except OSError:
+                pass
+        return None
+    return pid
+
+
+def remove_pidfile(pid, path=PID_FILE):
+    """Remove `path` on the way out, only from the process that wrote it (`pid`, write_pidfile's answer: a forked
+    child that fails before its exec must never remove it) and only while it still holds that pid (another
+    process's file, or a link, is left as it is). Best effort: an error is ignored."""
+    if pid is None or os.getpid() != pid:
+        return
+    try:
+        fd = os.open(path, FILE_FLAGS)
+        try:
+            held = os.read(fd, 64)
+        finally:
+            os.close(fd)
+        if held == f"{pid}\n".encode("ascii"):
+            os.unlink(path)
+    except OSError:
+        pass
 
 
 def sleep_mode_on(host_env):
@@ -398,8 +457,9 @@ def ensure_home(home, uid, gid):
     """Make sure `home` is a real directory that the user (uid, gid) owns. It runs as root before the drop (the
     volume is mounted directly on the home, so a fresh one is root's):
       - missing: made, HOME_MODE, and given to the user;
-      - owned by root (or by this process, which is root in the image): its top directory given to the user;
-      - owned by the user: left as it is;
+      - owned by root (or by this process, which is root in the image): its top directory set to HOME_MODE and given
+        to the user (a fresh volume's top is root's 0755: handed over as it is, the home would be open to all);
+      - owned by the user: left as it is, its mode too;
       - a link, not a directory, or anyone else's: ValueError, and the box does not start.
     Nothing inside the home is ever read, followed, chowned or chmodded: no recursion.
 
@@ -408,7 +468,8 @@ def ensure_home(home, uid, gid):
     replace or plant the entries the home is reached through (/ and /home in the image; /home/hermes is a mount point
     or an image directory under them). Each is opened from the one above with O_NOFOLLOW, never by path, so a link
     is refused, not followed; the home itself is opened the same way, and checked and changed through that one
-    descriptor (fstat, fchown), so what is checked is what is changed. No agent process runs yet at this point."""
+    descriptor (fstat, fchmod, fchown), so what is checked is what is changed. No agent process runs yet at this
+    point."""
     fd, name = _open_parent(home, "the home")
     try:
         made = False
@@ -422,13 +483,16 @@ def ensure_home(home, uid, gid):
             st = os.fstat(top)
             if not stat.S_ISDIR(st.st_mode):
                 raise ValueError(f"the home {home} is not a directory")
-            if made:
-                os.fchmod(top, HOME_MODE)  # whatever the umask
             if st.st_uid == uid:
+                if made:
+                    os.fchmod(top, HOME_MODE)  # whatever the umask
                 return "made" if made else "kept"
             if st.st_uid not in {0, os.geteuid()}:
                 raise ValueError(f"the home {home} is owned by uid {st.st_uid}, neither root nor the user's {uid}")
-            os.fchown(top, uid, gid)  # the top only: a fresh volume (or the directory just made) becomes the user's
+            # The top only, through the descriptor checked above: a fresh volume (or the directory just made) is
+            # closed to everyone else (whatever its mode or the umask), then becomes the user's.
+            os.fchmod(top, HOME_MODE)
+            os.fchown(top, uid, gid)
             return "made" if made else "handed over"
         finally:
             os.close(top)
@@ -933,6 +997,17 @@ class RestartWindow:
 def main(argv):
     events = Events()
     events.arm()  # first: a SIGUSR1 before this point would end the supervisor
+    # The pidfile next, before anything that can take time or fail: its presence means SIGUSR1 is handled from now
+    # on, so it is never written before arm() (the signal's default action would end the supervisor).
+    written = write_pidfile(PID_FILE) if os.geteuid() == PID_FILE_UID else None
+    try:
+        return supervise(events, argv)
+    finally:
+        remove_pidfile(written, PID_FILE)  # on every way out: a return, sys.exit, an exception
+
+
+def supervise(events, argv):
+    """Everything after the signals and the pidfile: the one-time checks, HOLD, the pin, then the children."""
     command = argv[1:] or DEFAULT_COMMAND
     try:  # THE ONE-TIME CHECKS: never run again
         env = child_env(os.environ, named_list())
@@ -950,6 +1025,10 @@ def main(argv):
     home = user.pw_dir if user is not None else None
     if user is not None:  # the user's passwd home, always: never the host env's (HOME is not on the list), never root's
         env["HOME"] = user.pw_dir
+        hermes_home = f"{user.pw_dir}/{HERMES_DIR}"  # under the home, so on the volume: never the host env's
+        if os.environ.get("HERMES_HOME") not in (None, hermes_home):
+            log("HERMES_HOME: the host env's value is not the home's .hermes and is not used")
+        env["HERMES_HOME"] = hermes_home
 
     # READY TO RUN, or HOLD until a SIGUSR1 finds it ready. Only the ready check runs again.
     shown = None

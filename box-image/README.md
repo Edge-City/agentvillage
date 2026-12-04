@@ -10,8 +10,11 @@ the overlay install, and no build job or installer reads this folder.
 | `pins.env` | Every version and checksum the build downloads or copies, one reviewed line each (below). |
 | `check_pins.py` | The pins check the build runs before each step that reads the pins, and the tests run on the same file. |
 | `image_hygiene.py` | The build's first step (a record of the base's setuid, setgid and capability files) and its last (the hygiene check). |
+| `image_check.sh` | The check of a built image, run by CI after the build and by a person the same way ("CI", below). Not in the image. |
 | `check_approval_help.py` | The build's check that approval-md offers every flag the launcher passes, and a unix socket. |
 | `write_approval_wrapper.py` | Writes `/usr/local/bin/approval`, the wrapper that runs approval-md on the image's own Node by absolute path. |
+| `approval-md/` | `package-lock.json`, the lockfile for approval-md's whole dependency tree that the build installs from with `npm ci` (its sha256 pinned): the tree the release was tested with, from approval-md's own lock at its tag. `README.md` is the record of how it was made and how to make it again. |
+| `check_approval_md_lock.py` | The build's check of that lock before `npm ci` reads it, and of the tree `npm ci` installed from it. |
 | `vendor/` | Byte copies of two control plane scripts, each pinned by sha256: `approvald-launcher.sh` (approvald's launcher) and `hermes-shell-hooks-fail-closed.py` (the shell_hooks patch). |
 | `supervisor.py` | The root first process. Checks the box is ready to run (else HOLD), starts approvald, waits for its endpoint, then starts `hermes gateway run --external-supervisor` as the user `hermes` with only the named variables; stops both, gateway first, on SIGINT and SIGTERM. Standard library only. |
 | `hermes-env.names` | The named list: the only variables Hermes may see (box agent design 2.1). |
@@ -19,18 +22,28 @@ the overlay install, and no build job or installer reads this folder.
 
 ## The image
 
-**No image has been built from this Dockerfile yet**, and nothing builds or reads it: Railway boxes are a
-checkpoint, and no CI job builds the image (that is the next change). **An image built from this change stays in
+**No image has been built from this Dockerfile yet**, and nothing on a host reads it: Railway boxes are a
+checkpoint. CI builds it and checks the result, and pushes it nowhere (the box-image workflow, "CI" below). **An
+image built from this change stays in
 HOLD with `install-ref-missing`** at every start, even after the control plane's install: the install's lock,
 attempt record and receipt (`~/.hermes/av-events/installed-overlay-ref`) are another change, and the image leaves
 HOLD only once that change is in the overlay commit the image is built from. Build it from the repo root, on the
-host's own builder, for linux/amd64 only:
+host's own builder, for linux/amd64 only, from a clean checkout of the commit to build. The base and the overlay's
+commit both come from the checkout, never typed by hand (this is the command CI runs, less its tag):
 
 ```
+python3 -I box-image/check_pins.py box-image/pins.env &&
+test -z "$(git status --porcelain)" &&
 docker build -f box-image/Dockerfile \
-  --build-arg HERMES_IMAGE=<a Hermes image>@sha256:<its digest> \
-  --build-arg OVERLAY_REF=<the 40-hex commit being built> .
+  --build-arg HERMES_IMAGE="$(sed -n 's/^HERMES_IMAGE_REPO=//p' box-image/pins.env)@$(sed -n 's/^HERMES_IMAGE_DIGEST=//p' box-image/pins.env)" \
+  --build-arg OVERLAY_REF="$(git rev-parse HEAD)" \
+  -t av-box:local .
 ```
+
+`HERMES_IMAGE` stays a build argument (a `FROM` cannot read a file), but the build's first step refuses any value
+that is not exactly `HERMES_IMAGE_REPO@HERMES_IMAGE_DIGEST` from `pins.env`, so the base is a function of the commit
+like every other pin, and another base is a one-line reviewed change there. A dirty tree is refused above because
+`OVERLAY_REF` would then name a commit whose files are not the ones in the image.
 
 The build context is the repo root, and **it is an allowlist**: `.dockerignore` starts with `*` (everything out)
 and then lets back in only what the image reads. The overlay step copies the whole context into
@@ -57,13 +70,13 @@ whatever the image put there):
 
 | Piece | Where | How it is pinned |
 |---|---|---|
-| Hermes | the base image | `HERMES_IMAGE`, a build argument with no default; the build refuses one without `@sha256:<digest>` |
+| Hermes | the base image | `HERMES_IMAGE_REPO` and `HERMES_IMAGE_DIGEST` (the image index that the release tag `v2026.9.24` named on Docker Hub when it was read, 3 Dec 2026; a tag can move, the digest cannot); passed as the build argument `HERMES_IMAGE`, with no default, which the build refuses unless it is exactly those two joined by `@` |
 | Two Hermes patches | the base's Hermes checkout (`/opt/hermes`), root's | the Telegram conflict patch (`patch_telegram_conflict.py`, build passes on `applied` or `upstream-fixed`) and the shell_hooks fail-closed patch (`vendor/hermes-shell-hooks-fail-closed.py`, sha256 pinned, build passes only on its `shell_hooks_patch applied` line) |
 | Bytecode | the same checkout and Hermes's venv | `compileall` at build, after both patches; `hermes` cannot write `__pycache__` there |
 | Bun | `/opt/av-box/bin/bun` | `BUN_VERSION`, `BUN_SHA256` (the x64 zip) |
 | The overlay | `/opt/av-box/overlay`, read-only for `hermes`, with its `node_modules` from `bun.lock` | the commit being built, recorded in `/opt/av-box/OVERLAY_REF`; an image is built from a release tag |
 | Node | `/opt/node`; linked as `/usr/local/bin/node`, `npm`, `npx` only for a name the base does not have (a Node the base ships is never replaced or repointed) | `NODE_VERSION`, `NODE_SHA256` (the x64 tarball) |
-| approval-md | `/opt/node/lib/node_modules/approval-md` (installed with `--prefix /opt/node`); CLI `/usr/local/bin/approval`, a root-owned wrapper that runs `/opt/node/bin/node` on the package's bin script by absolute path, whatever PATH says | `APPROVAL_MD_VERSION`, `APPROVAL_MD_INTEGRITY` (the tarball's sha512) |
+| approval-md | `/opt/node/lib/node_modules/approval-md` (where `npm install -g --prefix /opt/node` put it), its dependencies in its own `node_modules` from the lock, by `npm ci` with no install script; better-sqlite3 built by the build's own node-gyp call; CLI `/usr/local/bin/approval`, a root-owned wrapper that runs `/opt/node/bin/node` on the package's bin script by absolute path, whatever PATH says (and npm's link `/opt/node/bin/approval`, as before) | `APPROVAL_MD_VERSION`, `APPROVAL_MD_INTEGRITY` (the tarball's sha512), `APPROVAL_MD_LOCK_SHA256` (the lock's sha256; every package in the lock has a sha512) |
 | approvald | user `approvald`, uid 10001, its own group, no home, nologin; launcher `/opt/approvald/bin/approvald` | the control plane's launcher, `vendor/approvald-launcher.sh`, sha256 pinned (`APPROVALD_LAUNCHER_SHA256`, from `CP_COMMIT`) |
 | Build tools | the distribution's `build-essential`, `curl`, `ca-certificates`, `xz-utils` | the base's package sources; `curl` is needed at run time (the approval hook's shim calls it) |
 | Hygiene check | the last build step | no store, no token, no new setuid, setgid or capability, installed trees root's |
@@ -79,7 +92,17 @@ any step reads the file, the build runs `check_pins.py`, which refuses a missing
 literal `PENDING` (a pin someone has yet to fill), an unknown name, and any line that is not a plain
 assignment, so the file can be sourced in `sh` safely. The tests run the same script on the real file (which
 must pass) and on bad copies. The vendored files' sha256s are pinned beside the control plane commit they were
-copied from; a test recomputes each and the build checks each before it is used.
+copied from; a test recomputes each and the build checks each before it is used. The same holds for approval-md's
+lock, `approval-md/package-lock.json` (`APPROVAL_MD_LOCK_SHA256`). The lock is seeded from approval-md's own lock at
+the release's tag, so the image installs the tree that release was tested with. A test also holds the lock's root
+to `APPROVAL_MD_VERSION`, and its record (`approval-md/README.md`) to `APPROVAL_MD_INTEGRITY` and to the tag
+`v<APPROVAL_MD_VERSION>`. A new approval-md version therefore needs a new lock, made as that record says.
+
+The Hermes base is pinned in the same file: `HERMES_IMAGE_REPO` (`nousresearch/hermes-agent`, pulled from Docker
+Hub with no login) and `HERMES_IMAGE_DIGEST`, the digest of the image index the release tag named on the day it
+was read. `check_pins.py --image` (the build's first step) refuses a `HERMES_IMAGE` that is not by digest
+(`image-not-by-digest`, a tag alone included), names another digest (`image-digest-mismatch`), or names another
+repository or carries a tag beside the digest (`image-repo-mismatch`).
 
 `HERMES_VERSION` is a label: the build does not compare it with the base (nothing inside the base that a build
 step can read cheaply is known to give its release tag). CI can compare it with the base image's own version
@@ -90,8 +113,9 @@ label from outside. Both patches are checked against the base's real files inste
 Each step prints one `<step>=<word>` line (the shell_hooks patch's own report goes to stderr) and fails the
 build on anything unexpected. In order:
 
-1. `/opt/av-box` made root's; the supervisor's interpreter checked; the pins and `HERMES_IMAGE`'s digest
-   checked; the base's setuid, setgid and file-capability files recorded (`image_hygiene.py baseline`).
+1. `/opt/av-box` made root's; the supervisor's interpreter checked; the pins checked, and `HERMES_IMAGE` held to
+   them (exactly the pinned repository and digest); the base's setuid, setgid and file-capability files recorded
+   (`image_hygiene.py baseline`).
 2. The user `hermes` and its home, as B1 made them.
 3. `exec_programs`: `/usr/sbin/runuser`, `/bin/bash` (the control plane's host exec runs `runuser -u hermes --
    bash`) and `/bin/sh` (approvald's loop) are on the base, and each resolved file and every folder above it is
@@ -109,9 +133,24 @@ build on anything unexpected. In order:
    kept` on stderr), but only if it is safe: the entry and its fully resolved target (`readlink -f`) root's, the
    target a regular file not writable by group or other and not setuid or setgid, and every folder on the way to it
    root's and not writable by group or other. Otherwise the build fails, `node_install=base-node-unsafe <name>`. The
-   hygiene step judges the three names again, whoever put them there (present: judged; absent: fine). approval-md is installed with `/opt/node/bin/npm --prefix /opt/node` (with `/opt/node/bin`
-   first on PATH for that step, and `npm_config_nodedir=/opt/node`, so node-gyp builds against the same Node and the
-   headers its checked tarball carries, with no header download), and `/usr/local/bin/approval` is
+   hygiene step judges the three names again, whoever put them there (present: judged; absent: fine).
+   approval-md is installed from its lock, never by `npm install`.
+   - **Lock check:** the lock's sha256 must equal its pin, and `check_approval_md_lock.py lock` judges it: the root
+     is approval-md at the pinned version, every other entry is a registry tarball of its version with a sha512,
+     and no entry has an install script except better-sqlite3.
+   - **Unpack:** the checked tarball is unpacked at `/opt/node/lib/node_modules/approval-md`, and the lock is put
+     beside its `package.json`.
+   - **Install:** `/opt/node/bin/npm ci --omit=dev --ignore-scripts` runs there, with `npm_config_ignore_scripts=true`
+     for every npm call in the step. npm installs only what the lock names, checks each tarball's sha512 against
+     it, and refuses a lock that disagrees with the package.
+   - **Tree check:** `check_approval_md_lock.py tree` holds the installed tree to the lock, with the same packages at
+     the same versions. It reads each installed `package.json` and finds no install script or `binding.gyp`
+     except better-sqlite3's.
+   - **Native build:** better-sqlite3 is built by the step itself. It runs node-gyp from the checked Node tarball
+     with `--nodedir=/opt/node` (no header download), `--python=/usr/bin/python3` and `/opt/node/bin` first on
+     PATH, then loads the module once. better-sqlite3's own install script never runs, so prebuild-install
+     downloads no binary.
+   - **Wrapper:** `/usr/local/bin/approval` is
    written as a wrapper (`#!/bin/sh`, then `exec /opt/node/bin/node <the bin script> "$@"`): no PATH lookup, no
    `env node`. The build refuses an `approval` command the base already has.
 8. `approvald_user`: uid 10001 exactly; refused if that uid is someone else's, if `hermes` holds it, or if an
@@ -121,7 +160,9 @@ build on anything unexpected. In order:
 10. `overlay`: the context at `/opt/av-box/overlay`, `bun install --frozen-lockfile --production` there as root,
     the tree made root's and not writable by group or other, `OVERLAY_REF` (required, 40 hex) written to
     `/opt/av-box/OVERLAY_REF` (root's, 0644, one line).
-11. `image_hygiene`: last (`image_hygiene.py` lists each finding).
+11. `image_hygiene`: last (`image_hygiene.py` lists each finding): `check /opt/av-box/build/baseline.json
+    --hermes-patched`, where `--hermes-patched` has the script ask Hermes's own interpreter for the two patched
+    files, as the patch steps find them. The image check runs the same line in the finished image.
 
 ## What the supervisor does
 
@@ -221,7 +262,7 @@ launcher) and the **Hermes gateway**. In order, at each start:
   `HERMES_SCALE_TO_ZERO` on, every suspend fails `EACCES`, Hermes abandons it and re-dials: fail-awake, nothing
   lost, the control plane's backstop the only sleep. The grant is the B2 image's, after each socket verb is
   measured. Until then the control plane leaves `HERMES_SCALE_TO_ZERO` unset; nothing in this repo sets it.
-  `HERMES_HOME` is passed on as the host sets it; the supervisor does not invent it.
+  `HERMES_HOME` is on the list, but in the image the supervisor sets it itself (see Home).
 - **Home** (lead ruling on ov#647 review N1). The agent's home is `/home/hermes` on every host, as on
   Railway. The Dockerfile makes it `hermes`'s passwd home: the pinned Hermes base has the user (uid 10000)
   with the home `/opt/data`, and that is replaced with `usermod -d` (nothing is moved; `/opt/data` stays as
@@ -229,15 +270,23 @@ launcher) and the **Hermes gateway**. In order, at each start:
   passwd home, whatever the host env says (a container runtime gives root's `/root`), and its working
   directory is that home. With `AV_BOX_USER` empty (a run outside the image, not as root) Hermes gets no
   `HOME`.
+  - **Hermes's data folder is `<home>/.hermes`**, so `/home/hermes/.hermes`, on the volume. The supervisor gives
+    Hermes that `HERMES_HOME` whatever the host env says, and the Dockerfile sets the same value as the image's
+    `ENV` for the processes the supervisor does not start (the control plane's host exec). The pinned base's
+    image config has `HERMES_HOME=/opt/data`, a folder off the volume: passed on as it came, Hermes would read
+    `/opt/data/.env` and never the `$HOME/.hermes/.env` the control plane's setEnv writes, and a stop would lose
+    its state. A host value that differs is logged by name and not used. With `AV_BOX_USER` empty, `HERMES_HOME`
+    is passed on as the host sets it.
   - The control plane mounts the box's volume directly at `/home/hermes`, so at start it may be a fresh,
     root-owned mount hiding the image's directory. Before Hermes starts, as root, the supervisor makes sure
     the home is a real directory `hermes` owns: missing, it is made (0700); owned by root, its top directory
-    is given to `hermes` (its mode is kept; nothing inside is touched, no recursion); owned by `hermes`, it is
-    left as it is.
+    is set to 0700 and given to `hermes` (a fresh volume's top is root's 0755, which would leave the home open
+    to every user; nothing inside is touched, no recursion); owned by `hermes`, it is left as it is, its mode
+    too.
   - It refuses to start (exit 78) when the home is a link, is not a directory, is owned by anyone else, or is
     reached through a directory that someone other than root could change. Every directory from `/` down is
     opened from the one above without following a link, and the home is checked and changed through one
-    open descriptor, so the agent cannot point root's chown at anything else.
+    open descriptor, so the agent cannot point root's chmod or chown at anything else.
 - **User.** `AV_BOX_USER` (default `hermes`). It refuses to start (exit 78) when that user is missing, is
   root, or when `AV_BOX_USER` is empty while the supervisor is root.
 - **Stop.** On SIGINT or SIGTERM, in any state after the start: the same signal to the gateway only. When the
@@ -302,6 +351,17 @@ launcher) and the **Hermes gateway**. In order, at each start:
   - The root filesystem is fresh after every stop, so the file is written at every start. A refusal leaves a
     file from an earlier start as it was. The reader of this path in the overlay is a separate change; Railway
     boxes have no `/opt/av-box`, and nothing changes for them.
+- **Pidfile.** `/run/av-supervisor.pid` (root's, mode 0644 whatever the umask, in the root-owned `/run`) holds the
+  supervisor's pid in decimal and one newline. It is what the host's go signal (SIGUSR1) is sent by: on a host that
+  runs its own init the image's entry point is not pid 1, so the control plane reads the pid here instead of
+  assuming 1. The file is a pointer, not a proof: a reader must still verify the process (its argv, its executable,
+  uid 0) before it signals. The supervisor writes it as root, right after its signal handlers are installed (so
+  the file's presence means SIGUSR1 is handled) and before the one-time checks, as a fresh temp file renamed over
+  the name (a file left from an earlier start, or a link, is replaced, never followed). A failed write does not
+  stop the box: one line, `pidfile /run/av-supervisor.pid: not written (<errno name>)`, any file at the name
+  removed, and the control plane falls back to its process match. It is removed on every way out of the
+  supervisor (a refusal, a stop, an exception), only by the process that wrote it and only while it still holds
+  that pid. A supervisor killed by SIGKILL leaves it, which is why the reader verifies the process.
 - **Exit codes.** The host's restart policy decides what happens after any of them.
 
   | What happened | Exit |
@@ -358,7 +418,7 @@ approvald's exact argv and environment, readiness and a stale endpoint, each fai
 window with a clock the test steps), the stop order with deaf children, and the settings. The B1 tests hold the
 names-only environment, the exit code, the exit on each signal (with a child that flushes and with one that
 ignores the signal), the refusals, the home (`test_home.py`, with the user faked as this uid and a home in the test's folder; the
-hand-over of a root-owned home is called directly with `os.fchown` recorded), and that the source has no
+hand-over of a root-owned home is called directly with `os.fchown` recorded and its `os.fchmod` to 0700 real), and that the source has no
 listener. `test_telegram_patch.py` holds the build step (it exists, root's, before anything drops to `hermes`, its failure fails the build) and runs the script on the Hermes excerpts in `install/tests/fixtures/` for each word, `upstream-fixed` (v0.23.1) included. `test_entrypoint.py` holds the ENTRYPOINT to an absolute interpreter with `-I`, and runs the supervisor with `-I` beside a planted module that it must not import. The home tests point the supervisor's `WALK_ROOT` (where the check of the directories above the home
 starts; the literal `"/"` in the image, set by no env variable) at their own folder, so they pass wherever pytest's
 temp folder lives: CI's `/tmp` is 1777, which the walk from `/` refuses, and one test holds exactly that.
@@ -376,18 +436,56 @@ then only re-includes, then exclusions inside them), its let-in top-level names 
 tracked top-level name classified, a new untracked file at the root kept out, every path the Dockerfile copies
 and every file the overlay step needs let in, and caches, `.env*` and session files kept out inside the folders let
 in (a small matcher of Docker's rules: a line matches a path or a folder above it, the last match wins); and nothing
-the allowlist admits token-shaped (the hygiene step would refuse it). `test_build_scripts.py` runs `check_pins.py` (the real file passes; `PENDING`, empty, missing,
-misshapen, unknown, duplicate and unquoted-shell lines fail, each with its word), `write_approval_wrapper.py` on a
+the allowlist admits token-shaped (the hygiene step would refuse it). It also holds approval-md's install. The
+lock's root agrees with `APPROVAL_MD_VERSION`, and its bytes with `APPROVAL_MD_LOCK_SHA256`. Its record agrees with
+`APPROVAL_MD_INTEGRITY`. Every entry in the lock has a sha512 and a registry URL, and only better-sqlite3 has an install
+script. The step never runs `npm install` (or `npx`, `npm rebuild` or scripts turned back on). It runs one `npm ci`
+with `--ignore-scripts`, in order: lock pin, lock check, tarball check, unpack, `npm ci`, tree check, then node-gyp
+with `--nodedir=/opt/node`. `test_build_scripts.py` runs `check_pins.py` (the real file passes; `PENDING`, empty, missing,
+misshapen, unknown, duplicate and unquoted-shell lines fail, each with its word; `--image` passes only the two
+base pins joined by `@`: a tag alone, another digest, another repository or a tag beside the digest fail), `write_approval_wrapper.py` on a
 fake Node and package (bin as a string and as an object; a bin that is missing, not a file, or escapes the
 package, a link included, refused; an existing command, a missing node or an unsafe path refused; the wrapper
 runs the bin script on the given node with no PATH), `check_approval_help.py` on help
-texts, and `image_hygiene.py` on a fake image in the test's folder (this uid standing in for root): a clean tree
+texts, `check_approval_md_lock.py` on the repo's lock and bad copies, and on a fake installed tree (each refusal
+word, including an install script that only the installed `package.json` names), and `image_hygiene.py` on a fake image in the test's folder (this uid standing in for root): a clean tree
 passes; whatever is at `/usr/local/bin/node`, `npm` and `npx` is judged with its link resolved (a kept name that is
 group-writable, a link whose target sits in an other-writable folder, a dangling link are found; a link to a
 root-owned target, and all three absent, pass); a setuid file the build added, one inside an installed tree, a group- or other-writable file or folder (a
 link judged by its target), a file not root's, a dangling link, a missing tree, token-shaped content or names, an
-approvald store or token anywhere, a new file capability, a sudo rule and a privileged group are each found; and
-the image's own build files are not token-shaped.
+approvald store or token anywhere, a new file capability, a sudo rule and a privileged group are each found; the
+image's own build files are not token-shaped; and `--hermes-patched` judges the two files a fake Hermes interpreter
+names, and refuses (`no-hermes`) when it names fewer, more or relative ones, fails, or is missing. A Dockerfile test
+runs `image_hygiene.PATCHED_FILES_CODE` beside every snippet the patch and bytecode steps use, on a fake
+`hermes_cli`, with and without `HERMES_BUNDLED_PLUGINS`, and holds the answers equal.
+
+`test_ci_image_build.py` holds the CI job without Docker: the workflow, read as YAML, has exactly its triggers,
+paths, permissions, concurrency, runner and limit, pins every action by the commit another workflow here already
+uses, never pushes, logs in, reads a secret or runs privileged, takes the base from the two pins and `OVERLAY_REF`
+from the checked-out commit, and does not rerun these suites. Beyond words it must not hold, it is held to an
+allowlist: exactly its steps, each with the first word of every command it runs (a command chained onto a line
+counts), and `docker` only for `version`, `build` and `image inspect`; the check script's own `docker` calls are
+exactly `run`, `exec`, `inspect`, `logs`, `stop`, `rm` and `image inspect`. So `docker image push`, `docker save |
+curl -T`, a new step or any new command fails a test. The check script is `bash -n` clean, runs every
+container with `--network none` and a recorded id, removes them by id in a trap and nothing else, runs the
+Dockerfile's own hygiene line, and its markers, start values, expected bytes, PATH and exit codes are read from the
+patch scripts and the supervisor; and the script and the workflow stay out of the image's context. Then the script
+runs end to end against a fake `docker` on PATH that answers as the built image would: every check passes; every
+check has a fault that fails it and no other (`start_running` alone cannot fail alone: a supervisor that is not
+running takes the checks that exec into it with it), and a test holds that a new check without such a fault fails
+the suite; each check prints exactly one line, also when THE START's own `docker run` fails; a base without `ss`
+has its listeners read from `/proc/net` (that read also runs here, on stand-in files); a bad call (an image name
+that is empty or starts with `-` included) exits 2 and starts nothing; and a SIGTERM mid-run still removes every
+container it started, by id.
+
+`test_pidfile.py` holds the pidfile, through the supervisor in the stand-in box (the file in the box's own run
+folder, written for this uid in place of root's): the pid and one newline, 0644 under a umask of 077 and of 000,
+written with SIGUSR1's handler already installed, a leftover file or a link at the name replaced (its target
+untouched), a write that fails (a missing or unwritable folder, a temp that cannot be made) as one line with a stale
+file removed and the box running on, removed on each way out (a stop in HOLD, a refusal, a stop, the gateway's own
+exit, an exception), and left when it holds another pid or the process is not the one that wrote it (a fork). Not
+root, the supervisor skips it without a line. The image check's `start_pidfile` judge also runs on stand-in `/proc`
+trees in `test_ci_image_build.py`, with the entry point at pid 1 and at another pid.
 
 `test_policy.py` holds the job policy: each row of its table, called directly and end to end through the supervisor
 in the stand-in box (the file's exact bytes, or no file; 78 with nothing started; the box starting with one line), the
@@ -395,65 +493,190 @@ malformed lists, a refusal that leaves an earlier file as it was, the list's val
 environment, and the keys and the sleep switch held equal to the overlay's own (`post-village-policy.ts`,
 `install/sleep_switch.ts`).
 
+## CI
+
+The workflow `.github/workflows/box-image.yml` builds the image and checks it. **It pushes nothing**: there is no
+registry credential for this repository's CI and none is used; it logs in nowhere, pulls the Hermes base from
+Docker Hub anonymously by its pinned digest, and the image it builds stays on the runner and goes with it. The job
+summary gets the image's id and size, the base, `OVERLAY_REF` and the check's output. A test holds the job to an
+allowlist (its steps, every command they run, and `docker` only for `version`, `build` and `image inspect`), so
+a push added under any name fails it.
+
+**When it runs.** By hand (Actions, "box-image", Run workflow, on any branch), and on a pull request that is not a
+draft, only when a file the build reads as the image's own changes: `box-image/` (this README and
+`box-image/tests/` aside), `.dockerignore`, `package.json`, `bun.lock`, or the workflow itself. A draft's pushes
+are skipped and leaving draft starts a run. It does not run again when the pull request lands on `main`: the pull
+request's own run is the check. A change to `install/`, `skills/`, `plugins/` or `workspace/` does not run it,
+though those trees go into the image: they change daily, the build is long, and Actions minutes are scarce. **A
+release image is built by dispatch** on the release's commit, so that commit's whole tree is the one checked.
+One job on `ubuntu-latest` (x86_64), `contents: read` only, a newer run of the same branch or pull request
+cancelling the older one, and a 15-minute limit (the first run took 3 minutes, the build under 3 and the check
+14 s). The suites in `box-image/tests` are not run here: `test.yml`'s pytest job runs them, also on a pull request
+that changes only this workflow (its scope step has an arm for `box-image.yml`).
+
+**What it does.** It checks out the exact commit (a pull request's head, not GitHub's merge commit), checks the
+tree is clean, runs `check_pins.py` (and `--image` and `--overlay-ref` on the values it is about to pass), builds
+with BuildKit and plain progress:
+
+```
+docker build -f box-image/Dockerfile --progress=plain \
+  --build-arg HERMES_IMAGE="$HERMES_IMAGE_REPO@$HERMES_IMAGE_DIGEST" --build-arg OVERLAY_REF="$COMMIT" -t av-box:ci .
+```
+
+with no layer cache kept or exported anywhere (so every run builds from nothing), and then runs
+`box-image/image_check.sh av-box:ci "$COMMIT"`.
+
+**What a green run proves**, beyond "the Dockerfile builds on the real base" (every build step's own checks, both
+patches fitting and the shell_hooks patch's probe, better-sqlite3 compiling, approval-md's help, the hygiene step):
+`image_check.sh` runs each of these in a throwaway container with no network, and prints one line per check,
+`image_check <name>=ok` or `=FAILED <why>` (no check is ever skipped):
+
+- `pins`: the image's `/opt/av-box/pins.env` is this checkout's, byte for byte.
+- `overlay_ref`: `/opt/av-box/OVERLAY_REF` is the commit, one line, root's, 0644. `overlay_installer`:
+  `install/install.ts` is in the overlay. `overlay_read_only`: nothing in the overlay tree (links aside, judged
+  by the hygiene check) is someone other than root's, or writable by group or other.
+- `user_hermes`: home `/home/hermes`, not root. `user_approvald`: uid 10001, its own group with no members,
+  `nologin`. `users_differ`: no shared uid or group.
+- `bun_version`, `node_version`: the pinned versions, run as root. `approval_version`: the pinned approval-md,
+  run as `approvald` from an empty environment with the supervisor's PATH for it.
+- `launcher`: `/opt/approvald/bin/approvald` root:root 0755, its pinned sha256, and `bash -n` clean.
+- `shell_hooks_patch`, `telegram_patch`: each patched file (found by Hermes's own interpreter, as the build found
+  it) holds its patch's marker exactly once: `approval.md patch (DATA-228): a non-zero exit without a block
+  directive fails closed` (the shell_hooks patch's comment line) and `agentvillage overlay patch` (the Telegram
+  patch's); a base with upstream's Telegram fix passes on the fixed restart line instead.
+- `hermes_cannot_write`: as `hermes`, a new file fails in `/opt/av-box` (and its `bin`, `overlay` and
+  `overlay/install`), `/opt/approvald` (and `bin`), `/opt/node` (and `bin`), `/opt/hermes` and the two patched
+  files' folders, while one in its own home works (so the failures are the folders', not a broken `touch`).
+- `bun_as_hermes`: Bun runs as `hermes`. `installer_import_as_hermes`: the installer has no help and no dry run
+  (every run installs), so the cheapest run that changes nothing stands in: as `hermes`, from
+  `/opt/av-box/overlay`, with no network, `bun --no-env-file install/config.ts`, a module of constants and imports
+  only, which loads `yaml` from the build's `node_modules` and the overlay's own modules: the tree the control
+  plane runs resolves offline.
+- `hygiene`: the build's last step again in the finished image, the same line
+  (`image_hygiene.py check /opt/av-box/build/baseline.json --hermes-patched`; a test holds the two equal).
+- **The start**, the supervisor's first real run, as the control plane would start a fresh box, with no capability
+  added: the community pair set to test values of the right shape, `AV_SLEEP_MODE=1`,
+  `AV_COMMUNITY_JOBS=daily_digest`, and an empty anonymous volume at `/home/hermes` that Docker does not fill
+  from the image (`--mount type=volume,dst=/home/hermes,volume-nocopy=true`: its top is root's 0755, the shape
+  of a fresh host volume). Nothing is provisioned, so
+  HOLD is the right answer, and HOLD comes before the store's pin, so no capability is needed: `start_hold`
+  (stderr has `av-box: hold reason=store-missing` within 30 s), `start_running` (it stays up), `start_community_file`
+  and `start_policy_file` (`/opt/av-box/community.json` and `/opt/av-box/post-village-policy.json` root's, 0644,
+  exactly the bytes the supervisor writes for those values), `start_pidfile` (`/run/av-supervisor.pid` is `root`'s
+  and 0644, owner and mode in one read, and holds the pid of the one process whose `/proc/<pid>/cmdline` is the
+  entry point, `/usr/bin/python3 -I /opt/av-box/supervisor.py`: found through `/proc`, not assumed to be 1, and
+  exactly one such process), `start_home` (`/home/hermes` is `hermes`'s and
+  0700, owner and mode in one read, and the supervisor's stderr has `home /home/hermes: handed over`: the
+  hand-over itself, not a directory the image already had),
+  `start_agent_env_on_volume` (as the control plane's host exec becomes the agent, `HOME` is `/home/hermes`,
+  `HERMES_HOME` is `/home/hermes/.hermes` and the home's mount point is `/home/hermes`, the volume: the pinned
+  base's own `HERMES_HOME=/opt/data` would fail it),
+  `start_no_listener` (no TCP listener, v4 or v6, and no unix-domain listener: `ss -H -ltnx` empty where the
+  image has `ss`; the pinned base has none, so the image's `/usr/bin/python3` reads `/proc/net/tcp`, `tcp6` and
+  `unix` as root in the container and finds no socket in LISTEN and none accepting connections), `start_stop`
+  (`docker stop` sends the image's STOPSIGNAL, SIGINT, and the supervisor exits 130, not a kill at the deadline's
+  137).
+- `start_without_community`: a second start with the community pair unset exits 78 at once, with its
+  `refused to start` line.
+
+Every container the script starts runs with `--network none`, never privileged and with no added capability, and
+is removed on the way out by the id docker recorded for it (`--cidfile`, then a trap, with its anonymous volume).
+It removes nothing else.
+
+**What it does not prove** (these need Fly): the store's pin (a bind mount, which needs `CAP_SYS_ADMIN` and a
+provisioned store), approvald's bind of its socket and the approval hook against it, the uid drop under a real
+gateway start (`--external-supervisor` included), and a stop inside the host's limit with both children's flushes.
+It also does not prove that an image built from a pull request's head equals the release's: install/, skills/,
+plugins/ and workspace/ changes do not run it (above).
+
+**The same check locally**, from a clean checkout of the commit, with Docker for linux/amd64: build with the
+command under "The image" (tagged `av-box:local`), then
+
+```
+box-image/image_check.sh av-box:local "$(git rev-parse HEAD)"
+```
+
+It exits 0 when every check passed, 1 when any failed (every check still runs, so one run shows them all), and 2
+on a bad call.
+
 ## What needs a built image to check
 
-- The build itself, on a real pinned Hermes image (`HERMES_IMAGE` for v2026.9.24, its digest read and pinned),
-  for linux/amd64. No image has been built from this Dockerfile.
-- Both patches fitting the real Hermes: the Telegram anchors and the shell_hooks anchor, and the shell_hooks
-  patch's own probe (it fires real hooks through Hermes's `run_once` at build). The Hermes checkout is found as
-  the folder above `hermes_cli`; that it holds `agent/shell_hooks.py` and `gateway/` is read from Hermes's source
-  layout, not from the image.
-- The strict bytecode pass: that `agent`, `gateway` and `hermes_cli` compile cleanly under the venv's Python.
-- The distribution packages installing on the base (`apt-get` as root, the base's sources), and whether the
-  compilers can be removed after approval-md's build without breaking it (they are kept for now).
-- better-sqlite3 compiling from source under `npm install -g` with the pinned Node, and `approval --version`
-  answering the pinned version.
-- Whether the base ships its own Node (at `/usr/local/bin` or elsewhere): the build keeps it and logs each kept
-  name, and refuses a base with `/opt/node`. Hermes's tools still find the Node they did before (the image adds
-  `node`, `npm` and `npx` to `/usr/local/bin` only where the base had none).
-- Whether anything in the box reaches a Node by a PATH lookup (the approval hook's shim looks up `node` in
-  `/usr/bin`, `/bin` and `/usr/local/bin`; Hermes's tools use their own PATH), and which Node each one finds: the
-  base's, or the image's `/opt/node` where the base had none.
-- approval-md running on `/opt/node`'s Node through the wrapper: `approval --version` and both helps, as root and
-  as `approvald`, and the hook's shim (which looks up `node` itself) working with whichever Node `/usr/local/bin`
-  then holds.
-- approval-md 0.4.8's help naming every launcher flag and `unix:<path>` (the build refuses it otherwise).
-- The uid: that 10001 is free on the base, and `hermes` keeps 10000.
-- Bun running the installer from the read-only `/opt/av-box/overlay` as `hermes` (no write into the tree; Bun's
-  caches go to the home), and `bun install --frozen-lockfile --production` succeeding at build.
-- The hygiene sweep on the real tree: no false finding in Hermes's or the distribution's files under the trees it
-  reads, and the baseline walk's time on a 3 GB root filesystem.
-- The image's size, with the compilers kept.
-- The allowlist as the real builder reads it: that `!box-image/<file>` lets a file back in under a folder `*` left
-  out (BuildKit walks into a folder when a later line may let something under it back in). If it did not, the
-  `COPY` of that file fails the build; nothing is let in silently.
-- approval-md's dependencies (known, and not fixed here): its own direct dependencies are pinned exactly in its
-  `package.json`, but their transitive dependencies are resolved by npm at build time (the package publishes no
-  shrinkwrap), and npm runs their install scripts as root during the build. This is how the boxes are built today
-  too. Closing it needs the package to publish a shrinkwrap or the image to carry a lockfile for it.
-- The uid drop: as root in the container, Hermes's uid, gid and groups are those of `hermes`, and approvald's
-  those of `approvald` (uid 10001).
+The CI job above now builds this Dockerfile on the pinned base for linux/amd64 and runs `image_check.sh` on the
+result on every run, so two kinds of item are shown each time it is green.
+
+- **The build itself**: every build step's own check passes on the real base (both patches fitting and the
+  shell_hooks patch's probe, the strict bytecode pass, the distribution packages, Bun and
+  `bun install --frozen-lockfile --production`, Node, approval-md's lock, integrity, `npm ci` and
+  better-sqlite3's native build, approval-md's help naming every launcher flag, the `.dockerignore` allowlist as
+  the real builder reads it, the hygiene step). The image's size goes to the job summary.
+- **The checks it names**, in a container with no network: `pins`, `overlay_ref`, `overlay_installer`,
+  `overlay_read_only`, `user_hermes`, `user_approvald` (uid 10001), `users_differ`, `bun_version`,
+  `node_version`, `approval_version` (as `approvald`), `launcher`, `shell_hooks_patch`, `telegram_patch`,
+  `hermes_cannot_write`, `bun_as_hermes`, `installer_import_as_hermes`, `hygiene`; and the supervisor's first
+  start on an empty volume, which reaches HOLD and goes no further: `start_hold`, `start_running`,
+  `start_community_file`, `start_policy_file`, `start_pidfile` (in HOLD, where the go signal is read),
+  `start_home` (on Docker's empty volume, `hermes` 0700 after the
+  hand-over), `start_agent_env_on_volume`, `start_no_listener` (in HOLD, where only the supervisor runs),
+  `start_stop` (a stop in HOLD, exit 130), `start_without_community`.
+
+What it does not show still needs a real host (Fly): **the store's pin** (a bind mount as root with
+`CAP_SYS_ADMIN` on a provisioned store), **approvald's bind** of its socket and the hook against it, **the uid
+drop under a real gateway start** (`--external-supervisor` included), and **a stop inside the host's limit with
+both children's flushes**. Nothing in CI starts approvald or Hermes: the first start stops at HOLD.
+
+Each item below says which of the two it is, or what is still open.
+
+- The build on the real pinned Hermes image for linux/amd64: shown by CI.
+- Both patches fitting the real Hermes (the Telegram anchors and the shell_hooks anchor, and the shell_hooks
+  patch's own probe, which fires real hooks through Hermes's `run_once` at build): shown by the build, and the
+  markers by `shell_hooks_patch` and `telegram_patch`.
+- The strict bytecode pass (`agent`, `gateway` and `hermes_cli` compiling under the venv's Python): shown by the
+  build.
+- The distribution packages installing on the base: shown by the build. Open: whether the compilers can be
+  removed after approval-md's build without breaking it (they are kept for now).
+- better-sqlite3 compiling from source with the pinned Node and the base's compilers: shown by the build.
+  `approval --version` answering the pinned version as `approvald`: `approval_version`.
+- Whether the base ships its own Node: the build keeps it and logs each kept name (read the build log), and
+  refuses a base with `/opt/node`. Open, not checked: whether anything in the box reaches a Node by a PATH lookup
+  (the approval hook's shim looks up `node` in `/usr/bin`, `/bin` and `/usr/local/bin`; Hermes's tools use their
+  own PATH), which Node each one finds, and the hook's shim working with whichever Node `/usr/local/bin` holds.
+- approval-md running on `/opt/node`'s Node through the wrapper: `approval_version`, and its help at build.
+  approvald's start on it needs a provisioned store: Fly. (The Railway checkpoint build still uses
+  `npm install -g` and is not changed here.)
+- The uids: 10001 free on the base and given to `approvald` (`user_approvald`); `hermes` not root, its home
+  `/home/hermes` (`user_hermes`). That `hermes` keeps 10000 is not checked by number.
+- Bun as `hermes` from the read-only `/opt/av-box/overlay`: `bun_as_hermes`, and `installer_import_as_hermes`
+  (the installer's module graph resolves offline). A full installer run is not done: it installs.
+- The hygiene sweep on the real tree: the build's last step and `hygiene`. Its time on the real root filesystem
+  is in the build log.
+- The image's size, with the compilers kept: the job summary.
+- The allowlist as the real builder reads it (`!box-image/<file>` letting a file back in under a folder `*` left
+  out): shown by the build, whose `COPY` of such a file fails otherwise.
+- The home on the real base: `getent passwd hermes` gives `/home/hermes` (`user_hermes`), and an empty volume
+  mounted there is `hermes`'s and 0700 after the first start (`start_home`). That a fresh Fly volume's top has
+  the same shape as Docker's empty volume (root's 0755) is not shown; neither is a volume with contents (the
+  CI volume is empty; the tests here hold that nothing inside is touched).
+- The job policy as root: `/opt/av-box/post-village-policy.json` root's, 0644, exactly the bytes the supervisor
+  writes (`start_policy_file`). Open: the overlay's reader of that path passing its ownership check on the real
+  file and reading the enabled keys.
+- HOLD on an unprovisioned volume: `start_hold` and `start_running`. Then the control plane's exec and SIGUSR1,
+  and the time to the first start: Fly.
+- The pidfile as root: `/run/av-supervisor.pid` root's, 0644, holding the entry point's pid (`start_pidfile`, in
+  HOLD, where under plain docker that pid is 1). Under a host's own init, with the entry point at another pid, and
+  the control plane's read and check of it before SIGUSR1: Fly.
+- The uid drop: Hermes's uid, gid and groups those of `hermes`, and approvald's those of `approvald`, under a
+  real start: Fly.
 - approvald on the real image: the launcher binds `/run/av-approvald/serve.sock` as uid 10001 within the
-  readiness bound, and the hook's owner check accepts it; `/run` survives as root's, not writable by others.
-- `--external-supervisor` on the pinned Hermes: the flag is read from the v2026.9.24 source, not run here. A
-  `/restart` in chat exits the gateway with 75, and the supervisor starts it again with approvald's pid unchanged.
-- HOLD, then the control plane's exec and SIGUSR1 on Fly, and the time to the first start.
-- The store's pin: the bind mount by descriptor as root on Fly (it needs root with `CAP_SYS_ADMIN`, which a
-  Fly machine's root has and a default `docker run` does not), `ctypes` in the base's `/usr/bin/python3`, and the
-  detach on the way out. The tests replace the mount with a rename of the store to the pin, so only a real root
-  run proves the bind itself. The control plane must write approvald's env values that name paths
-  (`APPROVAL_STORE`, `APPROVAL_RUN_DIR`, any other) under `/run/av-approvald-store`, not under
-  `/home/hermes/.approvald`.
-- The home on the real base: `getent passwd hermes` gives `/home/hermes` with uid 10000, and a fresh volume
-  mounted there is `hermes`'s after the first start, its contents untouched. A stand-in for both (a
-  `python:3.11-slim` user given the home `/opt/data`, then the Dockerfile's step) was run for ov#647; the
-  real image was not.
-- The job policy as root: after a start with sleep mode on, `/opt/av-box/post-village-policy.json` is owned by
-  root (uid 0, gid 0), mode 0644, in the root-owned `/opt/av-box`, and the overlay's reader of that path passes
-  its ownership check on it (a regular file, owner 0, no write bit for group or other, at most 4 KB) and reads
-  the enabled keys. The tests here run unprivileged, so their file is the test user's.
-- `/proc/<hermes pid>/environ` in the container holds only the named variables.
-- `docker stop` (and Fly's SIGINT, then SIGTERM) ends the container inside the limit, gateway first, then
-  approvald, and both have flushed their files. The flush time is measured in B3 of the plan; the graces are
-  set from it.
-- Nothing listens: `ss -ltn` in the container is empty.
+  readiness bound, the hook's owner check accepts it, and `/run` stays root's and not writable by others: Fly.
+- `--external-supervisor` on the pinned Hermes: read from the v2026.9.24 source, not run. A `/restart` in chat
+  exits the gateway with 75, and the supervisor starts it again with approvald's pid unchanged: Fly.
+- The store's pin: the bind mount by descriptor as root (it needs `CAP_SYS_ADMIN`, which a Fly machine's root
+  has and a default `docker run` does not), `ctypes` in the base's `/usr/bin/python3`, and the detach on the way
+  out: Fly. The tests replace the mount with a rename of the store to the pin. The control plane must write
+  approvald's env values that name paths (`APPROVAL_STORE`, `APPROVAL_RUN_DIR`, any other) under
+  `/run/av-approvald-store`, not under `/home/hermes/.approvald`.
+- `/proc/<hermes pid>/environ` holding only the named variables: no Hermes runs in CI; Fly.
+- `docker stop` (and Fly's SIGINT, then SIGTERM) ending the box inside the limit, gateway first, then approvald,
+  both having flushed their files: Fly (`start_stop` shows only a stop in HOLD). The flush time is measured in
+  B3 of the plan; the graces are set from it.
+- Nothing listens: `start_no_listener` shows it in HOLD. With Hermes and approvald up: Fly.
