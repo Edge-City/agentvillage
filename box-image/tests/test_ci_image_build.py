@@ -288,7 +288,7 @@ def test_no_event_value_is_written_into_a_shell_line():
 CHECKS = ["pins", "overlay_ref", "overlay_installer", "overlay_read_only", "user_hermes", "user_approvald",
           "users_differ", "bun_version", "node_version", "approval_version", "launcher", "shell_hooks_patch",
           "telegram_patch", "hermes_cannot_write", "bun_as_hermes", "installer_import_as_hermes", "hygiene",
-          "start_hold", "start_running", "start_community_file", "start_policy_file", "start_home",
+          "start_hold", "start_running", "start_community_file", "start_policy_file", "start_pidfile", "start_home",
           "start_agent_env_on_volume", "start_no_listener", "start_stop", "start_without_community"]
 
 
@@ -426,6 +426,53 @@ def test_the_root_file_judge_runs(tmp_path):
         assert judge(tmp_path / "f", "x").startswith("owner ")
 
 
+SUPERVISOR_PID_PY = re.search(r"^SUPERVISOR_PID_PY='(.*?)'$", CHECK.read_text(), re.M | re.S)[1]
+
+
+def test_the_pidfile_path_and_the_entry_point_are_the_supervisors_and_the_dockerfiles():
+    assert script_value("PID_FILE") == supervisor.PID_FILE == "/run/av-supervisor.pid"
+    (entrypoint,) = [json.loads(args) for keyword, args in image_build.steps() if keyword == "ENTRYPOINT"]
+    assert script_value("ENTRY_POINT").split() == entrypoint == ["/usr/bin/python3", "-I", "/opt/av-box/supervisor.py"]
+    text = CHECK.read_text()
+    assert "/usr/bin/stat -c '%U %a' \"$PID_FILE\"" in text and '[ "$got" != "root 644" ]' in text
+    assert '-c "$SUPERVISOR_PID_PY" /proc "$PID_FILE" $ENTRY_POINT' in text
+
+
+def test_the_pidfile_judge_finds_the_entry_point_by_its_command_line(tmp_path):
+    """The script's in-container judge, run here on stand-in /proc trees: the pid is found by the entry point's exact
+    command line, never assumed to be 1."""
+    entry = ["/usr/bin/python3", "-I", "/opt/av-box/supervisor.py"]
+
+    def judge(procs, held):
+        root = tmp_path / f"case{len(list(tmp_path.iterdir()))}"
+        (root / "proc").mkdir(parents=True)
+        for name, argv in procs.items():
+            (root / "proc" / name).mkdir()
+            if argv is not None:
+                (root / "proc" / name / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in argv))
+        if held is not None:
+            (root / "pid").write_bytes(held)
+        proc = subprocess.run([sys.executable, "-I", "-c", SUPERVISOR_PID_PY, str(root / "proc"), str(root / "pid"),
+                               *entry], capture_output=True, text=True, timeout=30)
+        assert proc.returncode == 0, proc.stderr
+        return proc.stdout.strip()
+
+    noise = {"self": None, "net": None, "2": [], "77": ["/usr/bin/python3", "-I", "-c", "x", *entry]}
+    # Plain docker: the entry point is pid 1.
+    assert judge({"1": entry, **noise}, b"1\n") == "ok"
+    # A host with its own init: pid 1 is the init, the entry point another pid, and only that pid passes.
+    host = {"1": ["/sbin/init"], "412": entry, **noise}
+    assert judge(host, b"412\n") == "ok"
+    assert judge(host, b"1\n").startswith("it holds b'1\\n', not the entry point pid 412")
+    for held in (b"412", b"412\n\n", b" 412\n", b"0412\n", b""):
+        assert judge(host, held).startswith("it holds "), held
+    assert judge(host, None) == "missing"
+    # The entry point's words with one more, one fewer, or another interpreter are not the entry point.
+    near = {"1": ["/sbin/init"], "5": entry + ["x"], "6": entry[:2], "7": ["python3", *entry[1:]]}
+    assert judge(near, b"5\n") == "0 processes run the entry point, not 1: []"
+    assert judge({"1": entry, "51": entry}, b"1\n") == "2 processes run the entry point, not 1: [1, 51]"
+
+
 # ---- .dockerignore, CODEOWNERS --------------------------------------------------------------------------------------
 
 def test_the_script_and_the_workflow_stay_out_of_the_image():
@@ -468,7 +515,7 @@ def test_the_readme_says_what_ci_shows_and_what_still_needs_a_real_host():
 # ---- the check script, run against a fake docker --------------------------------------------------------------------
 
 FAKE_DOCKER = r'''
-import json, os, sys, time
+import json, os, subprocess, sys, time
 
 state = os.environ["FAKE_DOCKER_STATE"]
 faults = set(filter(None, os.environ.get("FAKE_DOCKER_FAULTS", "").split(",")))
@@ -666,6 +713,29 @@ def main():
             if "proc_fail" in faults:
                 fail(1, "FileNotFoundError: /proc/net/unix")
             out("tcp6 00000000000000000000000000000000:1F90\nunix /run/x.sock\n" if "proc_listener" in faults else "")
+        if rest[:3] == ["/usr/bin/python3", "-I", "-c"] and rest[4:6] == ["/proc", "/run/av-supervisor.pid"]:
+            # The pidfile's judge, run as given on a stand-in /proc: the supervisor at pid 1 (plain docker), this
+            # exec's own python, entries that are not pids; a second supervisor and a wrong pid where a fault says.
+            proc, pidfile = os.path.join(state, "proc"), os.path.join(state, "av-supervisor.pid")
+            entry = ["/usr/bin/python3", "-I", "/opt/av-box/supervisor.py"]
+            pids = {"1": entry, "38": rest, "self": None, "net": None}
+            if "pidfile_two" in faults:
+                pids["51"] = entry
+            for name, argv in pids.items():
+                os.makedirs(os.path.join(proc, name), exist_ok=True)
+                if argv is not None:
+                    with open(os.path.join(proc, name, "cmdline"), "wb") as handle:
+                        handle.write(b"".join(a.encode() + b"\0" for a in argv))
+            with open(pidfile, "w") as handle:
+                handle.write("38\n" if "pidfile_pid" in faults else "1\n")
+            judged = subprocess.run([sys.executable, "-I", "-c", rest[3], proc, pidfile, *rest[6:]],
+                                    capture_output=True, text=True)
+            sys.stderr.write(judged.stderr)
+            out(judged.stdout, judged.returncode)
+        if rest == ["/usr/bin/stat", "-c", "%U %a", "/run/av-supervisor.pid"]:
+            if "pidfile_absent" in faults:
+                fail(1, "/usr/bin/stat: cannot statx '/run/av-supervisor.pid': No such file or directory")
+            out("%s %s\n" % ("hermes" if "pidfile_owner" in faults else "root", "600" if "pidfile_mode" in faults else "644"))
         if rest[:3] == ["/usr/bin/python3", "-I", "-c"]:
             want = {"/opt/av-box/community.json": os.environ["FAKE_COMMUNITY_JSON"],
                     "/opt/av-box/post-village-policy.json": os.environ["FAKE_POLICY_JSON"]}
@@ -818,6 +888,11 @@ FAULTS = [
     ("hold_then_exit", set(START_CHECKS) - {"start_hold"}),
     ("community", {"start_community_file"}),
     ("policy", {"start_policy_file"}),
+    ("pidfile_absent", {"start_pidfile"}),  # never written, or removed while it runs
+    ("pidfile_owner", {"start_pidfile"}),  # not root's
+    ("pidfile_mode", {"start_pidfile"}),  # 0600: the umask, not an fchmod
+    ("pidfile_pid", {"start_pidfile"}),  # a pid, but not the entry point's
+    ("pidfile_two", {"start_pidfile"}),  # two processes run the entry point: which one is meant cannot be told
     ("home_owner", {"start_home"}),  # the hand-over did not happen: root's
     ("home_mode", {"start_home"}),  # handed over with its mode kept: 0755
     ("home_kept", {"start_home"}),  # right owner and mode, but no hand-over said: not the path this check names
@@ -830,8 +905,8 @@ FAULTS = [
     ("stop", {"start_stop"}),
     ("refuse_exit", {"start_without_community"}),  # its refusal line, but not 78
     ("refuse_line", {"start_without_community"}),  # 78, but no refusal line
-    ("hold", {"start_hold", "start_running", "start_community_file", "start_policy_file", "start_home",
-              "start_agent_env_on_volume", "start_no_listener", "start_stop"}),
+    ("hold", {"start_hold", "start_running", "start_community_file", "start_policy_file", "start_pidfile",
+              "start_home", "start_agent_env_on_volume", "start_no_listener", "start_stop"}),
     ("start_run", set(START_CHECKS)),  # THE START's docker run itself fails: no container, every start check FAILED
 ]
 #: The checks the script cannot fail alone, and why: a supervisor that is not running takes every check after it
