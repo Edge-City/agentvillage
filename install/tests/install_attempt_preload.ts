@@ -9,7 +9,8 @@
  *
  * And, for the exit-path tests only, AV_TEST_INSTALL_THROW=1 makes main() throw half-way (after the
  * install has changed files), and AV_TEST_INSTALL_REJECT=1 leaves a promise rejection nobody handles there
- * (main() itself makes none), so those two ends are exercised for real.
+ * (main() itself makes none), so those two ends are exercised for real. AV_TEST_LOCK_VANISH=1 unlinks the
+ * lock file in readLock between its lstat and its read, the race a second lstat tells apart.
  *
  * Throws when a rewritten line is not found, so a change to it fails the tests that use this instead of
  * passing them unverified.
@@ -20,6 +21,7 @@ import { readFileSync } from "node:fs";
 const IMAGE_REF_LINE = 'export const IMAGE_REF_FILE = "/opt/av-box/OVERLAY_REF";';
 const PROC_ROOT_LINE = 'export const PROC_ROOT = "/proc";';
 const THROW_ANCHOR = "  configureVillageMenu();\n";
+const LOCK_READ_ANCHOR = "  const read = readSmallFileStat(path, LOCK_MAX_BYTES);\n";
 
 function replaceOnce(source: string, anchor: string, by: string, what: string): string {
   if (source.split(anchor).length !== 2) throw new Error(`install_attempt_preload: ${what} not found`);
@@ -35,6 +37,9 @@ plugin({
       const proc = process.env.AV_TEST_PROC_ROOT ?? "/nonexistent/av-test/proc";
       source = replaceOnce(source, IMAGE_REF_LINE, `export const IMAGE_REF_FILE = ${JSON.stringify(ref)};`, "IMAGE_REF_FILE");
       source = replaceOnce(source, PROC_ROOT_LINE, `export const PROC_ROOT = ${JSON.stringify(proc)};`, "PROC_ROOT");
+      if (process.env.AV_TEST_LOCK_VANISH === "1") {
+        source = replaceOnce(source, LOCK_READ_ANCHOR, `  unlinkSync(path);\n${LOCK_READ_ANCHOR}`, "readLock's read");
+      }
       return { contents: source, loader: "ts" };
     });
     build.onLoad({ filter: /[\\/]install[\\/]install\.ts$/ }, (args) => {

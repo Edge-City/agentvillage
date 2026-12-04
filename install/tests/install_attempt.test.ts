@@ -25,12 +25,13 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { clearDeadLock } from "../install_attempt";
+import { clearDeadLock, UNPARSEABLE_LOCK_MAX_AGE_MS } from "../install_attempt";
 
 const REPO = join(import.meta.dir, "..", "..");
 const INSTALL = join(REPO, "install", "install.ts");
@@ -556,14 +557,6 @@ test("a lock whose holder is dead is taken over, with no marker or temp file lef
   expect(leftovers()).toEqual([]);
 }, 60_000);
 
-test("a lock that does not parse names no live holder and is taken over", () => {
-  mkdirSync(events, { mode: 0o700 });
-  writeFileSync(join(events, "install.lock"), "not json");
-  const out = run(["--attempt", "new-2"]);
-  expect(out.code).toBe(0);
-  expect(record()).toMatchObject({ attempt: "new-2", state: "succeeded" });
-}, 60_000);
-
 test("where /proc is absent, a live pid holds the lock: exit 4 with the holder's id, nothing changed", () => {
   mkdirSync(events, { mode: 0o700 });
   writeFileSync(join(events, "install.lock"), `${JSON.stringify({ attempt: "live-1", pid: process.pid, token: "t", started_at: "2026-12-01T00:00:00.000Z" })}\n`);
@@ -766,14 +759,164 @@ test("a lock naming the installer's own pid (a pid reused after a restart) is a 
   expect(record()).toMatchObject({ attempt: "new-6", pid: done.pid, state: "succeeded" });
 }, 60_000);
 
-for (const pid of [0, -1, "123", null]) {
-  test(`a lock naming pid ${JSON.stringify(pid)} names no live holder and is taken over`, () => {
-    mkdirSync(events, { mode: 0o700 });
-    writeFileSync(join(events, "install.lock"), `${JSON.stringify({ attempt: "odd-1", pid, token: "t" })}\n`);
-    const out = run(["--attempt", "new-7"]);
-    expect(out.code).toBe(0);
+// ---- A lock file that cannot be read is held; one that cannot be parsed is held until it is old ----
+
+const BOUND_MS = UNPARSEABLE_LOCK_MAX_AGE_MS;
+const TAKEOVER_LINE = /^install lock: unparseable, (\d+) bytes, (\d+) s old: taken over$/;
+
+/** takeLock in the probe (no /proc: a live pid alone holds): its answer and its log lines (stderr). */
+function probeTake(extra: Record<string, string> = {}): { answer: unknown; log: string[] } {
+  const done = Bun.spawnSync(["bun", "--preload", PRELOAD, PROBE, "take", events], { cwd: REPO, env: installEnv(extra), stdout: "pipe", stderr: "pipe" });
+  expect(done.exitCode).toBe(0);
+  return { answer: JSON.parse(done.stdout.toString()), log: done.stderr.toString().split("\n").filter(Boolean) };
+}
+
+/** The lock file holding `raw`, its mtime `ageMs` ago (now when not given), or at `atSec` seconds since the epoch. */
+function lockFile(raw: string, at: { ageMs?: number; atSec?: number } = {}): string {
+  mkdirSync(events, { recursive: true, mode: 0o700 });
+  const lock = join(events, "install.lock");
+  writeFileSync(lock, raw);
+  const t = at.atSec ?? (at.ageMs === undefined ? null : (Date.now() - at.ageMs) / 1000);
+  if (t !== null) utimesSync(lock, t, t);
+  return lock;
+}
+
+test.skipIf(asRoot)(`a lock file that cannot be read (mode 000${asRoot ? "; skipped: root reads it" : ""}) is held, however old and whatever it names: exit 4 with attempt null, its bytes kept, no marker or temp file`, () => {
+  // Its bytes name a dead holder and it is past the age bound: read, it would be taken over at once.
+  const raw = `${JSON.stringify({ attempt: "old-7", pid: deadPid(), token: "t" })}\n`;
+  const lock = lockFile(raw, { ageMs: BOUND_MS + 60_000 });
+  // The snapshot reads every file, so it is taken while the lock is readable (a mode change keeps the mtime).
+  const before = snapshot(home);
+  chmodSync(lock, 0o000);
+  const out = run(["--attempt", "new-11"]);
+  const taken = probeTake();
+  const left = leftovers();
+  chmodSync(lock, 0o644);
+  expect(out).toEqual({ code: 4, stdout: runningLine(null), stderr: "" });
+  expect(taken).toEqual({ answer: { held: false, attempt: null }, log: [] });
+  expect(left).toEqual([]);
+  expect(snapshot(home)).toEqual(before);
+  expect(readFileSync(lock, "utf8")).toBe(raw);
+}, 60_000);
+
+test("a lock file past the 64 KiB read bound cannot be read whole: held with attempt null, however old, its bytes kept", () => {
+  const raw = `${JSON.stringify({ attempt: "big-1", pid: deadPid(), token: "t", pad: "x".repeat(1 << 16) })}\n`;
+  const lock = lockFile(raw, { ageMs: BOUND_MS + 60_000 });
+  const before = snapshot(home);
+  expect(probeTake()).toEqual({ answer: { held: false, attempt: null }, log: [] });
+  expect(snapshot(home)).toEqual(before);
+  expect(readFileSync(lock, "utf8")).toBe(raw);
+}, 60_000);
+
+test("a lock file removed between the lstat and the read is gone (a second lstat says so): the lock is then taken", () => {
+  // Its bytes name a live holder, so only a read that found nothing and then no file can take the lock.
+  lockFile(`${JSON.stringify({ attempt: "live-7", pid: process.pid, token: "t" })}\n`);
+  const taken = probeTake({ AV_TEST_LOCK_VANISH: "1" });
+  expect(taken).toEqual({ answer: { held: true, token: expect.stringMatching(/^[0-9a-f]{32}$/) }, log: [] });
+  expect(readJson(join(events, "install.lock"))).toMatchObject({ attempt: "probe-1" });
+  expect(leftovers()).toEqual([]);
+}, 60_000);
+
+const pidLock = (pid: unknown) => `${JSON.stringify({ attempt: "odd-1", pid, token: "t", started_at: "2026-12-01T00:00:00.000Z" })}\n`;
+
+/** Locks that are read but cannot be parsed, and the attempt id each is refused with while young. */
+const UNPARSEABLE: [string, string, string | null][] = [
+  ["empty (a write cut at nothing)", "", null],
+  ["half a JSON object cut inside the attempt id (a truncated write)", `{"attempt":"odd`, null],
+  ["valid JSON that is an array", `[${pidLock(4242).trim()}]\n`, null],
+  ["an object with pid \"12\"", pidLock("12"), "odd-1"],
+  ["an object with pid 0", pidLock(0), "odd-1"],
+  ["an object with pid -1", pidLock(-1), "odd-1"],
+  ["an object with pid 1.5", pidLock(1.5), "odd-1"],
+  ["an object with pid null", pidLock(null), "odd-1"],
+  ["an object with no pid", `${JSON.stringify({ attempt: "odd-1", token: "t" })}\n`, "odd-1"],
+];
+
+for (const [name, raw, attempt] of UNPARSEABLE) {
+  test(`a young lock that is ${name} is held: exit 4 with attempt ${JSON.stringify(attempt)}, its bytes kept, nothing left`, () => {
+    lockFile(raw);
+    const before = snapshot(home);
+    expect(run(["--attempt", "new-7"])).toEqual({ code: 4, stdout: runningLine(attempt), stderr: "" });
+    expect(snapshot(home)).toEqual(before);
+    expect(leftovers()).toEqual([]);
+  }, 60_000);
+
+  test(`an old lock (the bound and 1 s) that is ${name} is taken over, after one log line naming its length and age only`, () => {
+    lockFile(raw, { ageMs: BOUND_MS + 1000 });
+    const taken = probeTake();
+    expect(taken.answer).toMatchObject({ held: true });
+    expect(readJson(join(events, "install.lock"))).toMatchObject({ attempt: "probe-1" });
+    expect(taken.log.length).toBe(1);
+    const [, bytes, age] = TAKEOVER_LINE.exec(taken.log[0]) ?? [];
+    expect(Number(bytes)).toBe(Buffer.byteLength(raw));
+    expect(Math.abs(Number(age) - (BOUND_MS + 1000) / 1000)).toBeLessThanOrEqual(1);
+    expect(leftovers()).toEqual([]);
   }, 60_000);
 }
+
+test("a truncated lock that still carries a whole valid attempt id is refused with that id while young", () => {
+  const raw = `{"attempt":"cut-1","pid":4`;
+  lockFile(raw);
+  expect(probeTake()).toEqual({ answer: { held: false, attempt: "cut-1" }, log: [] });
+  expect(readFileSync(join(events, "install.lock"), "utf8")).toBe(raw);
+  expect(leftovers()).toEqual([]);
+}, 60_000);
+
+test("an old unparseable lock through the installer: taken over, the install runs, exactly one line on stderr with no byte of the lock in it", () => {
+  const raw = `{"attempt":"cut-2","pid":4`;
+  lockFile(raw, { ageMs: BOUND_MS + 1000 });
+  const out = run(["--attempt", "new-12"]);
+  expect(out.code).toBe(0);
+  const lines = out.stderr.split("\n").filter(Boolean);
+  expect(lines).toEqual([expect.stringMatching(TAKEOVER_LINE)]);
+  const [, bytes, age] = TAKEOVER_LINE.exec(lines[0]) ?? [];
+  expect([Number(bytes), Math.abs(Number(age) - (BOUND_MS + 1000) / 1000) <= 1]).toEqual([raw.length, true]);
+  expect(out.stdout).not.toContain("unparseable");
+  expect(record()).toMatchObject({ attempt: "new-12", state: "succeeded" });
+  expect(existsSync(join(events, "install.lock"))).toBe(false);
+  expect(leftovers()).toEqual([]);
+}, 60_000);
+
+// The probe's clock is set (AV_TEST_NOW), so each age is exact to the millisecond.
+const MTIME_SEC = Math.floor(Date.now() / 1000) - 3600;
+for (const [name, nowMs, held] of [
+  ["exactly at the bound: taken over", MTIME_SEC * 1000 + BOUND_MS, false],
+  ["one second under the bound: held", MTIME_SEC * 1000 + BOUND_MS - 1000, true],
+  ["an mtime the bound and 1 s in the future (a negative age): held", MTIME_SEC * 1000 - BOUND_MS - 1000, true],
+  ["an age that is not finite (a clock that answers Infinity): held", Number.POSITIVE_INFINITY, true],
+  ["an age that is not a number (a clock that answers NaN): held", Number.NaN, true],
+] as const) {
+  test(`an unparseable lock at ${name}`, () => {
+    const raw = `{"attempt":"cut-3","pid":4`;
+    lockFile(raw, { atSec: MTIME_SEC });
+    const before = snapshot(home);
+    const taken = probeTake({ AV_TEST_NOW: String(nowMs) });
+    if (held) {
+      expect(taken).toEqual({ answer: { held: false, attempt: "cut-3" }, log: [] });
+      expect(snapshot(home)).toEqual(before);
+    } else {
+      expect(taken.answer).toMatchObject({ held: true });
+      expect(taken.log).toEqual([`install lock: unparseable, ${raw.length} bytes, ${BOUND_MS / 1000} s old: taken over`]);
+      expect(readJson(join(events, "install.lock"))).toMatchObject({ attempt: "probe-1" });
+    }
+    expect(leftovers()).toEqual([]);
+  }, 60_000);
+}
+
+test("control: a young parseable lock with a dead pid is taken over at once, with no log line", () => {
+  lockFile(`${JSON.stringify({ attempt: "old-8", pid: deadPid(), token: "t" })}\n`);
+  expect(probeTake()).toEqual({ answer: { held: true, token: expect.any(String) }, log: [] });
+  expect(readJson(join(events, "install.lock"))).toMatchObject({ attempt: "probe-1" });
+  expect(leftovers()).toEqual([]);
+}, 60_000);
+
+test("control: an old parseable lock with a live installer is still refused with its id, with no log line", () => {
+  const raw = `${JSON.stringify({ attempt: "live-8", pid: process.pid, token: "t" })}\n`;
+  lockFile(raw, { ageMs: BOUND_MS + 60_000 });
+  expect(probeTake()).toEqual({ answer: { held: false, attempt: "live-8" }, log: [] });
+  expect(readFileSync(join(events, "install.lock"), "utf8")).toBe(raw);
+  expect(leftovers()).toEqual([]);
+}, 60_000);
 
 test("a killed installer (SIGKILL by its saved pid) leaves state running with its dead pid and the lock; the next attempt proceeds", async () => {
   const first = start(["--attempt", "killed-1"]);
@@ -887,7 +1030,7 @@ test("eight dead clearers' markers on one dead lock: attempt-setup-failed, the l
   expect(existsSync(`${chain}.8`)).toBe(false);
 });
 
-test("racers: 4 processes over 240 folders (a dead lock, an unreadable lock, a dead lock with a dead clearer's marker, no lock): every folder has exactly one holder", async () => {
+test("racers: 4 processes over 240 folders (a dead lock, an old unparseable lock, a dead lock with a dead clearer's marker, no lock): every folder has exactly one holder", async () => {
   const ROUNDS = 240;
   const RACERS = 4;
   const PERIOD_MS = 40;
@@ -901,6 +1044,11 @@ test("racers: 4 processes over 240 folders (a dead lock, an unreadable lock, a d
     const raw = kind === "garbage" ? "not json" : `${JSON.stringify({ attempt: `old-${r}`, pid: deadPid(), token: `t${r}` })}\n`;
     const lock = join(dir, "install.lock");
     writeFileSync(lock, raw);
+    if (kind === "garbage") {
+      // Unparseable locks are held until they are old: these are past the bound.
+      const t = (Date.now() - UNPARSEABLE_LOCK_MAX_AGE_MS - 60_000) / 1000;
+      utimesSync(lock, t, t);
+    }
     if (kind === "dead+marker") {
       const hash = createHash("sha256").update(raw).digest("hex").slice(0, 32);
       writeFileSync(`${lock}.takeover-${hash}`, `${JSON.stringify({ pid: deadPid() })}\n`);
