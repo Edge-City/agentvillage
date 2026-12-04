@@ -87,7 +87,7 @@ function installEnv(extra: Record<string, string> = {}): Record<string, string |
     AV_TEST_IMAGE_REF_FILE: join(aux, "OVERLAY_REF"),
     ...extra,
   };
-  for (const key of ["AV_APPROVAL_ENABLED", "AV_RECALL_ENABLED", "HERMES_TIMEZONE", "AV_APPROVAL_HERMES_PYTHON", "AV_GATE_NONCE", "AV_TEST_PROC_ROOT", "AV_TEST_INSTALL_THROW", "AV_TEST_INSTALL_REJECT"]) {
+  for (const key of ["AV_APPROVAL_ENABLED", "AV_RECALL_ENABLED", "HERMES_TIMEZONE", "AV_APPROVAL_HERMES_PYTHON", "AV_GATE_NONCE", "AV_TEST_PROC_ROOT", "AV_TEST_INSTALL_THROW", "AV_TEST_INSTALL_REJECT", "AV_TEST_KILL_ERROR"]) {
     if (!(key in extra)) delete env[key];
   }
   return env;
@@ -594,13 +594,164 @@ for (const [cmdline, live] of [
   }, 60_000);
 }
 
-test("with /proc, a pid with no /proc entry is dead: taken over", () => {
+test("with /proc, a live pid with no /proc entry cannot be identified: it holds the lock, exit 4 with its id, nothing changed", () => {
   const proc = join(aux, "proc");
   mkdirSync(proc);
   mkdirSync(events, { mode: 0o700 });
   writeFileSync(join(events, "install.lock"), `${JSON.stringify({ attempt: "live-3", pid: process.pid, token: "t", started_at: "2026-12-01T00:00:00.000Z" })}\n`);
+  const before = snapshot(home);
   const out = run(["--attempt", "new-5"], { AV_TEST_PROC_ROOT: proc });
-  expect(out.code).toBe(0);
+  expect(out).toEqual({ code: 4, stdout: runningLine("live-3"), stderr: "" });
+  expect(snapshot(home)).toEqual(before);
+}, 60_000);
+
+// ---- A holder that cannot be identified is alive: the lock is cleared only on a proven end ----
+//
+// Each holder is a real live process this test starts and ends by its saved pid; its /proc is a folder of
+// the test's (install_attempt_probe.ts runs the calls with it), so the same cases run on a Mac and on Linux.
+
+const PROBE = join(import.meta.dir, "install_attempt_probe.ts");
+const HOLDER_ATTEMPT = "held-1";
+const NOT_INSTALLER = "/bin/sleep\u000060\u0000";
+const INSTALLER = "/opt/av-box/bin/bun\u0000install/install.ts\u0000--attempt\u0000held-1\u0000";
+const asRoot = process.getuid?.() === 0;
+
+function probe(proc: string, args: string[], extra: Record<string, string> = {}): unknown {
+  const done = Bun.spawnSync(["bun", "--preload", PRELOAD, PROBE, ...args], {
+    cwd: REPO, env: installEnv({ AV_TEST_PROC_ROOT: proc, ...extra }), stdout: "pipe", stderr: "pipe",
+  });
+  expect({ code: done.exitCode, stderr: done.stderr.toString() }).toEqual({ code: 0, stderr: "" });
+  return JSON.parse(done.stdout.toString());
+}
+
+/** A live process for the test's body, ended by its saved pid (SIGTERM) however the body ends. */
+function withLiveHolder(body: (pid: number) => void): void {
+  const holder = Bun.spawn(["/bin/sleep", "60"], { stdout: "ignore", stderr: "ignore" });
+  children.push({ pid: holder.pid, exited: holder.exited });
+  try {
+    body(holder.pid);
+  } finally {
+    process.kill(holder.pid, "SIGTERM");
+  }
+}
+
+type CmdlineCase = "unreadable" | "absent" | "empty" | "past the bound" | "another program's" | "an installer's";
+
+/** The test's /proc, holding `pid`'s cmdline as `how` says. */
+function fakeProc(pid: number, how: CmdlineCase): string {
+  const proc = join(aux, "proc");
+  mkdirSync(proc);
+  if (how === "absent") return proc;
+  mkdirSync(join(proc, String(pid)));
+  const path = join(proc, String(pid), "cmdline");
+  const text = how === "empty" ? "" : how === "past the bound" ? `/bin/sleep\u0000${"6".repeat(1 << 16)}\u0000` : how === "an installer's" ? INSTALLER : NOT_INSTALLER;
+  writeFileSync(path, text);
+  if (how === "unreadable") chmodSync(path, 0o000);
+  return proc;
+}
+
+function holderLock(pid: number): string {
+  mkdirSync(events, { mode: 0o700 });
+  const raw = `${JSON.stringify({ attempt: HOLDER_ATTEMPT, pid, token: "t", started_at: "2026-12-01T00:00:00.000Z" })}\n`;
+  writeFileSync(join(events, "install.lock"), raw);
+  return raw;
+}
+
+const UNKNOWN_CMDLINES: [CmdlineCase, string][] = [
+  ["unreadable", `unreadable (mode 000${asRoot ? "; skipped: root reads it" : ""})`],
+  ["absent", "absent (no /proc entry: the holder went away mid-read)"],
+  ["empty", "empty (a zombie, or a process mid-exec)"],
+  ["past the bound", "past the 64 KiB bound (read, but not whole)"],
+];
+
+for (const [how, name] of UNKNOWN_CMDLINES) {
+  test.skipIf(how === "unreadable" && asRoot)(`a live holder whose cmdline is ${name} is alive: takeLock answers held: false with its id, the lock's bytes kept, no marker or temp file`, () => {
+    withLiveHolder((pid) => {
+      const proc = fakeProc(pid, how);
+      const raw = holderLock(pid);
+      expect(probe(proc, ["alive", String(pid)])).toBe(true);
+      expect(probe(proc, ["take", events])).toEqual({ held: false, attempt: HOLDER_ATTEMPT });
+      expect(readFileSync(join(events, "install.lock"), "utf8")).toBe(raw);
+      expect(leftovers()).toEqual([]);
+    });
+  }, 60_000);
+}
+
+test("control: a live holder whose cmdline is read whole and names another program is no installer: takeLock takes the lock", () => {
+  withLiveHolder((pid) => {
+    const proc = fakeProc(pid, "another program's");
+    holderLock(pid);
+    expect(probe(proc, ["alive", String(pid)])).toBe(false);
+    expect(probe(proc, ["take", events])).toMatchObject({ held: true });
+    expect(readJson(join(events, "install.lock"))).toMatchObject({ attempt: "probe-1" });
+    expect(leftovers()).toEqual([]);
+  });
+}, 60_000);
+
+test("control: a dead holder (kill answers ESRCH) is gone even where its old /proc entry names an installer: takeLock takes the lock", () => {
+  const dead = deadPid();
+  const proc = fakeProc(dead, "an installer's");
+  holderLock(dead);
+  expect(probe(proc, ["alive", String(dead)])).toBe(false);
+  expect(probe(proc, ["take", events])).toMatchObject({ held: true });
+  expect(readJson(join(events, "install.lock"))).toMatchObject({ attempt: "probe-1" });
+  expect(leftovers()).toEqual([]);
+}, 60_000);
+
+// The holder's cmdline is another program's, so only the kill's answer can make it alive.
+for (const [code, alive] of [["EINVAL", true], ["EIO", true], ["ESRCH", false], ["EPERM", false]] as const) {
+  test(`a kill that fails with ${code} ${alive ? "is no answer: the holder is alive and keeps the lock" : code === "ESRCH" ? "is a gone holder: the lock is taken" : "is someone else's live process, judged by its cmdline (another program's): the lock is taken"}`, () => {
+    withLiveHolder((pid) => {
+      const proc = fakeProc(pid, "another program's");
+      const raw = holderLock(pid);
+      const env = { AV_TEST_KILL_ERROR: code };
+      expect(probe(proc, ["alive", String(pid)], env)).toBe(alive);
+      const taken = probe(proc, ["take", events], env);
+      if (alive) {
+        expect(taken).toEqual({ held: false, attempt: HOLDER_ATTEMPT });
+        expect(readFileSync(join(events, "install.lock"), "utf8")).toBe(raw);
+      } else {
+        expect(taken).toMatchObject({ held: true });
+        expect(readJson(join(events, "install.lock"))).toMatchObject({ attempt: "probe-1" });
+      }
+      expect(leftovers()).toEqual([]);
+    });
+  }, 60_000);
+}
+
+for (const [how, name] of UNKNOWN_CMDLINES) {
+  test.skipIf(how === "unreadable" && asRoot)(`a takeover marker whose live maker's cmdline is ${name}: the clearer backs off, the lock keeps the dead bytes, the marker stays`, () => {
+    withLiveHolder((maker) => {
+      const proc = fakeProc(maker, how);
+      mkdirSync(events, { mode: 0o700 });
+      const lock = join(events, "install.lock");
+      const dead = `${JSON.stringify({ attempt: "old-5", pid: deadPid(), token: "t5" })}\n`;
+      const chain = `${lock}.takeover-${createHash("sha256").update(dead).digest("hex").slice(0, 32)}`;
+      const marker = `${JSON.stringify({ pid: maker })}\n`;
+      writeFileSync(lock, dead);
+      writeFileSync(chain, marker);
+      writeFileSync(join(aux, "dead.lock"), dead);
+      expect(probe(proc, ["clear", events, join(aux, "dead.lock")])).toBe(null);
+      expect([readFileSync(lock, "utf8"), readFileSync(chain, "utf8"), existsSync(`${chain}.1`)]).toEqual([dead, marker, false]);
+      expect(leftovers()).toEqual([chain.slice(events.length + 1)]);
+    });
+  }, 60_000);
+}
+
+test("control: a takeover marker whose live maker's cmdline names another program is passed over: the dead lock and the marker are removed", () => {
+  withLiveHolder((maker) => {
+    const proc = fakeProc(maker, "another program's");
+    mkdirSync(events, { mode: 0o700 });
+    const lock = join(events, "install.lock");
+    const dead = `${JSON.stringify({ attempt: "old-6", pid: deadPid(), token: "t6" })}\n`;
+    const chain = `${lock}.takeover-${createHash("sha256").update(dead).digest("hex").slice(0, 32)}`;
+    writeFileSync(lock, dead);
+    writeFileSync(chain, `${JSON.stringify({ pid: maker })}\n`);
+    writeFileSync(join(aux, "dead.lock"), dead);
+    expect(probe(proc, ["clear", events, join(aux, "dead.lock")])).toBe(null);
+    expect(existsSync(lock)).toBe(false);
+    expect(leftovers()).toEqual([]);
+  });
 }, 60_000);
 
 test("a lock naming the installer's own pid (a pid reused after a restart) is a dead holder, not install-running", () => {
