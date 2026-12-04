@@ -19,6 +19,28 @@ import { FakeStore, hermesDdl } from "./archive_fixtures";
 
 const ref = process.env.AV_HERMES_JOBAPI_TEST_DIR ?? "/Users/carter/dev/hermes-agent-ref-v2026.9.24";
 const HERMES = existsSync(join(ref, "hermes_state.py"));
+/**
+ * review-b VERDICT L74480 M1 (bun CI red: `journal_mode` `delete` where this test wanted `wal`). Hermes's SessionDB
+ * keeps a store out of WAL when the SQLite its Python links has the WAL-reset bug, 3.7.0 to 3.51.2 (hermes_state_wal.py
+ * `is_sqlite_wal_reset_vulnerable`, used by `apply_wal_with_fallback`). CI's setup-python 3.11 on Ubuntu links the
+ * system SQLite (3.45.1 on 24.04, in that range); the box image's Hermes links 3.53.4 and this Mac's Python 3.54.0,
+ * both outside it. So the test was wrong, not the code: the live-writer test needs a writer that keeps WAL, as the
+ * box's does. Asked of the writer's own Python and the pinned Hermes: when Hermes would refuse WAL there, the live
+ * writer is the plain sqlite3 one (WAL by pragma), and a test of its own checks that the pusher refuses the store
+ * Hermes leaves in DELETE mode (`store_not_wal`, the box's S3 case).
+ */
+const VULNERABLE = HERMES && (() => {
+  const env = { ...(process.env as Record<string, string>) };
+  delete env.PYTHONHOME;
+  delete env.PYTHONPATH;
+  const r = Bun.spawnSync(["python3", "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); from hermes_state_wal import is_sqlite_wal_reset_vulnerable as v; import sqlite3; print('yes' if v() else 'no', sqlite3.sqlite_version)", ref], { env });
+  const out = r.stdout.toString().trim();
+  if (r.exitCode !== 0 || !/^(yes|no) /.test(out)) throw new Error(`could not ask the writer's Python about its SQLite: ${r.stderr.toString().slice(0, 200)}`);
+  console.error(`archive_store_wal: writer SQLite ${out.split(" ")[1]}, WAL-reset vulnerable: ${out.split(" ")[0]}`);
+  return out.startsWith("yes");
+})();
+/** The live writer: Hermes's own SessionDB where it keeps WAL, else the plain sqlite3 writer. */
+const WRITER_MODE = HERMES && !VULNERABLE ? "hermes" : "plain";
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -72,13 +94,13 @@ print(json.dumps({"n": n, "errors": errors, "slowest_ms": round(slowest * 1000, 
 sys.stdin.readline()
 `;
 
-async function startWriter(home: string, count: number) {
+async function startWriter(home: string, count: number, mode: "hermes" | "plain" = WRITER_MODE) {
   const script = join(home, "..", "writer.py");
   writeFileSync(script, WRITER);
   const env: Record<string, string> = { ...(process.env as Record<string, string>), HERMES_HOME: home, HOME: home };
   delete env.PYTHONHOME;
   delete env.PYTHONPATH;
-  const proc = Bun.spawn(["python3", "-I", script, HERMES ? "hermes" : "plain", home, String(count), ref, JSON.stringify(hermesDdl())], {
+  const proc = Bun.spawn(["python3", "-I", script, mode, home, String(count), ref, JSON.stringify(hermesDdl())], {
     env, stdin: "pipe", stdout: "pipe", stderr: "pipe",
   });
   const reader = proc.stdout.getReader();
@@ -178,6 +200,18 @@ function liveStore(home: string, journal: "wal" | "delete" = "wal"): FakeStore {
 
 const digest = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
 
+test.if(VULNERABLE)("M1 / S3 (review-b VERDICT L74480): on a SQLite with the WAL-reset bug Hermes's own SessionDB leaves the store in DELETE mode, and the pusher refuses it (store_not_wal) before any read", async () => {
+  const root = scratch();
+  const home = join(root, "home");
+  Bun.spawnSync(["mkdir", "-p", home]);
+  const writer = await startWriter(home, 1, "hermes");
+  expect(new Database(storePath(home), { readonly: true }).query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "delete" });
+  expect(() => withStore(home, (s) => s.rowsAfter(0, 1))).toThrow("store_not_wal");
+  writer.go();
+  await writer.summary();
+  expect(await writer.stop()).toBe(0);
+}, 60_000);
+
 test("7.0: the open never writes: a write and a checkpoint through the handle are refused, the store's bytes unchanged", () => {
   const home = scratch();
   const writer = liveStore(home);
@@ -198,7 +232,10 @@ test("7.0: the open never writes: a write and a checkpoint through the handle ar
 test("7.0: a store not in WAL mode is refused before any read (a reader's lock would block the writer there)", () => {
   const home = scratch();
   const writer = liveStore(home, "delete");
-  // DELETE mode has no sidecars; give it empty ones so the refusal is the journal mode's.
+  // S3 (review-b VERDICT L74480): with no sidecars, as Hermes leaves a DELETE-mode store, the file's header refuses it
+  // (not store_unopenable, which is retried for ever and never counted)
+  expect(() => openStore(home)).toThrow(new StoreReadError("store_not_wal"));
+  // and with empty sidecars beside it, the same
   writeFileSync(`${storePath(home)}-wal`, "");
   writeFileSync(`${storePath(home)}-shm`, "");
   expect(() => openStore(home)).toThrow(new StoreReadError("store_not_wal"));

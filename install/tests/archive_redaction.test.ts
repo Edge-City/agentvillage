@@ -141,9 +141,9 @@ test("a sha mismatch refuses: a served file that is not the pin's bytes writes n
   const cp3 = fakeCp(b.tenant, b.secret, () => ({ status: 200, body: files() }));
   expect(await installRedaction({ relay: b.relay, home: b.home, fetchFn: cp3.fetchFn, clock: () => NOW, pin: PIN })).toBe("installed");
   appendFileSync(join(redactionDir(b.home), "redact.ts"), "export const changed = 1;\n");
-  expect(await loadRedaction(redactionDir(b.home), PIN)).toEqual({ error: "redaction_pin_mismatch" });
+  expect(await loadRedaction(redactionDir(b.home), PIN)).toEqual({ error: "redaction_module_pin_mismatch" });
   appendFileSync(join(redactionDir(b.home), "dashboard.ts"), "\n");
-  expect(await loadRedaction(redactionDir(b.home), PIN)).toEqual({ error: "redaction_pin_mismatch" });
+  expect(await loadRedaction(redactionDir(b.home), PIN)).toEqual({ error: "redaction_module_pin_mismatch" });
 });
 
 test("a missing module refuses: nothing installed, a cp that answers 503 or another key, a file left out of the answer, a link in place of the directory", async () => {

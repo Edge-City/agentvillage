@@ -14,8 +14,13 @@ its environment). Off, nothing changes: the installer writes nothing for the pus
 prints and does exactly what it did before. The `.env` side is read failing closed: the overlay does not parse `.env` as
 python-dotenv does, so only the name's absence, or exactly one plain `GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=` line in a
 file with no unterminated quote, counts as unset; any other form (quoted, exported, spaced, a second assignment, a
-multi-line value) turns the pusher off. Both are read again before each batch, each retry and each watcher push: when
-either turns false nothing more is sent and the watcher ends.
+multi-line value) turns the pusher off. Two more Hermes paths hand a box back its native adapters, and both turn the
+pusher off, read by text (review-b VERDICT L74480 S1): `GATEWAY_RELAY_URL` named in `$HERMES_HOME/.env` at all (Hermes
+loads it over the environment, and blank it leaves direct platforms on), and the relay platform named in
+`$HERMES_HOME/config.yaml` or `gateway.json` (where `platforms.relay.enabled: false` stops the relay owning the
+platforms): neither file may hold the word `relay`, in any case, or a quoted escape (`\x`, `\u`, `\U`, `\N`) that could
+spell it; a file that exists but cannot be read refuses too. Both are read again before each batch, each retry and
+each watcher push: when either turns false nothing more is sent and the watcher ends.
 
 **The relay key.** The pusher signs with the box's relay enrolment pair, `GATEWAY_RELAY_ID` and `GATEWAY_RELAY_SECRET`,
 read where the control plane puts them and where Hermes's relay adapter reads them: `$HERMES_HOME/.env` (the control
@@ -39,11 +44,12 @@ sleeps with an unpushed delta exactly as without one: it goes after the next wak
 | The pusher | `install/archive_push.ts`, run as the agent from the overlay checkout; refused as root |
 | The store read | `install/archive_store.ts`: `$HERMES_HOME/state.db` opened read-only in a child process (below) |
 | The redaction | The data repo's `src/archive/redact.ts` (`archive_redaction_v5`) is private and never in this repo. The box fetches it at install from the control plane, `GET /relay/archive/redaction`, signed with its relay key like the offer and rows (`install/archive_redaction_install.ts`, run by `install.ts` with the switch on, and again by the pusher's `start` when it is missing), into `$HERMES_HOME/archive-redact/` (0700, files 0600, the pusher's user's). `install/archive_redaction.ts` holds the image's pin (each file's sha256) and loads only bytes that match it; without them no row is sent |
-| The module sha | Every rows request carries `redaction_sha`, the sha of the redaction module that made the batch: the hex SHA-256 of the UTF-8 bytes of, for each pinned file in pin order, `<file> <sha256>\n` (name, one space, its 64 lowercase hex sha256, a newline), then `rule <rule>\n`. The box computes it from the files it verified against its pin (`moduleSha`), the control plane from the pin it serves; for the current pin it is `e34f25f2a9330db11868bb51d1bb8c6d77c283d6661bbfba21c840d93a9f2e20`. Another sha is refused 422 `redaction_pin_mismatch` (the mark stays; the box sends again once it holds the served module); a control plane that cannot read its own module answers 503 `redaction_unavailable` (retried) |
+| The module sha | Every rows request carries `redaction_sha`, the sha of the redaction module that made the batch: the hex SHA-256 of the UTF-8 bytes of, for each pinned file in pin order, `<file> <sha256>\n` (name, one space, its 64 lowercase hex sha256, a newline), then `rule <rule>\n`. The box computes it from the files it verified against its pin (`moduleSha`), the control plane from the pin it serves; for the current pin it is `e34f25f2a9330db11868bb51d1bb8c6d77c283d6661bbfba21c840d93a9f2e20`. Another sha is refused 422 `redaction_pin_mismatch` (the mark stays; the box sends again once it holds the served module; the box reports it as `http_422_redaction_pin_mismatch`, and its own copy failing its pin at load is named apart, `redaction_module_pin_mismatch`, review-b N7); a control plane that cannot read its own module answers 503 `redaction_unavailable` (retried) |
 | Lineage | Each line carries `lineage_root`: the root of its session's `sessions.parent_session_id` chain (a session with no parent is its own root), walked at most `LINEAGE_MAX_DEPTH` (64) steps, never through a session twice. When the walk breaks (the cap, a cycle, a parent with no session row or a malformed id) the root sent is the last id reached, with `lineage_cut: true`, counted in the status as `lineage_cut` |
 | The mark | `$HERMES_HOME/state/archive.mark`: `{"v":1,"mark":<messages.id>,"intervals":[...]}`, written temp, fsync, rename |
-| One pusher | `$HERMES_HOME/state/archive.lock`; the watcher's own `state/archive.watch` |
-| What the operator sees | `$HERMES_HOME/av-events/archive-status.json`: batches, messages and bytes today, the oldest take with no receipt, the last answer and error, the rows left out by reason, the rows sent with a broken lineage walk (`lineage_cut`), the mark. Codes and counts only |
+| One pusher | `$HERMES_HOME/state/archive.lock`; the watcher's own `state/archive.watch`. Each holds `<pid> <token> <identity>`, the identity on Linux the boot id and the process's start time (`/proc`). A lock is taken over when its pid is dead, or alive but another process (another identity: a pid reused after a stop or restart, pid 1 included), or this process's own pid in a lock it does not hold (review-b VERDICT L74480 S4); an older pusher's lock with no identity is judged by its pid alone |
+| The agent's DM rows | Only on a platform the resident's brief names as a way the agent connects (lead ANSWER L74485): the take's `dm_platforms`, from the cp's `AGENT_DM_PLATFORMS_BY_BRIEF` (the Mox brief Discord and Telegram, India's av2 briefs Telegram). An agent row of a DM, or of any session off Discord, on another platform stays out, counted `left_out.platform_not_in_brief`; a take with no list (an older cp) names none; a malformed list is no answer. The cp refuses such a row too (422 `row_platform_not_in_brief`) |
+| What the operator sees | `$HERMES_HOME/av-events/archive-status.json`: batches, messages and bytes today, the oldest take with no receipt, the last answer and error, the rows left out by reason, the rows sent with a broken lineage walk (`lineage_cut`), the runs ended on a refused store by code (`store_refused`), the mark. Codes and counts only |
 
 **Triggers.** Never a timer that could wake anything, never in front of a sleep:
 
@@ -105,10 +111,20 @@ The read:
   10 seconds; text is read only for `user` and `assistant` rows, cut to 1 MiB a row, and a read stops once its text
   passes 1 MiB;
 - opens with `SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW` and `PRAGMA query_only`: no write, no checkpoint;
-- refuses a store not in WAL mode (a reader's lock would block the writer there), a link, a file with a second link
+- refuses a store not in WAL mode (a reader's lock would block the writer there; read from the file's own header,
+  so a DELETE-mode store with no sidecars is refused `store_not_wal`, never mistaken for one no gateway has open), a link, a file with a second link
   or another owner (the store, its `-wal`, its `-shm`), a store swapped between the check and the open (every
   descriptor SQLite opened must be one of the files checked), a store whose sidecars are absent (nothing is created),
   and tables that are not exactly Hermes v2026.9.24's (`messages` and `sessions` as plain tables, the same columns).
+
+A store the pusher refuses (`store_not_wal`, `store_schema`, ...; not a busy store or a read past its time) ends the
+run before anything is sent, the start's empty offer included, and is counted in the status (`store_refused`) and
+logged by code (review-b VERDICT L74480 S3). With no offer the control plane sees the box silent: its
+`archive_silent` alarm fires after 48 hours. This is a counted, visible state, not a fallback: a reader of a DELETE-mode
+store would block the gateway's commits. Hermes keeps a store out of WAL on a SQLite with the WAL-reset bug (3.7.0 to
+3.51.2; `hermes_state_wal.py`), which is what CI's runner Python links (review-b M1: the 7.0 live-writer test now asks
+the writer's Python and uses the plain writer there, and a test of its own checks the refusal of Hermes's DELETE-mode
+store). The box image's Hermes links 3.53.4, outside that range.
 
 ## What a live box must still prove
 
@@ -119,6 +135,9 @@ The read:
 - The keep-awake lease holds a real Hermes awake for the push: one lease of at most 30 seconds per trigger, so the box
   is never held past Hermes's own idle tail by more than that lease (D15's bound; by design, not measured).
 - U21: a delta left unpushed across a real suspend arrives after the wake.
+- `PRAGMA journal_mode` on the box's `state.db` reads `wal` (review-b S3): the image's SQLite is outside the WAL-reset
+  range, so Hermes keeps WAL; a box that reads `delete` shows `store_refused.store_not_wal` in its status and goes
+  silent to the control plane.
 - A Hermes upgrade that changes `messages` or `sessions` stops the read (`store_schema`) until the column lists in
   `install/archive_store.ts` are updated.
 - The install exec carries `GATEWAY_RELAY_URL` and the switch, the `.env` it reads holds the relay pair, and it runs

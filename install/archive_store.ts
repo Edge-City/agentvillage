@@ -8,7 +8,8 @@
  * - The store is SQLite in WAL mode on the box: the image's Hermes links SQLite 3.53.4 (its Dockerfile), outside the
  *   WAL-reset range, so `apply_wal_with_fallback` (hermes_state_wal.py) keeps or enables WAL; a store left in DELETE
  *   mode (`database.journal_mode: delete`, a cross-VM filesystem, a vulnerable SQLite) is refused (`store_not_wal`):
- *   in DELETE mode a reader's shared lock does block the writer's commit.
+ *   in DELETE mode a reader's shared lock does block the writer's commit. The file's own header (bytes 18 and 19) is
+ *   read first, so such a store is refused as `store_not_wal` even with no -wal and -shm beside it (S3).
  * - In WAL mode a reader never blocks the writer and the writer never blocks a reader (sqlite.org/wal.html). The open
  *   is SQLITE_OPEN_READONLY with SQLITE_OPEN_NOFOLLOW (bun:sqlite passes open flags through), so no statement can
  *   write, no checkpoint runs (not even at close) and a link at the store's path is refused by SQLite itself
@@ -44,7 +45,7 @@
  */
 import { Database, constants as SQL } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, type Stats } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -261,9 +262,6 @@ export function openStore(home: string, hooks: { beforeOpen?: () => void; afterO
   const path = storePath(home);
   const first = checkFile(path, uid);
   if (first === null) throw new StoreReadError("store_missing");
-  const wal = checkFile(`${path}-wal`, uid);
-  const shm = checkFile(`${path}-shm`, uid);
-  if (wal === null || shm === null) throw new StoreReadError("store_unopenable");
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -272,9 +270,20 @@ export function openStore(home: string, hooks: { beforeOpen?: () => void; afterO
   }
   try {
     if (!same(fstatSync(fd), first)) throw new StoreReadError("store_swapped");
+    // review-b VERDICT L74480 S3: the file's own header says its journal mode (bytes 18 and 19, the write and read
+    // format versions: 2 is WAL, 1 the rollback journal). A store Hermes keeps in DELETE mode (a WAL-reset SQLite, a
+    // cross-VM filesystem, `database.journal_mode: delete`) has no -wal and -shm, so it would otherwise read as one no
+    // gateway has open (store_unopenable, retried for ever) instead of the refusal it is (store_not_wal, counted).
+    const header = Buffer.alloc(100);
+    if (readSync(fd, header, 0, 100, 0) === 100 && header.subarray(0, 16).toString("latin1") === "SQLite format 3\0" && (header[18] !== 2 || header[19] !== 2)) {
+      throw new StoreReadError("store_not_wal");
+    }
   } finally {
     closeSync(fd); // before SQLite opens the file: closing it later would drop SQLite's own POSIX locks on it
   }
+  const wal = checkFile(`${path}-wal`, uid);
+  const shm = checkFile(`${path}-shm`, uid);
+  if (wal === null || shm === null) throw new StoreReadError("store_unopenable");
   hooks.beforeOpen?.(); // tests: a swap between the check and the open
   const before = openFiles();
   let db: Database;

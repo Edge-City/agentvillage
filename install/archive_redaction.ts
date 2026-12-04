@@ -68,7 +68,12 @@ export interface Redaction {
   transcript(messages: readonly Record<string, unknown>[]): RedactionDecision[];
 }
 
-export type RedactionUnavailable = "redaction_missing" | "redaction_pin_mismatch" | "redaction_rule_mismatch" | "redaction_load_failed";
+/**
+ * Why the box's own copy of the module cannot be loaded. `redaction_module_pin_mismatch` (review-b VERDICT L74480 N7):
+ * a copy on disk whose bytes are not the pin's; named apart from the control plane's 422 `redaction_pin_mismatch` (a
+ * batch whose module sha is not the one the cp serves), which the box reports as `http_422_redaction_pin_mismatch`.
+ */
+export type RedactionUnavailable = "redaction_missing" | "redaction_module_pin_mismatch" | "redaction_rule_mismatch" | "redaction_load_failed";
 
 const sha256hex = (b: Buffer): string => createHash("sha256").update(b).digest("hex");
 
@@ -81,7 +86,7 @@ export function moduleSha(rule: string, files: readonly { file: string; bytes: B
 }
 
 /** Each pinned file's bytes from `dir`, checked against its pin, or why not. */
-export function readPinned(dir: string, pin: RedactionPin = REDACTION_PIN): Map<string, Buffer> | { error: "redaction_missing" | "redaction_pin_mismatch" } {
+export function readPinned(dir: string, pin: RedactionPin = REDACTION_PIN): Map<string, Buffer> | { error: "redaction_missing" | "redaction_module_pin_mismatch" } {
   const out = new Map<string, Buffer>();
   for (const f of pin.files) {
     let bytes: Buffer;
@@ -90,7 +95,7 @@ export function readPinned(dir: string, pin: RedactionPin = REDACTION_PIN): Map<
     } catch {
       return { error: "redaction_missing" };
     }
-    if (sha256hex(bytes) !== f.sha256) return { error: "redaction_pin_mismatch" };
+    if (sha256hex(bytes) !== f.sha256) return { error: "redaction_module_pin_mismatch" };
     out.set(f.file, bytes);
   }
   return out;

@@ -38,7 +38,11 @@
  * - A11 (errata (5), RULED L73293, this lane's first test): a `user` row is sent only when the pusher can show it is
  *   the resident's own; what it cannot tell stays out, counted. See `residentOwn`. S4 (lead ANSWER L74148): an
  *   `assistant` row only from the resident's own conversation with the agent (a DM, or a mention exchange on Discord);
- *   group, channel, thread, cron and api sessions' rows stay out, counted. See `ownConversation`.
+ *   group, channel, thread, cron and api sessions' rows stay out, counted. See `ownConversation`. And (lead ANSWER
+ *   L74485) an agent row of a DM, or of any session off Discord, only on a platform the resident's brief names as a way
+ *   the agent connects: the take's `dm_platforms` (the cp's AGENT_DM_PLATFORMS_BY_BRIEF; the Mox brief Discord and
+ *   Telegram, India's av2 briefs Telegram). Others stay out, counted `platform_not_in_brief`; a take without the list
+ *   (an older cp) names none, so none go: fail closed. The cp refuses them again (422 `row_platform_not_in_brief`).
  * - Triggers (D15 "When the pusher runs"): never on a timer that could wake anything, never in front of a sleep. Once
  *   after each start or resume (`start`), and about 20 s after a turn ends (the watcher: it looks at the store's
  *   files every 5 s and pushes once `messages` has stopped growing for 20 s with rows past the mark; a process inside
@@ -127,6 +131,8 @@ const PLATFORM_RE = /^[a-z][a-z0-9_]{0,31}$/;
 const CHAT_TYPE_RE = /^[a-z_]{1,32}$/;
 const INTERVAL_RE = /^[0-9]{1,19}$/;
 const sha256hex = (b: Buffer | string): string => createHash("sha256").update(b).digest("hex");
+/** Store errors a later attempt may not meet (a busy store, one no gateway has open yet, a read past its time). */
+const STORE_RETRYABLE: ReadonlySet<string> = new Set(["store_busy", "store_unopenable", "store_timeout"]);
 
 // ── the box's relay key ─────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -282,19 +288,48 @@ const pidAlive = (pid: number): boolean => {
 export interface Held { release(): void }
 
 /**
- * An exclusive file lock: `<pid> <token>` in a file made O_EXCL (no link followed). A holder whose pid is gone is
- * taken over. Released only by the holder whose token is in the file.
+ * Which process a pid names, beyond the number (review-b VERDICT L74480 S4): on Linux the boot's id
+ * (`/proc/sys/kernel/random/boot_id`) and the process's start time in clock ticks since boot (`/proc/<pid>/stat`,
+ * field 22), so a pid reused after a restart, or by another process, is not the holder. null where /proc does not
+ * say (not Linux, or no such process).
  */
-export function tryFileLock(path: string): Held | null {
+export function processIdentity(pid: number): string | null {
+  try {
+    const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+    return boot && start && /^[0-9]+$/.test(start) ? `${boot}:${start}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The locks this process holds, by path (its own pid in a lock file it does not hold is stale). */
+const heldHere = new Set<string>();
+
+/**
+ * An exclusive file lock: `<pid> <token> <identity>` in a file made O_EXCL (no link followed). Released only by the
+ * holder whose token is in the file. Taken over when the holder is gone (review-b VERDICT L74480 S4: a lock left by a
+ * stop or restart, where no `finally` ran, must not stop the pusher for good):
+ *   - its pid is not alive;
+ *   - its pid is alive but is not the same process: the identity recorded in the file (boot id and start time) is not
+ *     that pid's now (a pid reused after a restart, the new pusher's own or root's pid 1 included);
+ *   - its pid is this process's own and this process does not hold that lock (a pusher restarted under the same pid);
+ *   - the file names no pid it can read and is over 10 minutes old.
+ * A lock file without an identity (an older pusher's) is judged by its pid alone, as before.
+ */
+export function tryFileLock(path: string, identityOf: (pid: number) => string | null = processIdentity): Held | null {
   const token = randomBytes(8).toString("hex");
-  const mine = `${process.pid} ${token}\n`;
+  const mine = `${process.pid} ${token} ${identityOf(process.pid) ?? "-"}\n`;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const fd = openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
       try { writeSync(fd, mine); } finally { closeSync(fd); }
+      heldHere.add(path);
       return {
         release: () => {
           if (readSmall(path) === mine) {
+            heldHere.delete(path);
             try { unlinkSync(path); } catch { /* gone */ }
           }
         },
@@ -302,10 +337,19 @@ export function tryFileLock(path: string): Held | null {
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") return null;
       const held = readSmall(path, 256);
-      const pid = Number(held?.split(" ")[0]);
+      const parts = (held ?? "").trim().split(" ");
+      const pid = Number(parts[0]);
+      const recorded = parts[2] && parts[2] !== "-" ? parts[2] : null;
       let old = false;
       try { old = Date.now() - lstatSync(path).mtimeMs > 600_000; } catch { /* gone */ }
-      const dead = held === null ? old : !Number.isSafeInteger(pid) || pid <= 0 || !pidAlive(pid);
+      const stale = (): boolean => {
+        if (!Number.isSafeInteger(pid) || pid <= 0 || !pidAlive(pid)) return true;
+        if (pid === process.pid && !heldHere.has(path)) return true;
+        if (recorded === null) return false;
+        const now = identityOf(pid);
+        return now !== null && now !== recorded;
+      };
+      const dead = held === null ? old : stale();
       if (!dead) return null;
       if (readSmall(path, 256) === held) {
         try { unlinkSync(path); } catch { /* raced */ }
@@ -334,12 +378,18 @@ export interface Status {
   left_out: Record<string, number>;
   /** Rows sent whose lineage walk broke (lineage_cut), since the status file began. */
   lineage_cut: number;
+  /**
+   * Runs ended because the store was refused (review-b VERDICT L74480 S3), by code (`store_not_wal`, `store_schema`,
+   * ...), since the status file began. Such a run sends nothing, not even the start's empty offer, so the control
+   * plane sees the box silent (archive_silent, 48 hours).
+   */
+  store_refused: Record<string, number>;
 }
 
 function readStatus(home: string, now: Date): Status {
   const day = now.toISOString().slice(0, 10);
   const blank: Status = { v: 1, day, batches_today: 0, messages_today: 0, bytes_today: 0, oldest_take_unreceipted_at: null, last_offer_at: null,
-    last_answer: null, last_receipt_at: null, last_error: null, start_offers: 0, rewinds: 0, mark: 0, left_out: {}, lineage_cut: 0 };
+    last_answer: null, last_receipt_at: null, last_error: null, start_offers: 0, rewinds: 0, mark: 0, left_out: {}, lineage_cut: 0, store_refused: {} };
   const raw = readSmall(join(home, STATUS_REL));
   let s: Status = blank;
   try {
@@ -513,7 +563,7 @@ export function formBatch(rows: StoreRow[], from: number, redaction: Redaction |
 // ── the wire ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export interface Gap { from: string; to: string }
-export interface Take { interval_id: string; brief_version?: string; from_at?: string; reach_from: string | null; withdrawn_gaps: Gap[]; sessions: string[] }
+export interface Take { interval_id: string; brief_version?: string; from_at?: string; reach_from: string | null; withdrawn_gaps: Gap[]; sessions: string[]; dm_platforms: string[] }
 export type Answer = { take: Take; skip_platforms: string[] } | { take: null; wait: { settle_s: number } };
 
 /** The intake's answer to an offer, checked; null when it is not one. */
@@ -535,8 +585,19 @@ export function parseAnswer(body: unknown): Answer | null {
   const gaps = t.withdrawn_gaps ?? [];
   if (!Array.isArray(gaps) || !gaps.every((g) => g && typeof g === "object" && typeof (g as Gap).from === "string" && typeof (g as Gap).to === "string"
     && !Number.isNaN(Date.parse((g as Gap).from)) && !Number.isNaN(Date.parse((g as Gap).to)))) return null;
-  return { take: { ...(t as unknown as Take), reach_from: reach as string | null, withdrawn_gaps: gaps as Gap[], sessions: t.sessions as string[] }, skip_platforms: skip as string[] };
+  // dm_platforms (lead ANSWER L74485): absent means none (fail closed); a malformed one is no answer
+  const dm = t.dm_platforms ?? [];
+  if (!Array.isArray(dm) || !dm.every((p) => typeof p === "string" && PLATFORM_RE.test(p))) return null;
+  return { take: { ...(t as unknown as Take), reach_from: reach as string | null, withdrawn_gaps: gaps as Gap[], sessions: t.sessions as string[], dm_platforms: dm as string[] },
+    skip_platforms: skip as string[] };
 }
+
+/**
+ * Lead ANSWER L74485: an agent row of a DM, or of any session off Discord (the box sends no other agent row there),
+ * goes only on a platform the brief names for the agent (`dm_platforms`). The cp checks the same.
+ */
+export const briefLeavesOut = (l: Line, dmPlatforms: readonly string[]): boolean =>
+  l.role === "assistant" && (l.platform !== "discord" || l.chat_type === "dm") && !dmPlatforms.includes(l.platform);
 
 /**
  * The lines a take answer takes: of the listed sessions, off the skipped platforms, at or after `reach_from` when it is
@@ -547,9 +608,14 @@ export function takenLines(batch: Batch, answer: { take: Take; skip_platforms: s
   const skip = new Set(answer.skip_platforms);
   const reach = answer.take.reach_from === null ? null : Date.parse(answer.take.reach_from);
   const gaps = (answer.take.withdrawn_gaps ?? []).map((g) => [Date.parse(g.from), Date.parse(g.to)] as const);
+  const dm = answer.take.dm_platforms ?? [];
   return batch.lines.filter((l) => listed.has(l.session_id) && !skip.has(l.platform) && (reach === null || l.timestamp * 1000 >= reach)
-    && !gaps.some(([f, t]) => l.timestamp * 1000 >= f && l.timestamp * 1000 < t));
+    && !gaps.some(([f, t]) => l.timestamp * 1000 >= f && l.timestamp * 1000 < t) && !briefLeavesOut(l, dm));
 }
+
+/** The lines of a take's listed sessions left out only because the brief does not name their platform (counted). */
+export const notInBrief = (batch: Batch, answer: { take: Take }): number =>
+  batch.lines.filter((l) => answer.take.sessions.includes(l.session_id) && briefLeavesOut(l, answer.take.dm_platforms ?? [])).length;
 
 export type Post = (path: string, body: unknown) => Promise<{ status: number; body: unknown } | { error: "network" }>;
 
@@ -663,8 +729,23 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
   };
 
   const off = (): boolean => ctx.stillOn !== undefined && !ctx.stillOn();
+  /** A store error ends the run; one the pusher refuses (not a busy or a timeout) is counted (S3). */
+  const storeEnd = (err: unknown): RunResult => {
+    const code = err instanceof StoreReadError ? err.code : "store_read_failed";
+    const retryable = STORE_RETRYABLE.has(code);
+    if (!retryable) status.store_refused = { ...status.store_refused, [code]: (status.store_refused?.[code] ?? 0) + 1 };
+    return finish({ code, retryable, batches });
+  };
   if (off()) return finish({ code: "archive_push_off", retryable: false, batches });
   if (opts.emptyOffer) {
+    // S3 (review-b VERDICT L74480): a store the pusher refuses (Hermes left it out of WAL on a WAL-reset SQLite, or its
+    // tables are not Hermes's, ...) sends nothing, not even the start's empty offer, which would keep the control
+    // plane's archive_silent clear while the pusher is inert. The refusal is counted and logged by code.
+    try {
+      read(ctx.home, state.mark, 1);
+    } catch (err) {
+      if (!(err instanceof StoreReadError) || !STORE_RETRYABLE.has(err.code)) return storeEnd(err);
+    }
     const a = await offer({ from_mark: state.mark, to_mark: state.mark, sessions: [] });
     if (!("take" in a)) return finish(a);
     status.start_offers += 1;
@@ -678,8 +759,7 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     try {
       rows = read(ctx.home, state.mark, limit);
     } catch (err) {
-      const code = err instanceof StoreReadError ? err.code : "store_read_failed";
-      return finish({ code, retryable: ["store_busy", "store_unopenable", "store_timeout"].includes(code), batches });
+      return storeEnd(err);
     }
     if (rows.length === 0) return finish({ code: "done", retryable: false, batches });
     const batch = formBatch(rows, state.mark, ctx.redaction);
@@ -713,6 +793,8 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     }
     limit = MAX_ROWS;
     const send = takenLines(batch, a);
+    const outOfBrief = notInBrief(batch, a);
+    if (outOfBrief > 0) batch.leftOut.platform_not_in_brief = (batch.leftOut.platform_not_in_brief ?? 0) + outOfBrief;
     if (send.length === 0) {
       move(batch.to, "discard");
       tally(status, batch.leftOut);
@@ -926,7 +1008,7 @@ export async function runArchiveCommand(argv: string[], env: NodeJS.ProcessEnv =
   const relay = relayFor(home, env);
   if (!relay) return { code: 2, out: { ok: false, error: "relay-unset" } };
   let loaded = await loadRedaction(redactionDir(home));
-  if ("error" in loaded && command === "start" && (loaded.error === "redaction_missing" || loaded.error === "redaction_pin_mismatch")) {
+  if ("error" in loaded && command === "start" && (loaded.error === "redaction_missing" || loaded.error === "redaction_module_pin_mismatch")) {
     // Not installed (or not the pinned bytes): fetch it again from the control plane, over the relay signature.
     const { installRedaction } = await import("./archive_redaction_install");
     console.error(`archive-push: redaction_install code=${await installRedaction({ relay, home })}`);

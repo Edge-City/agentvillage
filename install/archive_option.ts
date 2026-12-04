@@ -13,6 +13,12 @@
  *                     platforms back on (gateway/config_env.py), whose sessions A11 cannot vouch for (review-b S3):
  *                     any value in either place is refused. The `.env` side fails closed (`dotenvLeavesUnset`): this
  *                     is not python-dotenv, so anything but the name's absence or one plain blank line refuses.
+ *                     Two more Hermes paths turn direct platforms back on (review-b VERDICT L74480 S1; pinned Hermes
+ *                     gateway/config_env.py): GATEWAY_RELAY_URL loaded blank (or another value) from `.env` over the
+ *                     environment, and the relay platform disabled in config (`platforms.relay.enabled: false` in
+ *                     config.yaml, or a legacy gateway.json). Both fail closed by text, not by a parser: `.env` must
+ *                     not name GATEWAY_RELAY_URL at all, and neither config.yaml nor gateway.json may hold the word
+ *                     `relay` (any case) or a quoted escape (`\x`, `\u`, `\U`, `\N`, which could spell it).
  *
  * Both, or nothing changes: `sleep.ts wake` prints and does exactly what it did before, and no pusher runs. The
  * pusher's own files are in the overlay checkout and the installer writes nothing for it, so with the switch off the
@@ -56,9 +62,38 @@ export function dotenvLeavesUnset(name: string, home: string): boolean {
   return lines.every(balanced);
 }
 
+export const RELAY_URL_ENV = "GATEWAY_RELAY_URL";
+
+/** The config files Hermes reads the relay platform from (gateway/config_loader.py: config.yaml, then gateway.json). */
+export const RELAY_CONFIG_FILES = ["config.yaml", "gateway.json"] as const;
+
+/**
+ * True only when the file's text cannot be read by anyone as naming `name` (review-b VERDICT L74480 S1): the file is
+ * absent, or it exists, reads, and does not contain the text. A file that exists but cannot be read: false.
+ */
+function fileSilentOn(path: string, test: (text: string) => boolean): boolean {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT";
+  }
+  return !test(text);
+}
+
+/** `.env` cannot reload GATEWAY_RELAY_URL (blank or another value) over the process environment: the name is absent. */
+export const dotenvSilentOnRelayUrl = (home: string): boolean => fileSilentOn(join(home, ".env"), (t) => t.includes(RELAY_URL_ENV));
+
+/**
+ * No config file can configure the relay platform (so none can disable it): neither holds the word `relay`, in any case,
+ * nor a quoted escape that could spell it. Fails closed: a box's own config never mentions the relay (the relay is
+ * the control plane's env stamp).
+ */
+export const configSilentOnRelay = (home: string): boolean => RELAY_CONFIG_FILES.every((f) => fileSilentOn(join(home, f), (t) => /relay/i.test(t) || /\\[xuUN]/.test(t)));
+
 export function relayOnly(env: NodeJS.ProcessEnv = process.env, home: string = hermesHome()): boolean {
-  if (!env.GATEWAY_RELAY_URL?.trim() || env[ALLOW_DIRECT_ENV]?.trim()) return false;
-  return dotenvLeavesUnset(ALLOW_DIRECT_ENV, home);
+  if (!env[RELAY_URL_ENV]?.trim() || env[ALLOW_DIRECT_ENV]?.trim()) return false;
+  return dotenvLeavesUnset(ALLOW_DIRECT_ENV, home) && dotenvSilentOnRelayUrl(home) && configSilentOnRelay(home);
 }
 
 export function archivePushOn(env: NodeJS.ProcessEnv = process.env, home: string = hermesHome()): boolean {

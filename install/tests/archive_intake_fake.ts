@@ -50,6 +50,13 @@ export class FakeIntake {
   redactionSha: string | null = null;
   /** The intake cannot read its own served module: rows refused 503 `redaction_unavailable`, as the cp does. */
   moduleUnreadable = false;
+  /**
+   * The platforms the open brief names for the agent's DM rows (lead ANSWER L74485; the cp's AGENT_DM_PLATFORMS_BY_BRIEF),
+   * carried in the take as `dm_platforms` and checked at rows, as the cp does. Every DM platform the box knows by
+   * default, so tests about something else are unchanged; null: the take carries no list (an older cp).
+   */
+  dmPlatforms: string[] | null = ["discord", "telegram", "whatsapp", "whatsapp_cloud", "slack", "signal", "mattermost", "matrix", "sms", "dingtalk", "feishu",
+    "wecom", "weixin", "bluebubbles", "qqbot", "yuanbao"];
 
   constructor(tenant: string, secret: string, clock: () => number) {
     this.tenant = tenant;
@@ -133,7 +140,8 @@ export class FakeIntake {
     const skip = this.briefsR2.includes(this.open.brief) ? [] : ["discord"];
     const reach = this.open.reachFrom ? Date.parse(this.open.reachFrom) : null;
     const listed = sessions.filter((s) => !skip.includes(s.platform as string) && !(reach !== null && (s.newest_at as number) * 1000 < reach)).map((s) => s.session_id);
-    const answer = { take: { interval_id: this.open.id, brief_version: this.open.brief, from_at: this.open.fromAt, reach_from: this.open.reachFrom, withdrawn_gaps: this.open.gaps, sessions: listed }, skip_platforms: skip };
+    const answer = { take: { interval_id: this.open.id, brief_version: this.open.brief, from_at: this.open.fromAt, reach_from: this.open.reachFrom, withdrawn_gaps: this.open.gaps, sessions: listed,
+      ...(this.dmPlatforms ? { dm_platforms: [...this.dmPlatforms] } : {}) }, skip_platforms: skip };
     byInterval.set(this.open.id, answer);
     return [200, answer];
   }
@@ -170,6 +178,9 @@ export class FakeIntake {
       if (!answer.take.sessions.includes(m.session_id as string)) return [422, { code: "row_session_not_taken" }, plain];
       if (answer.skip_platforms.includes(m.platform as string)) return [422, { code: "row_platform" }, plain];
       if (m.role !== "user" && m.role !== "assistant") return [422, { code: "row_role" }, plain];
+      if (m.role === "assistant" && (m.platform !== "discord" || m.chat_type === "dm") && !(this.dmPlatforms ?? []).includes(m.platform as string)) {
+        return [422, { code: "row_platform_not_in_brief" }, plain];
+      }
       if (typeof m.content !== "string") return [422, { code: "row_fields" }, plain];
       if (m.lineage_root !== undefined && (typeof m.lineage_root !== "string" || !SESSION.test(m.lineage_root))) return [422, { code: "row_lineage" }, plain];
       if (m.lineage_cut !== undefined && (m.lineage_cut !== true || m.lineage_root === undefined)) return [422, { code: "row_lineage" }, plain];

@@ -14,10 +14,10 @@ import { join } from "node:path";
 import {
   AUTHOR_ROUTED_PLATFORMS, LEASE_S, MARK_REL, MAX_PLAIN, RETRY_MS, STATUS_REL, TURN_QUIET_MS, WATCH_POLL_MS,
   LOCK_REL, connectorBase, formBatch, pushRun, readMark, relayFor, relayFromEnv, runArchiveCommand, sign, signedPost, signedString, tryFileLock, trigger, watch,
-  takenLines, type LeaseAnswer, type Post, type PushContext,
+  takenLines, parseAnswer, processIdentity, type LeaseAnswer, type Post, type PushContext,
 } from "../archive_push";
 import { loadRedaction, moduleSha, REDACTION_PIN, type Redaction } from "../archive_redaction";
-import { LINEAGE_MAX_DEPTH, lineageRoot, storePath, withStore } from "../archive_store";
+import { LINEAGE_MAX_DEPTH, lineageRoot, StoreReadError, storePath, withStore } from "../archive_store";
 import { hermesJobCommand, jobsBusy } from "../sleep";
 import { FakeIntake } from "./archive_intake_fake";
 import { FakeStore } from "./archive_fixtures";
@@ -155,6 +155,89 @@ test("S4 (lead ANSWER L74148): the agent's rows go only from the resident's own 
   expect([...new Set(offered)].sort()).toEqual(["discord-dm", "discord-guild", "telegram-dm"]);
   const status = JSON.parse(readFileSync(join(b.home, STATUS_REL), "utf8"));
   expect(status.left_out.assistant_not_own_conversation).toBe(out.length);
+});
+
+test("lead ANSWER L74485: the agent's DM rows go only on platforms the resident's brief names (the take's dm_platforms); others stay out, counted platform_not_in_brief; a take without the list names none (fail closed); a malformed list is no answer; the intake refuses them too (mutant: dm_platforms ignored)", async () => {
+  const fill = (b: ReturnType<typeof box>) => {
+    const t = sec(NOW) - 60;
+    b.store.session({ id: "discord-dm", source: "discord", chat_type: "dm" }).session({ id: "discord-guild", source: "discord", chat_type: "group" })
+      .session({ id: "telegram-dm", source: "telegram", chat_type: "dm" }).session({ id: "whatsapp-dm", source: "whatsapp", chat_type: "dm" });
+    for (const s of ["discord-dm", "discord-guild", "telegram-dm", "whatsapp-dm"]) b.store.add({ session_id: s, role: "assistant", content: words(`${s}-a`), timestamp: t });
+    b.intake.grant("1");
+  };
+  // India's av2 briefs name Telegram: its DM goes, Discord's guild exchange goes (not a DM), the Discord and WhatsApp DMs do not
+  const india = box();
+  fill(india);
+  india.intake.dmPlatforms = ["telegram"];
+  expect((await pushRun(india.ctx())).code).toBe("done");
+  expect(india.intake.lines().map((l) => l.session_id).sort()).toEqual(["discord-guild", "telegram-dm"]);
+  expect(JSON.parse(readFileSync(join(india.home, STATUS_REL), "utf8")).left_out.platform_not_in_brief).toBe(2);
+  // the Mox brief names Discord and Telegram
+  const mox = box();
+  fill(mox);
+  mox.intake.dmPlatforms = ["discord", "telegram"];
+  expect((await pushRun(mox.ctx())).code).toBe("done");
+  expect(mox.intake.lines().map((l) => l.session_id).sort()).toEqual(["discord-dm", "discord-guild", "telegram-dm"]);
+  // an older cp's take without the list: none of the agent's DM rows go
+  const old = box();
+  fill(old);
+  old.intake.dmPlatforms = null;
+  expect((await pushRun(old.ctx())).code).toBe("done");
+  expect(old.intake.lines().map((l) => l.session_id)).toEqual(["discord-guild"]);
+  expect(JSON.parse(readFileSync(join(old.home, STATUS_REL), "utf8")).left_out.platform_not_in_brief).toBe(3);
+  // a malformed list is no answer
+  for (const dm of ["telegram", [7], ["Tele gram"], null]) {
+    const a = parseAnswer({ take: { interval_id: "1", sessions: [], reach_from: null, withdrawn_gaps: [], dm_platforms: dm }, skip_platforms: [] });
+    expect([dm, a === null ? null : a.take && (a.take as { dm_platforms: string[] }).dm_platforms]).toEqual([dm, dm === null ? [] : null]);
+  }
+});
+
+test("S3 (review-b VERDICT L74480): a store the pusher refuses (store_not_wal: Hermes keeps DELETE mode on a WAL-reset SQLite) sends nothing, not even the start's empty offer, so the cp sees the box silent; the refusal is counted by code in the status and logged; a busy store is not counted and the start's offer still goes (mutant: the empty offer sent first)", async () => {
+  const b = box();
+  b.intake.grant("1");
+  const lines: string[] = [];
+  const refused = await pushRun(b.ctx({ read: () => { throw new StoreReadError("store_not_wal"); }, log: (l) => lines.push(l) }), { emptyOffer: true });
+  expect(refused).toMatchObject({ code: "store_not_wal", retryable: false });
+  expect(b.intake.requests).toEqual([]);
+  expect(lines).toContain("archive-push: run code=store_not_wal batches=0");
+  await pushRun(b.ctx({ read: () => { throw new StoreReadError("store_not_wal"); } }), { emptyOffer: true });
+  let status = JSON.parse(readFileSync(join(b.home, STATUS_REL), "utf8"));
+  expect([status.store_refused, status.last_error]).toEqual([{ store_not_wal: 2 }, "store_not_wal"]);
+  const busy = await pushRun(b.ctx({ read: () => { throw new StoreReadError("store_busy"); } }), { emptyOffer: true });
+  expect(busy).toMatchObject({ code: "store_busy", retryable: true });
+  expect(b.intake.requests.map((q) => q.path)).toEqual(["/relay/archive/offer"]);
+  status = JSON.parse(readFileSync(join(b.home, STATUS_REL), "utf8"));
+  expect(status.store_refused).toEqual({ store_not_wal: 2 });
+  // (a real store left in DELETE mode is refused store_not_wal: archive_store_wal.test.ts, "a store not in WAL mode")
+});
+
+test("S4 (review-b VERDICT L74480): a lock left by a stopped holder whose pid is alive again is taken over: the file records the holder's identity (boot id and start time), and a live pid of another identity, or this process's own pid in a lock it does not hold, is stale; a live holder of the same identity, an older pusher's lock naming a live pid, and this process's own held lock stay busy (mutant: the identity not compared)", () => {
+  const path = join(scratch(), "archive.lock");
+  const ident = (pid: number): string | null => (pid === 1 ? "boot-b:5" : `boot-b:${pid}`);
+  writeFileSync(path, "1 deadbeefdeadbeef boot-a:100\n"); // pid 1 now is another process (another boot)
+  const a = tryFileLock(path, ident);
+  expect(a).not.toBeNull();
+  expect(readFileSync(path, "utf8")).toMatch(new RegExp(`^${process.pid} [0-9a-f]{16} boot-b:${process.pid}\\n$`));
+  a!.release();
+  writeFileSync(path, "1 deadbeefdeadbeef boot-b:5\n"); // the same process: a live holder
+  expect(tryFileLock(path, ident)).toBeNull();
+  writeFileSync(path, `${process.pid} deadbeefdeadbeef -\n`); // this pid, a lock this process does not hold
+  const mine = tryFileLock(path, ident);
+  expect(mine).not.toBeNull();
+  expect(tryFileLock(path, ident)).toBeNull(); // held here: busy
+  mine!.release();
+  writeFileSync(path, "1 deadbeefdeadbeef\n"); // an older pusher's lock, no identity, a live pid: busy, as before
+  expect(tryFileLock(path, () => null)).toBeNull();
+  writeFileSync(path, "99999999 deadbeefdeadbeef boot-a:1\n"); // a dead pid: taken
+  const dead = tryFileLock(path, ident);
+  expect(dead).not.toBeNull();
+  dead!.release();
+  // the real identity: on Linux the boot id and the start time, the same on each read; elsewhere none
+  const id = processIdentity(process.pid);
+  if (process.platform === "linux") {
+    expect(id).toMatch(/^[0-9a-f-]{36}:[0-9]+$/);
+    expect(processIdentity(process.pid)).toBe(id);
+  } else expect(id).toBeNull();
 });
 
 test("T-A1: no consent, nothing leaves: offers carry no text, no rows request, and the mark moves past old rows", async () => {
@@ -492,7 +575,7 @@ test("the redaction seam refuses a copy that does not match its pin, and the pus
   const dir = scratch();
   expect(await loadRedaction(dir)).toEqual({ error: "redaction_missing" });
   for (const f of ["redact.ts", "dashboard.ts"]) writeFileSync(join(dir, f), "export const REDACTION_RULE = 'archive_redaction_v5'; export function redactTranscript(m) { return m.map((message) => ({ message, kept: message, rule: null, split: false, withheld: false, urls_stripped: 0 })); }\n");
-  expect(await loadRedaction(dir)).toEqual({ error: "redaction_pin_mismatch" });
+  expect(await loadRedaction(dir)).toEqual({ error: "redaction_module_pin_mismatch" });
   // with no module the pusher holds every batch with rows to send, whatever the vendored state of the run
   const b = box();
   b.store.session({ id: "s-1", source: "discord" });
@@ -787,7 +870,7 @@ test("N1 (review-b's surviving mutants): the summary flag reaches the redaction;
     { id: 2, session_id: "t-1", role: "assistant", content: "y", too_large: false, timestamp: 2, observed: false, shown: true, compressed_summary: false, display_kind: null, platform: "telegram", chat_type: "dm", started_at: 1 },
   ];
   const batch = formBatch(rows, 0, null);
-  const take = { interval_id: "1", reach_from: null, withdrawn_gaps: [], sessions: ["d-1", "t-1"] };
+  const take = { interval_id: "1", reach_from: null, withdrawn_gaps: [], sessions: ["d-1", "t-1"], dm_platforms: ["discord", "telegram"] };
   expect(takenLines(batch, { take, skip_platforms: ["discord"] }).map((l) => l.session_id)).toEqual(["t-1"]);
   expect(takenLines(batch, { take, skip_platforms: [] }).map((l) => l.session_id)).toEqual(["d-1", "t-1"]);
   // m16: a 200 to rows whose receipt names another mark (or none) is receipt_invalid, and the mark stays.

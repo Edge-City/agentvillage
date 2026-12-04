@@ -114,3 +114,41 @@ test("byte-equal off: the installer reaches no archive module; sleep.ts reaches 
   const sleep = [...staticGraph(join(import.meta.dir, "..", "sleep.ts"))].filter((f) => /archive_/.test(f)).map((f) => f.split("/").pop());
   expect(sleep).toEqual(["archive_option.ts"]);
 });
+
+test("S1 (review-b VERDICT L74480): GATEWAY_RELAY_URL named in $HERMES_HOME/.env (blank or not: Hermes loads it over the environment), or the relay platform named in config.yaml or gateway.json (where `enabled: false` would hand the box back its native adapters), turns the switch off, read by text, failing closed (mutants: the .env URL ignored; config.yaml ignored)", () => {
+  const home = mkdtempSync(join(tmpdir(), "av-test-archive-option-s1-"));
+  try {
+    const on = { ...RELAY, [ARCHIVE_PUSH_ENV]: "1" };
+    expect(archivePushOn(on, home)).toBe(true);
+    for (const [text, want] of [
+      ["GATEWAY_RELAY_URL=\n", false], // blank: Hermes's relay-exclusive pass sees no URL, direct platforms stay on
+      ["GATEWAY_RELAY_URL=wss://elsewhere.example/relay\n", false], // any value: the name is refused, not judged
+      ["export GATEWAY_RELAY_URL=\n", false],
+      ["OTHER=1\n", true],
+    ] as const) {
+      writeFileSync(join(home, ".env"), text);
+      expect([text, archivePushOn(on, home)]).toEqual([text, want]);
+    }
+    rmSync(join(home, ".env"));
+    for (const file of ["config.yaml", "gateway.json"]) {
+      for (const [text, want] of [
+        ["platforms:\n  relay:\n    enabled: false\n", false],
+        ["platforms: {Relay: {enabled: no}}\n", false],
+        ['{"platforms": {"relay": {"enabled": false}}}\n', false],
+        ['platforms:\n  "rel\\x61y":\n    enabled: false\n', false], // an escape that spells it
+        ["model: some-model\nplugins:\n  enabled: [av-approval]\n", true], // a config with no relay: unchanged
+      ] as const) {
+        writeFileSync(join(home, file), text);
+        expect([file, text, archivePushOn(on, home), relayOnly(RELAY, home)]).toEqual([file, text, want, want]);
+      }
+      // a file that exists but cannot be read (here a directory): refused
+      rmSync(join(home, file));
+      mkdirSync(join(home, file));
+      expect([file, archivePushOn(on, home)]).toEqual([file, false]);
+      rmSync(join(home, file), { recursive: true });
+    }
+    expect(archivePushOn(on, home)).toBe(true);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
