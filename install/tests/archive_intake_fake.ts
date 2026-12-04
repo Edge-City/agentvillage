@@ -2,10 +2,14 @@
  * A fake archive intake for the pusher's tests: the wire as the control plane's `src/archive-intake.js` states it in
  * its header (cp branch v3-discord-7-archive-intake 9eeb20c4), as a `fetch` function, so no socket is opened. It
  * checks the signature exactly as the intake does (hex HMAC-SHA256 under the box's secret of
- * "<METHOD>\n<path>\n<ts>\n<sha256 of the body>"), records every offer's answer (a `take` binds a repeat; a `wait`
- * does not), checks every rows line against the recorded answer (keys, ids, sessions, platforms, roles, the reach),
- * keeps one object per batch and answers the receipt, or `kept: 0` when the interval is no longer open. The real
- * intake is exercised by the lane's end-to-end run; this is the unit tests' stand-in.
+ * "<METHOD>\n<path>\n<ts>\n<sha256 of the body>"), records every offer's answer keyed by its marks AND the interval
+ * open when it was given, as the cp does since its A2/A3 fold (cp `v3-discord-7-archive-intake` d9541884): the interval
+ * open now is read first, a take recorded under it is replayed, under another one the marks are answered afresh and
+ * recorded beside the old answer; with none open, `wait`, never binding. It checks every rows line against the answer
+ * recorded under the request's grant (keys, ids, sessions, platforms, roles, a non-null reach), keeps one object per
+ * batch per grant and answers the receipt, or `kept: 0` when the interval is no longer open. `legacyReplay` makes it
+ * answer as the cp did before that fold (any recorded take replayed by marks alone), to test the pusher's guard. The
+ * real intake is exercised by the lane's integrated trace; this is the unit tests' stand-in.
  */
 import { createHash, createHmac } from "node:crypto";
 import { gunzipSync } from "node:zlib";
@@ -23,8 +27,11 @@ export class FakeIntake {
   open: Interval | null = null;
   briefsR2 = ["r2-brief"];
   settleS = 600;
-  offers = new Map<string, unknown>();
+  /** Answers by marks, then by the interval they were given under ("0": a wait). */
+  offers = new Map<string, Map<string, unknown>>();
   batches = new Map<string, { plainSha: string; receipt: Record<string, unknown> }>();
+  /** Answer as the cp did before its A2/A3 fold: a recorded take replayed by marks alone, whatever is open now. */
+  legacyReplay = false;
   objects: StoredObject[] = [];
   /** Every request as the box sent it: path, the parsed body and, for rows, the plain text it carried. */
   requests: { path: string; body: Record<string, unknown>; plain?: string; status: number }[] = [];
@@ -102,30 +109,40 @@ export class FakeIntake {
       if ((s.first_id as number) <= from || (s.last_id as number) > to || (s.count as number) < 1) return [400, { code: "sessions_invalid" }];
     }
     const key = `${from}-${to}`;
-    const recorded = this.offers.get(key) as { take: unknown } | undefined;
-    if (recorded && recorded.take) return [200, recorded];
-    let answer: unknown;
-    if (!this.open) answer = { take: null, wait: { settle_s: this.settleS } };
-    else {
-      const skip = this.briefsR2.includes(this.open.brief) ? [] : ["discord"];
-      const reach = this.open.reachFrom ? Date.parse(this.open.reachFrom) : null;
-      const listed = sessions.filter((s) => !skip.includes(s.platform as string) && !(reach !== null && (s.newest_at as number) * 1000 < reach)).map((s) => s.session_id);
-      answer = { take: { interval_id: this.open.id, brief_version: this.open.brief, from_at: this.open.fromAt, reach_from: this.open.reachFrom, sessions: listed }, skip_platforms: skip };
+    const byInterval = this.offers.get(key) ?? new Map<string, unknown>();
+    this.offers.set(key, byInterval);
+    if (this.legacyReplay) {
+      const anyTake = [...byInterval.entries()].find(([i]) => i !== "0");
+      if (anyTake) return [200, anyTake[1]];
     }
-    this.offers.set(key, answer);
+    if (!this.open) {
+      const wait = { take: null, wait: { settle_s: this.settleS } };
+      byInterval.set("0", wait);
+      return [200, wait];
+    }
+    const recorded = byInterval.get(this.open.id);
+    if (recorded) return [200, recorded];
+    const skip = this.briefsR2.includes(this.open.brief) ? [] : ["discord"];
+    const reach = this.open.reachFrom ? Date.parse(this.open.reachFrom) : null;
+    const listed = sessions.filter((s) => !skip.includes(s.platform as string) && !(reach !== null && (s.newest_at as number) * 1000 < reach)).map((s) => s.session_id);
+    const answer = { take: { interval_id: this.open.id, brief_version: this.open.brief, from_at: this.open.fromAt, reach_from: this.open.reachFrom, sessions: listed }, skip_platforms: skip };
+    byInterval.set(this.open.id, answer);
     return [200, answer];
   }
 
   private rows(b: Record<string, unknown>): [number, unknown, string?] {
     const from = b.from_mark as number;
     const to = b.to_mark as number;
-    const key = `${from}-${to}`;
+    const grant = String(b.grant);
+    const key = `${from}-${to}-${grant}`;
     const written = this.batches.get(key);
     if (written) return [200, written.receipt];
-    const answer = this.offers.get(key) as { take: { interval_id: string; sessions: string[]; reach_from: string | null }; skip_platforms: string[] } | undefined;
-    if (!answer) return [409, { code: "no_offer" }];
-    if (!answer.take) return [409, { code: "not_taken" }];
-    if (b.grant !== answer.take.interval_id) return [409, { code: "grant_mismatch" }];
+    const byInterval = this.offers.get(`${from}-${to}`);
+    const answer = byInterval?.get(grant) as { take: { interval_id: string; sessions: string[]; reach_from: string | null }; skip_platforms: string[] } | undefined;
+    if (!answer || grant === "0") {
+      if (!byInterval || byInterval.size === 0) return [409, { code: "no_offer" }];
+      return [409, { code: [...byInterval.keys()].some((i) => i !== "0") ? "grant_mismatch" : "not_taken" }];
+    }
     this.beforeRows?.();
     this.beforeRows = null;
     const plainBuf = gunzipSync(Buffer.from(String(b.gz), "base64"));

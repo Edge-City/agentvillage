@@ -56,7 +56,11 @@ widens an answer it was given. What keeps an old consent from being widened is t
 (`skip_platforms`) and its consent check at rows, not the pusher. On `wait` it discards only rows older than `settle_s` and
 holds the rest until they are that old. At a take naming a consent interval it has not seen, it rewinds the mark to
 the start of the store once and records the interval with the mark (so retroactive consent reaches rows it passed
-over); a recorded answer naming an older interval it has seen is offered again one row shorter, so the marks are new.
+over). The control plane replays a recorded answer only while its interval is the one open now; under a newer one
+the same marks are answered afresh, so a box with no new message learns a new grant at its next start (its empty offer
+at the unchanged mark) and rewinds once, and a one-row batch after the rewind is taken under the new grant. As a guard
+against an intake that replays an older interval's answer, the pusher never sends rows under an interval older than
+the newest it has seen: it offers the batch again one row shorter, so the marks are new.
 
 **Whose words (A11).** A `user` row is sent only when the box can show it is its resident's own: on Discord, whose
 connector routes by author, and only when Hermes neither marked it observed nor injected it (`display_kind` other

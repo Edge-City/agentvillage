@@ -17,8 +17,11 @@
  * - The mark is `messages.id` (7.5b), in `$HERMES_HOME/state/archive.mark` (JSON, written temp, fsync, rename), with
  *   the consent intervals the pusher has seen. At a take naming an interval it has not seen, it rewinds the mark to
  *   the start of the store, ONCE for that interval (errata 21:22Z (1), RULED L73293), and records it in the same
- *   write. A recorded answer naming an older interval it has seen (a repeat of marks the intake answered before a
- *   later grant: errata (3)) is stale: the batch is offered again one row shorter, so its marks are new.
+ *   write. The paired cp replays a recorded take only while its interval is the one open now, and answers the same
+ *   marks afresh under a newer one (its A2/A3 fold): so a quiet box's start offer at an unchanged mark learns a new
+ *   grant, and a one-row batch after the rewind gets the new grant's take. A guard stays for an intake that does
+ *   not (one built before that fold): an answer naming an older interval the pusher has seen is stale, no row is
+ *   sent under it, and the batch is offered again one row shorter so its marks are new.
  * - One pusher under a lock file (`state/archive.lock`); the two triggers queue behind it.
  * - Offer, then rows. Each start sends the empty offer (`sessions: []`, from = to = the mark). A batch is at most 500
  *   rows of the store and 1 MiB of plain JSONL; the offer lists the sessions of the rows that could be sent, with no

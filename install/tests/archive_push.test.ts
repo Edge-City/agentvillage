@@ -260,7 +260,7 @@ test("reach_from non-null (an answer from an intake built to the superseded rule
   expect(b.mark()).toBe(2);
 });
 
-test("a recorded answer for an older interval is stale: the batch is offered one row shorter and the new grant's take sends it (T-A14's brief change)", async () => {
+test("T-A14's brief change: a second grant under an R2 brief: the rewind, and the marks the first grant answered are answered afresh under the second; Discord rows are sent", async () => {
   const b = box();
   b.store.session({ id: "d-1", source: "discord" }).session({ id: "c-1", source: "cron", chat_type: null });
   const discord = words("discord");
@@ -270,13 +270,64 @@ test("a recorded answer for an older interval is stale: the batch is offered one
   b.intake.grant("20", "old-brief");
   expect((await pushRun(b.ctx())).code).toBe("done");
   expect(b.intake.lines().map((l) => l.platform)).toEqual(["cron"]);
-  // A second grant under an R2 brief: rewind; the intake replays its recorded answer for (0, 2), interval 20.
+  // A second grant under an R2 brief: rewind; (0, 2) holds interval 20's take, and is answered afresh under 21.
   b.intake.grant("21", "r2-brief");
   b.store.add({ session_id: "d-1", role: "assistant", content: words("new"), timestamp: sec(NOW) - 5 });
   expect((await pushRun(b.ctx(), { emptyOffer: true })).code).toBe("done");
   expect(b.intake.objects.at(-1)!.interval).toBe("21");
   expect(b.intake.lines().filter((l) => l.platform === "discord").map((l) => l.content)).toContain(discord);
   expect(readMark(b.home)).toEqual({ mark: 3, intervals: ["20", "21"] });
+});
+
+test("the guard: an intake that replays a take of an older interval (the cp before its A2/A3 fold) is never sent rows under it: the batch is offered one row shorter", async () => {
+  const b = box();
+  b.store.session({ id: "d-1", source: "discord" });
+  for (let i = 0; i < 2; i += 1) b.store.add({ session_id: "d-1", role: "user", content: words(`g${i}`), timestamp: sec(NOW) - 600 + i });
+  b.intake.grant("20");
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  b.intake.legacyReplay = true;
+  b.intake.grant("21");
+  b.store.add({ session_id: "d-1", role: "user", content: words("g2"), timestamp: sec(NOW) - 5 });
+  expect((await pushRun(b.ctx(), { emptyOffer: true })).code).toBe("done");
+  expect(b.intake.objects.filter((o) => o.interval === "20").length).toBe(1); // no rows ever sent under 20 after 21 was seen
+  expect(b.intake.objects.filter((o) => o.interval === "21").flatMap((o) => o.lines).length).toBe(3);
+  expect(readMark(b.home)).toEqual({ mark: 3, intervals: ["20", "21"] });
+});
+
+test("A2 (Codex L73685): a quiet box: G1 takes everything; a withdrawal; G2 with NO new message: the start's empty offer at the unchanged mark learns G2, one rewind, every row sent again under G2; the next start does not rewind", async () => {
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  const texts = [words("q1"), words("q2")];
+  b.store.add({ session_id: "s-1", role: "user", content: texts[0], timestamp: sec(NOW) - 7200 });
+  b.store.add({ session_id: "s-1", role: "assistant", content: texts[1], timestamp: sec(NOW) - 7100 });
+  b.intake.grant("31");
+  expect((await pushRun(b.ctx(), { emptyOffer: true })).code).toBe("done");
+  expect((await pushRun(b.ctx(), { emptyOffer: true })).code).toBe("done"); // a start at mark 2: (2, 2) answered under 31
+  expect(b.intake.offers.get("2-2")?.has("31")).toBe(true);
+  b.intake.withdraw();
+  b.intake.grant("32");
+  expect((await pushRun(b.ctx(), { emptyOffer: true })).code).toBe("done");
+  expect(b.intake.objects.filter((o) => o.interval === "32").flatMap((o) => o.lines.map((l) => l.content))).toEqual(texts);
+  expect(readMark(b.home)).toEqual({ mark: 2, intervals: ["31", "32"] });
+  expect((await pushRun(b.ctx(), { emptyOffer: true })).code).toBe("done");
+  const status = JSON.parse(readFileSync(join(b.home, STATUS_REL), "utf8"));
+  expect([status.rewinds, b.intake.objects.length]).toEqual([1, 2]);
+});
+
+test("A3 (Codex L73687): seen [G1, G2], mark 0, one row, (0, 1) recorded under G1: the offer gets a fresh take of G2 and a receipt, never held_stale", async () => {
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  const text = words("one");
+  b.store.add({ session_id: "s-1", role: "user", content: text, timestamp: sec(NOW) - 7200 });
+  b.intake.grant("41");
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  b.intake.withdraw();
+  b.intake.grant("42");
+  writeFileSync(join(b.home, MARK_REL), `${JSON.stringify({ v: 1, mark: 0, intervals: ["41", "42"] })}\n`); // rewound for 42 at a start
+  const r = await pushRun(b.ctx());
+  expect([r.code, b.mark()]).toEqual(["done", 1]);
+  expect(b.intake.objects.map((o) => o.interval)).toEqual(["41", "42"]);
+  expect(b.intake.objects[1]!.lines.map((l) => l.content)).toEqual([text]);
 });
 
 test("withdrawn between offer and rows: kept 0 and the mark moves (T-A3, the box's half)", async () => {
