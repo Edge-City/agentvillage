@@ -7,13 +7,13 @@
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
   AUTHOR_ROUTED_PLATFORMS, LEASE_S, MARK_REL, MAX_PLAIN, RETRY_MS, STATUS_REL, TURN_QUIET_MS, WATCH_POLL_MS,
-  connectorBase, formBatch, pushRun, readMark, relayFor, relayFromEnv, runArchiveCommand, sign, signedPost, signedString, trigger, watch,
+  LOCK_REL, connectorBase, formBatch, pushRun, readMark, relayFor, relayFromEnv, runArchiveCommand, sign, signedPost, signedString, tryFileLock, trigger, watch,
   type LeaseAnswer, type PushContext,
 } from "../archive_push";
 import { loadRedaction, REDACTION_PIN, type Redaction } from "../archive_redaction";
@@ -610,6 +610,46 @@ test("the watcher: a push about 20 s after the store stops growing, with the lea
   expect(pushedAt.length).toBe(1);
   expect(pushedAt[0]! - (NOW + 3 * WATCH_POLL_MS)).toBeGreaterThanOrEqual(TURN_QUIET_MS);
   expect(leases).toBe(1);
+});
+
+test("S2 (review-b): while another pusher holds the lock, neither the watcher nor a trigger takes the lease; the watcher takes its one lease once it holds the lock (mutant: the lease before the lock)", async () => {
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  b.store.add({ session_id: "s-1", role: "user", content: words("s2"), timestamp: sec(NOW) - 600 });
+  b.store.add({ session_id: "s-1", role: "assistant", content: words("s2"), timestamp: sec(NOW) - 590 });
+  b.intake.grant("1");
+  // Another pusher (a second `start` from a wake on a box already up) is at work: a live pid holds the lock.
+  mkdirSync(join(b.home, "state"), { mode: 0o700 });
+  const other = tryFileLock(join(b.home, LOCK_REL));
+  expect(other).not.toBeNull();
+  let leases = 0;
+  const lease = async () => { leases += 1; return "ok" as LeaseAnswer; };
+  const busy = await trigger({ ...b.ctx(), lease, sleep: async () => {} }, "turn");
+  expect([busy.code, busy.attempts, leases]).toEqual(["lock_busy", 1, 0]);
+  const leasedAt: number[] = [];
+  const pushedAt: number[] = [];
+  const POLLS = 20;
+  const RELEASE_AT = 12; // 60 s of polls against a held lock, then the other pusher ends
+  let poll = 0;
+  await watch({
+    ...b.ctx(), polls: POLLS,
+    lease: async () => { leases += 1; leasedAt.push(poll); return "ok"; },
+    sleep: async (ms) => {
+      b.clock.now += ms;
+      poll += 1;
+      if (poll === RELEASE_AT) other!.release();
+    },
+    maxId: (h) => withStore(h, (s) => s.maxId()),
+    post: async (path, body) => {
+      if (path.endsWith("rows")) pushedAt.push(poll);
+      return signedPost(b.relay, b.intake.fetch, () => b.clock.now)(path, body);
+    },
+  });
+  // Without the fix: a lease at every 5 s poll the watcher found the lock held (the review's probe: 8 in 60 s).
+  expect(leases).toBe(1);
+  expect(leasedAt[0]!).toBeGreaterThanOrEqual(RELEASE_AT);
+  expect(pushedAt.length).toBe(1);
+  expect(b.mark()).toBe(2);
 });
 
 test("the command: refused off, as root and with no relay key; on, it pushes", async () => {

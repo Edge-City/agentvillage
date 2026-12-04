@@ -718,14 +718,15 @@ export interface TriggerDeps extends PushContext {
 }
 
 /**
- * One trigger: the lease on the first attempt only, then the run under the lock; a retryable failure is tried again
- * at 30 s and 2 minutes, with no lease. `start` sends the empty offer once (on the attempt that first gets an answer).
+ * One trigger: the run under the lock, with the lease taken once the lock is held, on the first attempt only (so a
+ * trigger that waits on another pusher's lock holds the box awake for nothing, review-b S2); a retryable failure is
+ * tried again at 30 s and 2 minutes, with no lease. `start` sends the empty offer once (on the attempt that first
+ * gets an answer).
  */
 export async function trigger(deps: TriggerDeps, kind: "start" | "turn"): Promise<RunResult & { attempts: number; lease: LeaseAnswer }> {
   const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms));
   const clock = deps.clock ?? Date.now;
-  const lease = await (deps.lease ?? takeLease)(deps.home);
-  if (lease === "busy") return { code: "lease_busy", retryable: false, batches: 0, attempts: 0, lease };
+  let lease: LeaseAnswer = "skipped";
   let emptyOffer = kind === "start";
   let last: RunResult = { code: "lock_busy", retryable: true, batches: 0 };
   for (let attempt = 0; attempt <= RETRY_MS.length; attempt += 1) {
@@ -736,6 +737,10 @@ export async function trigger(deps: TriggerDeps, kind: "start" | "turn"): Promis
       return { ...last, attempts: attempt + 1, lease };
     }
     try {
+      if (attempt === 0) {
+        lease = await (deps.lease ?? takeLease)(deps.home);
+        if (lease === "busy") return { code: "lease_busy", retryable: false, batches: 0, attempts: 0, lease };
+      }
       last = await pushRun(deps, { emptyOffer });
     } finally {
       lock.release();
@@ -814,19 +819,18 @@ export async function watch(deps: WatchDeps): Promise<void> {
       }
     }
     if (max > readMark(deps.home).mark && now - grewAt >= TURN_QUIET_MS && now >= nextAt) {
-      const lease: LeaseAnswer = attempt === 0 && !continuing ? await (deps.lease ?? takeLease)(deps.home) : "skipped";
-      continuing = false;
+      // The lock first, then the lease (review-b S2): a poll that finds another pusher at work takes no lease, so the
+      // trigger's one lease is taken when it really runs, never once per 5 s poll while it waits.
       let r: RunResult;
-      if (lease === "busy") r = { code: "lease_busy", retryable: false, batches: 0 };
+      const lock = tryFileLock(join(ownDir(deps.home, "state"), "archive.lock"));
+      if (!lock) r = { code: "lock_busy", retryable: false, batches: 0 };
       else {
-        const lock = tryFileLock(join(ownDir(deps.home, "state"), "archive.lock"));
-        if (!lock) r = { code: "lock_busy", retryable: false, batches: 0 };
-        else {
-          try {
-            r = await pushRun(deps);
-          } finally {
-            lock.release();
-          }
+        try {
+          const lease: LeaseAnswer = attempt === 0 && !continuing ? await (deps.lease ?? takeLease)(deps.home) : "skipped";
+          continuing = false;
+          r = lease === "busy" ? { code: "lease_busy", retryable: false, batches: 0 } : await pushRun(deps);
+        } finally {
+          lock.release();
         }
       }
       if (r.code === "lock_busy") nextAt = now + WATCH_POLL_MS;

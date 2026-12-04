@@ -50,7 +50,8 @@ sleeps with an unpushed delta exactly as without one: it goes after the next wak
   runs inside the box, is frozen with it, and calls nothing while the store is quiet.
 
 The first attempt of a trigger takes the overlay's keep-awake lease for 30 seconds (`sleep.ts hold --for 30`, under
-sleep mode); `busy` from it means nothing is done until the next trigger. A failure (no network, 5xx, 408, 409, 429)
+sleep mode), once it holds the pusher's lock: a trigger that finds another pusher at work takes no lease while it
+waits (the watcher looks again every 5 seconds); `busy` from the lease means nothing is done until the next trigger. A failure (no network, 5xx, 408, 409, 429)
 is retried at 30 seconds, then 2 minutes, with no lease, then left for the next trigger. Any other refusal is left for
 the next trigger. The mark never moves on a failure.
 
