@@ -66,6 +66,10 @@
       "decision": "hermes",
       "reason": "Messaging credential: Hermes's blocklist removes it from terminal children and the execute_code scrub removes it. The gateway uses it for its own transport; the Agent Plaza selfie script reads it from $HERMES_HOME/.env (a residual, see APPROVAL-CUSTODY)."
     },
+    "GATEWAY_RELAY_SECRET": {
+      "decision": "hermes",
+      "reason": "The box's relay enrolment secret (with GATEWAY_RELAY_ID), which the control plane writes into $HERMES_HOME/.env by setEnv; the gateway's relay adapter signs its connector session with it. Hermes v2026.9.24 removes it from terminal children (the static blocklist and the tier-1 always-strip set in tools/environments/local_env_policy.py, beside GATEWAY_RELAY_ID) and the execute_code scrub removes it (SECRET). The other reader is the archive pusher (install/archive_push.ts, slice 7, behind AV_ARCHIVE_PUSH), which `sleep.ts wake` starts from the control plane's exec, never from an agent-run child, and which reads it from $HERMES_HOME/.env as Hermes does (the process environment as the fallback) to sign its archive requests; it is never logged. The agent's user owns that .env, so the agent can read the secret there (a residual, as for TELEGRAM_BOT_TOKEN); what it can sign with it is its own resident's archive rows and the module fetch, which the intake checks for consent and structure."
+    },
     "BROWSERBASE_API_KEY": {
       "decision": "hermes",
       "reason": "Tool credential written by the control plane: Hermes's blocklist (tool category) and the execute_code scrub remove it."

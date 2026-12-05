@@ -16,10 +16,11 @@ export const TRUTHY = new Set(["1", "true", "yes", "on"]);
  * or `undefined` when the file or the assignment is absent. This is what a
  * Hermes process sees once `load_hermes_dotenv(override=True)` has run, which
  * is why a check about the gateway's environment reads the file and not this
- * process's environment. `name` must be a plain identifier.
+ * process's environment. `name` must be a plain identifier. `home` defaults
+ * to `$HERMES_HOME` (`~/.hermes`).
  */
-export function dotenvFileValue(name: string): string | undefined {
-  const dotenv = join(hermesHome(), ".env");
+export function dotenvFileValue(name: string, home: string = hermesHome()): string | undefined {
+  const dotenv = join(home, ".env");
   if (!existsSync(dotenv)) return undefined;
   const assignment = new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=(.*)$`);
   let found: string | undefined;
