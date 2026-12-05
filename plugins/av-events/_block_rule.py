@@ -11,7 +11,8 @@ the box. This module reads two ids out of it and nothing else:
 - `block_class`: the gate's refusal code. approval.md's hook writes every
   Hermes refusal as `<code>: <detail>` (`src/cli/hook.ts` `deny()`, at
   approval-md v0.4.8 and v0.4.9), and every code it writes starts `hook-`
-  (`HOOK_DENY_CODES`, plus `hook-interrupted`). `hook-gate-refused` is a
+  (`HOOK_DENY_CODES`, plus `hook-interrupted` and, from v0.4.9,
+  `hook-window-guarded-write`). `hook-gate-refused` is a
   family, written `hook-gate-refused:<gate code>`; only the family name is
   kept. Two refusals of the gate's own plumbing are named too: this
   overlay's vendored shim (`skills/approval/scripts/hermes-hook-shim.sh`,
@@ -20,7 +21,9 @@ the box. This module reads two ids out of it and nothing else:
   `av-approval: gate unverified (<code>)`, which Hermes wraps as
   `pre_tool_call plugin callback <name> raised GateUnverified: ...`
   (`hermes_cli/plugins_dispatch.py` `_policy_error_block_directive`)
-  (`av-approval-unverified`).
+  (`av-approval-unverified`). Hermes cuts the raised text at 200
+  characters, so a backstop code long enough to lose the closing `)`
+  reads as None.
 - `block_rule`: the classifier rule that gave the command its class. The
   gate names a rule in a Hermes refusal in two places only, both read here
   by their fixed wording:
@@ -28,6 +31,8 @@ the box. This module reads two ids out of it and nothing else:
       (rule <rule>), <one of two fixed endings>` (`sandboxRequirement`). The
       rule is read from just before the fixed ending, anchored at the end of
       the message, so a quoted command that contains `(rule x)` is never read.
+      The gate writes this refusal only when APPROVAL_HOOK_REQUIRE_SANDBOX=1
+      is set for the hook, which nothing in this overlay sets.
     * `hook-class-human-only` ending in the fixed fetch remedy
       (`FETCH_DOLLAR_WORD_REMEDY`): the gate appends that sentence only when
       the refused segment's rule is `fetch-output-unknown` (`fetchOutputRemedy`).
@@ -40,7 +45,8 @@ arrives as a block; anything else is None here, never text.
 
 Strict: a message that is not exactly one of these forms gives None for
 both. `tests/test_block_rule.py` holds the forms copied from approval-md's
-source, and fails when this module stops reading them.
+source, fails when this module stops reading them, and fails when the
+repo's approval-md pin moves to a version those forms were not checked at.
 
 Pure: no I/O, no environment, no clock; never raises.
 """

@@ -1207,6 +1207,9 @@ tool, before any `action.*` or `intention.*` the same call implies.
   `tests/test_block_rule.py` holds the refusal format as approval.md's own source lines (v0.4.8,
   unchanged at v0.4.9) and goes red when the parser stops reading them; with
   `AV_APPROVAL_MD_CORE_DIR` set it also checks a checkout's source and its real formatter.
+  CI reads only that copy, so a move of the repo's approval-md pin (`box-image/pins.env`
+  `APPROVAL_MD_VERSION` or `APPROVAL_MD_PINNED`) to a version not in the test's `CHECKED_AT` turns
+  it red until the refusal forms are re-checked against that version's source.
 - **Refs.** `tool_call_id` is Hermes's, nulled if it fails the id pattern; `run_id` as for
   `llm.call`; `occurred_at` is when the call returned and `occurred_at_earliest` that minus
   `duration_ms`.

@@ -22,14 +22,25 @@ from pathlib import Path
 import pytest
 
 SESSION = "sess-block"
-REPO = Path(__file__).resolve().parents[3]
+
+
+def _repo_root() -> Path:
+    """The overlay checkout this file sits in: the nearest folder up holding pytest.ini and this plugin."""
+    here = Path(__file__).resolve()
+    for folder in here.parents:
+        if (folder / "pytest.ini").is_file() and (folder / "plugins" / "av-events" / "__init__.py").is_file():
+            return folder
+    raise AssertionError(f"no overlay checkout above {here}")
+
+
+REPO = _repo_root()
 
 #: The ingest schema's patterns for the two fields (copied; the parser must never return anything else).
 RULE_PATTERN = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 CLASS_PATTERN = re.compile(r"^(?:[a-z][a-z0-9_.-]{0,63}|hook-gate-refused:[a-z0-9][a-z0-9_.-]{0,63})$")
 
 #: approval.md `HOOK_DENY_CODES` at v0.4.8 (22), `hook-deadline` from v0.4.9, and `hook-interrupted`
-#: (the hook's signal refusal, outside that list).
+#: (the hook's signal refusal) and v0.4.9's `hook-window-guarded-write`, both written outside that list.
 HOOK_CODES = (
     "hook-unclassified",
     "hook-class-human-only",
@@ -54,13 +65,22 @@ HOOK_CODES = (
     "hook-io",
     "hook-deadline",
     "hook-interrupted",
+    "hook-window-guarded-write",
 )
 
 # ---------------------------------------------------------------------------
 # The gate's source, verbatim (approval-md, the public approval.md project, at tag v0.4.8; the same
-# bytes at v0.4.9). A gate release that changes any of these lines must change this file too: until it
-# does, `test_the_gate_refusal_format_has_not_moved` is red, so CI cannot silently start sending nulls.
+# bytes at v0.4.9). CI reads only this copy, never a gate checkout, so it cannot see a new gate's
+# wording by itself: `test_the_repos_gate_pins_are_versions_these_lines_were_checked_at` goes red when
+# a pin moves to a version not in `CHECKED_AT`, and stays red until these lines are re-checked against
+# that version's source.
 # ---------------------------------------------------------------------------
+
+#: The approval-md versions whose source these lines were checked against (with the two
+#: AV_APPROVAL_MD_CORE_DIR tests below, run on a checkout at each tag). When a pin moves, re-check the
+#: refusal forms against that version's source (run this file with AV_APPROVAL_MD_CORE_DIR naming a
+#: checkout at the new tag, with its dependencies and bun), then add the version here.
+CHECKED_AT = ("0.4.8", "0.4.9")
 
 #: src/cli/hook.ts, `deny()`: every Hermes refusal is `{action: "block", message: "<code>: <detail>"}`.
 SRC_DENY = 'streams.out(decision("deny", `${code}: ${detail}`, harness));'
@@ -413,12 +433,40 @@ def test_the_shim_and_av_approval_still_write_what_the_parser_reads():
     assert "class GateUnverified(" in backstop, "av-approval's exception was renamed: update _block_rule"
 
 
+#: Every file in this repo that pins the approval-md version a box runs or the overlay is checked
+#: against, with the one line that holds it. (box-image/approval-md/README.md's record and the
+#: package-lock root are held equal to pins.env by box-image/tests; scripts/approval-class-diff.sh
+#: reads APPROVAL_MD_PINNED; av-approval's CORE_VERSION is a label for one commit read for receipts.)
+GATE_PINS = (
+    ("box-image/pins.env", re.compile(r"^APPROVAL_MD_VERSION=(.*)$", re.M)),
+    ("scripts/tests/fetch-url-shape.test.ts", re.compile(r'^export const APPROVAL_MD_PINNED = "([^"]*)";$', re.M)),
+)
+
+
+def test_the_repos_gate_pins_are_versions_these_lines_were_checked_at():
+    for relative, line in GATE_PINS:
+        path = REPO / relative
+        assert path.is_file(), f"{relative} is gone: find where the approval-md pin moved and read it here"
+        found = line.findall(path.read_text(encoding="utf-8"))
+        assert len(found) == 1, f"{relative}: expected one approval-md pin line, found {len(found)}"
+        version = found[0]
+        assert version in CHECKED_AT, (
+            f"{relative} pins approval-md {version}, but the refusal forms in this file were checked only at "
+            f"{', '.join(CHECKED_AT)}. Re-check the refusal forms against {version}'s source (run this file "
+            f"with AV_APPROVAL_MD_CORE_DIR naming an approval-md checkout at v{version}, with its "
+            f"dependencies and bun, and fix the SRC_* lines and _block_rule until it passes), then add "
+            f"{version} to CHECKED_AT."
+        )
+
+
 CORE = os.environ.get("AV_APPROVAL_MD_CORE_DIR", "")
 HAVE_CORE = CORE != "" and (Path(CORE) / "src" / "cli" / "hook.ts").is_file()
 
 
 @pytest.mark.skipif(not HAVE_CORE, reason="AV_APPROVAL_MD_CORE_DIR names no approval-md checkout (as in CI)")
 def test_the_gate_source_still_holds_these_lines():
+    # Presence only: a new site that writes a variant of these forms (a third human-only site, say) is
+    # not found here; the real-formatter test below and a read of the new tag's deny sites cover that.
     hook = (Path(CORE) / "src" / "cli" / "hook.ts").read_text(encoding="utf-8")
     policy = (Path(CORE) / "src" / "core" / "policy-match.ts").read_text(encoding="utf-8")
     for line in (SRC_DENY, SRC_SANDBOX_ENV, SRC_SANDBOX, SRC_REMEDY_JOIN, SRC_REMEDY, *SRC_HUMAN_ONLY_SITES):
@@ -555,3 +603,27 @@ def test_a_non_blocked_payload_is_byte_identical_with_or_without_a_message(plugi
     after = tools.tool_call_payload(*args, error_message="hook-opaque: x")
     assert json.dumps(before) == json.dumps(after)
     assert list(before) == KEYS_BEFORE
+
+
+def _raises(*_args, **_kwargs):
+    raise RuntimeError("a parser surprise")
+
+
+@pytest.mark.parametrize(
+    "broken, message",
+    [
+        ("block_class", "hook-opaque: x"),
+        # A sandbox refusal is the class whose rule is read, so `block_rule` is reached.
+        ("block_rule", _sandbox('"npm test"', "npm-script", False)),
+    ],
+)
+def test_a_parser_that_raises_costs_the_event_nothing(live, ctx, av, br, monkeypatch, broken, message):
+    monkeypatch.setattr(br, broken, _raises)
+    assert br.block_fields("blocked", "plugin_block", message) == {"block_rule": None, "block_class": None}
+    fire(ctx, error_message=message)
+    events = tool_calls(av, live)
+    assert len(events) == 1
+    payload = events[0]["payload"]
+    assert payload["block_rule"] is None and payload["block_class"] is None
+    assert list(payload) == KEYS_BEFORE[:12] + ["block_rule", "block_class"] + KEYS_BEFORE[12:]
+    assert payload["status"] == "blocked" and payload["error_type"] == "plugin_block"
