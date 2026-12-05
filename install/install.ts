@@ -12,6 +12,8 @@
  *   - retired skill bundles (`RETIRED_SKILL_DIRS`, e.g. `geo-esmeralda`) → removed from `$HERMES_HOME/skills/`
  *   - `terminal.cwd` in config.yaml → `$HERMES_HOME`
  *   - Telegram display: no reasoning, no tool-progress message (only the 3-minute heartbeat; `display_defaults.ts`; `AV_DISPLAY_DEFAULTS=0` skips)
+ *   - Web chat display (`display.platforms.relay`, every box): no reasoning, no tool progress, no interim messages,
+ *     streaming on while unset (`configureRelayDisplay` in `display_defaults.ts`; `AV_DISPLAY_DEFAULTS=0` skips)
  *   - STT enabled with Groq Whisper so voice notes are auto-transcribed
  *   - Telegram slash access (SEC-6): residents run only `RESIDENT_SLASH_COMMANDS`, no Telegram user is admin;
  *     when it cannot be configured the run records `slash_access_failed` in the status file, prints
@@ -109,7 +111,7 @@ import {
   setTerminalCwd,
   unlistPlugins,
 } from "./config";
-import { configureTelegramDisplay } from "./display_defaults";
+import { configureRelayDisplay, configureTelegramDisplay } from "./display_defaults";
 import { configureAvDisplay, configureVillageMenu } from "./av_display";
 import { configureAvGodconst } from "./av_godconst";
 import { configureAvVote } from "./av_vote";
@@ -405,6 +407,7 @@ function main(): void {
   // rc43 (ov#357 review flags): fail loud like the two steps above; recorded, the run exits non-zero at its end.
   const codeExecFailed = setCodeExecutionMode({ hermesPython: resolveHermesPython() });
   configureTelegramDisplay();
+  configureRelayDisplay();
   configureDashboardAuth();
   configureAvEvents();
   configureAvApproval();
