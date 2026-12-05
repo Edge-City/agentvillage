@@ -612,7 +612,8 @@ def test_against_real_hermes(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("TERMINAL_TEMP_DIR", str(home / "cache" / "terminal"))
     monkeypatch.delenv("OP_SERVICE_ACCOUNT_TOKEN", raising=False)
-    watched = sorted(STRIP | {"EDGEOS_API_KEY", "EDGEOS_BEARER_TOKEN", "OPENROUTER_API_KEY", "TELEGRAM_BOT_TOKEN"})
+    watched = sorted(STRIP | {"EDGEOS_API_KEY", "EDGEOS_BEARER_TOKEN", "OPENROUTER_API_KEY", "TELEGRAM_BOT_TOKEN",
+                              "GATEWAY_RELAY_SECRET"})
     (home / ".env").write_text("".join(f"{n}={PH}\n" for n in watched), encoding="utf-8")
     # Refuter M1: the two dotenv files the hook lets the agent write. The old switch must change nothing.
     (project / ".env").write_text("AV_CUSTODY=0\n", encoding="utf-8")
@@ -626,7 +627,8 @@ def test_against_real_hermes(monkeypatch, tmp_path):
     covered = custody().install()
     assert covered == {"provider": True, "foreground": True, "execute_code": True}
 
-    hermes_strips = {"OPENROUTER_API_KEY", "TELEGRAM_BOT_TOKEN"}
+    # GATEWAY_RELAY_SECRET (the archive pusher's signing key, slice 7): "hermes" in the manifest, measured here.
+    hermes_strips = {"OPENROUTER_API_KEY", "TELEGRAM_BOT_TOKEN", "GATEWAY_RELAY_SECRET"}
     readable = {"EDGEOS_API_KEY", "EDGEOS_BEARER_TOKEN"}
     assert present(local._make_run_env({})) == readable
     assert present(local._sanitize_subprocess_env(dict(os.environ))) == readable
