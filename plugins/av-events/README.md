@@ -23,6 +23,7 @@ plugins/av-events/
   _core.py         env, uuid v7/v5, canonical hashing, secret sanitiser, buffer, HTTP, read-only SQLite
   _intentions.py   which tool calls record an intention, and which one (pure)
   _tools.py        tool.call payload and the tool-name allowlist (pure)
+  _block_rule.py   tool.call block_class / block_rule: which approval rule refused a blocked call, read from the refusal by its fixed form, ids only (pure)
   _code_run.py     code.run payload for an execute_code call: keyed hash, counts, closed risk tags (pure; P10-P1, dark behind AV_EVENTS_CODE_RUN)
   _negotiator_llm.py  llm.call (caller moralmod_negotiator) for each model step the Index plugin's bridge makes: wraps that bridge's own client only (MM-INFER-VIS, dark behind AV_EVENTS_NEGOTIATOR_LLM)
   _messages.py     message.in/out payloads and the punctuation flags (pure)
@@ -157,6 +158,7 @@ The ladder is about what leaves the sandbox, not about how much detail is record
 | Envelope, counters, token counts, latency, statuses | yes | yes | yes |
 | `tools_hash`, `system_prompt_hash` | yes | yes | yes |
 | Listed tool names and categories, EdgeOS operation names, `action.*`, `cron.run`, `message.out.silent` | yes | yes | yes |
+| `tool.call` `block_class` / `block_rule` on a blocked call (ids from a fixed vocabulary shape) | yes | yes | yes |
 | `action.*` `edgeos_event_id` | keyed hash | the id | the id |
 | Receipt id (EdgeOS participant record) on `action.receipted` and `tool.call` (DATA-308) | keyed hash | keyed hash | keyed hash |
 | Lengths (`system_prompt_length`, `assistant_content_chars`, …) | no | yes | yes |
@@ -265,7 +267,7 @@ backlog can differ from `emitted_at` by minutes. Every `marts` time series is bu
 | `session.ended` | `on_session_finalize` | `source`, `message_count`, `tool_call_count`, `input_tokens`, `output_tokens`, `duration_ms`, `cron_job_id`, `actual_cost_usd`, `cost_source`, `estimated_cost_usd`, `cost_status`, plus the hook stats below |
 | `message.in` | `pre_llm_call` (`user_message`) | `channel`, `length`, `content_hash`, `flags` {`is_ask`, `is_recommendation`, `sentiment`}, `flags_rule`, `cron_job_id`, `silent` — see "Messages" |
 | `message.out` | `post_llm_call` (`assistant_response`) | as above; `silent` is set on a cron run's reply |
-| `tool.call` | `post_tool_call` | `tool_name`, `tool_category`, `args_hash`, `result_hash`, `ok`, `status`, `latency_ms`, `receipt`, `error_type`, `operation`, `target_system`, `category_version`, plus `args_length` / `result_length` above `metadata` — see "Tool calls" |
+| `tool.call` | `post_tool_call` | `tool_name`, `tool_category`, `args_hash`, `result_hash`, `ok`, `status`, `latency_ms`, `receipt`, `error_type`, `operation`, `target_system`, `category_version`, plus `args_length` / `result_length` above `metadata`, and `block_rule` / `block_class` on a call a pre-call hook blocked — see "Tool calls" |
 | `code.run` | `post_tool_call` on `execute_code`, after its `tool.call`, behind `AV_EVENTS_CODE_RUN` (default off) | closed, every key required, in this order, no text: `consent_scope`, `code_hmac`, `code_bytes`, `status`, `error_type`, `tool_calls_made`, `unavailable_tool_refusals`, `unavailable_tools`, `risk_tags`, `scan_truncated`, `rules_version`, `category_version`; the envelope ids of the call's `tool.call` — see "Code runs (P10-P1)" |
 | `action.attempted` / `action.failed` | `post_tool_call` on an EdgeOS RSVP or cancellation | `action_class`, `target_system`, `receipt`, `execution_token_id`, `error`, `reverses_action_id`, `reversal`, `supersedes_action_id`, `operation`, `edgeos_event_id`, `occurrence_start`, `allowlist_version` — see "EdgeOS actions" |
 | `action.receipted` | `post_tool_call` on the EdgeOS read that confirms it | as above, with `receipt` {`kind: edgeos_confirming_read`, `id`: the participant id's keyed hash} |
@@ -1189,6 +1191,25 @@ tool, before any `action.*` or `intention.*` the same call implies.
 - **Status.** Hermes's `status`, case-folded, one of `ok|error|blocked|timeout|cancelled`, `other`
   for anything else, null when absent. `ok` is true for `ok` or no status. `error_type` leaves only
   when it looks like a class name; `error_message` never does.
+- **Blocked calls: which rule refused it.** A call a `pre_tool_call` hook blocked (`status`
+  `blocked`, `error_type` `plugin_block`) also carries `block_class` and `block_rule`, both null
+  when the refusal is not in one of the forms below; every other call has neither key and is
+  unchanged. `_block_rule` reads them from Hermes's `error_message` (the refusal text, which can
+  quote the command and never leaves) and returns ids only, each matching the ingest patterns
+  (`^[a-z][a-z0-9_.-]{0,63}$`; ingest pools a well-formed id it does not list to `other`):
+  `block_class` is the approval hook's refusal code, the `hook-…` word that starts every refusal
+  it writes (`<code>: <detail>`; the `hook-gate-refused:<gate code>` family as `hook-gate-refused`),
+  or `shim-facade-unreachable` for the shim's own block (`approval facade unreachable…`), or
+  `av-approval-unverified` for av-approval's backstop. `block_rule` is the classifier rule, which
+  the hook names in two refusals only: `hook-sandbox-required` (`… (rule <rule>), <fixed ending>`,
+  read just before the fixed ending, never from the quoted command) and a `hook-class-human-only`
+  that ends in the gate's fixed curl/wget remedy (`fetch-output-unknown`); otherwise null.
+  `tests/test_block_rule.py` holds the refusal format as approval.md's own source lines (v0.4.8,
+  unchanged at v0.4.9) and goes red when the parser stops reading them; with
+  `AV_APPROVAL_MD_CORE_DIR` set it also checks a checkout's source and its real formatter.
+  CI reads only that copy, so a move of the repo's approval-md pin (`box-image/pins.env`
+  `APPROVAL_MD_VERSION` or `APPROVAL_MD_PINNED`) to a version not in the test's `CHECKED_AT` turns
+  it red until the refusal forms are re-checked against that version's source.
 - **Refs.** `tool_call_id` is Hermes's, nulled if it fails the id pattern; `run_id` as for
   `llm.call`; `occurred_at` is when the call returned and `occurred_at_earliest` that minus
   `duration_ms`.
