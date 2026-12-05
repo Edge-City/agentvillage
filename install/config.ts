@@ -676,7 +676,7 @@ export const SLASH_ACCESS_KEYS = [
   "allow_admin_from", "group_allow_admin_from", "user_allowed_commands", "group_user_allowed_commands",
 ] as const;
 
-/** The values `configureSlashAccess` writes under `platforms.telegram.extra`. */
+/** The values `configureSlashAccess` writes under `platforms.telegram.extra` (and `configureRelaySlashAccess` under `platforms.relay.extra`). */
 export function slashAccessKeys(): Record<(typeof SLASH_ACCESS_KEYS)[number], string[]> {
   return {
     allow_admin_from: [SLASH_NO_ADMIN],
@@ -747,8 +747,41 @@ export function findMergeKey(node: unknown, path = "the top level", seen: Set<ob
  * @returns null when the gate is configured, else why it is not.
  */
 export function configureSlashAccess(): string | null {
+  return configurePlatformSlashAccess("telegram");
+}
+
+/**
+ * O.161 precondition p: the same gate for the web chat. The web chat reaches a box through the relay connector as
+ * platform `web`, which Hermes v2026.9.24 has no name for, so it files the chat under its generic `relay` platform
+ * (gateway/relay/ws_transport.py `_event_from_wire`) and resolves slash access from `platforms.relay.extra`
+ * (gateway/slash_access.py `policy_for_source`). Nothing else writes that block, so without this step every slash
+ * command is open in a web chat. Writes the same four keys with the same values as `configureSlashAccess`, by the
+ * same machinery: the competing blocks are a root `relay:` block, `gateway.relay` and `gateway.platforms.relay`
+ * (Hermes reads them as it reads Telegram's), a hand-set value is overwritten, and the same fail-loud cases return
+ * the reason; install.ts records it as `relay_slash_access_failed` and exits non-zero at the end of the run.
+ *
+ * Runs on every box. A `platforms.relay` block with no `enabled` key starts nothing on a box with no relay: Hermes
+ * enables the relay platform only from `GATEWAY_RELAY_URL` or a `relay_url` (gateway/config_env.py `_relay`), keeps
+ * the file's `extra` when it does (`_enable_from_env` takes the existing entry), and reads `enabled` alone for the
+ * explicit-disable veto (gateway/relay/__init__.py `relay_explicitly_disabled`).
+ *
+ * @returns null when the gate is configured, else why it is not.
+ */
+export function configureRelaySlashAccess(): string | null {
+  return configurePlatformSlashAccess("relay");
+}
+
+/** The Hermes platforms the slash step gates, and each one's log wording (Telegram's is SEC-6's, unchanged). */
+const SLASH_PLATFORM_WORDS = {
+  telegram: { step: "slash access", open: "residents can run /model", who: "residents" },
+  relay: { step: "web chat slash access", open: "a web chat can run /model", who: "a web chat" },
+} as const;
+
+/** `configureSlashAccess` for one platform: the four keys under `platforms.<platform>.extra`. */
+function configurePlatformSlashAccess(platform: keyof typeof SLASH_PLATFORM_WORDS): string | null {
+  const words = SLASH_PLATFORM_WORDS[platform];
   const fail = (why: string): string => {
-    console.log(`→ error: ${why}; slash access NOT configured (residents can run /model)`);
+    console.log(`→ error: ${why}; ${words.step} NOT configured (${words.open})`);
     return why;
   };
   let doc: unknown;
@@ -772,9 +805,9 @@ export function configureSlashAccess(): string | null {
   };
   const rawPlatforms = section(doc, "platforms", "platforms");
   if (typeof rawPlatforms === "string") return fail(rawPlatforms);
-  const rawTelegram = section(rawPlatforms, "telegram", "platforms.telegram");
-  if (typeof rawTelegram === "string") return fail(rawTelegram);
-  const rawExtra = section(rawTelegram, "extra", "platforms.telegram.extra");
+  const rawBlock = section(rawPlatforms, platform, `platforms.${platform}`);
+  if (typeof rawBlock === "string") return fail(rawBlock);
+  const rawExtra = section(rawBlock, "extra", `platforms.${platform}.extra`);
   if (typeof rawExtra === "string") return fail(rawExtra);
 
   const before = JSON.stringify(doc);
@@ -795,9 +828,9 @@ export function configureSlashAccess(): string | null {
   const gateway = doc.gateway;
   const gatewayPlatforms = isMapping(gateway) ? gateway.platforms : undefined;
   const competing: Array<[unknown, string]> = [
-    [doc.telegram, "telegram"],
-    [isMapping(gateway) ? gateway.telegram : undefined, "gateway.telegram"],
-    [isMapping(gatewayPlatforms) ? gatewayPlatforms.telegram : undefined, "gateway.platforms.telegram"],
+    [doc[platform], platform],
+    [isMapping(gateway) ? gateway[platform] : undefined, `gateway.${platform}`],
+    [isMapping(gatewayPlatforms) ? gatewayPlatforms[platform] : undefined, `gateway.platforms.${platform}`],
   ];
   for (const [block, path] of competing) {
     const why = strip(block, path) ?? (isMapping(block) ? strip(block.extra, `${path}.extra`) : null);
@@ -805,12 +838,12 @@ export function configureSlashAccess(): string | null {
   }
 
   const want = slashAccessKeys();
-  const telegram: Record<string, unknown> = { ...rawTelegram, extra: { ...rawExtra, ...want } };
-  for (const key of SLASH_ACCESS_KEYS) if (key in rawTelegram) telegram[key] = want[key];
-  doc.platforms = { ...rawPlatforms, telegram };
+  const next: Record<string, unknown> = { ...rawBlock, extra: { ...rawExtra, ...want } };
+  for (const key of SLASH_ACCESS_KEYS) if (key in rawBlock) next[key] = want[key];
+  doc.platforms = { ...rawPlatforms, [platform]: next };
   if (JSON.stringify(doc) !== before) writeConfig(doc);
-  for (const path of removed) console.log(`→ slash access: removed ${path} (Hermes would read it over platforms.telegram)`);
-  console.log(`→ slash access: residents may run ${RESIDENT_SLASH_COMMANDS.length} commands; /model and config commands are admin-only`);
+  for (const path of removed) console.log(`→ ${words.step}: removed ${path} (Hermes would read it over platforms.${platform})`);
+  console.log(`→ ${words.step}: ${words.who} may run ${RESIDENT_SLASH_COMMANDS.length} commands; /model and config commands are admin-only`);
   return null;
 }
 

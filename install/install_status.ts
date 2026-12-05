@@ -70,6 +70,36 @@ export function recordSlashAccessStatus(home: string, failed: string | null): bo
   return true;
 }
 
+/** The one stdout line printed when the web chat's slash access step failed (O.161 precondition p). */
+export function relaySlashAccessFailedLine(why: string): string {
+  return `agentvillage-install: relay_slash_access_failed=${JSON.stringify(why)}`;
+}
+
+/**
+ * Set `relay_slash_access_failed` (the reason, or null on a clean run) in this run's status file, as
+ * `recordSlashAccessStatus` sets `slash_access_failed`: its own field, so the file says which gate was not written.
+ * A missing or unreadable file is left alone.
+ *
+ * @returns Whether the field was written.
+ */
+export function recordRelaySlashAccessStatus(home: string, failed: string | null): boolean {
+  const path = installStatusPath(home);
+  let status: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    status = parsed as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  status.relay_slash_access_failed = failed;
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(status)}\n`, { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, path);
+  return true;
+}
+
 /** The one stdout line printed when the model observer's list step failed (SEC-6 half 2, fix round 1, S2). */
 export function modelAllowFailedLine(why: string): string {
   return `agentvillage-install: model_allow_failed=${JSON.stringify(why)}`;
