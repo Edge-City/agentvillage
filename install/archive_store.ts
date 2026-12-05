@@ -144,6 +144,18 @@ export interface StoreRow {
   /** From the session: the platform (`sessions.source`), the chat type and the start time; null when the session row is missing. */
   platform: string | null;
   chat_type: string | null;
+  /**
+   * The session's chat id (`sessions.chat_id`): an identifier, sent to the control plane only, beside the rows of a DM
+   * session (archive_push.ts dm_chats, the DM proof, lead RULED L74580), never in a line; null when Hermes kept none.
+   */
+  chat_id: string | null;
+  /**
+   * The message's platform id (`messages.platform_message_id`): on a resident's row the relay delivered, the relay's own id
+   * for that message (Hermes's relay adapter takes the frame's message_id, the connector's router_queue id, and the gateway
+   * keeps it on the user row it persists). Sent only beside a DM row on a platform the control plane can prove (dm_msgs,
+   * the per-row tie, lead RULED L74765), never in a line; null when Hermes kept none.
+   */
+  relay_id: string | null;
   started_at: number | null;
   /** The root of the session's parent chain (lineageRoot), and whether the walk broke. */
   lineage_root?: string;
@@ -250,7 +262,7 @@ function checkSchema(db: Database): void {
 const ROWS_SQL = `SELECT m.id AS id, m.session_id AS session_id, m.role AS role,
   CASE WHEN m.role IN ('user', 'assistant') THEN substr(CAST(m.content AS BLOB), 1, ${CONTENT_CAP + 1}) END AS content, m.timestamp AS timestamp,
   m.observed AS observed, m.active AS active, m.compacted AS compacted, m._compressed_summary AS compressed,
-  m.display_kind AS display_kind, s.source AS platform, s.chat_type AS chat_type, s.started_at AS started_at
+  m.display_kind AS display_kind, m.platform_message_id AS relay_id, s.source AS platform, s.chat_type AS chat_type, s.chat_id AS chat_id, s.started_at AS started_at
   FROM messages m LEFT JOIN sessions s ON s.id = m.session_id WHERE m.id > ? ORDER BY m.id LIMIT ?`;
 
 /**
@@ -359,6 +371,8 @@ export function openStore(home: string, hooks: { beforeOpen?: () => void; afterO
           display_kind: typeof r.display_kind === "string" ? r.display_kind : null,
           platform: typeof r.platform === "string" ? r.platform : null,
           chat_type: typeof r.chat_type === "string" ? r.chat_type : null,
+          chat_id: typeof r.chat_id === "string" ? r.chat_id : typeof r.chat_id === "number" && Number.isSafeInteger(r.chat_id) ? String(r.chat_id) : null,
+          relay_id: typeof r.relay_id === "string" ? r.relay_id : typeof r.relay_id === "number" && Number.isSafeInteger(r.relay_id) ? String(r.relay_id) : null,
           started_at: typeof r.started_at === "number" ? r.started_at : null,
         });
         const sid = String(r.session_id);

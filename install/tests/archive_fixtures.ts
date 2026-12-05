@@ -17,7 +17,7 @@ export function hermesDdl(): string[] {
   ];
 }
 
-export interface SessionSpec { id: string; source: string; chat_type?: string | null; started_at?: number; parent_session_id?: string | null }
+export interface SessionSpec { id: string; source: string; chat_type?: string | null; chat_id?: string | null; started_at?: number; parent_session_id?: string | null }
 export interface MessageSpec {
   session_id: string;
   role: string;
@@ -28,6 +28,8 @@ export interface MessageSpec {
   compacted?: boolean;
   compressed_summary?: boolean;
   display_kind?: string | null;
+  /** messages.platform_message_id: on a relay-delivered resident row, the relay's own id for it (the per-row DM proof). */
+  platform_message_id?: string | null;
 }
 
 /** A live store: the writer connection stays open (the gateway's), so the WAL sidecars exist. */
@@ -41,16 +43,16 @@ export class FakeStore {
     if (!existing) for (const ddl of hermesDdl()) this.db.exec(ddl);
   }
   session(s: SessionSpec): this {
-    this.db.query("INSERT INTO sessions (id, source, chat_type, started_at, parent_session_id) VALUES (?, ?, ?, ?, ?)")
-      .run(s.id, s.source, s.chat_type === undefined ? "dm" : s.chat_type, s.started_at ?? 1_000, s.parent_session_id ?? null);
+    this.db.query("INSERT INTO sessions (id, source, chat_type, chat_id, started_at, parent_session_id) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(s.id, s.source, s.chat_type === undefined ? "dm" : s.chat_type, s.chat_id ?? null, s.started_at ?? 1_000, s.parent_session_id ?? null);
     return this;
   }
   /** Append one message; its id. Content in list or dict form is stored the way Hermes stores it. */
   add(m: MessageSpec): number {
     const content = m.content === undefined ? null : typeof m.content === "string" || m.content === null ? m.content : `${CONTENT_JSON_PREFIX}${JSON.stringify(m.content)}`;
-    const r = this.db.query(`INSERT INTO messages (session_id, role, content, timestamp, observed, active, compacted, _compressed_summary, display_kind)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(m.session_id, m.role, content as string | null, m.timestamp, m.observed ? 1 : 0,
-      m.active === false ? 0 : 1, m.compacted ? 1 : 0, m.compressed_summary ? 1 : 0, m.display_kind ?? null);
+    const r = this.db.query(`INSERT INTO messages (session_id, role, content, timestamp, observed, active, compacted, _compressed_summary, display_kind, platform_message_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(m.session_id, m.role, content as string | null, m.timestamp, m.observed ? 1 : 0,
+      m.active === false ? 0 : 1, m.compacted ? 1 : 0, m.compressed_summary ? 1 : 0, m.display_kind ?? null, m.platform_message_id ?? null);
     return Number(r.lastInsertRowid);
   }
   close(): void {

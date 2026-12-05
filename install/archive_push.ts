@@ -49,7 +49,38 @@
  *   the box, frozen with it, that calls nothing while the store is quiet). The 30-second keep-awake lease
  *   (`sleep.ts hold`) is taken on the FIRST attempt of a trigger only; `busy` from it: nothing this time. A failure
  *   (no network, 5xx, 408, 409, 429) is retried at 30 s, then 2 minutes, then left for the next trigger; any other
- *   refusal is left for the next trigger. The mark never moves on a failure.
+ *   refusal is left for the next trigger. The mark never moves on a failure. And while something is owed (Codex VERDICT
+ *   L74804 H3), the watcher runs a push with nothing past the mark on the owed cadence (OWED_IDLE_MIN_MS), with no lease:
+ *   every run asks for what is owed, an idle one by the empty offer at its mark.
+ * - THE DM PROOF, PER ROW (lead RULED L74580, L74751, L74765; Discord spec switch 9 row 3 restated; cp archive-intake.js
+ *   proveDm): the control plane admits a row only as a proven direct conversation's: on a platform it can prove (the
+ *   take's `dm_provable`, Discord today), typed exactly `dm`, each resident row tied to the message the relay itself
+ *   delivered (the relay's own id, which Hermes keeps on the user row as messages.platform_message_id), each agent row
+ *   inside a session so tied. Every offer and rows request says `dm_proof: DM_PROOF_VERSION` (a cp holds a box without
+ *   it at the offer, 409, so its mark never passes rows it could only refuse). Each rows request carries, beside the
+ *   plain rows and never in a line, `dm_chats` (each sent DM session's chat id, Hermes `sessions.chat_id`) and `dm_msgs`
+ *   (each sent resident DM row's relay id), ONLY for the take's dm_provable platforms: a Telegram chat id, which is the
+ *   resident's own Telegram user id, is never sent (review-b L74763 S2). The refusal is per row and counted (the
+ *   receipt's `left_out`, tallied into the status); the mark moves past the batch, so no later row waits on another.
+ *   WHAT COMES BACK (lead RULED L74751): the control plane, not the box, keeps what is owed: the agent rows of a session
+ *   not yet tied (the agent wrote first, the resident has not answered, or every resident row of the session in that
+ *   batch was refused: cp lead RULED L75100 (1)). Each take answer lists some of it (`owed`,
+ *   least recently tried first) with the supplement number to use; after its forward delta each run answers up to
+ *   OWED_PER_RUN entries with a SUPPLEMENT (an idle run too, after asking): the same marks, only the owed sessions' rows, read again from the store, and
+ *   `supplement: n`. The box keeps nothing for it: no list in the mark file, nothing to evict, a lost answer loses
+ *   nothing. A supplement's failure ends the catch-up, never the run (its delta is already sent).
+ *   WHAT NEVER COMES BACK (each counted in the status's left_out): rows off the provable platforms (Telegram and every
+ *   other: `dm_platform_unprovable`); Discord rows typed group, thread, channel, forum or untyped (`dm_unproven_label`);
+ *   rows of a session Hermes kept no chat id for (`dm_no_chat_id`); resident rows Hermes kept no relay id for (a message
+ *   merged into another's turn, or a steer: `dm_no_relay_id`); rows the relay never delivered there, or of a session tied
+ *   to another conversation (`dm_untied`); resident rows whose text is not what the relay delivered
+ *   (`dm_content_mismatch`); resident rows the relay delivered before the take's reach_from or inside a withdrawn gap
+ *   (`dm_delivered_before_reach`, `dm_delivered_in_gap`: no other time window, cp lead ANSWER L74805 (3)); rows with a
+ *   label the control plane does not know (`row_label_unknown`). Each of the five resident-row codes refuses that row
+ *   only (cp lead RULED L75100 (1)): its session's tied rows are admitted, and a session left with no tied resident row
+ *   has its agent rows owed (above), not lost. India's av2 Telegram rows are `dm_platform_unprovable`: India's archive
+ *   is its own path (lead ANSWER L74805 (5)).
+ *   Only a new grant's rewind sends any of them again, and the same rules apply then.
  * - Each line carries `lineage_root`, the root of its session's parent_session_id chain (archive_store.ts lineageRoot,
  *   lead ANSWER L74302 (3)), and `lineage_cut: true` when that walk broke (counted in the status). Each rows request
  *   carries `redaction_sha`, the module sha of the redaction module that made it (archive_redaction.ts); the paired cp
@@ -90,13 +121,38 @@ export const TURN_QUIET_MS = 20_000;
 /** How often the watcher looks at the store's files (a stat each; the store is opened only when they change). */
 export const WATCH_POLL_MS = 5_000;
 export const REQUEST_TIMEOUT_MS = 30_000;
-export const MAX_ANSWER_BYTES = 64 * 1024;
+/** An answer read whole up to this (a take of 500 sessions plus its owed list stays far inside it; longer is no answer). */
+export const MAX_ANSWER_BYTES = 256 * 1024;
 /** A run gives the lock back after this many batches; the watcher goes on at once. */
 export const MAX_BATCHES_PER_RUN = 40;
 /** How long `start` waits for the lock. */
 export const START_LOCK_WAIT_MS = 300_000;
 /** Seen intervals kept in the mark file. */
 export const MAX_INTERVALS = 50;
+/** Owed entries (the take's `owed`) a run answers with a supplement at most, after its forward delta (lead RULED L74751). */
+export const OWED_PER_RUN = 4;
+/**
+ * THE OWED CADENCE (Codex VERDICT L74804 H3): when the watcher runs a push with nothing past the mark, only for what is
+ * owed. A run that admitted owed rows, while the control plane still lists something, goes on at the next poll (more can be paid: the
+ * control plane lists entries whose session is tied, the payable ones, first). A supplement that failed is tried again
+ * at RETRY_MS (30 s, 2 min). Otherwise, while the control plane still says something is owed, once after OWED_IDLE_MIN_MS
+ * (1 hour), doubling after each such run that admitted nothing, up to OWED_IDLE_MAX_MS (24 hours); back to 1 hour at
+ * any forward push or any admission. Nothing owed: no owed run at all; and only the control plane says so (an answer
+ * listing no entry, or a wait: no grant). An owed run that got no answer (a store read that failed first, store_busy,
+ * store_unopenable or store_timeout among them; a request that failed) learnt nothing: it is tried again on the failed
+ * supplement's backoff, and what was known owed stays owed (Codex L74836). Why not a request per poll: an owed entry becomes
+ * payable only when the resident writes in its session, and that message reaches the box as a new row, whose forward
+ * push asks for and serves what is owed in the same run; the idle cadence is only a bounded catch for what that misses
+ * (a supplement that failed past its retries, an answer lost, a batch the control plane confirmed later). Each owed run
+ * sends one empty offer (a repeat of a recorded answer: nothing recorded or charged) and at most OWED_PER_RUN supplements
+ * (an offer and a rows request each), so at most 9 requests an hour, falling to 9 a day, from a box owed rows it cannot
+ * pay; and owed entries expire at the control plane's purge horizon (archive-records.js OWED_EXPIRE_MS, 90 days, or the
+ * box's own retention when longer, at most OWED_EXPIRE_MAX_MS, 365 days: historyRetentionDays below, lead ANSWER L74842 (1)).
+ */
+export const OWED_IDLE_MIN_MS = 3_600_000;
+export const OWED_IDLE_MAX_MS = 86_400_000;
+/** The DM proof this pusher speaks (cp archive-intake.js DM_PROOF_VERSION): dm_chats and dm_msgs for the take's dm_provable. */
+export const DM_PROOF_VERSION = 1;
 
 /**
  * A11: the platforms whose `user` rows the box can show are its resident's own. Discord: the connector routes by
@@ -130,6 +186,10 @@ const SESSION_RE = /^[A-Za-z0-9_.:@-]{1,128}$/;
 const PLATFORM_RE = /^[a-z][a-z0-9_]{0,31}$/;
 const CHAT_TYPE_RE = /^[a-z_]{1,32}$/;
 const INTERVAL_RE = /^[0-9]{1,19}$/;
+/** A session's chat id as the rows body's dm_chats carries it (the cp's CHAT_ID). */
+const CHAT_ID_RE = /^-?[A-Za-z0-9_.:@]{1,64}$/;
+/** The relay's id for a delivered message as dm_msgs carries it (the cp's RELAY_ID). */
+const RELAY_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 const sha256hex = (b: Buffer | string): string => createHash("sha256").update(b).digest("hex");
 /** Store errors a later attempt may not meet (a busy store, one no gateway has open yet, a read past its time). */
 const STORE_RETRYABLE: ReadonlySet<string> = new Set(["store_busy", "store_unopenable", "store_timeout"]);
@@ -207,6 +267,134 @@ export function sign(secret: string, method: string, path: string, ts: string, b
   return createHmac("sha256", Buffer.from(secret, "utf8")).update(signedString(method, path, ts, sha256hex(body)), "utf8").digest("hex");
 }
 
+// ── the box's history retention (lead ANSWER L74842 (1)) ────────────────────────────────────────────────────────────
+
+/** Hermes's own default (v2026.9.24 hermes_cli/config_defaults.py:2236 `auto_prune: True`, :2245 `retention_days: 90`). */
+export const HERMES_RETENTION_DAYS_DEFAULT = 90;
+/** config.yaml read at most this large (a larger one: the retention is not known, and none is sent). */
+const CONFIG_MAX_BYTES = 1024 * 1024;
+/** PyYAML's booleans (YAML 1.1 resolver: yes/no, true/false, on/off, three casings each; not y or n). */
+const YAML_TRUE = /^(yes|Yes|YES|true|True|TRUE|on|On|ON)$/;
+const YAML_FALSE = /^(no|No|NO|false|False|FALSE|off|Off|OFF)$/;
+
+/**
+ * What the pusher sends when it cannot read the box's retention (lead ANSWER L74871 (3)): `retention_unreadable: true`
+ * in the offer, no `retention_days`. The control plane keeps the box's owed entries 90 days and counts the box on its
+ * status read.
+ */
+export const RETENTION_UNREADABLE = "unreadable" as const;
+export type BoxRetention = number | null | typeof RETENTION_UNREADABLE;
+
+/** The managed scope could not be looked up (a stat error other than absence: EACCES, EIO, ...). */
+export const MANAGED_SCOPE_UNKNOWN = "unknown" as const;
+
+/**
+ * Hermes's managed scope (v2026.9.24 hermes_cli/managed_scope.py:45 get_managed_dir: `$HERMES_MANAGED_DIR` when non-empty
+ * and a directory, else /etc/hermes when a directory), whose config.yaml load_config merges over the user's
+ * (hermes_cli/config.py:2029). Returns its config.yaml's path; null when there is no scope (the directory is confirmed
+ * absent, ENOENT or ENOTDIR, or is not a directory); MANAGED_SCOPE_UNKNOWN when the lookup failed any other way
+ * (Codex HOLD L74971: unknown is never read as absent; the retention is then unreadable, and counted, L74871 (3)).
+ */
+export function hermesManagedConfig(env: NodeJS.ProcessEnv = process.env, stat: (p: string) => { isDirectory(): boolean } = statSync): string | null | typeof MANAGED_SCOPE_UNKNOWN {
+  const override = (env.HERMES_MANAGED_DIR ?? "").trim();
+  const dir = override !== "" ? override : "/etc/hermes";
+  try {
+    return stat(dir).isDirectory() ? join(dir, "config.yaml") : null;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    return code === "ENOENT" || code === "ENOTDIR" ? null : MANAGED_SCOPE_UNKNOWN;
+  }
+}
+
+/**
+ * THE BOX'S HISTORY RETENTION, as the pinned Hermes reads it (lead ANSWER L74842 (1)): how many days the store keeps an
+ * ended session's messages, so how long a supplement can still be served. Hermes v2026.9.24 prunes at each gateway start
+ * (gateway/run.py:4723 `_load_full_config().get("sessions") or {}`; :4733-4734 `maybe_auto_prune_and_vacuum(
+ * retention_days=int(_sess_cfg.get("retention_days", 90)))`, only when `sessions.auto_prune` is true, :4732), reading
+ * `$HERMES_HOME/config.yaml` over its defaults (hermes_cli/config.py:2028 load_config; :1508 _deep_merge: an unset key
+ * keeps the default, an empty section is the defaults; config_defaults.py:2236 auto_prune True, :2245 retention_days 90);
+ * a negative retention skips the prune (hermes_state_maintenance.py:396). Returns one of three (lead ANSWER L74871 (3)):
+ *   a whole number of days: what the store keeps (no file, or no `sessions` key: the default, 90);
+ *   null: auto_prune off (or a negative retention): the store prunes nothing, so it keeps its history;
+ *   RETENTION_UNREADABLE: this reader cannot tell. A config.yaml it cannot read: a flow mapping, a duplicate key, an
+ *   anchor, `${VAR}` (Hermes expands it; this reader does not), a value that is not a plain whole number or boolean, a
+ *   link, a larger file; `${...}` in either key's value, quoted or not (Hermes expands it in any string value,
+ *   config.py:1604 _expand_env_vars). Or a managed-scope config.yaml present (hermesManagedConfig: Hermes merges it
+ *   over the user's, and this reader does not read it), or a scope that could not be looked up (Codex HOLD L74971). The offer then says `retention_unreadable: true`; the control plane keeps its
+ *   own 90 days and counts the box on its status read.
+ * Read by text, as archive_option.ts reads the relay's files: this script stays package-free. The control plane bounds
+ * whatever is sent (archive-records.js OWED_EXPIRE_MS below, OWED_EXPIRE_MAX_MS above), so a wrong read can neither
+ * shorten an owed entry's life below 90 days nor keep it for ever.
+ */
+export function historyRetentionDays(home: string, managed: string | null | typeof MANAGED_SCOPE_UNKNOWN = hermesManagedConfig()): BoxRetention {
+  if (managed === MANAGED_SCOPE_UNKNOWN) return RETENTION_UNREADABLE; // the scope's lookup failed: never read as absent
+  if (managed !== null) {
+    try {
+      lstatSync(managed);
+      return RETENTION_UNREADABLE; // a managed-scope config.yaml: merged over the user's by Hermes, not read here
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") return RETENTION_UNREADABLE;
+    }
+  }
+  const path = join(home, "config.yaml");
+  let meta;
+  try {
+    meta = lstatSync(path);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? HERMES_RETENTION_DAYS_DEFAULT : RETENTION_UNREADABLE;
+  }
+  if (!meta.isFile() || meta.size > CONFIG_MAX_BYTES) return RETENTION_UNREADABLE;
+  const text = readSmall(path, CONFIG_MAX_BYTES);
+  if (text === null) return RETENTION_UNREADABLE;
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+  // the top-level `sessions:` key: exactly one, a block mapping (nothing after the colon but a comment)
+  const tops = lines.map((l, i) => [l, i] as const).filter(([l]) => /^["']?sessions["']?\s*:/.test(l));
+  if (tops.length === 0) return HERMES_RETENTION_DAYS_DEFAULT;
+  if (tops.length > 1 || !/^sessions\s*:/.test(tops[0]![0])) return RETENTION_UNREADABLE;
+  const [head, at] = tops[0]!;
+  const rest = head.replace(/^sessions\s*:/, "").replace(/\s+#.*$/, "").trim();
+  if (rest === "~" || rest === "null" || rest === "{}") return HERMES_RETENTION_DAYS_DEFAULT; // `or {}`: the defaults
+  if (rest !== "") return RETENTION_UNREADABLE;
+  const keys = new Map<string, string>();
+  let indent: number | null = null;
+  let under: string | null = null; // the key of `sessions:` whose value a deeper line would continue
+  for (const line of lines.slice(at + 1)) {
+    if (/^\s*(#.*)?$/.test(line)) continue;
+    const lead = line.length - line.trimStart().length;
+    if (lead === 0) break; // the next top-level key
+    if (/^\s*\t/.test(line)) return RETENTION_UNREADABLE;
+    indent ??= lead;
+    if (lead !== indent) {
+      if (lead < indent) return RETENTION_UNREADABLE; // a shallower line: unreadable
+      // a deeper line is part of the value of the key before it (YAML: a multi-line plain scalar, a nested block): under
+      // another key, skipped; under auto_prune or retention_days, this reader cannot read that value (review-b VERDICT
+      // L75094 S4: `auto_prune:` then an indented `true` or `"${PRUNE}"`, `retention_days: 3` then an indented `0`)
+      if (under === "auto_prune" || under === "retention_days") return RETENTION_UNREADABLE;
+      continue;
+    }
+    const m = /^\s+([A-Za-z_][A-Za-z0-9_]*)\s*:(?:\s+(.*?))?\s*$/.exec(line.replace(/\s+#.*$/, ""));
+    if (!m) return RETENTION_UNREADABLE;
+    under = m[1]!;
+    if (m[1] !== "auto_prune" && m[1] !== "retention_days") continue;
+    if (keys.has(m[1]!)) return RETENTION_UNREADABLE;
+    // `${VAR}`, quoted or not: Hermes expands it (config.py:1604) to a value this reader cannot know (Codex HOLD L74971)
+    if ((m[2] ?? "").includes("${")) return RETENTION_UNREADABLE;
+    keys.set(m[1]!, m[2] ?? "");
+  }
+  const prune = keys.get("auto_prune");
+  if (prune !== undefined) {
+    const quoted = /^(["'])(.*)\1$/.exec(prune);
+    // Hermes tests the value's truth (`if not cfg.get("auto_prune")`): a quoted string is true unless empty
+    if (quoted ? quoted[2] === "" : YAML_FALSE.test(prune) || /^(|~|null|Null|NULL)$/.test(prune)) return null;
+    if (!quoted && !YAML_TRUE.test(prune)) return RETENTION_UNREADABLE;
+  }
+  const days = keys.get("retention_days")?.replace(/^(["'])(.*)\1$/, "$2"); // int("365") is 365
+  if (days === undefined) return HERMES_RETENTION_DAYS_DEFAULT;
+  if (!/^-?[0-9]{1,9}$/.test(days)) return RETENTION_UNREADABLE;
+  const n = Number(days);
+  return n < 0 ? null : n;
+}
+
 // ── files: the mark, the lock, the status ───────────────────────────────────────────────────────────────────────────
 
 /** A directory under the home, made 0700 if missing; a link or a non-directory is refused. */
@@ -264,7 +452,9 @@ export function readMark(home: string): MarkState {
   try {
     const v = JSON.parse(raw) as { v?: unknown; mark?: unknown; intervals?: unknown };
     if (v.v === 1 && Number.isSafeInteger(v.mark) && (v.mark as number) >= 0 && Array.isArray(v.intervals)
-      && v.intervals.every((i) => typeof i === "string" && INTERVAL_RE.test(i))) return { mark: v.mark as number, intervals: v.intervals as string[] };
+      && v.intervals.every((i) => typeof i === "string" && INTERVAL_RE.test(i))) {
+      return { mark: v.mark as number, intervals: v.intervals as string[] };
+    }
   } catch {
     // a mark that does not read starts again from the store's start: the estate drops repeats
   }
@@ -391,17 +581,33 @@ export interface Status {
    */
   relay_refused: Record<string, number>;
   last_relay_refusal: { code: string; at: string } | null;
+  /**
+   * What is owed (lead RULED L74751): in the last run, the owed entries answered with a supplement (owed_served) and those
+   * still waiting after it (owed_waiting: the control plane's count in the answer the run used, less those served);
+   * owed_error: the code that ended the last run's catch-up early, or null; owed_admitted: rows supplements got admitted,
+   * since the status began. The refusals themselves are counted in left_out by the control plane's codes.
+   */
+  owed_served: number;
+  owed_waiting: number;
+  owed_error: string | null;
+  owed_admitted: number;
+  /** Empty offers an idle run sent only to ask what is owed (Codex L74804 H3), since the status began. */
+  owed_fetches: number;
 }
 
 function readStatus(home: string, now: Date): Status {
   const day = now.toISOString().slice(0, 10);
   const blank: Status = { v: 1, day, batches_today: 0, messages_today: 0, bytes_today: 0, oldest_take_unreceipted_at: null, last_offer_at: null,
-    last_answer: null, last_receipt_at: null, last_error: null, start_offers: 0, rewinds: 0, mark: 0, left_out: {}, lineage_cut: 0, store_refused: {}, relay_refused: {}, last_relay_refusal: null };
+    last_answer: null, last_receipt_at: null, last_error: null, start_offers: 0, rewinds: 0, mark: 0, left_out: {}, lineage_cut: 0, store_refused: {}, relay_refused: {}, last_relay_refusal: null,
+    owed_served: 0, owed_waiting: 0, owed_error: null, owed_admitted: 0, owed_fetches: 0 };
   const raw = readSmall(join(home, STATUS_REL));
   let s: Status = blank;
   try {
     const v = raw ? (JSON.parse(raw) as Status) : null;
-    if (v && v.v === 1 && typeof v.left_out === "object") s = { ...blank, ...v };
+    if (v && v.v === 1 && typeof v.left_out === "object") {
+      s = { ...blank, ...v };
+      for (const k of ["dm_held", "dm_admitted_late"]) delete (s as unknown as Record<string, unknown>)[k]; // round 1's, gone
+    }
   } catch { /* a status that does not read starts again */ }
   if (s.day !== day) s = { ...s, day, batches_today: 0, messages_today: 0, bytes_today: 0 };
   return s;
@@ -474,7 +680,19 @@ export interface Batch {
   leftOut: Record<string, number>;
   /** False when there is no pinned redaction: then nothing is sent. */
   redacted: boolean;
+  /**
+   * The DM proof's facts from the store, never in a line: each session's chat id (`sessions.chat_id`) and each row's relay
+   * id (`messages.platform_message_id`). postRows sends only those of sent DM lines on the take's dm_provable platforms.
+   */
+  chats: Record<string, string>;
+  relayIds: Record<number, string>;
 }
+
+/**
+ * Whether a line's session chat id and relay id may go to the control plane (lead RULED L74765 (2); review-b L74763 S2):
+ * a line typed `dm` on a platform the take names as provable (`dm_provable`; absent: none). Nothing else is sent.
+ */
+export const dmProvable = (l: { platform: string; chat_type?: string }, provable: readonly string[]): boolean => l.chat_type === "dm" && provable.includes(l.platform);
 
 /**
  * A11 (errata 21:22Z (5), RULED L73293): whether a `user` row is shown to be the resident's own. Not when Hermes
@@ -568,6 +786,14 @@ export function formBatch(rows: StoreRow[], from: number, redaction: Redaction |
     const why = reason.get(row.id);
     if (why) out(why);
   }
+  const chats: Record<string, string> = {};
+  const relayIds: Record<number, string> = {};
+  const rowOf = new Map(rows.map((r) => [r.id, r]));
+  for (const l of lines) {
+    const r = rowOf.get(l.id)!;
+    if (typeof r.chat_id === "string" && CHAT_ID_RE.test(r.chat_id)) chats[l.session_id] = r.chat_id;
+    if (l.role === "user" && typeof r.relay_id === "string" && RELAY_ID_RE.test(r.relay_id)) relayIds[l.id] = r.relay_id;
+  }
   const bySession = new Map<string, OfferSession>();
   for (const l of lines) {
     const s = bySession.get(l.session_id);
@@ -580,19 +806,21 @@ export function formBatch(rows: StoreRow[], from: number, redaction: Redaction |
       s.newest_at = Math.max(s.newest_at, l.timestamp);
     }
   }
-  return { from, to, rows: rows.filter((r) => r.id <= to), lines, sessions: [...bySession.values()], leftOut, redacted: redaction !== null };
+  return { from, to, rows: rows.filter((r) => r.id <= to), lines, sessions: [...bySession.values()], leftOut, redacted: redaction !== null, chats, relayIds };
 }
 
 // ── the wire ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export interface Gap { from: string; to: string }
-export interface Take { interval_id: string; brief_version?: string; from_at?: string; reach_from: string | null; withdrawn_gaps: Gap[]; sessions: string[]; dm_platforms: string[] }
-export type Answer = { take: Take; skip_platforms: string[] } | { take: null; wait: { settle_s: number } };
+export interface Take { interval_id: string; brief_version?: string; from_at?: string; reach_from: string | null; withdrawn_gaps: Gap[]; sessions: string[]; dm_platforms: string[]; dm_provable: string[] }
+/** One entry the control plane owes the box an answer for (lead RULED L74751): a batch's marks, the sessions, the supplement n to use. */
+export interface Owed { from: number; to: number; sessions: string[]; supplement: number }
+export type Answer = { take: Take; skip_platforms: string[]; owed: Owed[]; owed_count: number } | { take: null; wait: { settle_s: number } };
 
 /** The intake's answer to an offer, checked; null when it is not one. */
 export function parseAnswer(body: unknown): Answer | null {
   if (!body || typeof body !== "object") return null;
-  const b = body as { take?: unknown; wait?: unknown; skip_platforms?: unknown };
+  const b = body as { take?: unknown; wait?: unknown; skip_platforms?: unknown; owed?: unknown; owed_count?: unknown };
   if (b.take === null) {
     const settle = (b.wait as { settle_s?: unknown } | undefined)?.settle_s;
     return typeof settle === "number" && Number.isFinite(settle) && settle >= 0 ? { take: null, wait: { settle_s: settle } } : null;
@@ -611,8 +839,22 @@ export function parseAnswer(body: unknown): Answer | null {
   // dm_platforms (lead ANSWER L74485): absent means none (fail closed); a malformed one is no answer
   const dm = t.dm_platforms ?? [];
   if (!Array.isArray(dm) || !dm.every((p) => typeof p === "string" && PLATFORM_RE.test(p))) return null;
-  return { take: { ...(t as unknown as Take), reach_from: reach as string | null, withdrawn_gaps: gaps as Gap[], sessions: t.sessions as string[], dm_platforms: dm as string[] },
-    skip_platforms: skip as string[] };
+  // dm_provable (lead RULED L74765 (2)): absent means none (no chat id or relay id is sent); a malformed one is no answer
+  const provable = t.dm_provable ?? [];
+  if (!Array.isArray(provable) || !provable.every((p) => typeof p === "string" && PLATFORM_RE.test(p))) return null;
+  // owed (lead RULED L74751): absent means none; a malformed one is no answer
+  const owed = b.owed ?? [];
+  const owedOk = (o: unknown): o is Owed => {
+    const x = o as Owed;
+    return !!x && typeof x === "object" && Number.isSafeInteger(x.from) && Number.isSafeInteger(x.to) && x.from >= 0 && x.to > x.from
+      && Array.isArray(x.sessions) && x.sessions.length > 0 && x.sessions.every((sid) => typeof sid === "string" && SESSION_RE.test(sid))
+      && Number.isSafeInteger(x.supplement) && x.supplement >= 1;
+  };
+  if (!Array.isArray(owed) || !owed.every(owedOk)) return null;
+  const count = b.owed_count ?? owed.length;
+  if (!Number.isSafeInteger(count) || (count as number) < owed.length) return null;
+  return { take: { ...(t as unknown as Take), reach_from: reach as string | null, withdrawn_gaps: gaps as Gap[], sessions: t.sessions as string[], dm_platforms: dm as string[],
+    dm_provable: provable as string[] }, skip_platforms: skip as string[], owed: owed as Owed[], owed_count: count as number };
 }
 
 /**
@@ -665,9 +907,30 @@ export function signedPost(relay: Relay, fetchFn: typeof fetch = fetch, clock: (
 
 const RETRYABLE_STATUS = new Set([408, 409, 429]);
 
+/** A receipt as the pusher reads it. */
+interface Receipt { acked_through?: unknown; kept?: unknown; plain_sha?: unknown; left_out?: unknown; supplement?: unknown }
+
+/** What a run's catch-up did with what is owed (null on a result: the run saw no owed answer). */
+export interface OwedRun {
+  /** Every entry the control plane said was owed when this run asked (owed_count; 0: nothing owed). */
+  count: number;
+  /** Entries answered with a supplement. */
+  served: number;
+  /** The code that ended the catch-up early (or the idle offer's failure), or null. */
+  error: string | null;
+  /** Rows the supplements got admitted. */
+  admitted: number;
+}
+
 export interface RunResult {
   /** done: nothing past the mark; more: the batch cap; held_*: rows kept for later; else an error code. */
   code: string;
+  /**
+   * What is owed, as this run's catch-up left it (Codex L74804 H3: the watcher's cadence); count 0 when every answer of
+   * the run was a wait (no grant: nothing is owed); absent when no offer of the run was answered (a store error first, a
+   * failed request): nothing learnt, so the watcher keeps what it knew (Codex L74836).
+   */
+  owed?: OwedRun;
   retryable: boolean;
   batches: number;
   /** held_young: when the held rows are old enough to be discarded by the next `wait`. */
@@ -695,6 +958,8 @@ export interface PushContext {
    * L74581, Codex L74582): a code, counted into the run's own status (never a second writer of the status file).
    */
   offReason?: () => string | null;
+  /** The box's history retention: days, null for none, RETENTION_UNREADABLE when not readable (default: historyRetentionDays(home)). */
+  retention?: () => BoxRetention;
 }
 
 const defaultRead = (home: string, mark: number, limit: number): StoreRow[] => {
@@ -709,16 +974,30 @@ function httpCode(res: { status: number; body: unknown }): string {
 
 /**
  * One run: the empty offer when asked, then batches until nothing is past the mark, a batch is held, an error, or
- * MAX_BATCHES_PER_RUN. The caller holds the lock. The mark is written only on a receipt or a discard.
+ * MAX_BATCHES_PER_RUN; then what is owed (catchUp). The caller holds the lock. The mark is written only on a receipt or a
+ * discard. EVERY run asks for what is owed (Codex VERDICT L74804 H3): a run that made no offer (nothing past the mark)
+ * sends the empty offer at its mark to learn it (`fetchOwed`, default on), so an idle run serves owed entries too.
  */
-export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } = {}): Promise<RunResult> {
+export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean; fetchOwed?: boolean } = {}): Promise<RunResult> {
   const clock = ctx.clock ?? Date.now;
   const read = ctx.read ?? defaultRead;
   const log = ctx.log ?? ((l: string) => console.error(l));
   const status = readStatus(ctx.home, new Date(clock()));
   let state = readMark(ctx.home);
   let batches = 0;
-  const finish = (r: RunResult): RunResult => {
+  /** What this run's catch-up did, for the caller's cadence (RunResult.owed). */
+  let owedOut: OwedRun | null = null;
+  /** An offer of this run was answered (a take, or a wait: with no grant nothing is owed). */
+  let answered = false;
+  /** An answer of this run was a take. Answered with waits alone, the control plane has said nothing is owed (no grant). */
+  let tookAny = false;
+  /** Rows this run's forward receipts admitted (a resident row among them can tie a session owed entries wait on). */
+  let admittedForward = 0;
+  const finish = (r0: RunResult): RunResult => {
+    // RunResult.owed: what the catch-up left; or, when every answer of this run was a wait, the control plane's own word
+    // that nothing is owed (no grant: count 0, the one result that ends the watcher's owed cadence, Codex L74836); absent
+    // when no offer of this run was answered (nothing learnt).
+    const r = owedOut ? { ...r0, owed: owedOut } : answered && !tookAny ? { ...r0, owed: { count: 0, served: 0, error: null, admitted: 0 } } : r0;
     status.mark = state.mark;
     status.last_error = r.retryable || !["done", "more", "held_young"].includes(r.code) ? r.code : null;
     writeStatus(ctx.home, status);
@@ -740,6 +1019,7 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     if (state.intervals[state.intervals.length - 1] === id) return "current";
     if (state.intervals.includes(id)) return "stale";
     const moved = state.mark > 0;
+    // a rewind re-sends every row from the store's start under the new grant: no session is held any more
     state = { mark: 0, intervals: [...state.intervals, id].slice(-MAX_INTERVALS) };
     writeMark(ctx.home, state);
     if (!moved) return "current"; // already at the store's start: this answer is the new interval's
@@ -747,15 +1027,60 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     log("archive-push: rewind to=0");
     return "new";
   };
-  const offer = async (body: unknown): Promise<Answer | RunResult> => {
-    const res = await ctx.post(OFFER_PATH, body);
+  // the box's history retention (lead ANSWER L74842 (1)), read once a run and sent in every offer: the control plane keeps
+  // an owed entry while the store can still serve it (max(90 days, this), bounded). Unreadable (lead ANSWER L74871 (3)):
+  // said as such, never as a number or as none, so the control plane keeps 90 days and counts the box
+  const retention = (ctx.retention ?? (() => historyRetentionDays(ctx.home)))();
+  const kept = retention === RETENTION_UNREADABLE ? { retention_unreadable: true } : { retention_days: retention };
+  const offer = async (body: Record<string, unknown>): Promise<Answer | RunResult> => {
+    const res = await ctx.post(OFFER_PATH, { ...body, ...kept });
     if ("error" in res) return { code: "network", retryable: true, batches };
     if (res.status !== 200) return { code: httpCode(res), retryable: res.status >= 500 || RETRYABLE_STATUS.has(res.status), batches };
     const answer = parseAnswer(res.body);
     if (!answer) return { code: "answer_invalid", retryable: false, batches };
+    answered = true;
+    if (answer.take) tookAny = true;
     status.last_offer_at = new Date(clock()).toISOString();
     status.last_answer = answer.take ? "take" : "wait";
     return answer;
+  };
+
+  // ── the DM proof (lead RULED L74580, L74765): the rows request and the receipt's counts ──
+  /**
+   * The rows request: the plain lines; beside them, never in them, each sent DM session's chat id (dm_chats) and each
+   * sent resident DM row's relay id (dm_msgs), only for lines `dmProvable` under the take (review-b L74763 S2: no Telegram
+   * chat id ever leaves); `supplement` for an owed entry's answer.
+   */
+  const postRows = (from: number, to: number, take: Take, sent: Line[], batch: Batch, plain: Buffer, supplement = 0) => {
+    const proven = sent.filter((l) => dmProvable(l, take.dm_provable ?? []));
+    const chats = Object.fromEntries([...new Set(proven.map((l) => l.session_id))].filter((sid) => batch.chats[sid] !== undefined).map((sid) => [sid, batch.chats[sid]!]));
+    const msgs = Object.fromEntries(proven.filter((l) => l.role === "user" && batch.relayIds[l.id] !== undefined).map((l) => [String(l.id), batch.relayIds[l.id]!]));
+    return ctx.post(ROWS_PATH, {
+      from_mark: from, to_mark: to, grant: take.interval_id, plain_sha: sha256hex(plain), redaction: ctx.redaction!.rule,
+      redaction_sha: ctx.redaction!.sha, gz: gzipSync(plain).toString("base64"), dm_proof: DM_PROOF_VERSION,
+      ...(Object.keys(chats).length ? { dm_chats: chats } : {}), ...(Object.keys(msgs).length ? { dm_msgs: msgs } : {}), ...(supplement ? { supplement } : {}),
+    });
+  };
+  /** A fresh receipt's per-row refusals, by the control plane's codes, into the status's left_out. */
+  const tallyRefused = (receipt: Receipt) => {
+    const left = receipt.left_out;
+    if (!left || typeof left !== "object") return;
+    for (const [k, n] of Object.entries(left as Record<string, unknown>)) {
+      if (/^(dm|row|supplement)_[a-z_]{1,36}$/.test(k) && Number.isSafeInteger(n) && (n as number) > 0) status.left_out[k] = (status.left_out[k] ?? 0) + (n as number);
+    }
+  };
+  const counted = (receipt: Receipt, plain: Buffer) => {
+    if ((receipt.kept as number) > 0) {
+      status.batches_today += 1;
+      status.messages_today += receipt.kept as number;
+      status.bytes_today += plain.length;
+      status.last_receipt_at = new Date(clock()).toISOString();
+    }
+  };
+  /** What is owed, as the latest take answer of this run lists it, under the interval it was given for. */
+  let owedSeen: { interval: string; owed: Owed[]; count: number } | null = null;
+  const noteOwed = (a: Answer) => {
+    if (a.take) owedSeen = { interval: a.take.interval_id, owed: a.owed, count: a.owed_count };
   };
 
   let offCode: string | null = null;
@@ -788,11 +1113,89 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     } catch (err) {
       if (!(err instanceof StoreReadError) || !STORE_RETRYABLE.has(err.code)) return storeEnd(err);
     }
-    const a = await offer({ from_mark: state.mark, to_mark: state.mark, sessions: [] });
+    const a = await offer({ from_mark: state.mark, to_mark: state.mark, sessions: [], dm_proof: DM_PROOF_VERSION });
     if (!("take" in a)) return finish(a);
     status.start_offers += 1;
     if (a.take) interval(a.take.interval_id);
+    noteOwed(a);
   }
+
+  /**
+   * THE SUPPLEMENTS (lead RULED L74751; Codex VERDICT L74749 H1, H2): after the forward delta, the owed entries of the
+   * latest take answer (the control plane's list, least recently tried first), at most OWED_PER_RUN: for each, the store
+   * read again from the entry's from mark, only the owed sessions' rows in (from, to], formed and redacted as any batch,
+   * offered at the entry's marks (a repeat the cp answers as recorded), then sent with `supplement: n` as the cp named it.
+   * An entry the store no longer holds (or the take takes none of) is sent empty, so the cp turns it. The mark never
+   * moves here, and nothing is written on the box: what is still owed, the cp says again. Any failure (an error answer,
+   * no grant, a new interval, a store error) ends the catch-up and is noted (owed_error), never the run: its delta is
+   * already sent (review-b L74763 S3).
+   */
+  const catchUp = async (): Promise<RunResult | null> => {
+    const seen = owedSeen as { interval: string; owed: Owed[]; count: number } | null;
+    status.owed_served = 0;
+    status.owed_waiting = seen ? seen.count : 0;
+    status.owed_error = null;
+    if (!seen || state.intervals[state.intervals.length - 1] !== seen.interval) return null;
+    const out: OwedRun = { count: seen.count, served: 0, error: null, admitted: 0 };
+    owedOut = out;
+    const stop = (code: string): null => { status.owed_error = code; out.error = code; return null; };
+    for (const entry of seen.owed.slice(0, OWED_PER_RUN)) {
+      if (off()) return finish(offResult());
+      let rows: StoreRow[];
+      try {
+        rows = read(ctx.home, entry.from, MAX_ROWS);
+      } catch (err) {
+        return stop(err instanceof StoreReadError ? err.code : "store_read_failed");
+      }
+      const owedSet = new Set(entry.sessions);
+      const pick = rows.filter((r) => r.id > entry.from && r.id <= entry.to && owedSet.has(r.session_id));
+      const batch = formBatch(pick, entry.from, ctx.redaction);
+      const a = await offer({ from_mark: entry.from, to_mark: entry.to, sessions: batch.sessions, dm_proof: DM_PROOF_VERSION });
+      if (!("take" in a)) return stop(a.code);
+      if (!a.take) return stop("wait");
+      if (interval(a.take.interval_id) !== "current") return stop("interval_changed");
+      const send = batch.lines.length ? takenLines(batch, a) : [];
+      if (send.length && !batch.redacted) return stop("held_redaction_unavailable");
+      const plain = Buffer.from(send.map((l) => `${JSON.stringify(l)}\n`).join(""), "utf8");
+      const res = await postRows(entry.from, entry.to, a.take, send, batch, plain, entry.supplement);
+      if ("error" in res) return stop("network");
+      if (res.status !== 200) return stop(httpCode(res));
+      const receipt = res.body as Receipt | null;
+      if (!receipt || receipt.acked_through !== entry.to || typeof receipt.kept !== "number") return stop("receipt_invalid");
+      status.owed_served += 1;
+      status.owed_waiting = Math.max(0, status.owed_waiting - 1);
+      status.owed_admitted = (status.owed_admitted ?? 0) + receipt.kept;
+      out.served += 1;
+      out.admitted += receipt.kept;
+      counted(receipt, plain);
+    }
+    return null;
+  };
+  /**
+   * A run that ends with its delta sent ("done" or "more") answers what is owed. A run that had no offer answered (an idle
+   * run: nothing past the mark) asks first (Codex VERDICT L74804 H3: else supplements stall once the forward delta drains): the
+   * empty offer at its mark, `{ from_mark: mark, to_mark: mark, sessions: [] }`, as a start sends (a repeat of a recorded
+   * answer: nothing recorded or charged), counted `owed_fetches`. So does a run whose delta got rows admitted while
+   * something was owed: its offers' list was read before those rows tied their sessions, and the control plane lists
+   * the entries a tie made payable first. A take naming an interval not seen rewinds as any take does, and the run
+   * answers `more` (the delta from the store's start comes first). A failed offer is noted as owed_error.
+   */
+  const ended = async (r: RunResult): Promise<RunResult> => {
+    const stale = admittedForward > 0 && owedSeen !== null && (owedSeen as { count: number }).count > 0;
+    if ((!answered || stale) && opts.fetchOwed !== false) {
+      const a = await offer({ from_mark: state.mark, to_mark: state.mark, sessions: [], dm_proof: DM_PROOF_VERSION });
+      if (!("take" in a)) {
+        status.owed_error = a.code;
+        owedOut = { count: 0, served: 0, error: a.code, admitted: 0 };
+        return finish(r);
+      }
+      status.owed_fetches = (status.owed_fetches ?? 0) + 1;
+      if (a.take && interval(a.take.interval_id) === "new") return finish({ code: "more", retryable: false, batches });
+      noteOwed(a);
+    }
+    const c = await catchUp();
+    return finish(c ?? r);
+  };
 
   let limit = MAX_ROWS;
   while (batches < MAX_BATCHES_PER_RUN) {
@@ -803,11 +1206,12 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     } catch (err) {
       return storeEnd(err);
     }
-    if (rows.length === 0) return finish({ code: "done", retryable: false, batches });
+    if (rows.length === 0) return ended({ code: "done", retryable: false, batches });
     const batch = formBatch(rows, state.mark, ctx.redaction);
-    const a = await offer({ from_mark: batch.from, to_mark: batch.to, sessions: batch.sessions });
+    const a = await offer({ from_mark: batch.from, to_mark: batch.to, sessions: batch.sessions, dm_proof: DM_PROOF_VERSION });
     if (!("take" in a)) return finish(a);
     batches += 1;
+    noteOwed(a);
     if (!a.take) {
       // `wait`: discard only rows older than settle_s; the mark stops in front of the first younger row (D15, T-A18).
       const cutoff = clock() / 1000 - a.wait.settle_s;
@@ -845,25 +1249,21 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean } =
     if (!batch.redacted) return finish({ code: "held_redaction_unavailable", retryable: false, batches });
     status.oldest_take_unreceipted_at ??= new Date(clock()).toISOString();
     const plain = Buffer.from(send.map((l) => `${JSON.stringify(l)}\n`).join(""), "utf8");
-    const res = await ctx.post(ROWS_PATH, {
-      from_mark: batch.from, to_mark: batch.to, grant: a.take.interval_id, plain_sha: sha256hex(plain), redaction: ctx.redaction!.rule,
-      redaction_sha: ctx.redaction!.sha, gz: gzipSync(plain).toString("base64"),
-    });
+    const res = await postRows(batch.from, batch.to, a.take, send, batch, plain);
     if ("error" in res) return finish({ code: "network", retryable: true, batches });
     if (res.status !== 200) return finish({ code: httpCode(res), retryable: res.status >= 500 || RETRYABLE_STATUS.has(res.status), batches });
-    const receipt = res.body as { acked_through?: unknown; kept?: unknown } | null;
+    const receipt = res.body as Receipt | null;
     if (!receipt || receipt.acked_through !== batch.to || typeof receipt.kept !== "number") return finish({ code: "receipt_invalid", retryable: false, batches });
+    // The DM proof: rows the control plane refused are counted by its codes; the mark moves past them, so no later row
+    // waits on another; what can still come back is the control plane's to keep and to list (owed).
+    tallyRefused(receipt);
+    admittedForward += receipt.kept as number;
     move(batch.to, "receipt");
     tally(status, batch.leftOut);
     status.lineage_cut = (status.lineage_cut ?? 0) + send.filter((l) => l.lineage_cut).length;
-    if (receipt.kept > 0) {
-      status.batches_today += 1;
-      status.messages_today += receipt.kept;
-      status.bytes_today += plain.length;
-      status.last_receipt_at = new Date(clock()).toISOString();
-    }
+    counted(receipt, plain);
   }
-  return finish({ code: "more", retryable: false, batches });
+  return ended({ code: "more", retryable: false, batches });
 }
 
 function tally(status: Status, leftOut: Record<string, number>): void {
@@ -958,6 +1358,8 @@ export interface WatchDeps extends TriggerDeps {
   maxId?: (home: string) => number;
   /** Stop after this many polls (tests); default forever. */
   polls?: number;
+  /** The start trigger's own run, whose catch-up seeds the owed cadence (Codex L74804 H3). */
+  first?: RunResult;
 }
 
 /**
@@ -965,6 +1367,12 @@ export interface WatchDeps extends TriggerDeps {
  * reads the highest id; once `messages` has stopped growing for TURN_QUIET_MS with rows past the mark, it runs a
  * push: the lease on the first attempt, then 30 s and 2 minutes, then it waits for the store to grow again. A batch
  * of young rows held by `wait` is offered again when they are old enough (a new trigger, with its lease).
+ * WHAT IS OWED (Codex VERDICT L74804 H3): with nothing past the mark, the watcher still runs a push for what is owed
+ * while the control plane says something is (each run's RunResult.owed), on the owed cadence (OWED_IDLE_MIN_MS above):
+ * at the next poll after a run that admitted owed rows, at 30 s and 2 minutes after a failed supplement or an owed run
+ * that got no answer (Codex L74836: a store error first is no word that nothing is owed), else after an idle wait from
+ * 1 hour doubling to 24; never, once the control plane says nothing is owed. Such a run takes no lease (it never holds a box awake) and never runs while
+ * rows wait past the mark (the forward push serves what is owed after its delta).
  */
 export async function watch(deps: WatchDeps): Promise<void> {
   const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms));
@@ -979,6 +1387,46 @@ export async function watch(deps: WatchDeps): Promise<void> {
   let nextAt = 0;
   let attempt = 0; // 0: a new trigger (lease); 1, 2: the retries
   let continuing = false;
+  // the owed cadence (Codex L74804 H3): when a push for what is owed alone is due, the idle wait, the failed tries
+  let owedAt = Number.POSITIVE_INFINITY;
+  let owedIdle = OWED_IDLE_MIN_MS;
+  let owedTries = 0;
+  /** A try that failed: 30 s, 2 minutes, then the idle wait (doubling to 24 hours), and round again. */
+  const retry = (now: number) => {
+    if (owedTries < RETRY_MS.length) { owedAt = now + RETRY_MS[owedTries]!; owedTries += 1; return; }
+    owedTries = 0;
+    owedAt = now + owedIdle;
+    owedIdle = Math.min(owedIdle * 2, OWED_IDLE_MAX_MS);
+  };
+  const schedule = (r: RunResult, now: number, forward: boolean) => {
+    if (forward) owedIdle = OWED_IDLE_MIN_MS; // a forward push may have tied a session: back to the shortest wait
+    const o = r.owed;
+    if (!o) {
+      // No answer from the control plane in this run (a store error before any request, a refused request): nothing was
+      // learnt, so what was known owed is still owed (Codex L74836, the H3 residual). A forward push that failed is tried
+      // again on its own cadence; an owed run that failed is tried again on a failed supplement's backoff, retryable or
+      // not (store_busy, store_unopenable, store_timeout among them). Only the control plane's own answer (o.count 0: no
+      // entry, or a wait: no grant) ends the owed cadence.
+      if (!forward) retry(now);
+      return;
+    }
+    if (o.error) {
+      // a failed supplement (or the idle offer): 30 s, 2 minutes, then the idle wait
+      retry(now);
+      return;
+    }
+    owedTries = 0;
+    if (o.count <= 0) { owedAt = Number.POSITIVE_INFINITY; return; } // nothing owed, the control plane said: no owed run until a forward push says otherwise
+    if (o.admitted > 0) { owedIdle = OWED_IDLE_MIN_MS; owedAt = now; return; } // progress: go on at the next poll
+    owedAt = now + owedIdle;
+    owedIdle = Math.min(owedIdle * 2, OWED_IDLE_MAX_MS);
+  };
+  // The start's own run seeds the cadence. A start that got no answer at all (its store unreadable or its requests failed
+  // through every retry) learnt nothing: an owed run asks, on the failed supplement's backoff (Codex L74836).
+  if (deps.first) {
+    if (!deps.first.owed && deps.first.retryable) retry(clock());
+    else schedule(deps.first, clock(), true);
+  }
   for (let poll = 0; deps.polls === undefined || poll < deps.polls; poll += 1) {
     const now = clock();
     const s = storeSignature(deps.home);
@@ -1024,6 +1472,28 @@ export async function watch(deps: WatchDeps): Promise<void> {
       else if (r.code === "held_young") { nextAt = r.holdUntilMs ?? now + 600_000; attempt = 0; }
       else if (r.retryable && attempt < RETRY_MS.length) { nextAt = now + RETRY_MS[attempt]!; attempt += 1; }
       else nextAt = Number.POSITIVE_INFINITY; // done, or given up: until the store grows again
+      schedule(r, now, true);
+    } else if (now >= owedAt && !(max > readMark(deps.home).mark)) {
+      // nothing past the mark, and a push for what is owed is due (Codex L74804 H3): no lease, the lock tried once
+      if (deps.stillOn && !deps.stillOn()) {
+        const reason = deps.offReason?.() ?? null;
+        if (reason) noteRelayRefusalCode(deps.home, reason, new Date(clock()));
+        return;
+      }
+      let r: RunResult;
+      const lock = tryFileLock(join(ownDir(deps.home, "state"), "archive.lock"));
+      if (!lock) r = { code: "lock_busy", retryable: false, batches: 0 };
+      else {
+        try {
+          r = await pushRun(deps);
+        } finally {
+          lock.release();
+        }
+      }
+      if (r.code === "archive_push_off") return;
+      if (r.code === "lock_busy") owedAt = now + WATCH_POLL_MS;
+      else if (r.code === "more") { nextAt = now; continuing = true; schedule(r, now, true); } // a rewind (a new grant): the delta from the store's start first
+      else schedule(r, now, false);
     }
     await sleep(WATCH_POLL_MS);
   }
@@ -1081,7 +1551,7 @@ export async function runArchiveCommand(argv: string[], env: NodeJS.ProcessEnv =
     if (watcher) {
       process.stdout.write(`${JSON.stringify({ ...out, watch: "started" })}\n`);
       try {
-        await watch(deps);
+        await watch({ ...deps, first: r });
       } finally {
         watcher.release();
       }
