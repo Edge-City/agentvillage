@@ -628,6 +628,8 @@ def _emit_tool_call(collector: Collector, kwargs: dict) -> None:
         kwargs.get("error_type"),
         collector.config.capture,
         collector.keyed_hash,
+        # Read for the two block ids only (`_block_rule`); the text never leaves.
+        error_message=kwargs.get("error_message"),
     )
     window = dict(occurred_at=occurred_at, occurred_at_earliest=earliest, occurred_at_latest=occurred_at)
     matched = _edgeos_match(kwargs, payload)

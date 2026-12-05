@@ -22,6 +22,7 @@ import os
 import re
 from typing import Any, Callable, Optional
 
+from ._block_rule import block_fields
 from ._core import canonical_json
 
 SEED_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tool_categories.json")
@@ -136,6 +137,7 @@ def tool_call_payload(
     error_type: Any,
     capture: str,
     hasher: Callable[[str], Optional[str]],
+    error_message: Any = None,
 ) -> dict:
     """§4.1 `tool.call`: `tool_name`, `args_hash`, `result_hash`, `ok`,
     `latency_ms`, `receipt?` — every key always present, null when unknown.
@@ -148,6 +150,12 @@ def tool_call_payload(
     (`Collector.keyed_hash`), not a plain SHA-256 — a plain hash of a short
     argument is a dictionary lookup away from the argument, and nothing
     outside the tenant joins on it. In `metadata` they are null.
+
+    A call a pre-call hook blocked (`status` blocked, `error_type`
+    `plugin_block`) also carries `block_rule` and `block_class`, the two ids
+    `_block_rule` reads from `error_message` (null when it reads none), in
+    every capture mode. `error_message` itself never leaves. Any other call
+    has neither key.
     """
     normalised = normalise_status(status)
     raw_error = error_type if isinstance(error_type, str) else None
@@ -165,6 +173,9 @@ def tool_call_payload(
         "target_system": None,
         "category_version": TOOL_CATEGORY_VERSION,
     }
+    blocked = block_fields(normalised, payload["error_type"], error_message)
+    if blocked is not None:
+        payload.update(blocked)
     if capture != "metadata":
         args_text = _as_text(args)
         result_text = _as_text(result)
