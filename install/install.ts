@@ -18,6 +18,10 @@
  *   - Telegram slash access (SEC-6): residents run only `RESIDENT_SLASH_COMMANDS`, no Telegram user is admin;
  *     when it cannot be configured the run records `slash_access_failed` in the status file, prints
  *     `agentvillage-install: slash_access_failed=<why>` and exits non-zero after every other step
+ *   - Web chat slash access (O.161 precondition p, every box): the same four keys under `platforms.relay.extra`, where
+ *     Hermes reads a web chat's gate (`configureRelaySlashAccess`); a box with no relay starts nothing for the block.
+ *     When it cannot be written the run records `relay_slash_access_failed`, prints
+ *     `agentvillage-install: relay_slash_access_failed=<why>` and exits non-zero after every other step
  *   - Telegram backlog kept across gateway restarts (`platforms.telegram.extra.drop_pending_on_cold_boot: false`, only when unset;
  *     forced over any value under `AV_SLEEP_MODE`, docs/sleep-mode.md)
  *   - Under `AV_SLEEP_MODE` only: Hermes's Telegram adapter patched so a 409 from the doorbell webhook keeps the backlog
@@ -97,6 +101,7 @@ import {
   configParseFailure,
   configureModelAllow,
   configureModelFallback,
+  configureRelaySlashAccess,
   configureSlashAccess,
   configureSleepIdleTail,
   configureStt,
@@ -130,6 +135,7 @@ import { auditPostVillageJobs } from "./post_village_audit";
 import { postVillageKeyForJob } from "../skills/index-network/scripts/post-village-policy";
 import { recordPostVillageAuditStatus } from "./install_status";
 import { cronFailedLine, recordSlashAccessStatus, slashAccessFailedLine, writeInstallStatus } from "./install_status";
+import { recordRelaySlashAccessStatus, relaySlashAccessFailedLine } from "./install_status";
 import { modelAllowFailedLine, recordModelAllowStatus } from "./install_status";
 import { recordTelegramConflictPatchStatus } from "./install_status";
 import { patchHermesTelegramConflict, TELEGRAM_CONFLICT_PATCH_OK, telegramConflictPatchLine, type TelegramConflictPatchStatus } from "./hermes_runtime_patches";
@@ -358,11 +364,13 @@ function main(): void {
     try {
       writeInstallStatus(hermesHome(), []);
       recordSlashAccessStatus(hermesHome(), parseFailed);
+      recordRelaySlashAccessStatus(hermesHome(), parseFailed);
       recordModelAllowStatus(hermesHome(), parseFailed);
     } catch {
       console.warn("  warning: could not write av-events/install-status.json");
     }
     console.log(slashAccessFailedLine(parseFailed));
+    console.log(relaySlashAccessFailedLine(parseFailed));
     console.log(modelAllowFailedLine(parseFailed));
     console.error("error: config.yaml could not be parsed; nothing installed, slash access not configured");
     process.exitCode = 1;
@@ -390,6 +398,8 @@ function main(): void {
   configureHostedGateway();
   // SEC-6: fail loud (fix round 1, S3): recorded below, and the run exits non-zero at its end.
   const slashAccessFailed = configureSlashAccess();
+  // O.161 precondition p: the same gate for the web chat (Hermes's `relay` platform); fails loud the same way.
+  const relaySlashAccessFailed = configureRelaySlashAccess();
   // SEC-6 half 2: the model observer's local list; fail loud like the step above.
   const modelAllowFailed = configureModelAllow();
   keepTelegramBacklogOnColdBoot();
@@ -452,6 +462,11 @@ function main(): void {
     recordSlashAccessStatus(hermesHome(), slashAccessFailed);
   } catch {
     console.warn("  warning: could not record the slash access step in av-events/install-status.json");
+  }
+  try {
+    recordRelaySlashAccessStatus(hermesHome(), relaySlashAccessFailed);
+  } catch {
+    console.warn("  warning: could not record the web chat slash access step in av-events/install-status.json");
   }
   try {
     recordModelAllowStatus(hermesHome(), modelAllowFailed);
@@ -532,6 +547,11 @@ function main(): void {
   if (slashAccessFailed) {
     console.log(slashAccessFailedLine(slashAccessFailed));
     console.error("error: slash access was not configured (residents can run /model); see the line above");
+    process.exitCode = 1;
+  }
+  if (relaySlashAccessFailed) {
+    console.log(relaySlashAccessFailedLine(relaySlashAccessFailed));
+    console.error("error: web chat slash access was not configured (a web chat can run /model); see the line above");
     process.exitCode = 1;
   }
   if (modelAllowFailed) {
