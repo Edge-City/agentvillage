@@ -64,7 +64,6 @@ import {
 } from "./install_index";
 import { hermesHome } from "./paths";
 import {
-  DEFAULT_TZ,
   DEFAULT_WINDOWS,
   SETTINGS_JOB_KEYS,
   type DeliveryWindow,
@@ -72,6 +71,7 @@ import {
   type ParsedCron,
   type TemplateName,
   adminScheduleKeys,
+  boxZone,
   canonicalZone,
   cronFrequent,
   cronLeapDayOnly,
@@ -443,11 +443,15 @@ function nextSettingsText(current: CurrentSettings, key: JobKey, entry: Entry, a
   return settingsFileText(jobs, [...marks]);
 }
 
-/** The window and zone an entry gives a job (its default window when the entry names none). */
-function effective(key: JobKey, entry: Entry): { window: DeliveryWindow | null; tz: string } {
+/**
+ * The window and zone an entry gives a job (its default window when the entry names none). With no zone of its own,
+ * the zone is the box's (boxZone), the same one the runtime's deliveryFor reads, so a schedule this accepts is one
+ * the trigger delivers, and the zone `jobs list` shows is the one the window is read in.
+ */
+function effective(key: JobKey, entry: Entry, home: string): { window: DeliveryWindow | null; tz: string } {
   const valid = validateEntry(entry);
   if ("invalid" in valid) throw new Error("merged entry invalid");
-  return { window: valid.window ?? DEFAULT_WINDOWS[key] ?? null, tz: valid.tz ?? DEFAULT_TZ };
+  return { window: valid.window ?? DEFAULT_WINDOWS[key] ?? null, tz: valid.tz ?? boxZone(home) };
 }
 
 // ── Hermes's zone ───────────────────────────────────────────────────────────
@@ -534,7 +538,7 @@ function windowCheck(
 
 const LIST_ORDER: JobKey[] = ["brief", "drop-midday", "drop-evening", "negotiation", "evening", "pending", "tpl-brief", "tpl-digest-preview", "tpl-evening-ask"];
 
-function describeJob(key: JobKey, job: UsableJob, settings: ReturnType<typeof readJobSettings>): Record<string, unknown> {
+function describeJob(key: JobKey, job: UsableJob, settings: ReturnType<typeof readJobSettings>, home: string): Record<string, unknown> {
   let entry: Entry = {};
   let state = settings.status === "absent" ? "absent" : settings.status === "invalid" ? `invalid:${settings.code}` : "default";
   if (settings.status === "ok" && Object.prototype.hasOwnProperty.call(settings.jobs, key)) {
@@ -545,7 +549,7 @@ function describeJob(key: JobKey, job: UsableJob, settings: ReturnType<typeof re
       entry = { ...(valid.window ? { window: formatWindow(valid.window) } : {}), ...(valid.tz ? { tz: valid.tz } : {}) };
     }
   }
-  const delivery = effective(key, entry);
+  const delivery = effective(key, entry, home);
   return {
     key,
     id: job.id,
@@ -579,7 +583,7 @@ function listCommand(ctx: JobsContext): CommandResult {
       continue;
     }
     if (found.jobs.length === 0 && !key.startsWith("tpl-")) missing.push(key);
-    for (const job of found.jobs) jobs.push(describeJob(key, job, settings));
+    for (const job of found.jobs) jobs.push(describeJob(key, job, settings, ctx.home));
   }
   return ok({ store: "ok", ...head, jobs, missing, unreadable });
 }
@@ -677,7 +681,7 @@ function setCommand(ctx: GuardedContext, req: SetRequest, applied: string[]): Co
   const cron = req.cron ?? (req.scheduleDefault ? fleetDefaultCron(ctx.home, key) : undefined);
   const current = currentSettings(ctx.home);
   const { entry, dropped } = mergeEntry(current.jobs[key], window, tz);
-  const delivery = effective(key, entry);
+  const delivery = effective(key, entry, ctx.home);
   const stored = storedCron(job);
   const schedule = cron ?? stored;
   // Pausing or resuming alone is never refused; a change of when or where is checked.
@@ -825,7 +829,7 @@ function addCommand(ctx: GuardedContext, req: AddRequest, applied: string[]): Co
   const spec = templateCronSpec(template, cron.expr);
   const current = currentSettings(ctx.home);
   const { entry, dropped } = mergeEntry(current.jobs[key], window, tz);
-  const delivery = effective(key, entry);
+  const delivery = effective(key, entry, ctx.home);
   const check = windowCheck(ctx, cron, delivery);
   if (isResult(check)) return check;
   const missing = filesMissing(ctx.home, spec);

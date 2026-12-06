@@ -288,6 +288,21 @@ describe("set: one job's schedule, window, zone and enabled state", () => {
     expect(storedExpr(SEND.name)).toBe("30 14 * * *");
   });
 
+  test("a box in another zone, the community zone unset: a job with no zone of its own is checked and listed in the box's zone, as the trigger reads it", () => {
+    writeFileSync(join(home, "config.yaml"), "timezone: America/Los_Angeles\n");
+    // 08:00 on the box is inside the brief's 05:00-11:00 there (in India's zone it would be 21:30, outside).
+    const ok = run("set", "--job", "brief", "--schedule", "0 8 * * *");
+    expect(ok.code).toBe(0);
+    expect(ok.out).toMatchObject({ ok: true, schedule: "0 8 * * *", window: "05:00-11:00", tz: "America/Los_Angeles" });
+    expect(ok.out.warning).toBeUndefined();
+    // 15:00 on the box is outside it there, so it is refused in the box's zone.
+    expect(run("set", "--job", "brief", "--schedule", "0 15 * * *").out).toEqual({ ok: false, error: "schedule-outside-window", schedule: "0 15 * * *", window: "05:00-11:00", tz: "America/Los_Angeles" });
+    const listed = run("list").out as { jobs: Job[] };
+    expect(listed.jobs.find((entry) => entry.key === "brief")).toMatchObject({ window: "05:00-11:00", tz: "America/Los_Angeles" });
+    // A job's own zone still wins.
+    expect(run("set", "--job", "brief", "--schedule", "0 8 * * *", "--tz", "Asia/Kolkata").out.error).toBe("schedule-outside-window");
+  });
+
   test("a resident's zone: the schedule stays in Hermes's zone and is checked against the window in theirs, all year", () => {
     expect(run("set", "--job", "drop-evening", "--schedule", "30 19 * * *", "--window", "07:00-09:00", "--tz", "America/New_York").out.error).toBe("schedule-outside-window");
     const ok = run("set", "--job", "drop-evening", "--schedule", "30 17 * * *", "--window", "07:00-09:00", "--tz", "America/New_York");
