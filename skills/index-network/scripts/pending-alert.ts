@@ -7,8 +7,8 @@ import { postVillageRuntimeAllowed as postVillageAllowed } from "./post-village-
  *
  * The hourly job `Edge — pending opportunity` (install_index.ts, 20 * * * *)
  * runs it through the proactive trigger (proactive.ts `pending`), which reads
- * the job's delivery window first (job-settings.ts: 08:00 to 22:00 village
- * time by default): a run outside it never gets here, so it writes nothing. It
+ * the job's delivery window first (job-settings.ts: 08:00 to 22:00 in the
+ * box's zone by default): a run outside it never gets here, so it writes nothing. It
  * has no once-a-day mark: the per-card ledger below is the only gate.
  *
  *   - Reads Index's pending list through the path the opportunity drops use
@@ -74,7 +74,8 @@ import { isAbsolute, join } from "node:path";
 import { type BriefOpportunity, listOpportunitiesFromMcp, resolveIndexApiKey } from "./build-daily-brief-context";
 import { type PendingListing, awaitsResident } from "./delivery-state";
 import { indexMcpUrl } from "./index-mcp";
-import { DEFAULT_TZ } from "./job-settings";
+import { DEFAULT_TZ, deliveryFor, readJobSettings } from "./job-settings";
+import { zoneLabel } from "../../edgeos/scripts/events";
 import { cleanName } from "./proactive-text";
 import { writeStateFile } from "./state-file";
 
@@ -256,10 +257,20 @@ export const RESPOND_BY_WORDS = {
   later: (weekday: string, day: string, month: string, time: string) => `by ${weekday} ${day} ${month} ${time}`,
 } as const;
 
-function villageParts(at: Date): { day: string; weekday: string; time: string; dayOfMonth: string; month: string } {
+/**
+ * The zone the alert's words are in: the zone its delivery window is read in
+ * (job-settings.ts deliveryFor), so "today" is the day of the clock the alert
+ * was let through on.
+ */
+export function pendingAlertZone(home: string): string {
+  return deliveryFor("pending", readJobSettings(home), home).tz;
+}
+
+/** `at` in `tz`; `time` carries the zone's label (`6:30 pm IST`, `6:30 pm PDT`: events.ts zoneLabel). */
+function zoneParts(at: Date, tz: string): { day: string; weekday: string; time: string; dayOfMonth: string; month: string } {
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat("en-US", {
-      timeZone: DEFAULT_TZ,
+      timeZone: tz,
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
@@ -275,30 +286,31 @@ function villageParts(at: Date): { day: string; weekday: string; time: string; d
   return {
     day,
     weekday: parts.weekday,
-    time: `${parts.hour}:${parts.minute} ${String(parts.dayPeriod).toLowerCase()}`,
+    time: `${parts.hour}:${parts.minute} ${String(parts.dayPeriod).toLowerCase()} ${zoneLabel(tz, at)}`,
     dayOfMonth: String(Number(parts.day)),
     month: new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short" }).format(new Date(`${day}T12:00:00Z`)),
   };
 }
 
-/** Whole days from village day `a` to village day `b` (both YYYY-MM-DD). */
+/** Whole days from day `a` to day `b` (both YYYY-MM-DD). */
 function daysApart(a: string, b: string): number {
   return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
 }
 
 /**
- * A deadline as the line's words, in village time: `by 6:30 pm today` when it
- * falls on the current village day, `by Fri 6:30 pm` within the coming week
- * (1 to 6 days ahead), else `by Fri 16 Oct 6:30 pm`. Null for no
+ * A deadline as the line's words, in `tz` (the alert's zone, pendingAlertZone;
+ * DEFAULT_TZ when not given) with its label: `by 6:30 pm IST today` when it
+ * falls on the current day there, `by Fri 6:30 pm IST` within the coming week
+ * (1 to 6 days ahead), else `by Fri 16 Oct 6:30 pm IST`. Null for no
  * deadline, one that does not parse, or one not after `now` (a past deadline
  * says nothing: Index changes the status).
  */
-export function respondByText(deadline: unknown, now: Date): string | null {
+export function respondByText(deadline: unknown, now: Date, tz: string = DEFAULT_TZ): string | null {
   if (typeof deadline !== "string" || deadline.length > 64) return null;
   const at = Date.parse(deadline);
   if (Number.isNaN(at) || at <= now.getTime()) return null;
-  const when = villageParts(new Date(at));
-  const ahead = daysApart(villageParts(now).day, when.day);
+  const when = zoneParts(new Date(at), tz);
+  const ahead = daysApart(zoneParts(now, tz).day, when.day);
   if (ahead === 0) return RESPOND_BY_WORDS.today(when.time);
   return ahead < 7 ? RESPOND_BY_WORDS.otherDay(when.weekday, when.time) : RESPOND_BY_WORDS.later(when.weekday, when.dayOfMonth, when.month, when.time);
 }
@@ -385,7 +397,7 @@ async function main(): Promise<void> {
     process.stdout.write("[SILENT]\n");
     return;
   }
-  const { view } = pendingView(result.cards, now);
+  const { view } = pendingView(result.cards, now, pendingAlertZone(hermesHome()));
   if (!view) {
     process.stderr.write("pending-alert: name-withheld\n");
     process.stdout.write("[SILENT]\n");

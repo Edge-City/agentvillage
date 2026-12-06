@@ -344,11 +344,11 @@ describe("respondBy: the deadline's words (DATA-430; the app's pending card uses
   // 15:00 IST on Monday 2026-10-12.
   const now = new Date("2026-10-12T09:30:00Z");
 
-  test("the same village day: `by 6:30 pm today`; another day: `by Fri 6:30 pm`", () => {
-    expect(respondByText("2026-10-12T13:00:00Z", now)).toBe("by 6:30 pm today");
-    expect(respondByText("2026-10-16T13:00:00Z", now)).toBe("by Fri 6:30 pm");
+  test("the same village day: `by 6:30 pm IST today`; another day: `by Fri 6:30 pm IST`", () => {
+    expect(respondByText("2026-10-12T13:00:00Z", now)).toBe("by 6:30 pm IST today");
+    expect(respondByText("2026-10-16T13:00:00Z", now)).toBe("by Fri 6:30 pm IST");
     // After midnight village time is the next day, even though it is the same UTC day.
-    expect(respondByText("2026-10-12T19:00:00Z", now)).toBe("by Tue 12:30 am");
+    expect(respondByText("2026-10-12T19:00:00Z", now)).toBe("by Tue 12:30 am IST");
     expect(RESPOND_BY_WORDS.today("6:30 pm")).toBe("by 6:30 pm today");
     expect(RESPOND_BY_WORDS.otherDay("Fri", "6:30 pm")).toBe("by Fri 6:30 pm");
   });
@@ -364,7 +364,7 @@ describe("respondBy: the deadline's words (DATA-430; the app's pending card uses
   test("a card carrying a future deadline gets its words in the Script Output", () => {
     const card = { name: "Asha", opportunityId: "a1", status: "pending", respondBy: "2026-10-12T13:00:00Z" };
     const { view } = pendingView([{ card, opportunityId: "a1", firstSeen: T0.toISOString() }], now);
-    expect((view as any).cards[0].respondBy).toBe("by 6:30 pm today");
+    expect((view as any).cards[0].respondBy).toBe("by 6:30 pm IST today");
   });
 });
 
@@ -379,7 +379,7 @@ describe("respondBy from Index's row: an ISO `expiresAt` only (DATA-430; Index s
     if ("silent" in result) throw new Error(result.reason);
     expect(result.cards.map((c) => c.card.respondBy)).toEqual(["2026-10-12T13:00:00.000Z", "2026-10-16T13:00:00.000Z"]);
     const { view } = pendingView(result.cards, now);
-    expect((view as any).cards.map((c: any) => [c.name, c.respondBy])).toEqual([["Asha", "by 6:30 pm today"], ["Bilal", "by Fri 6:30 pm"]]);
+    expect((view as any).cards.map((c: any) => [c.name, c.respondBy])).toEqual([["Asha", "by 6:30 pm IST today"], ["Bilal", "by Fri 6:30 pm IST"]]);
   });
 
   test("a row without expiresAt (the recorded shape): respondBy null", async () => {

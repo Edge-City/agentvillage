@@ -193,7 +193,8 @@ export function days(args: Args, now: Date, tz: string): string[] {
   return Array.from({ length: count }, (_, i) => addDays(first, i));
 }
 
-function zoneLabel(tz: string, at: Date): string {
+/** A zone's short label at `at`: `IST` for Asia/Kolkata, else Intl en-US `short` (`PDT`, `GMT+1`). */
+export function zoneLabel(tz: string, at: Date): string {
   if (tz === "Asia/Kolkata") return "IST";
   const part = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "short" })
     .formatToParts(at).find((p) => p.type === "timeZoneName");

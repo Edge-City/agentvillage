@@ -9,7 +9,7 @@
  *   {"v": 1, "jobs": {"brief": {"window": "06:30-09:00", "tz": "Asia/Kolkata"}}, "adminSchedules": ["brief"]}
  *
  * `jobs` holds overrides only: a job with no entry runs on the defaults in
- * this file (DEFAULT_WINDOWS, DEFAULT_TZ), exactly as rc13 did, so a fleet
+ * this file (DEFAULT_WINDOWS, read in the box's zone: boxZone), so a fleet
  * change to a default reaches every job without an override; an entry left
  * empty is deleted, and a file left with nothing is removed. `adminSchedules`
  * names the default jobs whose schedule an admin set, which reconcile's legacy
@@ -27,7 +27,7 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { communityTimeZone } from "./community";
+import { communityTimeZone, dotenvValue } from "./community";
 
 /** The agent jobs a settings entry can name: the six default jobs, then the three template jobs. */
 export const SETTINGS_JOB_KEYS = [
@@ -56,10 +56,133 @@ export function isTemplateName(value: unknown): value is TemplateName {
 }
 
 /**
- * The village zone: every window without a `tz` is read in it (rc13's only zone). It is the community's
- * zone (community.ts, AV_COMMUNITY_TIMEZONE): Asia/Kolkata when that is unset.
+ * The village zone (rc13's only zone): the community's zone (community.ts, AV_COMMUNITY_TIMEZONE),
+ * Asia/Kolkata when that is unset, read once at load. A window without a `tz` is read in the box's
+ * zone (boxZone), which falls back to this one.
  */
 export const DEFAULT_TZ: string = communityTimeZone();
+
+// ── Hermes's zone ───────────────────────────────────────────────────────────
+//
+// The zone Hermes's gateway fires every cron schedule in. The installer's job
+// commands (install/jobs.ts) re-export the two name rules and keep their own
+// stricter hermesZone for their schedule checks.
+
+/**
+ * A zone name Hermes's zoneinfo accepts, as far as this runtime can tell: an
+ * IANA key (`Area/Location`, a backward link such as `US/Eastern` or
+ * `Asia/Calcutta`, `Etc/UTC`, `Etc/GMT+5`, `UTC`, `EST5EDT`) with IANA
+ * capitalisation, which this runtime's zone database knows. Case variants
+ * (`asia/kolkata`) and offsets are refused.
+ */
+export function isHermesZoneName(name: unknown): name is string {
+  if (typeof name !== "string" || name.length > 64) return false;
+  if (!/^[A-Z][A-Za-z0-9_+-]*(?:\/[A-Z][A-Za-z0-9_+-]*)*$/.test(name)) return false;
+  try {
+    const resolved = new Intl.DateTimeFormat("en-US", { timeZone: name }).resolvedOptions().timeZone;
+    return !(resolved !== name && resolved.toLowerCase() === name.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Links the runtime does not resolve, to their canonical IANA zone: the
+ * installer's other spelling of the village zone (install/config.ts
+ * VILLAGE_ZONE_NAMES), and the backward links of UTC. Bun resolves no link
+ * (`Asia/Calcutta` stays `Asia/Calcutta`); a runtime on ICU may resolve the
+ * other way (`Asia/Kolkata` to `Asia/Calcutta`, `Etc/UTC` to `UTC`), so the
+ * table applies after the runtime's own resolution and both ends meet.
+ * Only these names resolve: any other pair of names for one zone
+ * (`US/Eastern` and `America/New_York`, `Europe/Kiev` and `Europe/Kyiv`) is
+ * two zones to install/jobs.ts hermesZone, refused as `hermes-zone-unknown`,
+ * which is the conservative direction. Bun 1.4.2 (the CI pin) was checked to
+ * resolve no link; a test pins it.
+ */
+const ZONE_LINKS: Record<string, string> = {
+  "Asia/Calcutta": "Asia/Kolkata",
+  UTC: "Etc/UTC",
+  UCT: "Etc/UTC",
+  Universal: "Etc/UTC",
+  Zulu: "Etc/UTC",
+  "Etc/UCT": "Etc/UTC",
+  "Etc/Universal": "Etc/UTC",
+  "Etc/Zulu": "Etc/UTC",
+};
+
+/** A zone name Hermes accepts, resolved to its canonical IANA zone: the runtime's resolution, then ZONE_LINKS. */
+export function canonicalZone(name: string): string {
+  let resolved = name;
+  try {
+    resolved = new Intl.DateTimeFormat("en-US", { timeZone: name }).resolvedOptions().timeZone;
+  } catch {
+    // not a zone this runtime knows: isHermesZoneName refuses it first
+  }
+  return ZONE_LINKS[resolved] ?? resolved;
+}
+
+/**
+ * `timezone` in `<home>/config.yaml`, trimmed: undefined when it is not set
+ * (no file, no key, an empty or non-string value, or a file that does not
+ * parse, which Hermes reads as unset too); null when this runtime cannot
+ * read YAML at all (Bun's own parser: the skill has no packages of its own).
+ */
+function configZoneName(home: string): string | undefined | null {
+  let text: string;
+  try {
+    text = readFileSync(join(home, "config.yaml"), "utf8");
+  } catch {
+    return undefined;
+  }
+  const yaml = (globalThis as { Bun?: { YAML?: { parse?: (text: string) => unknown } } }).Bun?.YAML;
+  if (!yaml || typeof yaml.parse !== "function") return null;
+  let doc: unknown;
+  try {
+    doc = yaml.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return undefined;
+  const zone = (doc as { timezone?: unknown }).timezone;
+  return typeof zone === "string" ? zone.trim() || undefined : undefined;
+}
+
+/** `HERMES_TIMEZONE` in `<home>/.env`, trimmed, as Hermes loads it (community.ts dotenvValue); undefined when not set. */
+function dotenvZoneName(home: string): string | undefined {
+  try {
+    return dotenvValue(readFileSync(join(home, ".env"), "utf8"), "HERMES_TIMEZONE", process.env)?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The zone Hermes's gateway fires this box's schedules in, canonical
+ * (canonicalZone), or null when it cannot be told. The gateway copies
+ * config.yaml's `timezone` over `HERMES_TIMEZONE` at startup, so config.yaml
+ * wins when it is set; else `HERMES_TIMEZONE` in the tenant's `.env`. Only
+ * those two files are read, as install/jobs.ts hermesZone reads them, never
+ * this process's environment. Null when neither is set (Hermes would use the
+ * host's local time, unknown here), when the name that counts is not one
+ * Hermes accepts (isHermesZoneName: it would fall back to local time too), or
+ * when config.yaml cannot be read here. Unlike hermesZone, two set names that
+ * differ are not refused: the gateway's rule picks config.yaml's.
+ */
+export function hermesFiringZone(home: string): string | null {
+  const configured = configZoneName(home);
+  if (configured === null) return null;
+  const name = configured ?? dotenvZoneName(home);
+  return name !== undefined && isHermesZoneName(name) ? canonicalZone(name) : null;
+}
+
+/**
+ * The zone a job without its own `tz` is read in on the box at `home`: the zone Hermes fires the
+ * box's schedules in (hermesFiringZone, below), so a job scheduled for 08:00 is judged at
+ * 08:00 on the same clock; DEFAULT_TZ when that zone cannot be told. Read at each call.
+ */
+export function boxZone(home: string): string {
+  return hermesFiringZone(home) ?? DEFAULT_TZ;
+}
 
 /** A window in minutes since local midnight: `start` inclusive, `end` exclusive; `start > end` crosses midnight. */
 export interface DeliveryWindow {
@@ -68,9 +191,9 @@ export interface DeliveryWindow {
 }
 
 /**
- * rc13's brief window, 05:00 to 11:00 village time; the brief template
- * inherits it. DATA-430: the hourly pending alert's quiet hours, delivering
- * 08:00 to 22:00 village time. No other job has one.
+ * rc13's brief window, 05:00 to 11:00 in the box's zone (boxZone); the brief
+ * template inherits it. DATA-430: the hourly pending alert's quiet hours,
+ * delivering 08:00 to 22:00 in the box's zone. No other job has one.
  */
 export const DEFAULT_WINDOWS: Partial<Record<JobKey, DeliveryWindow>> = {
   brief: { start: 5 * 60, end: 11 * 60 },
@@ -554,19 +677,23 @@ export interface Delivery {
   hold?: boolean;
 }
 
-/** The delivery window and zone for `key`, from what readJobSettings returned. */
-export function deliveryFor(key: JobKey, read: SettingsRead): Delivery {
+/**
+ * The delivery window and zone for `key`, from what readJobSettings returned. A job's own `tz` wins;
+ * else the box's zone (boxZone) when `home` is given, else DEFAULT_TZ.
+ */
+export function deliveryFor(key: JobKey, read: SettingsRead, home?: string): Delivery {
+  const zone = home === undefined ? DEFAULT_TZ : boxZone(home);
   const fallbackWindow = DEFAULT_WINDOWS[key] ?? null;
   const invalid = (code: string): Delivery =>
     fallbackWindow
-      ? { window: fallbackWindow, tz: DEFAULT_TZ, settings: `invalid:${code}` }
-      : { window: null, tz: DEFAULT_TZ, settings: `invalid:${code}`, hold: true };
-  if (read.status === "absent") return { window: fallbackWindow, tz: DEFAULT_TZ };
+      ? { window: fallbackWindow, tz: zone, settings: `invalid:${code}` }
+      : { window: null, tz: zone, settings: `invalid:${code}`, hold: true };
+  if (read.status === "absent") return { window: fallbackWindow, tz: zone };
   if (read.status === "invalid") return invalid(read.code);
-  if (!Object.prototype.hasOwnProperty.call(read.jobs, key)) return { window: fallbackWindow, tz: DEFAULT_TZ, settings: "default" };
+  if (!Object.prototype.hasOwnProperty.call(read.jobs, key)) return { window: fallbackWindow, tz: zone, settings: "default" };
   const entry = validateEntry(read.jobs[key]);
   if ("invalid" in entry) return invalid(entry.invalid);
-  return { window: entry.window ?? fallbackWindow, tz: entry.tz ?? DEFAULT_TZ, settings: "custom" };
+  return { window: entry.window ?? fallbackWindow, tz: entry.tz ?? zone, settings: "custom" };
 }
 
 /**

@@ -265,9 +265,9 @@ describe("build-daily-brief-context helpers", () => {
     ).toEqual(["A", "E", "F", "G", "H"]);
   });
 
-  test("formatVillageTime renders Goa (IST) time without a timezone suffix", () => {
-    expect(formatVillageTime("2026-10-15T16:30:00Z")).toBe("10:00 PM");
-    expect(formatVillageTime("2026-10-16T03:30:00Z")).toBe("9:00 AM");
+  test("formatVillageTime renders Goa time with its zone's label, IST", () => {
+    expect(formatVillageTime("2026-10-15T16:30:00Z")).toBe("10:00 PM IST");
+    expect(formatVillageTime("2026-10-16T03:30:00Z")).toBe("9:00 AM IST");
   });
 
   test("villageDayBounds uses the IST (UTC+5:30) calendar day", () => {

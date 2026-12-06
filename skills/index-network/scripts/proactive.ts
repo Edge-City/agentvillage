@@ -44,7 +44,8 @@ import { postVillageRuntimeAllowed as postVillageAllowed, postVillageKeyForActio
  *
  * The script does every deterministic step, so the model only writes language
  * from the Script Output and never needs a tool:
- *   - the brief's delivery window, 05:00 to 11:00 IST (outside it: silent);
+ *   - the brief's delivery window, 05:00 to 11:00 in the zone Hermes fires the
+ *     box's schedules in (job-settings.ts boxZone; outside it: silent);
  *   - once per day per job: the day is marked done when the trigger wakes the
  *     model (a run that then fails loses that day; no delivery tracking);
  *     the hourly pending alert has no day mark (DAY_MARK_EXEMPT);
@@ -88,7 +89,7 @@ import { acceptLink, type BriefOpportunity, type DailyBriefContext, buildDailyBr
 import { contextInterests, contextPreferences, readContextTags } from "./context-tags";
 import { OPPORTUNITY_DELIVERY_KEY, deliveryLogChanged, pruneDeliveryLog, readDeliveryLog, recordShowings } from "./delivery-state";
 import { dropOpportunity } from "./drop-opportunity";
-import { type DueCard, pendingAlert, respondByText } from "./pending-alert";
+import { type DueCard, pendingAlert, pendingAlertZone, respondByText } from "./pending-alert";
 import { type MatchFieldReason, type MatchFieldStage, cleanMatchField, cleanName, cleanText, cleanTitle, connectionsUrl, cronScanHit, envOrDotenv, matchFieldVerdict } from "./proactive-text";
 import { type LockOptions, LockStuck, LockTimeout, releaseHeldLocks, withStateLock } from "./state-lock";
 import { writeStateFile } from "./state-file";
@@ -839,16 +840,17 @@ export function dropView(date: string, card: BriefOpportunity): ViewResult {
  * handed over (pending-alert.ts). The prompt links only `appUrl` (the app's
  * deep link to that card, where the resident decides); `acceptUrl` (Index's
  * signed accept link, which accepts at once) is kept for completeness and is
- * not rendered. `respondBy` is the deadline's words (respondByText), or null.
+ * not rendered. `respondBy` is the deadline's words (respondByText) in `tz`,
+ * the zone the job's window is read in (pendingAlertZone), or null.
  */
-export function pendingView(cards: DueCard[], now: Date): ViewResult {
+export function pendingView(cards: DueCard[], now: Date, tz?: string): ViewResult {
   const w = new Withheld();
   const shown = cards.flatMap(({ card, opportunityId, firstSeen }) => {
     const who = person(card, w);
     if (!who) return [];
     // INDEX-COMMS A: the fixed line may name Index's headline; never the resident's intent here.
     const { match } = matchFacts(card.headline, undefined, w, { ...card, opportunityId }, { withIntent: false });
-    return [{ name: who.name, profileUrl: who.profileUrl, appUrl: appOpportunityLink(opportunityId), acceptUrl: who.messageUrl, opportunityId, firstSeen, respondBy: respondByText(card.respondBy, now), ...(match ? { match } : {}) }];
+    return [{ name: who.name, profileUrl: who.profileUrl, appUrl: appOpportunityLink(opportunityId), acceptUrl: who.messageUrl, opportunityId, firstSeen, respondBy: respondByText(card.respondBy, now, tz), ...(match ? { match } : {}) }];
   });
   return { view: shown.length > 0 ? { job: "pending-opportunity", cards: shown } : null, withheld: w.count, ...w.flagged() };
 }
@@ -971,7 +973,7 @@ async function dropAction(run: Run): Promise<Decision> {
 async function pendingAction(run: Run): Promise<Decision> {
   const result = await (run.options.pending ?? pendingAlert)({ home: run.home, stateFile: run.stateFile, now: run.now });
   if ("silent" in result) return { silent: result.reason };
-  const shown = pendingView(result.cards, run.now);
+  const shown = pendingView(result.cards, run.now, pendingAlertZone(run.home));
   const { view, withheld } = shown;
   return view ? { view, withheld, ...flagsOf(shown) } : { silent: "name-withheld", withheld, ...flagsOf(shown) };
 }
@@ -1223,7 +1225,7 @@ export function deliveryGate(delivery: Delivery, now: Date): TriggerResult | nul
  * trigger's own path (runAgentAction); the rc13 parity test calls it too.
  */
 export function windowDecision(action: AgentAction, home: string, now: Date): { delivery: Delivery; gated: TriggerResult | null } {
-  const delivery = deliveryFor(action, readJobSettings(home));
+  const delivery = deliveryFor(action, readJobSettings(home), home);
   return { delivery, gated: deliveryGate(delivery, now) };
 }
 
