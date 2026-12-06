@@ -113,7 +113,7 @@ export function isProactiveAction(value: unknown): value is ProactiveAction {
   return typeof value === "string" && ((ACTIONS as readonly string[]).includes(value) || (TEMPLATE_ACTIONS as readonly string[]).includes(value));
 }
 
-/** The state key this trigger adds: `proactiveRuns.<action>` = the village date it last woke the model. */
+/** The state key this trigger adds: `proactiveRuns.<action>` = the date it last woke the model (dayMarkDate). */
 export const RUNS_KEY = "proactiveRuns";
 /** The trigger stops itself (silently) after this; Hermes's own script timeout is the backstop. */
 export const HARD_DEADLINE_MS = 100_000;
@@ -376,6 +376,21 @@ export function doneToday(state: Record<string, unknown>, action: AgentAction, d
 
 export function markDone(state: Record<string, unknown>, action: AgentAction, date: string): Record<string, unknown> {
   return { ...state, [RUNS_KEY]: { ...asRecord(state[RUNS_KEY]), [action]: date } };
+}
+
+/**
+ * The date a run's once-a-day mark is read and written on (doneToday, markDone): for a job with a
+ * window, the date in the window's zone (the zone deliveryFor returns, a job's own `tz` included),
+ * so a run late in its window and the next morning's run fall on two dates; for a job without one,
+ * the community date. The content's own date (the run's `date`: the brief's day and its events)
+ * stays the community date.
+ */
+export function dayMarkDate(delivery: Delivery, now: Date): string {
+  if (!delivery.window) return villageDate(now);
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", { timeZone: delivery.tz, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now).map((p) => [p.type, p.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
 /** Append one decision (codes and counts only) to triggers.jsonl. Never throws. */
@@ -1239,6 +1254,7 @@ async function runAgentAction(action: AgentAction, options: ProactiveOptions): P
   const stateFile = stateFilePath(home);
   const policyKey = postVillageKeyForAction(action);
   const run: Run = { home, action, date: villageDate(now), now, options, stateFile, preview: false };
+  const markDate = dayMarkDate(delivery, now);
   let healed = false;
   const read = (): Record<string, unknown> => {
     const got = readStateHealing(stateFile, now);
@@ -1251,7 +1267,7 @@ async function runAgentAction(action: AgentAction, options: ProactiveOptions): P
       if (policyKey && !postVillageAllowed(home, policyKey)) return silent("post-village-disabled");
       // An unreadable state file is renamed aside before anything is picked or written.
       const marked = !DAY_MARK_EXEMPT.has(action);
-      if (doneToday(read(), action, run.date) && marked) return silent("done-today");
+      if (doneToday(read(), action, markDate) && marked) return silent("done-today");
       const decision = await AGENT_ACTIONS[action](run);
       if (policyKey && !postVillageAllowed(home, policyKey)) return silent("post-village-disabled");
       // DATA-487: every withheld or flagged headline this run saw, ids and codes only, whatever the run does next.
@@ -1267,7 +1283,7 @@ async function runAgentAction(action: AgentAction, options: ProactiveOptions): P
       if (marked || decision.record) {
         const latest = read();
         const recorded = decision.record ? decision.record(latest) : latest;
-        writeStateFile(stateFile, marked ? markDone(recorded, action, run.date) : recorded);
+        writeStateFile(stateFile, marked ? markDone(recorded, action, markDate) : recorded);
       }
       return { lines: [text, wakeLine(true)], exitCode: 0, woke: true, reason: "woke", ...(decision.withheld ? { withheld: decision.withheld } : {}), ...extra };
     }, options.lock);

@@ -6,7 +6,8 @@ import { runAllowedProactive } from "./post-village-fixtures";
  * no community zone set gets its 08:00 brief and its daytime pending alerts;
  * an India box decides exactly as before. The alert's deadline words are in the
  * window's zone with its label; the brief's event times stay in the
- * community's zone with its label; day marks stay on the community's date.
+ * community's zone with its label. A job with a window takes its day mark on
+ * the date in the window's zone; a job without one, on the community's date.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -18,7 +19,7 @@ import { hermesZone } from "../../../../install/jobs";
 import { type BriefOpportunity, type DailyBriefContext, formatVillageTime, selectEvents, villageDate } from "../build-daily-brief-context";
 import { DEFAULT_TZ, DEFAULT_WINDOWS, SETTINGS_JOB_KEYS, boxZone, deliveryFor, hermesFiringZone, inWindow, jobSettingsPath, minuteOfDay, readJobSettings } from "../job-settings";
 import { pendingAlertZone, respondByText } from "../pending-alert";
-import { type ProactiveOptions, RUNS_KEY, pendingView, windowDecision } from "../proactive";
+import { type ProactiveOptions, RUNS_KEY, dayMarkDate, pendingView, windowDecision } from "../proactive";
 import { rc13WindowDecision } from "./fixtures/rc13-decision";
 
 let home: string;
@@ -334,17 +335,59 @@ describe("(c) precedence", () => {
   });
 });
 
-describe("(d) day marks stay on the community's date", () => {
-  test("a Los Angeles late morning that is already tomorrow in India marks India's date", async () => {
+describe("(d) day marks: a job with a window marks the date in its window's zone; one without, the community's date", () => {
+  /** Tue 8 Dec 08:05 PST; 21:35 IST. */
+  const LA_DAY2_0805 = new Date("2026-12-08T16:05:00Z");
+
+  test("Los Angeles: a brief at 10:45 on day 1 and at 08:05 on day 2 each deliver once; a second run at 10:50 on day 1 is done-today", async () => {
     config("timezone: America/Los_Angeles\n");
-    expect(villageDate(LA_1045)).toBe("2026-12-08");
     const dates: string[] = [];
-    const brief = await runAllowedProactive("brief", options(LA_1045, { buildContext: async (opts: { date: string }) => (dates.push(opts.date), context(opts.date)) } as Partial<ProactiveOptions>));
-    expect(brief.woke).toBe(true);
-    expect(dates).toEqual(["2026-12-08"]);
+    const build = { buildContext: async (opts: { date: string }) => (dates.push(opts.date), context(opts.date)) } as Partial<ProactiveOptions>;
+    // 10:45 PST on the 7th is already the 8th in India.
+    expect(villageDate(LA_1045)).toBe("2026-12-08");
+    const first = await runAllowedProactive("brief", options(LA_1045, build));
+    expect(first.woke).toBe(true);
+    expect(state()[RUNS_KEY]).toEqual({ brief: "2026-12-07" });
+    expect(last((await runAllowedProactive("brief", options(new Date("2026-12-07T18:50:00Z"), build))).lines)).toEqual({ wakeAgent: false, reason: "done-today" });
+    const second = await runAllowedProactive("brief", options(LA_DAY2_0805, build));
+    expect(second.woke).toBe(true);
     expect(state()[RUNS_KEY]).toEqual({ brief: "2026-12-08" });
-    // The same India day is done: a second run that morning is silent.
-    expect(last((await runAllowedProactive("brief", options(new Date("2026-12-07T18:50:00Z")))).lines)).toEqual({ wakeAgent: false, reason: "done-today" });
+    // Only the mark moved: the brief's own day (its events, its date) is still the community's.
+    expect(dates).toEqual(["2026-12-08", "2026-12-08"]);
+  });
+
+  test("a job's own tz marks in that zone; a job without a window keeps the community date", async () => {
+    config("timezone: America/Los_Angeles\n");
+    settings({ brief: { window: "05:00-23:00", tz: "Asia/Tokyo" } });
+    // 21:00Z on the 7th: 13:00 on the 7th in Los Angeles, 02:30 on the 8th in India, 06:00 on the 8th in Tokyo.
+    const at = new Date("2026-12-07T21:00:00Z");
+    expect((await runAllowedProactive("brief", options(at))).woke).toBe(true);
+    const drop = await runAllowedProactive("drop-midday", options(LA_1045, { drop: async () => ({ opportunity: card("Arjun", "op2") }) } as Partial<ProactiveOptions>));
+    expect(drop.woke).toBe(true);
+    // brief: the 8th in Tokyo; drop-midday (no window): the 8th in India, though it is the 7th in Los Angeles.
+    expect(state()[RUNS_KEY]).toEqual({ brief: "2026-12-08", "drop-midday": "2026-12-08" });
+    expect(dayMarkDate(windowDecision("drop-midday", home, LA_1045).delivery, LA_1045)).toBe("2026-12-08");
+    expect(dayMarkDate({ window: DEFAULT_WINDOWS.brief!, tz: "America/Los_Angeles" }, LA_1045)).toBe("2026-12-07");
+  });
+
+  test("India (Hermes zone Asia/Kolkata, no community zone): every job with a window marks exactly the old date, every 5 minutes over two days", () => {
+    config("timezone: Asia/Kolkata\n");
+    const custom = Object.fromEntries(SETTINGS_JOB_KEYS.filter((key) => !DEFAULT_WINDOWS[key]).map((key) => [key, { window: "00:00-23:59" }]));
+    let checked = 0;
+    for (const withFile of [false, true]) {
+      if (withFile) settings(custom);
+      for (let t = Date.UTC(2026, 11, 6, 12, 0); t < Date.UTC(2026, 11, 8, 12, 0); t += 300_000) {
+        const now = new Date(t);
+        const old = villageDate(now);
+        for (const key of SETTINGS_JOB_KEYS) {
+          const { delivery } = windowDecision(key as any, home, now);
+          if (!delivery.window) continue;
+          if (dayMarkDate(delivery, now) !== old) throw new Error(`${key} mark differs at ${now.toISOString()}`);
+          checked++;
+        }
+      }
+    }
+    // Without a file: brief, tpl-brief, pending (3 jobs); with one, all 9; 576 instants each.
+    expect(checked).toBe(576 * (3 + 9));
   });
 });
-

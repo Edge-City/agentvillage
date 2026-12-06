@@ -2,7 +2,7 @@
   "files": {
     "skills/index-network/scripts/post-village-policy.ts": "70d66738545b2fdd70592e9285f28b9e1332e4c1a3f233bd5b68355497d5d68d",
     "skills/index-network/scripts/job-holds.ts": "bcf846504ca1eb6e1f1fca9a6e8027e736b8ea422d76e358b851d9bcd37f6803",
-    "skills/index-network/scripts/proactive.ts": "b6ee60581d28f5ee71212734036ad188f546d555b2d864c04e281558b96b0918",
+    "skills/index-network/scripts/proactive.ts": "ad4de4f6e9ef43cef5c59ab279e5a6771490ec732d7cf3172c7cda962a02929d",
     "skills/index-network/scripts/post-village-runnable.ts": "df4c6c2e0cbdc35cbffd8395b628d623580b1015acbf72c5913bc00f3cbc45b0",
     "skills/index-network/scripts/send-daily-brief.ts": "fd151874e1b5be56286c94f5ecbcdaaf04d52d3dbc0331144afedc525d98d0d9",
     "skills/index-network/scripts/drop-opportunity.ts": "1d697d3571ad36279c1c4dc9e9b3570b953689cffc217f679d0fc1129caf274d",
