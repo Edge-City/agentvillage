@@ -18,9 +18,9 @@ Calendar bullets should put EdgeOS `highlighted: true` events first, then fill w
 > - {Verbatim organizer announcement from the context.}
 >
 > **The calendar today:**
-> - {timeLocal} IST — {Highlighted event title} at {venue}. {One line on why it fits this user.}
+> - {timeLocal} — {Highlighted event title} at {venue}. {One line on why it fits this user.}
 >
-> - {timeLocal} IST — {Interest-relevant event title} at {venue}. {One line on why it fits this user.}
+> - {timeLocal} — {Interest-relevant event title} at {venue}. {One line on why it fits this user.}
 >
 > **3 conversations await you**
 > Tapping a link opens Agent Village, where one tap accepts and lets you message them.
@@ -44,7 +44,7 @@ When there is no current organizer announcement you can verify, omit the section
 > Here's what you need to know today:
 >
 > **The calendar today:**
-> - {timeLocal} IST — {Event title} at {venue}. {One line on why it fits this user.}
+> - {timeLocal} — {Event title} at {venue}. {One line on why it fits this user.}
 >
 > **1 conversation awaits you**
 > Tapping the link opens Agent Village, where one tap accepts and lets you message them.

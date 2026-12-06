@@ -64,7 +64,6 @@ import {
 } from "./install_index";
 import { hermesHome } from "./paths";
 import {
-  DEFAULT_TZ,
   DEFAULT_WINDOWS,
   SETTINGS_JOB_KEYS,
   type DeliveryWindow,
@@ -72,11 +71,14 @@ import {
   type ParsedCron,
   type TemplateName,
   adminScheduleKeys,
+  boxZone,
+  canonicalZone,
   cronFrequent,
   cronLeapDayOnly,
   cronNeverFires,
   formatWindow,
   isDefaultJobKey,
+  isHermesZoneName,
   isJobKey,
   isTeamTenant,
   isTemplateName,
@@ -441,67 +443,22 @@ function nextSettingsText(current: CurrentSettings, key: JobKey, entry: Entry, a
   return settingsFileText(jobs, [...marks]);
 }
 
-/** The window and zone an entry gives a job (its default window when the entry names none). */
-function effective(key: JobKey, entry: Entry): { window: DeliveryWindow | null; tz: string } {
+/**
+ * The window and zone an entry gives a job (its default window when the entry names none). With no zone of its own,
+ * the zone is the box's (boxZone), the same one the runtime's deliveryFor reads, so a schedule this accepts is one
+ * the trigger delivers, and the zone `jobs list` shows is the one the window is read in.
+ */
+function effective(key: JobKey, entry: Entry, home: string): { window: DeliveryWindow | null; tz: string } {
   const valid = validateEntry(entry);
   if ("invalid" in valid) throw new Error("merged entry invalid");
-  return { window: valid.window ?? DEFAULT_WINDOWS[key] ?? null, tz: valid.tz ?? DEFAULT_TZ };
+  return { window: valid.window ?? DEFAULT_WINDOWS[key] ?? null, tz: valid.tz ?? boxZone(home) };
 }
 
 // ── Hermes's zone ───────────────────────────────────────────────────────────
 
-/**
- * A zone name Hermes's zoneinfo accepts, as far as this runtime can tell: an
- * IANA key (`Area/Location`, a backward link such as `US/Eastern` or
- * `Asia/Calcutta`, `Etc/UTC`, `Etc/GMT+5`, `UTC`, `EST5EDT`) with IANA
- * capitalisation, which this runtime's zone database knows. Case variants
- * (`asia/kolkata`) and offsets are refused.
- */
-export function isHermesZoneName(name: unknown): name is string {
-  if (typeof name !== "string" || name.length > 64) return false;
-  if (!/^[A-Z][A-Za-z0-9_+-]*(?:\/[A-Z][A-Za-z0-9_+-]*)*$/.test(name)) return false;
-  try {
-    const resolved = new Intl.DateTimeFormat("en-US", { timeZone: name }).resolvedOptions().timeZone;
-    return !(resolved !== name && resolved.toLowerCase() === name.toLowerCase());
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Links the runtime does not resolve, to their canonical IANA zone: the
- * installer's other spelling of the village zone (install/config.ts
- * VILLAGE_ZONE_NAMES), and the backward links of UTC. Bun resolves no link
- * (`Asia/Calcutta` stays `Asia/Calcutta`); a runtime on ICU may resolve the
- * other way (`Asia/Kolkata` to `Asia/Calcutta`, `Etc/UTC` to `UTC`), so the
- * table applies after the runtime's own resolution and both ends meet.
- * Only these names resolve: any other pair of names for one zone
- * (`US/Eastern` and `America/New_York`, `Europe/Kiev` and `Europe/Kyiv`) is
- * two zones to hermesZone, refused as `hermes-zone-unknown`, which is the
- * conservative direction. Bun 1.4.2 (the CI pin) was checked to resolve no
- * link; a test pins it.
- */
-const ZONE_LINKS: Record<string, string> = {
-  "Asia/Calcutta": "Asia/Kolkata",
-  UTC: "Etc/UTC",
-  UCT: "Etc/UTC",
-  Universal: "Etc/UTC",
-  Zulu: "Etc/UTC",
-  "Etc/UCT": "Etc/UTC",
-  "Etc/Universal": "Etc/UTC",
-  "Etc/Zulu": "Etc/UTC",
-};
-
-/** A zone name Hermes accepts, resolved to its canonical IANA zone: the runtime's resolution, then ZONE_LINKS. */
-export function canonicalZone(name: string): string {
-  let resolved = name;
-  try {
-    resolved = new Intl.DateTimeFormat("en-US", { timeZone: name }).resolvedOptions().timeZone;
-  } catch {
-    // not a zone this runtime knows: isHermesZoneName refuses it first
-  }
-  return ZONE_LINKS[resolved] ?? resolved;
-}
+// The zone-name rules live with the trigger that reads the same zone (job-settings.ts);
+// re-exported here for this module's callers.
+export { canonicalZone, isHermesZoneName };
 
 /** The last assignment of `name` in the tenant's `<home>/.env`, as python-dotenv reads it (config.ts dotenvValue); undefined when none. */
 function tenantDotenv(home: string, name: string): string | undefined {
@@ -581,7 +538,7 @@ function windowCheck(
 
 const LIST_ORDER: JobKey[] = ["brief", "drop-midday", "drop-evening", "negotiation", "evening", "pending", "tpl-brief", "tpl-digest-preview", "tpl-evening-ask"];
 
-function describeJob(key: JobKey, job: UsableJob, settings: ReturnType<typeof readJobSettings>): Record<string, unknown> {
+function describeJob(key: JobKey, job: UsableJob, settings: ReturnType<typeof readJobSettings>, home: string): Record<string, unknown> {
   let entry: Entry = {};
   let state = settings.status === "absent" ? "absent" : settings.status === "invalid" ? `invalid:${settings.code}` : "default";
   if (settings.status === "ok" && Object.prototype.hasOwnProperty.call(settings.jobs, key)) {
@@ -592,7 +549,7 @@ function describeJob(key: JobKey, job: UsableJob, settings: ReturnType<typeof re
       entry = { ...(valid.window ? { window: formatWindow(valid.window) } : {}), ...(valid.tz ? { tz: valid.tz } : {}) };
     }
   }
-  const delivery = effective(key, entry);
+  const delivery = effective(key, entry, home);
   return {
     key,
     id: job.id,
@@ -626,7 +583,7 @@ function listCommand(ctx: JobsContext): CommandResult {
       continue;
     }
     if (found.jobs.length === 0 && !key.startsWith("tpl-")) missing.push(key);
-    for (const job of found.jobs) jobs.push(describeJob(key, job, settings));
+    for (const job of found.jobs) jobs.push(describeJob(key, job, settings, ctx.home));
   }
   return ok({ store: "ok", ...head, jobs, missing, unreadable });
 }
@@ -724,7 +681,7 @@ function setCommand(ctx: GuardedContext, req: SetRequest, applied: string[]): Co
   const cron = req.cron ?? (req.scheduleDefault ? fleetDefaultCron(ctx.home, key) : undefined);
   const current = currentSettings(ctx.home);
   const { entry, dropped } = mergeEntry(current.jobs[key], window, tz);
-  const delivery = effective(key, entry);
+  const delivery = effective(key, entry, ctx.home);
   const stored = storedCron(job);
   const schedule = cron ?? stored;
   // Pausing or resuming alone is never refused; a change of when or where is checked.
@@ -872,7 +829,7 @@ function addCommand(ctx: GuardedContext, req: AddRequest, applied: string[]): Co
   const spec = templateCronSpec(template, cron.expr);
   const current = currentSettings(ctx.home);
   const { entry, dropped } = mergeEntry(current.jobs[key], window, tz);
-  const delivery = effective(key, entry);
+  const delivery = effective(key, entry, ctx.home);
   const check = windowCheck(ctx, cron, delivery);
   if (isResult(check)) return check;
   const missing = filesMissing(ctx.home, spec);

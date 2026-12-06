@@ -860,9 +860,9 @@ def test_the_residents_own_evening_zone_wins_over_the_box_zone(plugin, home, mon
     write_settings(home, json.dumps({"v": 1, "jobs": {"evening": {"tz": "Asia/Kolkata"}}}))
     assert plugin.quiet_delivery() == ((8 * 60, 22 * 60), "Asia/Kolkata", None)
     assert plugin.quiet_hours(BERLIN_0330) is None  # 08:00 in the resident's zone: open
-    # A window the resident set without a zone keeps job-settings.ts's reading (DEFAULT_TZ), as the trigger reads it.
+    # A window the resident set without a zone is read in the box's zone, as the trigger reads it (job-settings.ts boxZone).
     write_settings(home, json.dumps({"v": 1, "jobs": {"evening": {"window": "07:00-09:00"}}}))
-    assert plugin.quiet_delivery() == ((7 * 60, 9 * 60), "Asia/Kolkata", None)
+    assert plugin.quiet_delivery() == ((7 * 60, 9 * 60), "Europe/Berlin", None)
 
 
 def write_jobs(home, enabled=True, installed=True, **extra):
@@ -958,14 +958,19 @@ def test_a_stage_three_days_old_is_dropped_not_sent(plugin, home, on):
     assert pickup(plugin, Bot(), now=T0) == {"sent": 1}
 
 
-def test_a_window_without_a_tz_is_read_in_the_community_zone_as_job_settings_ts_reads_it(plugin, home, monkeypatch):
-    """job-settings.ts DEFAULT_TZ follows AV_COMMUNITY_TIMEZONE (community.ts); the cards read the same zone."""
+def test_a_window_without_a_tz_is_read_in_the_box_zone_as_job_settings_ts_reads_it(plugin, home, monkeypatch):
+    """job-settings.ts reads a window without a tz in the box's zone (boxZone); the cards read the same zone."""
     write_settings(home, json.dumps({"v": 1, "jobs": {"evening": {"window": "19:00-21:00"}}}))
     monkeypatch.delenv("AV_COMMUNITY_TIMEZONE", raising=False)
     assert plugin.quiet_delivery() == ((19 * 60, 21 * 60), "Asia/Kolkata", None)
-    monkeypatch.setenv("AV_COMMUNITY_TIMEZONE", "America/Los_Angeles")
+    # A Los Angeles box, community zone unset: 19:30 PST is inside the window, 19:30 IST is not.
+    monkeypatch.setenv("HERMES_TIMEZONE", "America/Los_Angeles")
     assert plugin.quiet_delivery() == ((19 * 60, 21 * 60), "America/Los_Angeles", None)
-    monkeypatch.setenv("AV_COMMUNITY_TIMEZONE", "UTC")
+    assert plugin.quiet_hours(LA_0730 + 12 * 3600) is None  # 19:30 PST: open
+    assert plugin.quiet_hours(LA_0730 - 1800) == "quiet_hours"  # 07:00 PST (20:30 IST): quiet
+    # The community's zone no longer moves it.
+    monkeypatch.delenv("HERMES_TIMEZONE", raising=False)
+    monkeypatch.setenv("AV_COMMUNITY_TIMEZONE", "America/Los_Angeles")
     assert plugin.quiet_delivery() == ((19 * 60, 21 * 60), "Asia/Kolkata", None)
     # The default quiet hours stay in the box's own zone (HERMES_TIMEZONE), not the community's.
     write_settings(home, json.dumps({"v": 1}))

@@ -599,8 +599,8 @@ def quiet_delivery(home: Optional[str] = None) -> tuple[Optional[tuple[int, int]
     """`(window, tz, invalid_code)` for the cards: the resident's evening entry in
     `av-events/job-settings.json` (job-settings.ts readJobSettings and validateEntry, read the
     same strict way), else the default quiet hours in the box's zone (box_zone). The resident's
-    own `tz` always wins; a window they set without one is read in the community's zone, as job-settings.ts
-    reads it. An invalid file or entry is `(None, tz, code)`: the trigger holds the evening run
+    own `tz` always wins; a window they set without one is read in the box's zone too, as job-settings.ts
+    boxZone reads it. An invalid file or entry is `(None, tz, code)`: the trigger holds the evening run
     silent in that case, and the pick-up defers."""
     path = os.path.join(home or hermes_home(), "av-events", "job-settings.json")
     data, why = _read_json_file(path, SETTINGS_MAX_BYTES)
@@ -632,7 +632,7 @@ def quiet_delivery(home: Optional[str] = None) -> tuple[Optional[tuple[int, int]
             return None, DEFAULT_TZ, "tz"
         tz = entry["tz"]
     else:
-        tz = community_zone_name() if window is not None else box_zone(home)
+        tz = box_zone(home)
     return window or QUIET_DEFAULT_WINDOW, tz, None
 
 

@@ -44,7 +44,8 @@ import { postVillageRuntimeAllowed as postVillageAllowed, postVillageKeyForActio
  *
  * The script does every deterministic step, so the model only writes language
  * from the Script Output and never needs a tool:
- *   - the brief's delivery window, 05:00 to 11:00 IST (outside it: silent);
+ *   - the brief's delivery window, 05:00 to 11:00 in the zone Hermes fires the
+ *     box's schedules in (job-settings.ts boxZone; outside it: silent);
  *   - once per day per job: the day is marked done when the trigger wakes the
  *     model (a run that then fails loses that day; no delivery tracking);
  *     the hourly pending alert has no day mark (DAY_MARK_EXEMPT);
@@ -88,7 +89,7 @@ import { acceptLink, type BriefOpportunity, type DailyBriefContext, buildDailyBr
 import { contextInterests, contextPreferences, readContextTags } from "./context-tags";
 import { OPPORTUNITY_DELIVERY_KEY, deliveryLogChanged, pruneDeliveryLog, readDeliveryLog, recordShowings } from "./delivery-state";
 import { dropOpportunity } from "./drop-opportunity";
-import { type DueCard, pendingAlert, respondByText } from "./pending-alert";
+import { type DueCard, pendingAlert, pendingAlertZone, respondByText } from "./pending-alert";
 import { type MatchFieldReason, type MatchFieldStage, cleanMatchField, cleanName, cleanText, cleanTitle, connectionsUrl, cronScanHit, envOrDotenv, matchFieldVerdict } from "./proactive-text";
 import { type LockOptions, LockStuck, LockTimeout, releaseHeldLocks, withStateLock } from "./state-lock";
 import { writeStateFile } from "./state-file";
@@ -112,7 +113,7 @@ export function isProactiveAction(value: unknown): value is ProactiveAction {
   return typeof value === "string" && ((ACTIONS as readonly string[]).includes(value) || (TEMPLATE_ACTIONS as readonly string[]).includes(value));
 }
 
-/** The state key this trigger adds: `proactiveRuns.<action>` = the village date it last woke the model. */
+/** The state key this trigger adds: `proactiveRuns.<action>` = the date it last woke the model (dayMarkDate). */
 export const RUNS_KEY = "proactiveRuns";
 /** The trigger stops itself (silently) after this; Hermes's own script timeout is the backstop. */
 export const HARD_DEADLINE_MS = 100_000;
@@ -375,6 +376,21 @@ export function doneToday(state: Record<string, unknown>, action: AgentAction, d
 
 export function markDone(state: Record<string, unknown>, action: AgentAction, date: string): Record<string, unknown> {
   return { ...state, [RUNS_KEY]: { ...asRecord(state[RUNS_KEY]), [action]: date } };
+}
+
+/**
+ * The date a run's once-a-day mark is read and written on (doneToday, markDone): for a job with a
+ * window, the date in the window's zone (the zone deliveryFor returns, a job's own `tz` included),
+ * so a run late in its window and the next morning's run fall on two dates; for a job without one,
+ * the community date. The content's own date (the run's `date`: the brief's day and its events)
+ * stays the community date.
+ */
+export function dayMarkDate(delivery: Delivery, now: Date): string {
+  if (!delivery.window) return villageDate(now);
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", { timeZone: delivery.tz, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now).map((p) => [p.type, p.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
 /** Append one decision (codes and counts only) to triggers.jsonl. Never throws. */
@@ -839,16 +855,17 @@ export function dropView(date: string, card: BriefOpportunity): ViewResult {
  * handed over (pending-alert.ts). The prompt links only `appUrl` (the app's
  * deep link to that card, where the resident decides); `acceptUrl` (Index's
  * signed accept link, which accepts at once) is kept for completeness and is
- * not rendered. `respondBy` is the deadline's words (respondByText), or null.
+ * not rendered. `respondBy` is the deadline's words (respondByText) in `tz`,
+ * the zone the job's window is read in (pendingAlertZone), or null.
  */
-export function pendingView(cards: DueCard[], now: Date): ViewResult {
+export function pendingView(cards: DueCard[], now: Date, tz?: string): ViewResult {
   const w = new Withheld();
   const shown = cards.flatMap(({ card, opportunityId, firstSeen }) => {
     const who = person(card, w);
     if (!who) return [];
     // INDEX-COMMS A: the fixed line may name Index's headline; never the resident's intent here.
     const { match } = matchFacts(card.headline, undefined, w, { ...card, opportunityId }, { withIntent: false });
-    return [{ name: who.name, profileUrl: who.profileUrl, appUrl: appOpportunityLink(opportunityId), acceptUrl: who.messageUrl, opportunityId, firstSeen, respondBy: respondByText(card.respondBy, now), ...(match ? { match } : {}) }];
+    return [{ name: who.name, profileUrl: who.profileUrl, appUrl: appOpportunityLink(opportunityId), acceptUrl: who.messageUrl, opportunityId, firstSeen, respondBy: respondByText(card.respondBy, now, tz), ...(match ? { match } : {}) }];
   });
   return { view: shown.length > 0 ? { job: "pending-opportunity", cards: shown } : null, withheld: w.count, ...w.flagged() };
 }
@@ -971,7 +988,7 @@ async function dropAction(run: Run): Promise<Decision> {
 async function pendingAction(run: Run): Promise<Decision> {
   const result = await (run.options.pending ?? pendingAlert)({ home: run.home, stateFile: run.stateFile, now: run.now });
   if ("silent" in result) return { silent: result.reason };
-  const shown = pendingView(result.cards, run.now);
+  const shown = pendingView(result.cards, run.now, pendingAlertZone(run.home));
   const { view, withheld } = shown;
   return view ? { view, withheld, ...flagsOf(shown) } : { silent: "name-withheld", withheld, ...flagsOf(shown) };
 }
@@ -1223,7 +1240,7 @@ export function deliveryGate(delivery: Delivery, now: Date): TriggerResult | nul
  * trigger's own path (runAgentAction); the rc13 parity test calls it too.
  */
 export function windowDecision(action: AgentAction, home: string, now: Date): { delivery: Delivery; gated: TriggerResult | null } {
-  const delivery = deliveryFor(action, readJobSettings(home));
+  const delivery = deliveryFor(action, readJobSettings(home), home);
   return { delivery, gated: deliveryGate(delivery, now) };
 }
 
@@ -1237,6 +1254,7 @@ async function runAgentAction(action: AgentAction, options: ProactiveOptions): P
   const stateFile = stateFilePath(home);
   const policyKey = postVillageKeyForAction(action);
   const run: Run = { home, action, date: villageDate(now), now, options, stateFile, preview: false };
+  const markDate = dayMarkDate(delivery, now);
   let healed = false;
   const read = (): Record<string, unknown> => {
     const got = readStateHealing(stateFile, now);
@@ -1249,7 +1267,7 @@ async function runAgentAction(action: AgentAction, options: ProactiveOptions): P
       if (policyKey && !postVillageAllowed(home, policyKey)) return silent("post-village-disabled");
       // An unreadable state file is renamed aside before anything is picked or written.
       const marked = !DAY_MARK_EXEMPT.has(action);
-      if (doneToday(read(), action, run.date) && marked) return silent("done-today");
+      if (doneToday(read(), action, markDate) && marked) return silent("done-today");
       const decision = await AGENT_ACTIONS[action](run);
       if (policyKey && !postVillageAllowed(home, policyKey)) return silent("post-village-disabled");
       // DATA-487: every withheld or flagged headline this run saw, ids and codes only, whatever the run does next.
@@ -1265,7 +1283,7 @@ async function runAgentAction(action: AgentAction, options: ProactiveOptions): P
       if (marked || decision.record) {
         const latest = read();
         const recorded = decision.record ? decision.record(latest) : latest;
-        writeStateFile(stateFile, marked ? markDone(recorded, action, run.date) : recorded);
+        writeStateFile(stateFile, marked ? markDone(recorded, action, markDate) : recorded);
       }
       return { lines: [text, wakeLine(true)], exitCode: 0, woke: true, reason: "woke", ...(decision.withheld ? { withheld: decision.withheld } : {}), ...extra };
     }, options.lock);

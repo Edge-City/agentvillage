@@ -38,6 +38,7 @@ import { communityTimeZone } from "./community";
 import { callIndexTool, indexMcpUrl, toolJsonArray, toolJsonObject } from "./index-mcp";
 import { envOrDotenv } from "./proactive-text";
 import { writeStateFile } from "./state-file";
+import { zoneLabel } from "../../edgeos/scripts/events";
 
 /**
  * Resolve the Index API key.
@@ -493,14 +494,20 @@ export function villageDayBounds(date: string): { startIso: string; endIso: stri
   return { startIso: start.toISOString(), endIso: end.toISOString() };
 }
 
+/**
+ * An event's start in the community's zone, where the event happens, with that
+ * zone's label (`3:00 PM IST`; events.ts zoneLabel): a resident whose box runs
+ * on another clock still reads the venue's time, never a converted one.
+ */
 export function formatVillageTime(iso: string): string {
   const d = new Date(iso);
-  return new Intl.DateTimeFormat("en-US", {
+  const time = new Intl.DateTimeFormat("en-US", {
     timeZone: VILLAGE_TZ,
     hour: "numeric",
     minute: "2-digit",
     hour12: true,
   }).format(d);
+  return `${time} ${zoneLabel(VILLAGE_TZ, d)}`;
 }
 
 /**
