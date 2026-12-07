@@ -62,6 +62,7 @@ def the_run(marker):
 #: Each step's RUN, by a marker only it holds, in the order the build must run them.
 ORDER = [
     ("baseline", "image_hygiene.py baseline"),
+    ("no managed scope", "/etc/hermes/image-provenance.json"),
     ("user and home", "usermod -d /home/hermes hermes"),
     ("runuser and bash", "for prog in /usr/sbin/runuser /bin/bash /bin/sh"),
     ("Telegram patch", "/opt/av-box/patch_telegram_conflict.py"),
@@ -108,6 +109,37 @@ def test_every_step_fails_closed():
         lenient = [m.start() for m in re.finditer(r"\|\| echo ", args)]
         if lenient:
             assert len(lenient) == 1 and "-m compileall -q -j 0 -x '/node_modules/'" in args, i
+
+
+def test_the_base_s_etc_hermes_goes_before_anything_runs_hermes_and_hermes_is_asked_after():
+    """Hermes's managed scope is /etc/hermes whenever that directory exists; the pinned base ships it holding only
+    its provenance record, and in managed scope the approval gate's self-check refuses every install. The step keeps
+    the record under /opt/av-box (root's, 0444), removes the directory, refuses anything else found there, and ends
+    on Hermes's own get_managed_dir() answering None."""
+    i, args = the_run("/etc/hermes/image-provenance.json")
+    assert i < the_run("usermod -d /home/hermes hermes")[0] and i < the_run("/opt/av-box/patch_telegram_conflict.py")[0]
+    for line in (
+        'd=/etc/hermes;',
+        'f=/etc/hermes/image-provenance.json;',
+        'kept=/opt/av-box/hermes-image-provenance.json;',
+        '[ -d "$d" ] && [ ! -L "$d" ] || { echo hermes_managed_scope=not-a-directory; exit 1; };',
+        '[ "$(ls -A "$d")" = image-provenance.json ] || { echo hermes_managed_scope=unexpected-entries; exit 1; };',
+        '[ -f "$f" ] && [ ! -L "$f" ] || { echo hermes_managed_scope=provenance-not-a-file; exit 1; };',
+        '[ ! -e "$kept" ] && [ ! -L "$kept" ] || { echo hermes_managed_scope=kept-exists; exit 1; };',
+        'install -o root -g root -m 0444 "$f" "$kept";',
+        'cmp -s "$f" "$kept" || { echo hermes_managed_scope=copy-differs; exit 1; };',
+        'rm -f "$f"; rmdir "$d"; echo hermes_managed_scope=removed;',
+        'else echo hermes_managed_scope=absent; fi;',
+        '[ ! -e "$d" ] && [ ! -L "$d" ] || { echo hermes_managed_scope=still-there; exit 1; };',
+        '[ -z "${HERMES_MANAGED_DIR:-}" ] || { echo hermes_managed_scope=env-set; exit 1; };',
+        "/opt/hermes/.venv/bin/python -I -c 'import sys; from hermes_cli import managed_scope; "
+        "sys.exit(0 if managed_scope.get_managed_dir() is None else 1)' "
+        "|| { echo hermes_managed_scope=hermes-still-managed; exit 1; };",
+    ):
+        assert line in args, line
+    assert args.rstrip().endswith("echo hermes_managed_scope=none")
+    # Nothing after it puts the directory back: no other step names /etc/hermes.
+    assert [j for j, text in runs() if "/etc/hermes" in text] == [i]
 
 
 def test_the_shell_hooks_patch_is_judged_by_its_own_success_line():
