@@ -287,7 +287,8 @@ def test_no_event_value_is_written_into_a_shell_line():
 
 CHECKS = ["pins", "overlay_ref", "overlay_installer", "overlay_read_only", "user_hermes", "user_approvald",
           "users_differ", "bun_version", "node_version", "approval_version", "launcher", "shell_hooks_patch",
-          "telegram_patch", "hermes_cannot_write", "bun_as_hermes", "installer_import_as_hermes", "hygiene",
+          "telegram_patch", "hermes_cannot_write", "bun_as_hermes", "installer_import_as_hermes", "hermes_not_managed",
+          "hygiene",
           "start_hold", "start_running", "start_community_file", "start_policy_file", "start_pidfile", "start_home",
           "start_agent_env_on_volume", "start_no_listener", "start_stop", "start_without_community"]
 
@@ -424,6 +425,43 @@ def test_the_root_file_judge_runs(tmp_path):
     (tmp_path / "f").write_text("x\n")
     if os.getuid() != 0:
         assert judge(tmp_path / "f", "x").startswith("owner ")
+
+
+NOT_MANAGED_PY = re.search(r"^NOT_MANAGED_PY='(.*?)'$", CHECK.read_text(), re.M | re.S)[1]
+
+
+def test_the_managed_scope_judge_runs(tmp_path):
+    """The script's in-image judge of Hermes's managed scope, run here on a folder of its own for /etc/hermes and a
+    stand-in hermes_cli (Hermes's interpreter is not here): ok only with the folder absent and get_managed_dir() None."""
+    def judge(scope, answer):
+        root = tmp_path / ("root-%s" % answer)
+        (root / "hermes_cli").mkdir(parents=True, exist_ok=True)
+        (root / "hermes_cli" / "__init__.py").write_text("")
+        (root / "hermes_cli" / "managed_scope.py").write_text("def get_managed_dir():\n    return %r\n" % answer)
+        code = "import sys; sys.path.insert(0, %r)\n" % str(root) + NOT_MANAGED_PY
+        proc = subprocess.run([sys.executable, "-I", "-c", code, str(scope)], capture_output=True, text=True, timeout=30)
+        assert proc.returncode == 0, proc.stderr
+        return proc.stdout.strip()
+
+    scope = tmp_path / "etc-hermes"
+    assert judge(scope, None) == "ok"
+    assert judge(scope, "/etc/elsewhere") == "Hermes answers managed scope /etc/elsewhere"
+    scope.mkdir()
+    (scope / "image-provenance.json").write_text("{}\n")
+    assert judge(scope, None) == "%s exists: Hermes reads it as a managed scope" % scope
+    (scope / "image-provenance.json").unlink()
+    scope.rmdir()
+    scope.symlink_to(tmp_path / "nowhere")  # a dangling link is still there
+    assert judge(scope, None).endswith("exists: Hermes reads it as a managed scope")
+
+
+def test_the_managed_scope_check_runs_as_hermes_on_hermes_interpreter_against_etc_hermes():
+    text = CHECK.read_text()
+    assert 'as_user hermes /opt/hermes/.venv/bin/python -I -c "$NOT_MANAGED_PY" /etc/hermes' in text
+    assert "from hermes_cli import managed_scope" in NOT_MANAGED_PY and "get_managed_dir()" in NOT_MANAGED_PY
+    # The directory the Dockerfile removes is the one the check looks for, and the one Hermes defaults to.
+    _, args = image_build.the_run("/etc/hermes/image-provenance.json")
+    assert "d=/etc/hermes;" in args
 
 
 SUPERVISOR_PID_PY = re.search(r"^SUPERVISOR_PID_PY='(.*?)'$", CHECK.read_text(), re.M | re.S)[1]
@@ -622,6 +660,25 @@ def inside(user, workdir, rest):
         if not need <= set(rest[3:]):
             out("missing folders\ncontrol hermes\n")
         out(("writable /opt/node\n" if "writable" in faults else "") + "control hermes\n")
+    if entry == "/opt/hermes/.venv/bin/python" and rest[:2] == ["-I", "-c"] and rest[3:] == ["/etc/hermes"]:
+        # The script's own judge, run here as Hermes's interpreter would run it, as hermes: on a folder of the fake's
+        # own for /etc/hermes (present under `etc_hermes`), with a stand-in hermes_cli whose get_managed_dir answers
+        # None, or a scope under `managed_dir` (as HERMES_MANAGED_DIR would make it).
+        if user != "hermes":
+            fail(1, "fake docker: the managed-scope judge runs as hermes")
+        pkg = os.path.join(state, "hermes-root", "hermes_cli")
+        os.makedirs(pkg, exist_ok=True)
+        open(os.path.join(pkg, "__init__.py"), "w").close()
+        with open(os.path.join(pkg, "managed_scope.py"), "w") as handle:
+            handle.write("def get_managed_dir():\n    return %r\n" % ("/etc/elsewhere" if "managed_dir" in faults else None))
+        etc = os.path.join(state, "etc-hermes")
+        if "etc_hermes" in faults:
+            os.makedirs(etc, exist_ok=True)
+        code = "import sys; sys.path.insert(0, %r)\n" % os.path.dirname(pkg) + rest[2]
+        judged = subprocess.run([sys.executable, "-I", "-c", code, etc], capture_output=True, text=True, timeout=30)
+        sys.stdout.write(judged.stdout)
+        sys.stderr.write(judged.stderr)
+        sys.exit(judged.returncode)
     if (entry == "/usr/bin/python3" and user == "0:0" and rest == ["-I", "/opt/av-box/build/image_hygiene.py",
             "check", "/opt/av-box/build/baseline.json", "--hermes-patched"]):
         out("image_hygiene=dirty\n" if "hygiene" in faults else "image_hygiene=clean\n", 1 if "hygiene" in faults else 0)
@@ -882,6 +939,8 @@ FAULTS = [
     ("writable", {"hermes_cannot_write"}),
     ("bun_as_hermes", {"bun_as_hermes"}),
     ("installer", {"installer_import_as_hermes"}),
+    ("etc_hermes", {"hermes_not_managed"}),  # the base's /etc/hermes left in the image
+    ("managed_dir", {"hermes_not_managed"}),  # no /etc/hermes, but Hermes still answers a managed scope
     ("hygiene", {"hygiene"}),
     ("hold_word", {"start_hold"}),  # up, but never the HOLD line: the wait runs out (30 s)
     # Says HOLD, then is gone: not running, and every docker exec into it and its stop's exit code go with it.

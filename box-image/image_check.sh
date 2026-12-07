@@ -171,6 +171,22 @@ SHELL_HOOKS_MARKER='approval.md patch (DATA-228): a non-zero exit without a bloc
 TELEGRAM_MARKER='agentvillage overlay patch'
 TELEGRAM_UPSTREAM_FIXED='await self._start_polling_once(app, drop_pending_updates=False, error_callback=self._polling_error_callback_ref)'
 
+# No Hermes managed scope, run by Hermes's interpreter on <dir> (/etc/hermes in the image; a test runs it on a folder of
+# its own): <dir> absent (Hermes's default scope directory, a scope whenever it exists), and Hermes's own
+# get_managed_dir() answering None (it also honours HERMES_MANAGED_DIR). Prints `ok` or what is wrong.
+NOT_MANAGED_PY='import os, sys
+path = sys.argv[1]
+try:
+    os.lstat(path)
+except FileNotFoundError:
+    pass
+else:
+    print("%s exists: Hermes reads it as a managed scope" % path)
+    sys.exit(0)
+from hermes_cli import managed_scope
+found = managed_scope.get_managed_dir()
+print("ok" if found is None else "Hermes answers managed scope %s" % found)'
+
 # THE START's values: a community pair of the right shapes (test values), sleep mode on, one job enabled; and the
 # exact bytes the supervisor writes for them (a test holds both equal to supervisor.py's own output).
 START_AUDIENCE='agentvillage/imagecheck'
@@ -377,6 +393,15 @@ if in_image --user hermes --workdir /opt/av-box/overlay --entrypoint /opt/av-box
   ok installer_import_as_hermes
 else
   failed installer_import_as_hermes "bun --no-env-file install/config.ts as hermes failed: $(err_tail)"
+fi
+
+# No Hermes managed scope (the Dockerfile's /etc/hermes step): asked as hermes, the agent the install and the
+# approval check run as, by Hermes's own interpreter and code (NOT_MANAGED_PY): /etc/hermes is absent and
+# managed_scope.get_managed_dir() answers None. In managed scope the approval gate's self-check refuses every install.
+if word=$(as_user hermes /opt/hermes/.venv/bin/python -I -c "$NOT_MANAGED_PY" /etc/hermes 2>"$work/err"); then
+  if [ "$word" = ok ]; then ok hermes_not_managed; else failed hermes_not_managed "$word"; fi
+else
+  failed hermes_not_managed "Hermes's interpreter did not answer as hermes: $(err_tail)"
 fi
 
 # The build's last step again, in the finished image: the same line (a test holds it equal to the Dockerfile's).

@@ -52,6 +52,40 @@ RUN set -eu; \
     /usr/bin/python3 -I /opt/av-box/build/check_pins.py /opt/av-box/pins.env --image "$HERMES_IMAGE"; \
     /usr/bin/python3 -I /opt/av-box/build/image_hygiene.py baseline /opt/av-box/build/baseline.json
 
+# No Hermes managed scope. Hermes's managed scope (hermes_cli/managed_scope.py get_managed_dir) is /etc/hermes whenever
+# that directory exists, whether or not it holds a config.yaml or a .env; the pinned base ships the directory with
+# one file in it, its build's provenance record (image-provenance.json). A box on that base is in managed scope, so
+# the approval gate's live self-check (skills/approval/scripts/live_selfcheck.py) reports `hermes-managed-scope` and
+# the installer refuses the gate: every install on the image fails, and so does `install_approval.ts --check`.
+# This step, as root, before anything else runs Hermes: the build fails unless /etc/hermes is a real directory
+# holding exactly that one regular file (anything else there is a scope this build was not reviewed against); the
+# file moves to /opt/av-box/hermes-image-provenance.json (root's, 0444), for the record, and the directory goes.
+# Hermes reads the record only to refuse an in-place `hermes update` (hermes_cli/update_contract.py), and still
+# refuses without it: the base's own /opt/hermes/.install_method stamp says `docker`. A base without /etc/hermes
+# passes as `absent`. Either way the step ends by asking Hermes's own code, which must answer no managed scope.
+RUN set -eu; \
+    d=/etc/hermes; \
+    f=/etc/hermes/image-provenance.json; \
+    kept=/opt/av-box/hermes-image-provenance.json; \
+    if [ -e "$d" ] || [ -L "$d" ]; then \
+      [ -d "$d" ] && [ ! -L "$d" ] || { echo hermes_managed_scope=not-a-directory; exit 1; }; \
+      [ "$(ls -A "$d")" = image-provenance.json ] || { echo hermes_managed_scope=unexpected-entries; exit 1; }; \
+      [ -f "$f" ] && [ ! -L "$f" ] || { echo hermes_managed_scope=provenance-not-a-file; exit 1; }; \
+      [ ! -e "$kept" ] && [ ! -L "$kept" ] || { echo hermes_managed_scope=kept-exists; exit 1; }; \
+      install -o root -g root -m 0444 "$f" "$kept"; \
+      cmp -s "$f" "$kept" || { echo hermes_managed_scope=copy-differs; exit 1; }; \
+      rm -f "$f"; \
+      rmdir "$d"; \
+      echo hermes_managed_scope=removed; \
+    else \
+      echo hermes_managed_scope=absent; \
+    fi; \
+    [ ! -e "$d" ] && [ ! -L "$d" ] || { echo hermes_managed_scope=still-there; exit 1; }; \
+    [ -z "${HERMES_MANAGED_DIR:-}" ] || { echo hermes_managed_scope=env-set; exit 1; }; \
+    /opt/hermes/.venv/bin/python -I -c 'import sys; from hermes_cli import managed_scope; sys.exit(0 if managed_scope.get_managed_dir() is None else 1)' \
+      || { echo hermes_managed_scope=hermes-still-managed; exit 1; }; \
+    echo hermes_managed_scope=none
+
 # The non-root user Hermes runs as, and its home: /home/hermes on every host, as on Railway (lead ruling on ov#647
 # review N1). A base image that already has the user keeps its uid. The pinned Hermes base has
 # `hermes:x:10000:10000::/opt/data:/bin/sh`: its home was /opt/data, the base's HERMES_HOME volume, which the build
