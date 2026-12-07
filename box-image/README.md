@@ -117,17 +117,25 @@ build on anything unexpected. In order:
 1. `/opt/av-box` made root's; the supervisor's interpreter checked; the pins checked, and `HERMES_IMAGE` held to
    them (exactly the pinned repository and digest); the base's setuid, setgid and file-capability files recorded
    (`image_hygiene.py baseline`).
-2. The user `hermes` and its home, as B1 made them.
-3. `exec_programs`: `/usr/sbin/runuser`, `/bin/bash` (the control plane's host exec runs `runuser -u hermes --
+2. `hermes_managed_scope`: no Hermes managed scope. Hermes reads `/etc/hermes` as its managed scope whenever that
+   directory exists (`hermes_cli/managed_scope.py` `get_managed_dir`), and in managed scope the approval gate's
+   live self-check refuses the install (`hermes-managed-scope`). The pinned base ships `/etc/hermes` holding only
+   its provenance record, `image-provenance.json`: the build refuses anything else there, moves that file to
+   `/opt/av-box/hermes-image-provenance.json` (root's, 0444), removes the directory, and passes only when Hermes's
+   own `get_managed_dir()` answers None (`absent` for a base without it). Hermes reads the record only to refuse an
+   in-place `hermes update`, which it still refuses without it (the base's `/opt/hermes/.install_method` says
+   `docker`). The image check asks again as `hermes`: `hermes_not_managed`.
+3. The user `hermes` and its home, as B1 made them.
+4. `exec_programs`: `/usr/sbin/runuser`, `/bin/bash` (the control plane's host exec runs `runuser -u hermes --
    bash`) and `/bin/sh` (approvald's loop) are on the base, and each resolved file and every folder above it is
    root's and not writable by group or other.
-4. `telegram_conflict_patch`, then `shell_hooks_patch`, both as root, against the checkout Hermes's own Python
+5. `telegram_conflict_patch`, then `shell_hooks_patch`, both as root, against the checkout Hermes's own Python
    finds (the folder above `hermes_cli`).
-5. `hermes_bytecode`: a lenient pass over the whole checkout and venv (as the control plane's checkpoint build,
+6. `hermes_bytecode`: a lenient pass over the whole checkout and venv (as the control plane's checkpoint build,
    which ignores files that do not compile, such as test fixtures), then a strict pass: Hermes's `agent`,
    `gateway` and `hermes_cli` packages and both patched files must compile.
-6. `build_packages`: the distribution packages above.
-7. `bun_install`, `node_install`, `approval_md_install`, as the checkpoint build installs each: checksum before
+7. `build_packages`: the distribution packages above.
+8. `bun_install`, `node_install`, `approval_md_install`, as the checkpoint build installs each: checksum before
    use, root-owned trees, versions read back. x86_64 only (`arch-unsupported` otherwise). Unlike the checkpoint
    build, the image's Node never replaces the base's: a base with `/opt/node` is refused, and a
    `/usr/local/bin/node`, `npm` or `npx` the base has is kept (`node_install: the base's /usr/local/bin/<name> is
@@ -154,14 +162,14 @@ build on anything unexpected. In order:
    - **Wrapper:** `/usr/local/bin/approval` is
    written as a wrapper (`#!/bin/sh`, then `exec /opt/node/bin/node <the bin script> "$@"`): no PATH lookup, no
    `env node`. The build refuses an `approval` command the base already has.
-8. `approvald_user`: uid 10001 exactly; refused if that uid is someone else's, if `hermes` holds it, or if an
+9. `approvald_user`: uid 10001 exactly; refused if that uid is someone else's, if `hermes` holds it, or if an
    existing `approvald` has another uid, group or shell.
-9. `approvald_launcher`, then `approval_md_capabilities`: `approval up --help` and `serve --help`, run as
-   `approvald` from an empty environment, name every flag the launcher passes, and `serve` takes `unix:<path>`.
-10. `overlay`: the context at `/opt/av-box/overlay`, `bun install --frozen-lockfile --production` there as root,
+10. `approvald_launcher`, then `approval_md_capabilities`: `approval up --help` and `serve --help`, run as
+    `approvald` from an empty environment, name every flag the launcher passes, and `serve` takes `unix:<path>`.
+11. `overlay`: the context at `/opt/av-box/overlay`, `bun install --frozen-lockfile --production` there as root,
     the tree made root's and not writable by group or other, `OVERLAY_REF` (required, 40 hex) written to
     `/opt/av-box/OVERLAY_REF` (root's, 0644, one line).
-11. `image_hygiene`: last (`image_hygiene.py` lists each finding): `check /opt/av-box/build/baseline.json
+12. `image_hygiene`: last (`image_hygiene.py` lists each finding): `check /opt/av-box/build/baseline.json
     --hermes-patched`, where `--hermes-patched` has the script ask Hermes's own interpreter for the two patched
     files, as the patch steps find them. The image check runs the same line in the finished image.
 
@@ -650,6 +658,9 @@ patches fitting and the shell_hooks patch's probe, better-sqlite3 compiling, app
   `/opt/av-box/overlay`, with no network, `bun --no-env-file install/config.ts`, a module of constants and imports
   only, which loads `yaml` from the build's `node_modules` and the overlay's own modules: the tree the control
   plane runs resolves offline.
+- `hermes_not_managed`: as `hermes`, Hermes's own interpreter finds no `/etc/hermes` and its
+  `managed_scope.get_managed_dir()` answers None. In managed scope the approval gate's self-check refuses every
+  install and every `install_approval.ts --check` (build step 2 above).
 - `hygiene`: the build's last step again in the finished image, the same line
   (`image_hygiene.py check /opt/av-box/build/baseline.json --hermes-patched`; a test holds the two equal).
 - **The start**, the supervisor's first real run, as the control plane would start a fresh box, with no capability
@@ -710,8 +721,8 @@ result on every run, so two kinds of item are shown each time it is green.
 - **The checks it names**, in a container with no network: `pins`, `overlay_ref`, `overlay_installer`,
   `overlay_read_only`, `user_hermes`, `user_approvald` (uid 10001), `users_differ`, `bun_version`,
   `node_version`, `approval_version` (as `approvald`), `launcher`, `shell_hooks_patch`, `telegram_patch`,
-  `hermes_cannot_write`, `bun_as_hermes`, `installer_import_as_hermes`, `hygiene`; and the supervisor's first
-  start on an empty volume, which reaches HOLD and goes no further: `start_hold`, `start_running`,
+  `hermes_cannot_write`, `bun_as_hermes`, `installer_import_as_hermes`, `hermes_not_managed`, `hygiene`; and the
+  supervisor's first start on an empty volume, which reaches HOLD and goes no further: `start_hold`, `start_running`,
   `start_community_file`, `start_policy_file`, `start_pidfile` (in HOLD, where the go signal is read),
   `start_home` (on Docker's empty volume, `hermes` 0700 after the
   hand-over), `start_agent_env_on_volume`, `start_no_listener` (in HOLD, where only the supervisor runs),
@@ -745,6 +756,9 @@ Each item below says which of the two it is, or what is still open.
   `/home/hermes` (`user_hermes`). That `hermes` keeps 10000 is not checked by number.
 - Bun as `hermes` from the read-only `/opt/av-box/overlay`: `bun_as_hermes`, and `installer_import_as_hermes`
   (the installer's module graph resolves offline). A full installer run is not done: it installs.
+- No Hermes managed scope (the base's `/etc/hermes` gone, Hermes's own `get_managed_dir()` None as `hermes`): the
+  build's step 2 and `hermes_not_managed`. The approval gate's live self-check itself needs a provisioned box: a
+  full install, as the control plane runs it, on a fresh volume.
 - The hygiene sweep on the real tree: the build's last step and `hygiene`. Its time on the real root filesystem
   is in the build log.
 - The image's size, with the compilers kept: the job summary.
