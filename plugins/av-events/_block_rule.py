@@ -10,7 +10,7 @@ the box. This module reads two ids out of it and nothing else:
 
 - `block_class`: the gate's refusal code. approval.md's hook writes every
   Hermes refusal as `<code>: <detail>` (`src/cli/hook.ts` `deny()`, at
-  approval-md v0.4.8 and v0.4.9), and every code it writes starts `hook-`
+  approval-md v0.4.8 to v0.4.10), and every code it writes starts `hook-`
   (`HOOK_DENY_CODES`, plus `hook-interrupted` and, from v0.4.9,
   `hook-window-guarded-write`). `hook-gate-refused` is a
   family, written `hook-gate-refused:<gate code>`; only the family name is
@@ -82,7 +82,7 @@ _AV_APPROVAL_UNVERIFIED = re.compile(
     r"pre_tool_call plugin callback \S+ raised GateUnverified: av-approval: gate unverified \(.+\)", re.DOTALL
 )
 
-# --- hook-sandbox-required (approval-md src/cli/hook.ts `sandboxRequirement`, v0.4.8 and v0.4.9) ---
+# --- hook-sandbox-required (approval-md src/cli/hook.ts `sandboxRequirement`, v0.4.8 to v0.4.10) ---
 
 SANDBOX_CLASS = "hook-sandbox-required"
 SANDBOX_HEAD = (
