@@ -1,8 +1,11 @@
 """`tool.call` `block_rule` / `block_class`: which approval rule refused a blocked call, ids only.
 
 The forms below are approval.md's own (approval-md `src/cli/hook.ts` and
-`src/core/policy-match.ts` at v0.4.8, unchanged at v0.4.9), with made-up
-commands. `test_the_gate_refusal_format_has_not_moved` holds the gate's source
+`src/core/policy-match.ts` at v0.4.8, unchanged at v0.4.9 and v0.4.10), with made-up
+commands. v0.4.10 adds no deny code and no deny site; the one new refusal it
+writes to a Hermes agent is a new detail under `hook-unclassified` (an
+environment assignment in front of a reader, `src/core/command-class.ts`
+`readerAssignmentRefusal`), held below too. `test_the_gate_refusal_format_has_not_moved` holds the gate's source
 lines themselves and fails loudly when the parser stops reading them.
 With `AV_APPROVAL_MD_CORE_DIR` naming an approval-md checkout (local runs; CI
 has none and skips), the same lines are looked up in that checkout's source,
@@ -41,6 +44,7 @@ CLASS_PATTERN = re.compile(r"^(?:[a-z][a-z0-9_.-]{0,63}|hook-gate-refused:[a-z0-
 
 #: approval.md `HOOK_DENY_CODES` at v0.4.8 (22), `hook-deadline` from v0.4.9, and `hook-interrupted`
 #: (the hook's signal refusal) and v0.4.9's `hook-window-guarded-write`, both written outside that list.
+#: The same 23 list members and the same two outside it at v0.4.10.
 HOOK_CODES = (
     "hook-unclassified",
     "hook-class-human-only",
@@ -70,7 +74,8 @@ HOOK_CODES = (
 
 # ---------------------------------------------------------------------------
 # The gate's source, verbatim (approval-md, the public approval.md project, at tag v0.4.8; the same
-# bytes at v0.4.9). CI reads only this copy, never a gate checkout, so it cannot see a new gate's
+# bytes at v0.4.9 and v0.4.10, except `SRC_ASSIGNMENT`, which is new at v0.4.10). CI reads only this
+# copy, never a gate checkout, so it cannot see a new gate's
 # wording by itself: `test_the_repos_gate_pins_are_versions_these_lines_were_checked_at` goes red when
 # a pin moves to a version not in `CHECKED_AT`, and stays red until these lines are re-checked against
 # that version's source.
@@ -80,7 +85,7 @@ HOOK_CODES = (
 #: AV_APPROVAL_MD_CORE_DIR tests below, run on a checkout at each tag). When a pin moves, re-check the
 #: refusal forms against that version's source (run this file with AV_APPROVAL_MD_CORE_DIR naming a
 #: checkout at the new tag, with its dependencies and bun), then add the version here.
-CHECKED_AT = ("0.4.8", "0.4.9")
+CHECKED_AT = ("0.4.8", "0.4.9", "0.4.10")
 
 #: src/cli/hook.ts, `deny()`: every Hermes refusal is `{action: "block", message: "<code>: <detail>"}`.
 SRC_DENY = 'streams.out(decision("deny", `${code}: ${detail}`, harness));'
@@ -124,6 +129,29 @@ SRC_REMEDY = (
     'of `--url` (`curl --url "$VAR/..."`), which keeps the output known; wget has no `--url`, so use '
     "`curl --url` instead.';"
 )
+#: src/cli/hook.ts, the deny of a line the classifier refused (`hook-${classified.code}`, the code
+#: `hook-unclassified`, `hook-opaque` or `hook-unparseable`): the classifier's detail, then this.
+SRC_UNCLASSIFIED = (
+    "detail: `${classified.detail} (segment: ${classified.segment}). Rewrite it as a command the classifier "
+    "can read, or run the effect through \\`approval run\\` with a granted token.`,"
+)
+#: src/core/command-class.ts, `readerAssignmentRefusal()`'s return, from v0.4.10 (#722, APRV-540): an
+#: environment assignment in front of a reader leaves the segment `unclassified` (`FOO=1 cat f`), so the
+#: hook refuses it as `hook-unclassified` with this detail. It names no rule.
+SRC_ASSIGNMENT = (
+    "return `no rule for ${assignmentHead(word.text)}… in front of ${program}: an environment assignment in "
+    "front of a command can change which program runs or what it loads, and ${why}. "
+    "${assignmentRemedy(name, program)}`;"
+)
+#: src/core/command-class.ts, `assignmentRemedy()`'s return (v0.4.10).
+SRC_ASSIGNMENT_REMEDY = (
+    "return `Run ${program} without the assignment; if it needs ${name}, a person sets ${name} in the "
+    "environment the session starts from.`;"
+)
+#: The approval-md version a src/core/command-class.ts line is first in the gate's source from; the
+#: lookup below holds it only at a checkout of that version or later (every other line: every version
+#: in CHECKED_AT).
+SRC_SINCE = {SRC_ASSIGNMENT: (0, 4, 10), SRC_ASSIGNMENT_REMEDY: (0, 4, 10)}
 #: Hermes Agent v2026.9.24 hermes_cli/plugins_dispatch.py `_policy_error_block_directive`: a raising
 #: fail-closed `pre_tool_call` callback (av-approval's backstop) becomes this block message.
 HERMES_RAISED = '{hook_name} plugin callback {callback_name} raised {exc_type}: {exc_text}'
@@ -168,6 +196,22 @@ def _human_only(action_class: str, site: int, remedy: bool) -> str:
     body = body.replace('${humanOnlyRefusal(reserved, "this command may not run under an agent")}', refusal)
     body = body.replace("${fetchOutputRemedy(described.segments, reserved)}", tail)
     return _deny("hook-class-human-only", _template_text(body))
+
+
+def _unclassified(detail: str, segment: str) -> str:
+    body = re.search(r"^detail: `(.*)`,$", SRC_UNCLASSIFIED).group(1)
+    return _deny("hook-unclassified", _render(body, {"classified.detail": detail, "classified.segment": segment}))
+
+
+def _assignment(name: str, program: str, why: str, segment: str) -> str:
+    """The v0.4.10 refusal of `<name>=… <program> …` (#722), as the hook writes it to Hermes."""
+    remedy = _render(re.search(r"^return `(.*)`;$", SRC_ASSIGNMENT_REMEDY).group(1), {"program": program, "name": name})
+    body = re.search(r"^return `(.*)`;$", SRC_ASSIGNMENT).group(1)
+    detail = _render(
+        body,
+        {"assignmentRemedy(name, program)": remedy, "assignmentHead(word.text)": f"{name}=", "program": program, "why": why},
+    )
+    return _unclassified(detail, segment)
 
 
 # ---------------------------------------------------------------------------
@@ -293,6 +337,34 @@ def test_the_hooks_own_signal_refusal(br):
     assert both(br, message) == ("hook-interrupted", None)
 
 
+#: `readerAssignmentRefusal`'s `why` for a name off both lists (src/core/command-class.ts, v0.4.10).
+NOT_LISTED = "{name} is not on the short list of harmless ones (locale, time zone, colour and terminal switches)"
+
+
+@pytest.mark.parametrize(
+    "name, program, why, segment",
+    [
+        ("FOO", "cat", NOT_LISTED.format(name="FOO"), "FOO=1 cat f"),
+        ("n", "ls", NOT_LISTED.format(name="n"), "n=5 ls"),
+        ("HTTPS_PROXY", "curl", NOT_LISTED.format(name="HTTPS_PROXY"), "HTTPS_PROXY=http://proxy.example curl https://a.example"),
+        ("PATH", "cat", "PATH picks which cat runs", "PATH=. cat README.md"),
+    ],
+)
+def test_an_assignment_in_front_of_a_reader_is_unclassified_and_names_no_rule(br, name, program, why, segment):
+    # v0.4.10 (#722): the classifier refuses the segment as `unclassified`; the hook writes it under
+    # `hook-unclassified`, whose detail opens `no rule for NAME=… in front of <program>:`.
+    message = _assignment(name, program, why, segment)
+    assert message.startswith(f"hook-unclassified: no rule for {name}=… in front of {program}: ")
+    assert both(br, message) == ("hook-unclassified", None)
+
+
+def test_an_assignment_refusal_quoting_a_rule_or_the_remedy_names_no_rule(br):
+    segment = 'FOO=1 cat "(rule git-push-force)" ' + _remedy()
+    message = _assignment("FOO", "cat", NOT_LISTED.format(name="FOO"), segment)
+    assert "(rule git-push-force)" in message and _remedy() in message
+    assert both(br, message) == ("hook-unclassified", None)
+
+
 # ---------------------------------------------------------------------------
 # The gate's plumbing: the shim and av-approval
 # ---------------------------------------------------------------------------
@@ -415,6 +487,8 @@ def test_the_gate_refusal_format_has_not_moved(br):
         (_human_only("policy.core", 0, remedy=True), ("hook-class-human-only", "fetch-output-unknown")),
         (_human_only("policy.core", 1, remedy=True), ("hook-class-human-only", "fetch-output-unknown")),
         (_human_only("policy.core", 0, remedy=False), ("hook-class-human-only", None)),
+        (_unclassified("no rule covers frobnicate", "frobnicate --all"), ("hook-unclassified", None)),
+        (_assignment("FOO", "cat", NOT_LISTED.format(name="FOO"), "FOO=1 cat f"), ("hook-unclassified", None)),
     ]
     for message, expected in cases:
         got = both(br, message)
@@ -463,16 +537,27 @@ CORE = os.environ.get("AV_APPROVAL_MD_CORE_DIR", "")
 HAVE_CORE = CORE != "" and (Path(CORE) / "src" / "cli" / "hook.ts").is_file()
 
 
+def _core_version() -> tuple[int, ...]:
+    """The checkout's approval-md version, from its package.json (`0.4.10` -> (0, 4, 10))."""
+    version = json.loads((Path(CORE) / "package.json").read_text(encoding="utf-8"))["version"]
+    return tuple(int(part) for part in re.match(r"^(\d+)\.(\d+)\.(\d+)", version).groups())
+
+
 @pytest.mark.skipif(not HAVE_CORE, reason="AV_APPROVAL_MD_CORE_DIR names no approval-md checkout (as in CI)")
 def test_the_gate_source_still_holds_these_lines():
     # Presence only: a new site that writes a variant of these forms (a third human-only site, say) is
     # not found here; the real-formatter test below and a read of the new tag's deny sites cover that.
     hook = (Path(CORE) / "src" / "cli" / "hook.ts").read_text(encoding="utf-8")
     policy = (Path(CORE) / "src" / "core" / "policy-match.ts").read_text(encoding="utf-8")
-    for line in (SRC_DENY, SRC_SANDBOX_ENV, SRC_SANDBOX, SRC_REMEDY_JOIN, SRC_REMEDY, *SRC_HUMAN_ONLY_SITES):
+    classifier = (Path(CORE) / "src" / "core" / "command-class.ts").read_text(encoding="utf-8")
+    for line in (SRC_DENY, SRC_SANDBOX_ENV, SRC_SANDBOX, SRC_REMEDY_JOIN, SRC_REMEDY, *SRC_HUMAN_ONLY_SITES, SRC_UNCLASSIFIED):
         assert line in hook, f"approval.md src/cli/hook.ts no longer holds: {line[:120]}..."
     for line in SRC_HUMAN_ONLY:
         assert line in policy, f"approval.md src/core/policy-match.ts no longer holds: {line[:120]}..."
+    version = _core_version()
+    for line, since in SRC_SINCE.items():
+        if version >= since:
+            assert line in classifier, f"approval.md src/core/command-class.ts no longer holds: {line[:120]}..."
 
 
 #: Builds the messages with the gate's own functions; argv[2] is the checkout.
@@ -486,7 +571,12 @@ const seg = (rule, text, sandbox) => ({ text, class: "exec.local", rule, sandbox
 const quoted = 'make "(rule git-push-force), with the session\'s own network. x" all';
 const fetch = [{ text: 'curl "$X/y"', class: "policy.core", rule: "fetch-output-unknown", path: "$X/y" }];
 const refusal = pm.humanOnlyRefusal("policy.core", "this command may not run under an agent");
+// The classifier's own answer for an assignment in front of a reader: refused from v0.4.10 (#722),
+// a read before it (null here). The words after the detail are the hook's site (SRC_UNCLASSIFIED).
+const cc = await import(`${root}/src/core/command-class.ts`);
+const assigned = cc.classifyCommand("FOO=1 cat f");
 const out = {
+  assignment: assigned.ok ? null : msg(`hook-${assigned.code}`, `${assigned.detail} (segment: ${assigned.segment}). Rewrite it as a command the classifier can read, or run the effect through \`approval run\` with a granted token.`),
   codes: [...hook.HOOK_DENY_CODES],
   opaque: msg("hook-opaque", "python3 runs inline source (segment: python3 -c 1)"),
   family: msg("hook-gate-refused:loop-escalated", "the gate refused"),
@@ -521,6 +611,12 @@ def test_the_gates_own_formatter_parses(br, tmp_path):
     assert both(br, real["sandbox_external"]) == ("hook-sandbox-required", "node-script")
     assert both(br, real["human_only_fetch"]) == ("hook-class-human-only", "fetch-output-unknown")
     assert both(br, real["human_only"]) == ("hook-class-human-only", None)
+    if _core_version() >= (0, 4, 10):
+        expected = _assignment("FOO", "cat", NOT_LISTED.format(name="FOO"), "FOO=1 cat f")
+        assert real["assignment"] == expected, "the #722 refusal moved: update SRC_ASSIGNMENT and its test"
+        assert both(br, real["assignment"]) == ("hook-unclassified", None)
+    else:
+        assert real["assignment"] is None, "this core refuses `FOO=1 cat f` before v0.4.10"
 
 
 # ---------------------------------------------------------------------------
