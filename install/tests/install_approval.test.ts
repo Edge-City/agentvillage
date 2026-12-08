@@ -437,7 +437,8 @@ describe("installing the gate", () => {
       "HERMES_ACCEPT_HOOKS=1",
       "APPROVAL_HOOK_URL_ENV=AV_APPROVAL_URL",
       "APPROVAL_HOOK_TOKEN_ENV=AV_APPROVAL_TOKEN",
-      "APPROVAL_HOOK_WAIT_S=280",
+      "APPROVAL_HOOK_WAIT_S=235",
+      "APPROVAL_HOOK_MAX_TIME=60",
       `AV_APPROVAL_TOKEN=${TOKEN}`,
       "AV_EVENTS_TOKEN=keep-me",
     ]) {
@@ -465,6 +466,7 @@ describe("installing the gate", () => {
           APPROVAL_HOOK_URL_ENV: { present: false },
           APPROVAL_HOOK_TOKEN_ENV: { present: false },
           APPROVAL_HOOK_WAIT_S: { present: false },
+          APPROVAL_HOOK_MAX_TIME: { present: false },
         },
       },
       shim_sha256: createHash("sha256").update(readFileSync(SHIM_SOURCE)).digest("hex"),
@@ -1103,13 +1105,34 @@ describe("static self-check: named reasons", () => {
     const text = readFileSync(envPath, "utf8")
       .replace(`AV_APPROVAL_TOKEN=${TOKEN}\n`, "")
       .replace("APPROVAL_HOOK_URL_ENV=AV_APPROVAL_URL", "APPROVAL_HOOK_URL_ENV=HOSTED_DOGFOOD_FACADE_URL")
-      .replace("APPROVAL_HOOK_WAIT_S=280", "APPROVAL_HOOK_WAIT_S=300");
+      .replace("APPROVAL_HOOK_WAIT_S=235", "APPROVAL_HOOK_WAIT_S=300");
     writeFileSync(envPath, text);
     expect(approvalProblems(o)).toEqual([
       "env-unresolvable:HOSTED_DOGFOOD_FACADE_URL",
       "env-unresolvable:AV_APPROVAL_TOKEN",
       "wait-window-invalid",
     ]);
+  });
+
+  test("a per-post limit that is missing, not a whole number from 1 to 60, or not under the wait window is named", () => {
+    const { home, o } = installed();
+    const envPath = join(home, ".env");
+    const installedText = readFileSync(envPath, "utf8");
+    expect(installedText.split("\n")).toContain("APPROVAL_HOOK_MAX_TIME=60");
+    const withLimit = (line: string | null, wait = "235") => {
+      const swapped = installedText
+        .replace("APPROVAL_HOOK_MAX_TIME=60\n", line === null ? "" : `${line}\n`)
+        .replace("APPROVAL_HOOK_WAIT_S=235", `APPROVAL_HOOK_WAIT_S=${wait}`);
+      writeFileSync(envPath, swapped);
+      return approvalProblems(o);
+    };
+    for (const line of [null, "APPROVAL_HOOK_MAX_TIME=", "APPROVAL_HOOK_MAX_TIME=abc", "APPROVAL_HOOK_MAX_TIME=0", "APPROVAL_HOOK_MAX_TIME=61", "APPROVAL_HOOK_MAX_TIME=2.5"]) {
+      expect([line, withLimit(line)]).toEqual([line, ["max-time-invalid"]]);
+    }
+    // At or above the window, no post is ever re-asked.
+    expect(withLimit("APPROVAL_HOOK_MAX_TIME=60", "60")).toEqual(["max-time-invalid"]);
+    expect(withLimit("APPROVAL_HOOK_MAX_TIME=25", "280")).toEqual([]);
+    expect(withLimit("APPROVAL_HOOK_MAX_TIME=60")).toEqual([]);
   });
 });
 
@@ -1129,7 +1152,7 @@ describe("kill switch (L3): AV_APPROVAL_ENABLED off is fail-open, says so, and t
     // L1: the plugin stays listed so the gateway logs `av-approval: disabled (fail-open)`.
     expect(doc.plugins.enabled).toContain(APPROVAL_PLUGIN);
     const env = readFileSync(envPath, "utf8");
-    for (const name of ["HERMES_ACCEPT_HOOKS", "APPROVAL_HOOK_URL_ENV", "APPROVAL_HOOK_TOKEN_ENV", "APPROVAL_HOOK_WAIT_S"]) {
+    for (const name of ["HERMES_ACCEPT_HOOKS", "APPROVAL_HOOK_URL_ENV", "APPROVAL_HOOK_TOKEN_ENV", "APPROVAL_HOOK_WAIT_S", "APPROVAL_HOOK_MAX_TIME"]) {
       expect(env).not.toContain(`${name}=`);
     }
     expect(env).toContain("AV_EVENTS_TOKEN=keep-me");
@@ -1138,6 +1161,37 @@ describe("kill switch (L3): AV_APPROVAL_ENABLED off is fail-open, says so, and t
     expect(existsSync(join(home, "skills", "approval"))).toBe(false);
     expect(logs.join("\n")).toContain("removed 35 pre_tool_call entries");
     expect(logs.join("\n")).toContain("FAIL-OPEN");
+  });
+
+  test("the wait window: an install writes 60 s per post and a 235 s window, a re-install over the earlier pair rewrites it, and off removes both", () => {
+    const home = tenant();
+    const envPath = join(home, ".env");
+    const assigned = (name: string) => readFileSync(envPath, "utf8").split("\n").filter((l) => l.startsWith(`${name}=`));
+    installApproval(SOURCE_SKILLS, opts());
+    expect(assigned("APPROVAL_HOOK_MAX_TIME")).toEqual(["APPROVAL_HOOK_MAX_TIME=60"]);
+    expect(assigned("APPROVAL_HOOK_WAIT_S")).toEqual(["APPROVAL_HOOK_WAIT_S=235"]);
+    expect(approvalProblems(opts())).toEqual([]);
+
+    // A box an earlier installer set up: a 280 s window, no per-post limit, and a marker whose record of the
+    // first install never heard of the per-post limit.
+    writeFileSync(
+      envPath,
+      readFileSync(envPath, "utf8").replace("APPROVAL_HOOK_MAX_TIME=60\n", "").replace("APPROVAL_HOOK_WAIT_S=235", "APPROVAL_HOOK_WAIT_S=280"),
+    );
+    const marker = JSON.parse(readFileSync(approvalSurfacePath(), "utf8"));
+    delete marker.prior.env.APPROVAL_HOOK_MAX_TIME;
+    writeFileSync(approvalSurfacePath(), JSON.stringify(marker));
+    expect(assigned("APPROVAL_HOOK_MAX_TIME")).toEqual([]);
+    expect(installApproval(SOURCE_SKILLS, opts())).toBe("installed");
+    expect(assigned("APPROVAL_HOOK_MAX_TIME")).toEqual(["APPROVAL_HOOK_MAX_TIME=60"]);
+    expect(assigned("APPROVAL_HOOK_WAIT_S")).toEqual(["APPROVAL_HOOK_WAIT_S=235"]);
+
+    // Off, with that older marker: both lines go, as every line the step owns and the first install did not find.
+    writeFileSync(envPath, readFileSync(envPath, "utf8").replace("AV_APPROVAL_ENABLED=1", "AV_APPROVAL_ENABLED=0"));
+    expect(installApproval(SOURCE_SKILLS, opts())).toBe("disabled");
+    expect(assigned("APPROVAL_HOOK_MAX_TIME")).toEqual([]);
+    expect(assigned("APPROVAL_HOOK_WAIT_S")).toEqual([]);
+    expect(readFileSync(envPath, "utf8")).toContain("AV_EVENTS_TOKEN=keep-me");
   });
 
   test("off on a tenant that never installed it changes nothing in config.yaml", () => {
@@ -1436,10 +1490,12 @@ cat > "$st/stdin.$n"
 [ -f "$st/after.$n" ] && /bin/sh "$st/after.$n"
 out=""
 wo='%{http_code}'
+mt=""
 while [ $# -gt 0 ]; do
   case $1 in
     --output) out=$2; shift ;;
     --write-out) wo=$2; shift ;;
+    --max-time) mt=$2; shift ;;
   esac
   shift
 done
@@ -1471,6 +1527,23 @@ case $mode in
   wait-then-allow)
     if [ "$n" -le 2 ]; then cat "$st/waiting.json" > "$out"; else cat "$st/allow.json" > "$out"; fi
     emit 200 ;;
+  # The co-located daemon on the virtual clock (state/vsec, whole seconds; see virtualSleep): it holds every post
+  # state/hold seconds and then answers hook-timeout, unless curl's --max-time cuts the post first (exit 28). A post
+  # that finds no open request, or one past its life (state/life seconds from when it opened), opens a new one:
+  # one line in state/opened per request, so a request asked after the first one lapsed shows as a second line.
+  held)
+    now=$(cat "$st/vsec" 2>/dev/null || echo 0)
+    if [ "$now" -ge "$(cat "$st/expires" 2>/dev/null || echo -1)" ]; then
+      echo $(( now + $(cat "$st/life") )) > "$st/expires"
+      echo "$now" >> "$st/opened"
+    fi
+    hold=$(cat "$st/hold")
+    if [ "$mt" -lt "$hold" ]; then
+      echo $(( now + mt )) > "$st/vsec"
+      echo "curl: (28) Operation timed out after \${mt}000 milliseconds with 0 bytes received" >&2; emit 000; exit 28
+    fi
+    echo $(( now + hold )) > "$st/vsec"
+    cat "$st/waiting.json" > "$out"; emit 200 ;;
 esac
 exit 0
 `,
@@ -2685,11 +2758,18 @@ describe("DATA-378: a clock that reads 0 or steps back mid-run ends the re-ask w
       expect(virtualSeconds(fx)).toBe(15);
     }, 30000);
 
-    test(`negative control at the installed window: WAIT_S=280 ends at the deadline after 56 posts, under the cap of 58 (${shell})`, () => {
+    test(`negative control at the image's window: WAIT_S=280 ends at the deadline after 56 posts, under the cap of 58 (${shell})`, () => {
       const fx = virtualClock(shimFixture("waiting", null, { shell }));
       const r = fx.run({ APPROVAL_HOOK_WAIT_S: "280" }, { timeoutMs: 60000 });
       expectWaitBlock(shell, fx, r, 56);
       expect(elapsed(fx.log()).at(-1)).toBe(275000);
+    }, 90000);
+
+    test(`negative control at the installed window: WAIT_S=235 ends at the deadline after 47 posts, under the cap of 49 (${shell})`, () => {
+      const fx = virtualClock(shimFixture("waiting", null, { shell }));
+      const r = fx.run({ APPROVAL_HOOK_WAIT_S: approvalEnvLines().APPROVAL_HOOK_WAIT_S! }, { timeoutMs: 60000 });
+      expectWaitBlock(shell, fx, r, 47);
+      expect(elapsed(fx.log()).at(-1)).toBe(230000);
     }, 90000);
 
     test(`a working clock and a resident who taps: the later allow stands, as before (${shell})`, () => {
@@ -2709,6 +2789,70 @@ describe("DATA-378: a clock that reads 0 or steps back mid-run ends the re-ask w
       expect([r.code, r.calls]).toEqual([2, 1]);
       expect(JSON.parse(r.stdout).message).toContain("transport failure (curl exit 28");
       expect(fx.log()).not.toContain("outcome=wait");
+    }, 30000);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The installer's wait window against a co-located daemon that holds each
+// hook post 55 s before it answers hook-timeout, with an approval request that
+// lives 240 s. The shim runs with exactly the lines the installer writes into
+// .env (APPROVAL_HOOK_MAX_TIME unset unless the installer writes it), on the
+// virtual clock: the fake curl moves it by the time each post took, the fake
+// sleep by its 5 s, so nothing here sleeps for real.
+// ---------------------------------------------------------------------------
+
+describe("the installed wait window against a daemon that holds each post 55 s", () => {
+  const BOUND = { timeoutMs: 25000 };
+  const DAEMON_HOLD_S = 55;
+  const REQUEST_LIFE_S = 240;
+
+  function heldDaemon(shell: string): ReturnType<typeof shimFixture> {
+    const fx = virtualClock(shimFixture("held", null, { shell }));
+    writeFileSync(join(fx.state, "hold"), String(DAEMON_HOLD_S));
+    writeFileSync(join(fx.state, "life"), String(REQUEST_LIFE_S));
+    return fx;
+  }
+  /** The virtual second each request was opened at (one per line of state/opened). */
+  const opened = (fx: ReturnType<typeof shimFixture>): number[] =>
+    readFileSync(join(fx.state, "opened"), "utf8").trim().split("\n").map(Number);
+  const maxTimes = (r: ShimRun): string[] => r.argv.map((a) => { const v = a.split("\n"); return v[v.indexOf("--max-time") + 1]!; });
+  /** As .env gives them: a setting the installer does not write is unset for the shim. */
+  const installedLines = (): Record<string, string> => ({ APPROVAL_HOOK_MAX_TIME: "", ...approvalEnvLines() });
+
+  for (const shell of DATA380_SHELLS) {
+    test(`the installer's lines keep asking past the daemon's hold and end with its own hook-timeout block before the request lapses (${shell})`, () => {
+      const fx = heldDaemon(shell);
+      const r = fx.run(installedLines(), BOUND);
+      // Posts at 0, 60, 120 and 180 s, each answered by the daemon at 55 s; the last is bounded by the 55 s left.
+      expectWaitBlock(shell, fx, r, 4);
+      expect(maxTimes(r)).toEqual(["60", "60", "60", "55"]);
+      expect(r.stdout).not.toContain("transport failure");
+      expect(elapsed(fx.log()).at(-1)).toBe(235000);
+      expect(virtualSeconds(fx)).toBeLessThan(REQUEST_LIFE_S);
+      // Every re-ask adopted the one open request: none was opened after it lapsed.
+      expect(opened(fx)).toEqual([0]);
+    }, 30000);
+
+    test(`control, the earlier pair (280 s window, no per-post limit, so 25 s): refused with the transport reason at 55 s (${shell})`, () => {
+      const fx = heldDaemon(shell);
+      const r = fx.run({ APPROVAL_HOOK_MAX_TIME: "", APPROVAL_HOOK_WAIT_S: "280" }, BOUND);
+      expect([r.code, r.calls]).toEqual([2, 2]);
+      expect(maxTimes(r)).toEqual(["25", "25"]);
+      expect(JSON.parse(r.stdout).message).toBe(
+        "approval facade unreachable: transport failure (curl exit 28: curl: (28) Operation timed out after 25000 milliseconds " +
+          "with 0 bytes received) (attempt 2; the first post timed out and no answer has come)",
+      );
+      expect(virtualSeconds(fx)).toBe(55);
+      expect(opened(fx)).toEqual([0]);
+    }, 30000);
+
+    test(`control, 60 s per post with the 280 s window: the fifth post, after the request lapsed at 240 s, opens a second one (${shell})`, () => {
+      const fx = heldDaemon(shell);
+      const r = fx.run({ APPROVAL_HOOK_MAX_TIME: "60", APPROVAL_HOOK_WAIT_S: "280" }, BOUND);
+      expect([r.code, r.calls]).toEqual([2, 5]);
+      expect(JSON.parse(r.stdout).message).toStartWith("hook-timeout:");
+      expect(opened(fx)).toEqual([0, 240]);
     }, 30000);
   }
 });
@@ -3391,12 +3535,12 @@ describe("DATA-379: the pre-warm", () => {
     expect(prewarmApproval()).toEqual({ outcome: "skipped", reason: "approval-not-enabled", elapsed_ms: null });
   }, 120_000);
 
-  test("a hook-timeout answer is not waited on: one post, no outcome=wait line, although .env sets a 280 s window", () => {
+  test("a hook-timeout answer is not waited on: one post, no outcome=wait line, although .env sets a 235 s window", () => {
     const { fx, skills } = prewarmWorld("waiting");
     const home = tenant();
     fakeHermes();
     expect(installApproval(skills, opts())).toBe("installed");
-    expect(readFileSync(join(home, ".env"), "utf8")).toContain("APPROVAL_HOOK_WAIT_S=280");
+    expect(readFileSync(join(home, ".env"), "utf8")).toContain("APPROVAL_HOOK_WAIT_S=235");
     // Another code than the live fire's: reported, still nothing acted on.
     expect(prewarmApproval()).toMatchObject({ outcome: "facade-block", reason: "code-not-matched" });
     expect(calls(fx)).toBe(1);
