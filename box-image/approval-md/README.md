@@ -22,18 +22,18 @@ and `tests/test_image_build.py` holds this record to the pins.
 The test reads these lines. Change them only when the lock is made again.
 
 ```
-approval-md: 0.4.8
-tarball: https://registry.npmjs.org/approval-md/-/approval-md-0.4.8.tgz
-tarball-integrity: sha512-YrAM0K3zAaqrnk/Ss7z8aZZOGsBJTMaum5HB+dY85ABjOcRmDw2CIv0o+FW+f6aRH4z/LrOA3dGo6Iyb1xEH0g==
+approval-md: 0.4.10
+tarball: https://registry.npmjs.org/approval-md/-/approval-md-0.4.10.tgz
+tarball-integrity: sha512-L4sJ35nrBsc3bjeTKAT7YF+aprt7KIbsjscyaG/psN1iAhcJ9p+3IWlhHtAqt4hwLezpbrK+Eq2AgFZfxmeq7A==
 seed-repo: https://github.com/approval-md/approval.md
-seed-tag: v0.4.8
-seed-commit: 98fb94d5b67dbb1aa10a924ba8b40e5ebe0e8021
-seed-lock-sha256: b966bdbcea5134fdd72cb83bc594daa9875ec65150329a44a57a134fe6e469f1
-lock-sha256: 8594250388d5d531ae07e0cca73575429a3c5710f48d6b060b185727511ec0f0
+seed-tag: v0.4.10
+seed-commit: eb879416f8d30e00fe2c9ca42575f9478d5ad926
+seed-lock-sha256: 4019cc5b9c6676905957a1016ba9b8304dbba137e0e31c109818950fc8807760
+lock-sha256: 6de9b0bf557565cbd6f83eedaf58776eb12e6fc21501e7a7bb60d1e65abd6f81
 npm: 10.9.9
 npm-from: node-v22.23.3-linux-x64.tar.xz (NODE_VERSION and NODE_SHA256 in pins.env)
 npm-run-by: node v26.8.2, darwin arm64 (the lock is the same on any platform)
-made: 2026-12-03
+made: 2026-12-08
 ```
 
 - **The seed:**
