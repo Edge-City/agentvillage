@@ -303,9 +303,25 @@ export function stagePlugins(sourceRoot: string, targetRoot: string, phase: "bef
 export const APPROVAL_ENTRY_TIMEOUT_S = 300;
 /** `plugins.hook_callback_timeout`: above the entry timeout, at Hermes's 600 s maximum. */
 export const APPROVAL_CALLBACK_TIMEOUT_S = 600;
-/** The shim's re-ask window: under the entry timeout so the shim answers before Hermes kills it. */
-export const APPROVAL_WAIT_S = 280;
+/**
+ * The shim's re-ask window (`APPROVAL_HOOK_WAIT_S`), counted from the hook's start. Two bounds:
+ * under the 240 s an approval request lives, so the shim never asks again after the request it
+ * opened has lapsed (a post after the lapse opens a second request, and a second card that no
+ * tool call waits on); and under the entry timeout, so the shim answers before Hermes kills it.
+ */
+export const APPROVAL_WAIT_S = 235;
+/**
+ * The shim's curl ceiling for one post (`APPROVAL_HOOK_MAX_TIME`). Two bounds: above the 55 s the
+ * co-located daemon holds a post before it answers "hook-timeout, still waiting", so the shim hears
+ * that answer and asks again (at the shim's default of 25 s curl cut the first post and the re-ask,
+ * and the call was refused with a transport failure while the question was still open); and at
+ * most the shim's own ceiling of 60 s. Posts after the first are bounded by the time left in the
+ * window, so the last one ends with the window.
+ */
+export const APPROVAL_HOOK_MAX_TIME_S = 60;
 const SHIM_MAX_WAIT_S = 285;
+/** The shim takes a per-post limit from 1 to 60 s and silently uses 25 s for anything else. */
+const SHIM_MAX_MAX_TIME_S = 60;
 
 /** Every program the shim resolves, and the only directories it looks in (the shim's own lists). */
 export const SHIM_TOOLS = ["curl", "date", "mktemp", "head", "tr", "cat", "rm", "sleep", "stat", "id", "node"] as const;
@@ -330,7 +346,7 @@ export const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
 const NAME_VALUED_LINES = new Set(["APPROVAL_HOOK_URL_ENV", "APPROVAL_HOOK_TOKEN_ENV"]);
 /** Live-fire outcomes that only say the facade did not answer; logged, not fatal, for a local facade. */
 const DEFERRABLE_LIVE = new Set(["live-facade-unreachable", "live-hook-timed-out"]);
-/** The live fire spawns the shim, which may re-ask for up to 280 s inside a 300 s entry timeout. */
+/** The live fire spawns the shim, which may re-ask for up to APPROVAL_WAIT_S inside a 300 s entry timeout. */
 const LIVE_TIMEOUT_MS = 330_000;
 
 export function approvalHooksDir(): string {
@@ -353,6 +369,7 @@ export function approvalEnvLines(): Record<string, string> {
     APPROVAL_HOOK_URL_ENV: URL_VAR,
     APPROVAL_HOOK_TOKEN_ENV: TOKEN_VAR,
     APPROVAL_HOOK_WAIT_S: String(APPROVAL_WAIT_S),
+    APPROVAL_HOOK_MAX_TIME: String(APPROVAL_HOOK_MAX_TIME_S),
   };
 }
 
@@ -1129,6 +1146,13 @@ export function approvalProblems(options: ApprovalOptions = {}): string[] {
   const wait = Number(dotenvFileValue("APPROVAL_HOOK_WAIT_S")?.trim());
   if (!Number.isInteger(wait) || wait < 1 || wait > SHIM_MAX_WAIT_S || wait >= APPROVAL_ENTRY_TIMEOUT_S) {
     problems.push("wait-window-invalid");
+  }
+  // The shim's own test (an integer, digits only, 1 to 60), and under the window: at or above it no
+  // post is ever asked again.
+  const maxTimeRaw = dotenvFileValue("APPROVAL_HOOK_MAX_TIME")?.trim() ?? "";
+  const maxTime = /^[0-9]+$/.test(maxTimeRaw) ? Number(maxTimeRaw) : NaN;
+  if (!(maxTime >= 1 && maxTime <= SHIM_MAX_MAX_TIME_S) || (Number.isInteger(wait) && maxTime >= wait)) {
+    problems.push("max-time-invalid");
   }
 
   const dirs = options.toolDirs ?? SHIM_TOOL_DIRS;

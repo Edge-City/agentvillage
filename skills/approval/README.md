@@ -118,10 +118,18 @@ for a local one (`unix:` or loopback: that is `approval serve` itself, which
 reads `Authorization` only), passed to curl through a config on stdin, never argv. The facade runs the core
 decider and answers; the shim replays `{}` (allow) or the block directive at
 exit 2. While the facade answers `hook-timeout` (a question is open and waiting
-for the resident) the shim re-asks every 5 s for up to 280 s, inside Hermes's
-300 s entry timeout. A clock that fails, or steps back below its last read,
+for the resident) the shim re-asks every 5 s for up to 235 s
+(`APPROVAL_HOOK_WAIT_S`), inside Hermes's 300 s entry timeout. 235 s is under
+the 240 s the approval request lives, so the shim never asks again after the
+request it opened has lapsed: a post after the lapse would open a second
+request and a second card that no tool call waits on. Each post may take up to
+60 s (`APPROVAL_HOOK_MAX_TIME`), above the 55 s the co-located daemon holds a
+post before it answers `hook-timeout`, so the shim hears that answer and asks
+again; with the shim's default of 25 s, curl cut the first post and the re-ask,
+and the call was refused at about 55 s with a transport failure while the
+question was still open. A clock that fails, or steps back below its last read,
 mid-run ends the window with the block, as the deadline does, and the attempts
-are capped at `WAIT_S/5 + 2` (58 for 280 s) whatever the clock says
+are capped at `WAIT_S/5 + 2` (49 for 235 s) whatever the clock says
 (DATA-378). The shim measures the window, and the log's `elapsed_ms`, in
 milliseconds, reading `date +%s.%N` and left-padding the fraction to nine
 digits before keeping three (a fraction that is not one to nine digits is no
@@ -448,7 +456,7 @@ What the gate does not see, or does not judge, today:
 | `AV_APPROVAL_TOKEN` | `.env` | The AGENT credential, the hosted dogfood's form. Never the tenant credential. |
 | `AV_APPROVAL_DAEMON_UID` | `.env`, else environment | The uid that must own a loopback listener or the unix socket. Default `10001`. |
 | `HERMES_ACCEPT_HOOKS=1` | `.env`, written | Headless consent, second form (the first is `hooks_auto_accept: true`). |
-| `APPROVAL_HOOK_URL_ENV`, `APPROVAL_HOOK_TOKEN_ENV`, `APPROVAL_HOOK_WAIT_S` | `.env`, written | The shim's settings: `AV_APPROVAL_URL`, `AV_APPROVAL_TOKEN`, `280`. |
+| `APPROVAL_HOOK_URL_ENV`, `APPROVAL_HOOK_TOKEN_ENV`, `APPROVAL_HOOK_WAIT_S`, `APPROVAL_HOOK_MAX_TIME` | `.env`, written | The shim's settings: `AV_APPROVAL_URL`, `AV_APPROVAL_TOKEN`, `235` (the re-ask window, under the request's 240 s life) and `60` (seconds per post, above the daemon's 55 s hold). `--check` names `wait-window-invalid` or `max-time-invalid` when either is not what the shim can use; the kill switch removes both, as it does the other lines here, unless the first install found a value to put back. |
 | `AV_APPROVAL_PREWARM` | environment, else `.env` | `0/false/no/off`: no pre-warm after the live fire, and `--prewarm` skips (above). |
 
 ## Identity map
