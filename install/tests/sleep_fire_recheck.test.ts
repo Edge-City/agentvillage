@@ -16,7 +16,9 @@ import { tmpdir } from "node:os";
 import { DIGEST_CRON_SPECS, reconcileDigestCronJobs, storedJobEnabled } from "../install_index";
 import { EXIT, type FireContext, defaultFireContext, fireCommand, fireSlotsPath } from "../sleep";
 
-const keys = ["HERMES_HOME", "HERMES_BIN", "INDEX_API_KEY", "TOKEN_USAGE_AUDIT_CRON", "PENDING_ALERT_ENABLED", "AV_SLEEP_MODE"];
+/** The schedule overrides of the three jobs fired here (install_index.ts DIGEST_CRON_SPECS overrideEnv). */
+const slotKeys = ["DIGEST_SEND_CRON", "EVENING_QUESTIONS_CRON", "PENDING_ALERT_CRON"];
+const keys = ["HERMES_HOME", "HERMES_BIN", "INDEX_API_KEY", "TOKEN_USAGE_AUDIT_CRON", "PENDING_ALERT_ENABLED", "AV_SLEEP_MODE", ...slotKeys];
 let saved: Record<string, string | undefined>;
 let home: string;
 const repo = join(import.meta.dir, "../..");
@@ -29,6 +31,14 @@ beforeEach(() => {
   process.env.INDEX_API_KEY = "synthetic-not-an-api-key";
   process.env.TOKEN_USAGE_AUDIT_CRON = "0 9 * * *";
   process.env.AV_SLEEP_MODE = "1";
+  // No slot near the run. The fake Hermes sets a resumed or re-anchored job's next_run_at from the wall clock, and a
+  // fire within FIRE_SLOT_GUARD_MS of it ends `slot-due` at the last read, before the gate a test here is about: the
+  // pending alert's default slot comes every hour, and CI went red on it at 00:52Z on 9 Dec 2026. So each fired job
+  // gets a slot half an hour from now, whenever the file runs; sleep_fire_occurrence.test.ts holds the `slot-due` cases.
+  const minute = (Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", minute: "numeric" }).format(new Date())) + 30) % 60;
+  process.env.DIGEST_SEND_CRON = `${minute} 8 * * *`;
+  process.env.EVENING_QUESTIONS_CRON = `${minute} 19 * * *`;
+  process.env.PENDING_ALERT_CRON = `${minute} * * * *`;
   const bin = join(home, "hermes");
   writeFileSync(bin, `#!/usr/bin/env bash\nexec "${process.execPath}" "${join(repo, "install/tests/fake_hermes.ts")}" "$@"\n`);
   chmodSync(bin, 0o755);
