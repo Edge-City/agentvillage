@@ -109,11 +109,11 @@ test("a value with a control character, a YAML merge key, or a model that is a l
   }
 });
 
-test("in the installer's order (cap, model, fallback): a luna HERMES_MODEL makes config.yaml luna too, and the fallback step reads it", () => {
-  const path = box(null, `HERMES_MODEL=${FALLBACK_MODEL}\nHERMES_MAX_TOKENS=4096\n`);
+test("in the installer's order (model, cap, fallback): a luna HERMES_MODEL makes config.yaml luna too, and the fallback step reads it", () => {
+  const path = box(null, `HERMES_MODEL=${FALLBACK_MODEL}\n`);
   logged(() => {
-    capModelMaxTokens();
     configureModelFromEnv();
+    capModelMaxTokens();
     configureModelFallback();
   });
   const d = doc(path);

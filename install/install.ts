@@ -398,9 +398,9 @@ function main(): void {
   copySkillFiles();
   copyPluginFiles("before-approval");
   setTerminalCwd();
-  capModelMaxTokens();
-  // A box the control plane's model step never reached (the Fly flight): the turn model from .env HERMES_MODEL.
+  // A box the control plane's model step never reached (an image box's own flight): the turn model from .env HERMES_MODEL.
   configureModelFromEnv();
+  capModelMaxTokens();
   configureModelFallback();
   configureStt();
   configureHostedGateway();
