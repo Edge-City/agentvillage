@@ -161,6 +161,56 @@ export function capModelMaxTokens(): void {
 }
 
 /**
+ * The turn model in config.yaml when config.yaml names none: `model.default` from the `HERMES_MODEL` line of
+ * `$HERMES_HOME/.env` (last assignment wins, as python-dotenv reads it), the value the control plane writes there for
+ * the tenant's model (tenants.js tenantEnv; on a Fly box flyBoxEnv's `.env`).
+ *
+ * Why: Hermes v2026.9.24's messaging gateway reads the turn model from config.yaml only (gateway/run.py:2919
+ * `_resolve_gateway_model`: `model` as a string, else `model.default`, else `model.model`, else ""); it never reads
+ * HERMES_MODEL. On Railway the control plane's model step writes `model.default` after the install (tenants.js
+ * applyModelStep); a box that never gets that step (the Fly flight) calls the provider with model "" on every turn,
+ * fails, and answers on the fallback route (`configureModelFallback`). Cron already falls back to HERMES_MODEL from
+ * the environment (cron/scheduler.py:1590), so `cron.model` is not written here.
+ *
+ * Never overwrites a model: a non-empty `model` string, or a `model.default` / `model.model` that is a non-empty
+ * string or any other non-null value, is left as is. Every other `model` key (`max_tokens`, `context_length`, ...) is
+ * kept. No HERMES_MODEL line, or a blank one, leaves the file as it is, with a warning. A value holding a control
+ * character is refused with a warning. The file is left alone, with a warning, when its top level is not a mapping or
+ * holds a YAML merge key, or when `model` holds one or is not a string or a mapping. The value is never echoed onto
+ * stdout. Idempotent: once written, the next run finds the model set and writes nothing.
+ */
+export function configureModelFromEnv(): void {
+  const skip = (why: string): void => console.log(`→ warning: ${why}; left model.default unset`);
+  const doc: unknown = readConfig();
+  if (!isMapping(doc)) return skip("the top level of config.yaml is not a mapping");
+  if ("<<" in doc) return skip(`YAML merge key "<<" at the top of config.yaml`);
+  const raw = doc.model;
+  const named = (v: unknown): boolean => (typeof v === "string" ? v.trim() !== "" : v !== undefined && v !== null);
+  if (typeof raw === "string" && raw.trim() !== "") {
+    console.log("→ config.yaml names a model; left as is");
+    return;
+  }
+  if (raw !== undefined && raw !== null && typeof raw !== "string" && !isMapping(raw)) {
+    return skip(`model is a ${Array.isArray(raw) ? "list" : typeof raw}, not a mapping`);
+  }
+  if (isMapping(raw)) {
+    if ("<<" in raw) return skip(`YAML merge key "<<" under model`);
+    if (named(raw.default) || named(raw.model)) {
+      console.log("→ config.yaml names a model; left as is");
+      return;
+    }
+  }
+  const value = dotenvFileValue("HERMES_MODEL")?.trim() ?? "";
+  if (value === "") {
+    return skip("config.yaml names no model and $HERMES_HOME/.env has no HERMES_MODEL line (every turn falls back)");
+  }
+  if (/[\u0000-\u001f\u007f]/.test(value)) return skip("$HERMES_HOME/.env HERMES_MODEL holds a control character");
+  doc.model = { ...(isMapping(raw) ? raw : {}), default: value };
+  writeConfig(doc);
+  console.log("→ set model.default from $HERMES_HOME/.env HERMES_MODEL (config.yaml named no model; the gateway reads only config.yaml)");
+}
+
+/**
  * LLM-429: make sure top-level `fallback_providers` holds `{provider: openrouter, model:
  * openai/gpt-6-luna}` (`FALLBACK_PROVIDER` / `FALLBACK_MODEL`), so an error on the primary model
  * that Hermes marks for fallback (an upstream 429 is the common one, not the only one) answers that
@@ -769,6 +819,89 @@ export function configureSlashAccess(): string | null {
  */
 export function configureRelaySlashAccess(): string | null {
   return configurePlatformSlashAccess("relay");
+}
+
+/**
+ * The web chat's id as Hermes sees it: the control plane's relay delivers every web chat message with `chat_id` "1"
+ * (control plane src/relay-web.js CHAT_ID, passed to core.deliver and on to the box as the inbound frame's
+ * `source.chat_id`, relay-core.js inboundFrame) and answers a web send only to chat "1" (relay-outbound.js WEB_CHAT,
+ * else `chat_not_allowed`).
+ */
+export const RELAY_WEB_CHAT_ID = "1";
+/** The name the web chat's home channel carries (Hermes's `HomeChannel.name`, shown in its own home notices). */
+export const RELAY_WEB_HOME_NAME = "Web chat";
+
+/**
+ * The relay's home channel: `platforms.relay.home_channel` = `{ platform: relay, chat_id: "1", name: "Web chat" }`,
+ * the shape Hermes's own `/sethome` persists (gateway/config.py `persist_home_channel`, `HomeChannel.to_dict`), on a
+ * box whose relay fronts the web chat. Hermes reads the relay's home from that block (cron delivery,
+ * cron/scheduler_delivery.py `_get_config_home_channel`: "relay-fronted platforms may exist solely in config.yaml"),
+ * and without one every web chat turn ends with "No home channel is set for Relay ... Type /sethome"
+ * (gateway/run_turn.py:1440-1471), which a web chat cannot act on: `/sethome` refuses a source of platform `relay`
+ * (gateway/slash_commands.py:637-641), and a web chat is one (gateway/relay/ws_transport.py `_event_from_wire`: an
+ * unknown platform such as `web` becomes `relay`).
+ *
+ * Written only when all hold, else nothing is written (one line says why):
+ * - `GATEWAY_RELAY_URL` is set in `env` (the install's process environment: on a Fly box the machine's, which the
+ *   control plane's host exec runs with; it is never a `.env` line, see archive_option.ts), and `GATEWAY_RELAY_PLATFORMS`
+ *   names `web` (the web chat is the one chat "1" reaches; a Discord-only relay has no such chat).
+ * - No home is set: no non-blank `RELAY_HOME_CHANNEL` line in `$HERMES_HOME/.env` (the gateway's other source,
+ *   gateway/run.py `_home_target_env_var`), and no `home_channel` in `platforms.relay`, `gateway.platforms.relay` or
+ *   `gateway.relay` (Hermes merges all three, gateway/config_loader.py). A home set anywhere is never overwritten.
+ *
+ * With the home, Hermes would also post its gateway restart and shutdown notices to the web chat
+ * (gateway/run_notifications.py, gateway/run_shutdown.py); `platforms.relay.gateway_restart_notification: false` is
+ * written beside it when that key is absent (as `configureHostedGateway` does for Telegram); a value set by hand is
+ * kept. Other keys of the block (`extra`, the slash gate) are kept, and no `enabled` key is written: Hermes enables the
+ * relay from `GATEWAY_RELAY_URL` only. The file is left alone, with a warning, when the top level, `platforms` or
+ * `platforms.relay` is not a mapping or holds a YAML merge key. Idempotent: once written, the next run finds the home.
+ */
+export function configureRelayHomeChannel(env: NodeJS.ProcessEnv = process.env): void {
+  const skip = (why: string): void => console.log(`→ web chat home channel: ${why}; nothing written`);
+  if ((env.GATEWAY_RELAY_URL ?? "").trim() === "") return skip("no relay on this box (GATEWAY_RELAY_URL unset)");
+  const platforms = (env.GATEWAY_RELAY_PLATFORMS ?? "").split(",").map((name) => name.trim());
+  if (!platforms.includes("web")) return skip("the relay fronts no web chat (GATEWAY_RELAY_PLATFORMS has no web)");
+  if ((dotenvFileValue("RELAY_HOME_CHANNEL") ?? "").trim() !== "") {
+    return skip("RELAY_HOME_CHANNEL is set in $HERMES_HOME/.env; left as is");
+  }
+  const doc: unknown = readConfig();
+  const warn = (why: string): void => console.log(`→ warning: ${why}; web chat home channel not written`);
+  if (!isMapping(doc)) return warn("the top level of config.yaml is not a mapping");
+  if ("<<" in doc) return warn(`YAML merge key "<<" at the top of config.yaml`);
+  const gateway = isMapping(doc.gateway) ? doc.gateway : {};
+  const homeIn: Array<[unknown, string]> = [
+    [isMapping(doc.platforms) ? doc.platforms.relay : undefined, "platforms.relay"],
+    [isMapping(gateway.platforms) ? gateway.platforms.relay : undefined, "gateway.platforms.relay"],
+    [gateway.relay, "gateway.relay"],
+  ];
+  for (const [block, path] of homeIn) {
+    if (isMapping(block) && block.home_channel !== undefined && block.home_channel !== null) {
+      return skip(`${path}.home_channel is set; left as is`);
+    }
+  }
+  const section = (parent: Record<string, unknown>, name: string, path: string): Record<string, unknown> | string => {
+    const value = parent[name] ?? {};
+    if (!isMapping(value)) return `${path} is not a mapping`;
+    if ("<<" in value) return `YAML merge key "<<" under ${path}`;
+    return value;
+  };
+  const rawPlatforms = section(doc, "platforms", "platforms");
+  if (typeof rawPlatforms === "string") return warn(rawPlatforms);
+  const rawRelay = section(rawPlatforms, "relay", "platforms.relay");
+  if (typeof rawRelay === "string") return warn(rawRelay);
+  const relay: Record<string, unknown> = {
+    ...rawRelay,
+    home_channel: { platform: "relay", chat_id: RELAY_WEB_CHAT_ID, name: RELAY_WEB_HOME_NAME },
+  };
+  const extra = isMapping(rawRelay.extra) ? rawRelay.extra : {};
+  const quiet = !("gateway_restart_notification" in rawRelay) && !("gateway_restart_notification" in extra);
+  if (quiet) relay.gateway_restart_notification = false;
+  doc.platforms = { ...rawPlatforms, relay };
+  writeConfig(doc);
+  console.log(
+    `→ set platforms.relay.home_channel to the web chat (chat ${RELAY_WEB_CHAT_ID})` +
+      (quiet ? " and platforms.relay.gateway_restart_notification: false" : ""),
+  );
 }
 
 /** The Hermes platforms the slash step gates, and each one's log wording (Telegram's is SEC-6's, unchanged). */

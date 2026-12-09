@@ -11,6 +11,10 @@
  *     (`skill_copy.ts`; `edge-india/references` is replaced, not merged, so upstream deletions land)
  *   - retired skill bundles (`RETIRED_SKILL_DIRS`, e.g. `geo-esmeralda`) → removed from `$HERMES_HOME/skills/`
  *   - `terminal.cwd` in config.yaml → `$HERMES_HOME`
+ *   - `model.default` from `$HERMES_HOME/.env` `HERMES_MODEL` when config.yaml names no model (`configureModelFromEnv`;
+ *     a model already set is never touched)
+ *   - Web chat home channel (`platforms.relay.home_channel`, chat "1") when `GATEWAY_RELAY_URL` is set, the relay fronts
+ *     `web`, and no home is set (`configureRelayHomeChannel`; restart notices off there when unset)
  *   - Telegram display: no reasoning, no tool-progress message (only the 3-minute heartbeat; `display_defaults.ts`; `AV_DISPLAY_DEFAULTS=0` skips)
  *   - Web chat display (`display.platforms.relay`, every box): no reasoning, no tool progress, no interim messages,
  *     streaming on while unset (`configureRelayDisplay` in `display_defaults.ts`; `AV_DISPLAY_DEFAULTS=0` skips)
@@ -101,6 +105,8 @@ import {
   configParseFailure,
   configureModelAllow,
   configureModelFallback,
+  configureModelFromEnv,
+  configureRelayHomeChannel,
   configureRelaySlashAccess,
   configureSlashAccess,
   configureSleepIdleTail,
@@ -393,6 +399,8 @@ function main(): void {
   copyPluginFiles("before-approval");
   setTerminalCwd();
   capModelMaxTokens();
+  // A box the control plane's model step never reached (the Fly flight): the turn model from .env HERMES_MODEL.
+  configureModelFromEnv();
   configureModelFallback();
   configureStt();
   configureHostedGateway();
@@ -400,6 +408,8 @@ function main(): void {
   const slashAccessFailed = configureSlashAccess();
   // O.161 precondition p: the same gate for the web chat (Hermes's `relay` platform); fails loud the same way.
   const relaySlashAccessFailed = configureRelaySlashAccess();
+  // A relay that fronts the web chat: its home channel (cron deliveries; no "No home channel" notice each turn).
+  configureRelayHomeChannel();
   // SEC-6 half 2: the model observer's local list; fail loud like the step above.
   const modelAllowFailed = configureModelAllow();
   keepTelegramBacklogOnColdBoot();
