@@ -56,6 +56,8 @@
  * | relay: `platforms.relay.tool_progress` | `off` | always (a relay chat has no wire mark to tell a progress bubble from the answer; no `/verbose` choice is honoured there, a saved one is undone on the next roll) |
  * | relay: `platforms.relay.interim_assistant_messages` | `false` | always |
  * | relay: `platforms.relay.streaming` | `true` | unset (absent or null); a hand-set value, `false` included, is kept |
+ * | relay: `platforms.relay.long_running_notifications` | `false` | always (no "⏳ Working — N min" heartbeat message in a web chat; see below) |
+ * | relay: `platforms.relay.busy_ack_detail` | `false` | always (busy acknowledgements stay terse: no elapsed minutes, iteration count or tool name) |
  *
  * relay: the web chat reaches a box through the relay connector as platform `web`, which Hermes v2026.9.24
  * has no name for, so it files the chat under its generic `relay` platform (gateway/relay/ws_transport.py:174-183)
@@ -76,6 +78,21 @@
  * written `streaming` keeps that chat as it is, but a Discord chat on a box with no
  * `display.platforms.discord.streaming` resolves to null (no Discord value in Hermes's tier: display_config.py
  * lines 21, 40 and 54) and would start streaming. Whether a web chat's drafts arrive is the live test U-W2.
+ *
+ * relay, the heartbeat (read as code at v2026.9.24): a turn that runs past `agent.gateway_notify_interval`
+ * (default 180 s) gets Hermes's "⏳ Working — N min — iteration N, <tool>" message, sent once and then edited in
+ * place (gateway/run_turn.py:4142-4215). It goes out as an ordinary send with no mark a web chat can read, so
+ * it reads as a reply. `long_running_notifications: false` stops it for the platform
+ * (run_turn.py:4154-4156; display_config.py:153-154 and run_turn.py:2982-2985 read a boolean `false` as off);
+ * the template's global `display.long_running_notifications: true` is outranked by the per-platform value
+ * (display_config.py:97-111). `busy_ack_detail: false` drops the elapsed minutes, iteration count and tool name
+ * from the busy acknowledgement Hermes sends when a message arrives mid-turn (gateway/run_busy.py:700-726) and
+ * from the heartbeat (run_turn.py:4170-4180). No other code reads either key. Both are `always`: neither is a
+ * resident's choice (no slash command writes them), and a hand-set `true` (or `generic`) is undone on the next
+ * install or roll. A web chat still shows the agent working: the base adapter's typing loop
+ * (gateway/platforms/base.py:3315-3353) runs from before the turn starts until the reply is sent
+ * (base.py:4451-4455, 4503-4505, 4551), long tool calls included, except while an approval or clarify
+ * question waits.
  *
  * rc29 (DATA-434): an `off` or a `false` in `tool_progress` is a resident's
  * `/verbose` choice and is kept; only an absent or null value gets `new`.
@@ -155,12 +172,17 @@ export const DISPLAY_LEVEL_DEFAULTS: readonly ManagedKey[] = [
  * that the config key). `tool_progress` is `always` because a relay chat has no wire mark to tell a progress
  * bubble from the answer, so no `/verbose` choice is honoured there; a written per-platform value outranks the
  * legacy `display.tool_progress_overrides` map (display_config.py:103-109), so `always` holds over it.
+ * `long_running_notifications` and `busy_ack_detail` are `always` for the same reason: the heartbeat and the busy
+ * acknowledgement's detail arrive as plain chat messages; boolean `false` is the form Hermes's normaliser certainly
+ * reads as off (display_config.py:149-154, 192).
  */
 export const RELAY_DISPLAY_DEFAULTS: readonly ManagedKey[] = [
   { key: "show_reasoning", value: false, policy: "always" },
   { key: "tool_progress", value: "off", policy: "always" },
   { key: "interim_assistant_messages", value: false, policy: "always" },
   { key: "streaming", value: true, policy: "unset" },
+  { key: "long_running_notifications", value: false, policy: "always" },
+  { key: "busy_ack_detail", value: false, policy: "always" },
 ];
 
 function isMapping(value: unknown): value is Record<string, unknown> {

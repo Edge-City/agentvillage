@@ -17,7 +17,8 @@
  *     `web`, and no home is set (`configureRelayHomeChannel`; restart notices off there when unset)
  *   - Telegram display: no reasoning, no tool-progress message (only the 3-minute heartbeat; `display_defaults.ts`; `AV_DISPLAY_DEFAULTS=0` skips)
  *   - Web chat display (`display.platforms.relay`, every box): no reasoning, no tool progress, no interim messages,
- *     streaming on while unset (`configureRelayDisplay` in `display_defaults.ts`; `AV_DISPLAY_DEFAULTS=0` skips)
+ *     no "Working" heartbeat, terse busy replies, streaming on while unset (`configureRelayDisplay` in
+ *     `display_defaults.ts`; `AV_DISPLAY_DEFAULTS=0` skips)
  *   - STT enabled with Groq Whisper so voice notes are auto-transcribed
  *   - Telegram slash access (SEC-6): residents run only `RESIDENT_SLASH_COMMANDS`, no Telegram user is admin;
  *     when it cannot be configured the run records `slash_access_failed` in the status file, prints
