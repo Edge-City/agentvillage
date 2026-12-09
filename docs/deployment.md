@@ -206,6 +206,13 @@ chats only (README, "Install"). Release note: every box's `config.yaml` gains
 a `display.platforms.relay` block. No Telegram or Discord setting changes, the
 top-level `streaming` section is not written, and a box with no web chat
 behaves as before. `AV_DISPLAY_DEFAULTS=0` opts a tenant out of this block too.
+The block also carries `long_running_notifications: false` and
+`busy_ack_detail: false`, written on every roll: a web chat no longer gets
+Hermes's "⏳ Working — N min" heartbeat as a message, and a busy reply carries
+no elapsed minutes, iteration count or tool name; the typing signal still shows
+the agent working. Release note: a box rolled by an earlier release gains these
+two lines in its `display.platforms.relay` block and nothing else; the global
+display keys and every other platform's keys are unchanged.
 
 **Web chat slash access (O.161 precondition p).** A roll also writes SEC-6's
 four slash-access keys under `platforms.relay.extra` on every box, Edge City's
