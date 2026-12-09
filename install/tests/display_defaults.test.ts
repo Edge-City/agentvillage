@@ -527,6 +527,8 @@ const RELAY_APPLIED = {
   tool_progress: "off",
   interim_assistant_messages: false,
   streaming: true,
+  long_running_notifications: false,
+  busy_ack_detail: false,
 };
 const RELAY_KEYS = Object.keys(RELAY_APPLIED);
 /** The block as the writer lays it out under `display.platforms` (`off` double-quoted for PyYAML). */
@@ -536,18 +538,31 @@ const RELAY_LINES = [
   '      tool_progress: "off"',
   "      interim_assistant_messages: false",
   "      streaming: true",
+  "      long_running_notifications: false",
+  "      busy_ack_detail: false",
 ];
+/** The relay block as the release before the heartbeat keys wrote it: the first four keys. */
+const RELAY_APPLIED_BEFORE = {
+  show_reasoning: false,
+  tool_progress: "off",
+  interim_assistant_messages: false,
+  streaming: true,
+};
+/** The two keys that stop Hermes's "⏳ Working — N min" heartbeat and the busy acknowledgement's detail. */
+const HEARTBEAT_KEYS = ["long_running_notifications", "busy_ack_detail"];
 
 function relayOf(path: string): Record<string, unknown> | undefined {
   return (displayOf(path).platforms as Record<string, Record<string, unknown>>).relay;
 }
 
-test("relay: four keys under display.platforms.relay, in this order, with these policies", () => {
+test("relay: six keys under display.platforms.relay, in this order, with these policies", () => {
   expect(RELAY_DISPLAY_DEFAULTS).toEqual([
     { key: "show_reasoning", value: false, policy: "always" },
     { key: "tool_progress", value: "off", policy: "always" },
     { key: "interim_assistant_messages", value: false, policy: "always" },
     { key: "streaming", value: true, policy: "unset" },
+    { key: "long_running_notifications", value: false, policy: "always" },
+    { key: "busy_ack_detail", value: false, policy: "always" },
   ]);
 });
 
@@ -559,11 +574,59 @@ test("relay: no config.yaml: writes the relay block and nothing else, in one lin
   expect(read(path)).toEqual({ display: { platforms: { relay: RELAY_APPLIED } } });
   expect(Object.keys(relayOf(path)!)).toEqual(RELAY_KEYS);
   expect(logSpy.mock.calls).toHaveLength(1);
-  expect(logged()).toBe("→ relay display: show_reasoning=false, tool_progress=off, interim_assistant_messages=false, streaming=true");
+  expect(logged()).toBe(
+    "→ relay display: show_reasoning=false, tool_progress=off, interim_assistant_messages=false, streaming=true, " +
+      "long_running_notifications=false, busy_ack_detail=false",
+  );
   const text = readFileSync(path, "utf8");
   expect(text).toBe(["display:", "  platforms:", ...RELAY_LINES, ""].join("\n"));
   const asHermes = YAML.parse(text, { version: "1.1" }) as { display: { platforms: { relay: Record<string, unknown> } } };
   expect(asHermes.display.platforms.relay).toEqual(RELAY_APPLIED);
+  // The two heartbeat keys are the boolean false (bare in the file), the form Hermes's _norm_bool and
+  // _norm_long_running read as off (gateway/display_config.py:149-154); never a string.
+  for (const key of HEARTBEAT_KEYS) expect([key, asHermes.display.platforms.relay[key]]).toEqual([key, false]);
+});
+
+test("relay: a box the previous release rolled (the four-key block) gets the two heartbeat keys appended in place; nothing else changes", () => {
+  // Hermes's template globals (display.long_running_notifications / busy_ack_detail: true) and Telegram's and
+  // Discord's own values for the same keys must survive: only display.platforms.relay gains two lines.
+  const seed = dumpConfig({
+    model: { default: "m" },
+    display: {
+      ...HERMES_DEFAULT_DISPLAY,
+      ...GATE,
+      long_running_notifications: true,
+      busy_ack_detail: true,
+      platforms: {
+        telegram: { ...APPLIED, long_running_notifications: true, busy_ack_detail: true },
+        discord: { streaming: false, long_running_notifications: true },
+        relay: RELAY_APPLIED_BEFORE,
+      },
+    },
+    streaming: { enabled: false },
+  });
+  const path = withText(seed);
+
+  expect(configureRelayDisplay()).toEqual(HEARTBEAT_KEYS);
+
+  expect(logged()).toBe("→ relay display: long_running_notifications=false, busy_ack_detail=false");
+  const lines = readFileSync(path, "utf8").split("\n");
+  const at = lines.indexOf(RELAY_LINES[0]!);
+  expect(lines.slice(at, at + RELAY_LINES.length)).toEqual(RELAY_LINES);
+  const added = at + RELAY_LINES.length - HEARTBEAT_KEYS.length;
+  expect([...lines.slice(0, added), ...lines.slice(added + HEARTBEAT_KEYS.length)].join("\n")).toBe(seed);
+  const doc = read(path) as { display: Record<string, unknown> & { platforms: Record<string, Record<string, unknown>> } };
+  expect(doc.display.long_running_notifications).toBe(true);
+  expect(doc.display.busy_ack_detail).toBe(true);
+  expect(doc.display.platforms.telegram).toEqual({ ...APPLIED, long_running_notifications: true, busy_ack_detail: true });
+  expect(doc.display.platforms.discord).toEqual({ streaming: false, long_running_notifications: true });
+  expect(doc.display.platforms.relay).toEqual(RELAY_APPLIED);
+
+  // The Telegram step over the same file still finds nothing to do, and a second relay run writes nothing.
+  logSpy.mockClear();
+  const once = readFileSync(path, "utf8");
+  expect([configureTelegramDisplay(), configureRelayDisplay()]).toEqual([[], []]);
+  expect(readFileSync(path, "utf8")).toBe(once);
 });
 
 test("relay: on Hermes's display block the relay block lands after the other platforms; globals, the other platforms, top-level streaming and other sections untouched", () => {
@@ -586,7 +649,7 @@ test("relay: on Hermes's display block the relay block lands after the other pla
   expect(Object.keys(doc)).toEqual(["model", "display", "streaming"]);
 });
 
-test("relay: show_reasoning, tool_progress and interim_assistant_messages are forced over any hand-set value, a /verbose choice included, in place", () => {
+test("relay: show_reasoning, tool_progress, interim_assistant_messages, long_running_notifications and busy_ack_detail are forced over any hand-set value, a /verbose choice included, in place", () => {
   const cases: Array<[keyof typeof RELAY_APPLIED, unknown]> = [
     ["show_reasoning", true],
     ["show_reasoning", "on"],
@@ -597,6 +660,15 @@ test("relay: show_reasoning, tool_progress and interim_assistant_messages are fo
     ["tool_progress", false],
     ["interim_assistant_messages", true],
     ["interim_assistant_messages", "yes"],
+    // Hermes reads true, "on" and "yes" as on, and "generic" as a generic "still on it" heartbeat
+    // (display_config.py:149-154; run_turn.py:2983-2984, 4186-4189): each is undone.
+    ["long_running_notifications", true],
+    ["long_running_notifications", "on"],
+    ["long_running_notifications", "generic"],
+    ["long_running_notifications", "off"],
+    ["busy_ack_detail", true],
+    ["busy_ack_detail", "yes"],
+    ["busy_ack_detail", "false"],
   ];
   for (const [key, chosen] of cases) {
     logSpy.mockClear();
@@ -625,7 +697,10 @@ test("relay: a hand-set streaming is kept, false included, and the file is not r
 
   for (const unset of ["streaming: ~", "streaming: null", "streaming:"]) {
     logSpy.mockClear();
-    const path = withText(`display:\n  platforms:\n    relay:\n      show_reasoning: false\n      tool_progress: "off"\n      interim_assistant_messages: false\n      ${unset}\n`);
+    const path = withText(
+      `display:\n  platforms:\n    relay:\n      show_reasoning: false\n      tool_progress: "off"\n      interim_assistant_messages: false\n` +
+        `      long_running_notifications: false\n      busy_ack_detail: false\n      ${unset}\n`,
+    );
 
     expect(configureRelayDisplay()).toEqual(["streaming"]);
 
@@ -636,11 +711,12 @@ test("relay: a hand-set streaming is kept, false included, and the file is not r
   // Kept beside forced keys in one write: existing keys keep their place, new ones are appended.
   logSpy.mockClear();
   const path = withDoc({ display: { platforms: { relay: { show_reasoning: true, streaming: false } } } });
-  expect(configureRelayDisplay()).toEqual(["show_reasoning", "tool_progress", "interim_assistant_messages"]);
+  expect(configureRelayDisplay()).toEqual(["show_reasoning", "tool_progress", "interim_assistant_messages", ...HEARTBEAT_KEYS]);
   expect(relayOf(path)).toEqual({ ...RELAY_APPLIED, streaming: false });
-  expect(Object.keys(relayOf(path)!)).toEqual(["show_reasoning", "streaming", "tool_progress", "interim_assistant_messages"]);
+  expect(Object.keys(relayOf(path)!)).toEqual(["show_reasoning", "streaming", "tool_progress", "interim_assistant_messages", ...HEARTBEAT_KEYS]);
   expect(logged()).toBe(
-    "→ relay display: show_reasoning=false, tool_progress=off, interim_assistant_messages=false (kept as set by hand: streaming)",
+    "→ relay display: show_reasoning=false, tool_progress=off, interim_assistant_messages=false, " +
+      "long_running_notifications=false, busy_ack_detail=false (kept as set by hand: streaming)",
   );
 });
 
@@ -730,6 +806,8 @@ test("relay: idempotent: a second run writes nothing and does not rewrite the fi
     "      tool_progress: off",
     "      interim_assistant_messages: false",
     "      streaming: false   # no drafts on this box",
+    "      long_running_notifications: false",
+    "      busy_ack_detail: false",
     "",
   ].join("\n");
   const path2 = withText(commented);
@@ -743,7 +821,7 @@ test("relay: idempotent: a second run writes nothing and does not rewrite the fi
  * it. Each fixture runs twice: the Telegram step alone (as before this change), and the Telegram step then the
  * relay step (as install.ts runs them now). The Telegram step's return value and log lines are the same, the
  * relay step adds one line after them, and the second file is the first byte for byte with the relay block's
- * five lines added under display.platforms: the Telegram keys and their order, the top-level `streaming`
+ * seven lines added under display.platforms: the Telegram keys and their order, the top-level `streaming`
  * section and every other byte are unchanged. A second run of both steps writes nothing.
  */
 test("relay: over every fixture config, the only difference the relay step makes is the display.platforms.relay block", () => {
@@ -796,6 +874,20 @@ test("relay: over every fixture config, the only difference the relay step makes
     ],
     ["a resident's /verbose off", 'display:\n  tool_progress_command: true\n  platforms:\n    telegram:\n      tool_progress: "off"\n'],
     ["memory_notifications on", YAML.stringify({ display: { ...HERMES_DEFAULT_DISPLAY, memory_notifications: "on" } })],
+    [
+      "the template's global heartbeat keys, with Telegram's and Discord's own values for them",
+      YAML.stringify({
+        display: {
+          ...HERMES_DEFAULT_DISPLAY,
+          long_running_notifications: true,
+          busy_ack_detail: true,
+          platforms: {
+            telegram: { long_running_notifications: true, busy_ack_detail: true },
+            discord: { long_running_notifications: "generic", busy_ack_detail: true },
+          },
+        },
+      }),
+    ],
     ["a top level that is not a mapping", "- just\n- a list\n"],
     ["display not a mapping", "display: quiet\n"],
     ["display.platforms not a mapping", "display:\n  platforms: [telegram]\n"],
