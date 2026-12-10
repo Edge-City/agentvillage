@@ -3852,14 +3852,14 @@ function lapseWorld() {
   mkdirSync(fake);
   writeFileSync(
     join(fake, "date"),
-    `#!/bin/sh\ncase "$1" in\n  +%s.%N) echo "$(( ${V0_S} + $(cat '${vsec}' 2>/dev/null || echo 0) )).266000000" ;;\n  *) exec /bin/date "$@" ;;\nesac\n`,
+    `#!/bin/sh\ncase "$1" in\n  +%s.%N) o=$(cat '${vsec}' 2>&1); rc=$?; echo "$$ rc=$rc [$o]" >> '${root}/date.calls'; [ $rc -eq 0 ] || o=0; echo "$(( ${V0_S} + $o )).266000000" ;;\n  *) exec /bin/date "$@" ;;\nesac\n`,
     { mode: 0o755 },
   );
   // The sleep adds under a lock and lands by a rename: several shims sleep at once in AC 7, and an unlocked
   // read-add-write loses additions, so the clock could step BACK past a lapse already written.
   writeFileSync(
     join(fake, "sleep"),
-    `#!/bin/sh\nf='${vsec}'\nuntil mkdir "$f.lock" 2>/dev/null; do :; done\necho $(( $(cat "$f" 2>/dev/null || echo 0) + $1 )) > "$f.$$" && mv "$f.$$" "$f"\nrmdir "$f.lock"\n`,
+    `#!/bin/sh\nf='${vsec}'\necho "$1" >> '${root}/sleep.calls'\nuntil mkdir "$f.lock" 2>/dev/null; do :; done\necho $(( $(cat "$f" 2>/dev/null || echo 0) + $1 )) > "$f.$$" && mv "$f.$$" "$f"\nrmdir "$f.lock"\n`,
     { mode: 0o755 },
   );
   if (!NODE) throw new Error("node is required to run the shim tests");
@@ -4200,7 +4200,8 @@ describe("a lapsed request is not asked again in the same turn (the installed sh
     // The virtual clock never ran backwards: six sleeps of 5 s all counted, and no lapse is dated after it.
     // On a miss the shims' own log lines go into the failure (outcome, attempt and elapsed per call; fixture values only).
     const clock = readFileSync(w.vsec, "utf8").trim();
-    if (clock !== "30") throw new Error(`the virtual clock reads ${clock}, not 30; the lapse file:\n${lines.join("\n")}\nthe shims' log:\n${w.log()}`);
+    const sleeps = existsSync(join(w.root, "sleep.calls")) ? readFileSync(join(w.root, "sleep.calls"), "utf8").trim().split("\n").join(",") : "none";
+    if (clock !== "30") throw new Error(`the virtual clock reads ${clock}, not 30; sleep calls: ${sleeps}; clock reads (pid, cat's exit, what it read):\n${existsSync(join(w.root, "date.calls")) ? readFileSync(join(w.root, "date.calls"), "utf8") : "none"}\nthe lapse file:\n${lines.join("\n")}\nthe shims' log:\n${w.log()}`);
     const posts = w.stub.posts();
     w.stub.setMode("grant");
     const mixed = await Promise.all([
