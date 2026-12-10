@@ -3761,13 +3761,13 @@ const POLICY_MSG = "hook-class-human-only: class policy.core resolves to human-o
  * (tool, arguments, directory): a post with an open request adopts it; a post with none, or after
  * the open one's 240 s life, opens a new one (a card). `opened` lists every request opened.
  */
-function stubFacade(vsecFile: string) {
+function stubFacade(voff: () => number) {
   let mode: StubMode = "unanswered";
   let posts = 0;
   const opened: string[] = [];
   const open = new Map<string, { at: number; posts: number }>();
   const auth: string[] = [];
-  const now = () => Date.now() / 1000 + (existsSync(vsecFile) ? Number(readFileSync(vsecFile, "utf8")) || 0 : 0);
+  const now = () => Date.now() / 1000 + voff();
   const body = (o: Record<string, unknown>) => new Response(coreBody(o), { headers: { "content-type": "application/json" } });
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -3828,8 +3828,13 @@ const lapseStubs: ReturnType<typeof stubFacade>[] = [];
  */
 function lapseWorld() {
   const root = scratch("av-approval-lapse-");
+  // The virtual clock's offset in seconds: a base the test sets (advance) plus one byte per second slept. A sleep
+  // adds its seconds as ONE append to vticks, so sleeps running at once cannot lose an addition or step the clock
+  // back (a read-add-write of one number did, under six shims at once, with and without a lock directory).
   const vsec = join(root, "vsec");
-  const stub = stubFacade(vsec);
+  const vticks = join(root, "vticks");
+  const voff = () => (existsSync(vsec) ? Number(readFileSync(vsec, "utf8")) || 0 : 0) + (existsSync(vticks) ? statSync(vticks).size : 0);
+  const stub = stubFacade(voff);
   lapseStubs.push(stub);
   const home = tenant({
     env: {
@@ -3852,14 +3857,14 @@ function lapseWorld() {
   mkdirSync(fake);
   writeFileSync(
     join(fake, "date"),
-    `#!/bin/sh\ncase "$1" in\n  +%s.%N) o=$(cat '${vsec}' 2>&1); rc=$?; echo "$$ rc=$rc [$o]" >> '${root}/date.calls'; [ $rc -eq 0 ] || o=0; echo "$(( ${V0_S} + $o )).266000000" ;;\n  *) exec /bin/date "$@" ;;\nesac\n`,
+    `#!/bin/sh\ncase "$1" in\n  +%s.%N) b=$(cat '${vsec}' 2>/dev/null || echo 0); t=$(wc -c < '${vticks}' 2>/dev/null || echo 0); echo "$$ base=$b ticks=$(( $t ))" >> '${root}/date.calls'; echo "$(( ${V0_S} + $b + $t )).266000000" ;;\n  *) exec /bin/date "$@" ;;\nesac\n`,
     { mode: 0o755 },
   );
   // The sleep adds under a lock and lands by a rename: several shims sleep at once in AC 7, and an unlocked
   // read-add-write loses additions, so the clock could step BACK past a lapse already written.
   writeFileSync(
     join(fake, "sleep"),
-    `#!/bin/sh\nf='${vsec}'\necho "$1" >> '${root}/sleep.calls'\nuntil mkdir "$f.lock" 2>/dev/null; do :; done\necho $(( $(cat "$f" 2>/dev/null || echo 0) + $1 )) > "$f.$$" && mv "$f.$$" "$f"\nrmdir "$f.lock"\n`,
+    `#!/bin/sh\necho "$1" >> '${root}/sleep.calls'\nhead -c "$1" /dev/zero >> '${vticks}'\n`,
     { mode: 0o755 },
   );
   if (!NODE) throw new Error("node is required to run the shim tests");
@@ -3897,14 +3902,15 @@ function lapseWorld() {
     o,
     stub,
     env,
-    vsec,
+    voff,
     lapseFile,
     advance(seconds: number) {
+      // Between runs only (no shim is sleeping): the base moves, forwards or back.
       const cur = existsSync(vsec) ? Number(readFileSync(vsec, "utf8")) || 0 : 0;
       writeFileSync(vsec, String(cur + seconds));
     },
     /** The shim's clock, in ms. */
-    nowMs: () => (V0_S + (existsSync(vsec) ? Number(readFileSync(vsec, "utf8")) || 0 : 0)) * 1000 + 266,
+    nowMs: () => (V0_S + voff()) * 1000 + 266,
     nodeCalls: () => (existsSync(join(root, "node.calls")) ? readFileSync(join(root, "node.calls"), "utf8").split("\n").filter(Boolean).length : 0),
     log: () => {
       const p = join(home, "agent-hooks", "approval-hook.log");
@@ -3975,7 +3981,7 @@ describe("a lapsed request is not asked again in the same turn (the installed sh
     expect(w.stub.opened()).toHaveLength(1);
     const postsAfterLapse = w.stub.posts();
     expect(postsAfterLapse).toBe(47);
-    expect(Number(readFileSync(w.vsec, "utf8"))).toBeLessThan(REQUEST_LIFE_S);
+    expect(w.voff()).toBeLessThan(REQUEST_LIFE_S);
     // The model calls again a few seconds later, and once more after the request would have lapsed.
     w.advance(6);
     for (const call of ["call-0002", "call-0003"]) {
@@ -4199,9 +4205,9 @@ describe("a lapsed request is not asked again in the same turn (the installed sh
     expect(new Set(lines.map((l) => l.split(" ")[3])).size).toBe(6);
     // The virtual clock never ran backwards: six sleeps of 5 s all counted, and no lapse is dated after it.
     // On a miss the shims' own log lines go into the failure (outcome, attempt and elapsed per call; fixture values only).
-    const clock = readFileSync(w.vsec, "utf8").trim();
+    const clock = String(w.voff());
     const sleeps = existsSync(join(w.root, "sleep.calls")) ? readFileSync(join(w.root, "sleep.calls"), "utf8").trim().split("\n").join(",") : "none";
-    if (clock !== "30") throw new Error(`the virtual clock reads ${clock}, not 30; sleep calls: ${sleeps}; clock reads (pid, cat's exit, what it read):\n${existsSync(join(w.root, "date.calls")) ? readFileSync(join(w.root, "date.calls"), "utf8") : "none"}\nthe lapse file:\n${lines.join("\n")}\nthe shims' log:\n${w.log()}`);
+    if (clock !== "30") throw new Error(`the virtual clock reads ${clock}, not 30; sleep calls: ${sleeps}; clock reads (pid, base, ticks):\n${existsSync(join(w.root, "date.calls")) ? readFileSync(join(w.root, "date.calls"), "utf8") : "none"}\nthe lapse file:\n${lines.join("\n")}\nthe shims' log:\n${w.log()}`);
     const posts = w.stub.posts();
     w.stub.setMode("grant");
     const mixed = await Promise.all([
