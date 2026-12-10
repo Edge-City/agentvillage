@@ -122,7 +122,16 @@ for the resident) the shim re-asks every 5 s for up to 235 s
 (`APPROVAL_HOOK_WAIT_S`), inside Hermes's 300 s entry timeout. 235 s is under
 the 240 s the approval request lives, so the shim never asks again after the
 request it opened has lapsed: a post after the lapse would open a second
-request and a second card that no tool call waits on. Each post may take up to
+request and a second card that no tool call waits on. The agent's own retry
+would do the same, so when the final answer is a lapse (`hook-timeout` or
+`hook-expired`) the agent reads the overlay's sentence after that code word
+("The request lapsed with no answer. Do not make this same call again in
+this turn. ..."), not the core's "run the command again", and the shim notes the
+call in `$HERMES_HOME/agent-hooks/approval-lapses`. The same call (same
+session, Hermes turn id, tool, arguments and directory) is then refused at
+once with that sentence for ten minutes, with no request and no card; the
+resident's next message is a new turn and asks again. The file only ever adds
+a refusal: missing, unreadable or malformed, it changes nothing. Each post may take up to
 60 s (`APPROVAL_HOOK_MAX_TIME`), above the 55 s the co-located daemon holds a
 post before it answers `hook-timeout`, so the shim hears that answer and asks
 again; with the shim's default of 25 s, curl cut the first post and the re-ask,

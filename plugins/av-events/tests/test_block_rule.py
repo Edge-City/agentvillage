@@ -379,6 +379,19 @@ def test_the_shims_own_block_is_shim_facade_unreachable(br):
     assert both(br, "the approval facade unreachable: x") == (None, None)
 
 
+def test_the_shims_lapse_sentence_keeps_the_code_first(br):
+    """The shim replaces a lapse's text (`hook-timeout`, `hook-expired`) with its own sentence after the code word,
+    and refuses a repeat of the lapsed call with the same directive: the class is still the code."""
+    shim = (REPO / "skills" / "approval" / "scripts" / "hermes-hook-shim.sh").read_text(encoding="utf-8")
+    assert """lapse_block() { printf '{"action":"block","message":"%s: %s"}\\n' "$1" "$LAPSED_MSG"; }""" in shim, (
+        "the shim's lapse directive moved: update _block_rule"
+    )
+    sentence = re.search(r"^LAPSED_MSG='([^']*)'$", shim, re.M)
+    assert sentence is not None, "the shim's lapse sentence moved"
+    for code in ("hook-timeout", "hook-expired"):
+        assert both(br, f"{code}: {sentence.group(1)}") == (code, None)
+
+
 def test_av_approvals_backstop_is_av_approval_unverified(br):
     message = HERMES_RAISED.format(
         hook_name="pre_tool_call",
