@@ -3860,8 +3860,8 @@ function lapseWorld() {
     `#!/bin/sh\ncase "$1" in\n  +%s.%N) b=$(cat '${vsec}' 2>/dev/null || echo 0); t=$(wc -c < '${vticks}' 2>/dev/null || echo 0); echo "$(( ${V0_S} + $b + $t )).266000000" ;;\n  *) exec /bin/date "$@" ;;\nesac\n`,
     { mode: 0o755 },
   );
-  // The sleep adds under a lock and lands by a rename: several shims sleep at once in AC 7, and an unlocked
-  // read-add-write loses additions, so the clock could step BACK past a lapse already written.
+  // The sleep appends its seconds to the tick file in one write (and notes the call): several shims sleep at once
+  // in AC 7, and a read-add-write of one number lost additions there, so the clock could step BACK past a lapse.
   writeFileSync(
     join(fake, "sleep"),
     `#!/bin/sh\necho "$1" >> '${root}/sleep.calls'\nhead -c "$1" /dev/zero >> '${vticks}'\n`,
