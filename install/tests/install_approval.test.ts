@@ -3855,7 +3855,13 @@ function lapseWorld() {
     `#!/bin/sh\ncase "$1" in\n  +%s.%N) echo "$(( ${V0_S} + $(cat '${vsec}' 2>/dev/null || echo 0) )).266000000" ;;\n  *) exec /bin/date "$@" ;;\nesac\n`,
     { mode: 0o755 },
   );
-  writeFileSync(join(fake, "sleep"), `#!/bin/sh\nf='${vsec}'\necho $(( $(cat "$f" 2>/dev/null || echo 0) + $1 )) > "$f"\n`, { mode: 0o755 });
+  // The sleep adds under a lock and lands by a rename: several shims sleep at once in AC 7, and an unlocked
+  // read-add-write loses additions, so the clock could step BACK past a lapse already written.
+  writeFileSync(
+    join(fake, "sleep"),
+    `#!/bin/sh\nf='${vsec}'\nuntil mkdir "$f.lock" 2>/dev/null; do :; done\necho $(( $(cat "$f" 2>/dev/null || echo 0) + $1 )) > "$f.$$" && mv "$f.$$" "$f"\nrmdir "$f.lock"\n`,
+    { mode: 0o755 },
+  );
   if (!NODE) throw new Error("node is required to run the shim tests");
   writeFileSync(join(fake, "node"), `#!/bin/sh\necho x >> '${root}/node.calls'\nexec '${NODE}' "$@"\n`, { mode: 0o755 });
   // The listener table: the stub's port on 127.0.0.1, held by this user (the daemon's uid here).
@@ -4191,6 +4197,8 @@ describe("a lapsed request is not asked again in the same turn (the installed sh
     expect(lines).toHaveLength(6);
     for (const line of lines) expect(line).toMatch(LAPSE_LINE);
     expect(new Set(lines.map((l) => l.split(" ")[3])).size).toBe(6);
+    // The virtual clock never ran backwards: six sleeps of 5 s all counted, and no lapse is dated after it.
+    expect(readFileSync(w.vsec, "utf8").trim()).toBe("30");
     const posts = w.stub.posts();
     w.stub.setMode("grant");
     const mixed = await Promise.all([
@@ -4202,6 +4210,19 @@ describe("a lapsed request is not asked again in the same turn (the installed sh
     for (const r of mixed.slice(0, 6)) expect(r.message).toBe(`hook-timeout: ${LAPSED_SENTENCE}`);
     expect(w.stub.posts()).toBe(posts + 2);
     for (const line of readFileSync(w.lapseFile, "utf8").trim().split("\n")) expect(line).toMatch(LAPSE_LINE);
+  }, SLOW);
+
+  test("a lapse dated after the clock (the clock stepped back) is not live: the same call is asked as before", async () => {
+    const w = lapseWorld();
+    w.stub.setMode("final-deny");
+    const envelope = hermesEnvelope({ command: "ls /tmp/clock-back" });
+    expect((await w.run(envelope)).message).toBe(`hook-timeout: ${LAPSED_SENTENCE}`);
+    // The wait's one sleep put the lapse at +5 s; the clock goes back to before it.
+    w.advance(-5);
+    w.stub.setMode("grant");
+    const posts = w.stub.posts();
+    expect((await w.run(envelope)).code).toBe(0);
+    expect(w.stub.posts()).toBeGreaterThan(posts);
   }, SLOW);
 
   test("AC 8: the integrity check verifies the installed shim (the av-approval pin, the marker, and its own check), before and after a lapse", async () => {
