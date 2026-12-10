@@ -3716,7 +3716,7 @@ describe("DATA-424: the shim's facade URL and credential checks are printable AS
 
 /** The sentence an agent reads after a lapse, after the code word (`hook-timeout: ` or `hook-expired: `). */
 const LAPSED_SENTENCE =
-  "The request lapsed with no answer. Do not call this tool again in this turn. Tell the person, in one short sentence, that their approval request lapsed and that they can ask you again.";
+  "The request lapsed with no answer. Do not make this same call again in this turn. Tell the person, in one short sentence, that their approval request lapsed and that they can ask you again.";
 /** One line of the guard's state file: `<ms> <t|w> <code> <sha256>`. */
 const LAPSE_LINE = /^[1-9][0-9]{0,15} [tw] hook-(?:timeout|expired) [0-9a-f]{64}$/;
 const REQUEST_LIFE_S = 240;

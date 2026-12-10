@@ -125,8 +125,8 @@ request it opened has lapsed: a post after the lapse would open a second
 request and a second card that no tool call waits on. The agent's own retry
 would do the same, so when the final answer is a lapse (`hook-timeout` or
 `hook-expired`) the agent reads the overlay's sentence after that code word
-("The request lapsed with no answer. Do not call this tool again in this
-turn. ..."), not the core's "run the command again", and the shim notes the
+("The request lapsed with no answer. Do not make this same call again in
+this turn. ..."), not the core's "run the command again", and the shim notes the
 call in `$HERMES_HOME/agent-hooks/approval-lapses`. The same call (same
 session, Hermes turn id, tool, arguments and directory) is then refused at
 once with that sentence for ten minutes, with no request and no card; the

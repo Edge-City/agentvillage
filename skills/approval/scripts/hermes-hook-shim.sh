@@ -608,7 +608,7 @@ log "start tool=${TOOL:-?}"
 # Each does nothing on any failure. Ten minutes per line; a file over 64 KiB
 # is not read (and is replaced at the next arm), one over 32 lines is cut to
 # its live lines, and one with none live is removed by `check`.
-LAPSED_MSG='The request lapsed with no answer. Do not call this tool again in this turn. Tell the person, in one short sentence, that their approval request lapsed and that they can ask you again.'
+LAPSED_MSG='The request lapsed with no answer. Do not make this same call again in this turn. Tell the person, in one short sentence, that their approval request lapsed and that they can ask you again.'
 LAPSE_JS='
 const fs = require("fs");
 const crypto = require("crypto");

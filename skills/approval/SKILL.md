@@ -59,10 +59,11 @@ resident is asked. Then:
 - **Rejected**: the call does not run. Tell the resident plainly that it was
   not done because they declined it. Do not try again.
 - **No answer in time**: the call is blocked and the message says the request
-  lapsed with no answer. Do not call that tool again in this turn (the same
-  call is refused at once until the resident writes again). Tell the resident,
-  in one short sentence, that their approval request lapsed and that they can
-  ask you again.
+  lapsed with no answer. Do not make the same call again in this turn (it is
+  refused at once until the resident writes again). Tell the resident, in one
+  short sentence, that their approval request lapsed and that they can ask
+  you again.
+  Include: `Open approvals chat: https://t.me/AgentVillageApprovalsBot`
 - **Gate unreachable** (`approval facade unreachable`) or **unverified**
   (`av-approval: gate unverified (<code>)`): nothing that needs the gate can
   run right now. Tell the resident, with the code; do not look for a way
