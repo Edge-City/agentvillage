@@ -3690,3 +3690,539 @@ describe("DATA-424: the shim's facade URL and credential checks are printable AS
         }
       });
 });
+
+// ---------------------------------------------------------------------------
+// A request that lapsed unanswered is not asked again in the same turn.
+//
+// When nobody answers a card in time the hook refuses the call with
+// `hook-timeout` (or `hook-expired`), and its sentence for an agent at a
+// terminal invites a retry. A retry after the request has lapsed opens a new
+// request: a second card and another full hold. The shim now (1) hands the
+// agent the overlay's own sentence for a lapse, after the same code word, and
+// (2) refuses the SAME call (same session, same turn, same tool, same
+// arguments, same directory) at once for ten minutes after the lapse, without
+// a request. A new message from the person is a new turn, which asks again.
+//
+// These tests run the shim AS THE INSTALLER INSTALLS IT into a temp home,
+// against a stub facade listening on 127.0.0.1 that answers the hook route as
+// the co-located daemon does: still waiting (`hook-timeout`, NOTHING WAS
+// WITHDRAWN) while a request is open, a final deny, a grant or a policy deny.
+// The runnable copy differs from the installed bytes in the two lines the
+// shim tests above already substitute (the program directories, the listener
+// table) and nothing else; the clock is virtual (the fake sleep adds its 5 s
+// to an offset the fake date reads), so the installed 235 s window runs in
+// about a second and nothing here sleeps for real.
+// ---------------------------------------------------------------------------
+
+/** The sentence an agent reads after a lapse, after the code word (`hook-timeout: ` or `hook-expired: `). */
+const LAPSED_SENTENCE =
+  "The request lapsed with no answer. Do not call this tool again in this turn. Tell the person, in one short sentence, that their approval request lapsed and that they can ask you again.";
+/** One line of the guard's state file: `<ms> <t|w> <code> <sha256>`. */
+const LAPSE_LINE = /^[1-9][0-9]{0,15} [tw] hook-(?:timeout|expired) [0-9a-f]{64}$/;
+const REQUEST_LIFE_S = 240;
+
+type StubMode = "unanswered" | "final-deny" | "expired" | "grant" | "policy-deny" | "tap";
+
+interface LapseRun {
+  code: number;
+  stdout: string;
+  stderr: string;
+  message: string | null;
+  /** Wall time from spawn to exit. */
+  wallMs: number;
+}
+
+/** A Hermes pre_tool_call envelope as `_serialize_payload` writes it (made-up ids). */
+function hermesEnvelope(o: { command?: string; turn?: string | null; call?: string; session?: string; tool?: string; input?: Record<string, unknown> } = {}): string {
+  const extra: Record<string, unknown> = { task_id: "task-0001", tool_call_id: o.call ?? "call-0001", api_request_id: "req-0001", middleware_trace: [] };
+  if (o.turn !== null) extra.turn_id = o.turn ?? "sess-0001:task-0001:0a1b2c3d";
+  return JSON.stringify({
+    hook_event_name: "pre_tool_call",
+    tool_name: o.tool ?? "terminal",
+    tool_input: o.input ?? { command: o.command ?? "curl -X POST https://api.example.com/send", workdir: "/home/hermes/.hermes" },
+    session_id: o.session ?? "sess-0001",
+    cwd: "/home/hermes/.hermes",
+    profile: "default",
+    extra,
+  });
+}
+
+const WAITING_MSG =
+  "hook-timeout: no decision on q-0001 within the hook's 55s wait. This tool call is denied and NOTHING WAS WITHDRAWN: the request(s) stay open for the 4m retry grace. Retry it after the approver answers; the retry adopts the same question rather than asking a second one.";
+const WITHDRAWN_MSG =
+  "hook-timeout: no decision on q-0001 within the hook's 4m wait, and the 4m retry grace has run out: q-0001 WAS WITHDRAWN (reason timeout). A tap on it now authorizes nothing and the channel says so. Run the command again to ask the question fresh.";
+const EXPIRED_MSG =
+  "hook-expired: the request for terminal lapsed before a decision (q-0001 at 2026-01-01T00:04:00Z). A decision arriving now is refused rather than granted, and the runtime records the lapse as approval.expired; run the command again to ask the question fresh.";
+const POLICY_MSG = "hook-class-human-only: class policy.core resolves to human-only, so this command may not run under an agent. Nothing was appended.";
+
+/**
+ * The stub facade: POST /hook/hermes on 127.0.0.1, answering as the co-located daemon would, on
+ * the virtual clock (real time plus the seconds the fake sleep added). One request per payload
+ * (tool, arguments, directory): a post with an open request adopts it; a post with none, or after
+ * the open one's 240 s life, opens a new one (a card). `opened` lists every request opened.
+ */
+function stubFacade(vsecFile: string) {
+  let mode: StubMode = "unanswered";
+  let posts = 0;
+  const opened: string[] = [];
+  const open = new Map<string, { at: number; posts: number }>();
+  const auth: string[] = [];
+  const now = () => Date.now() / 1000 + (existsSync(vsecFile) ? Number(readFileSync(vsecFile, "utf8")) || 0 : 0);
+  const body = (o: Record<string, unknown>) => new Response(coreBody(o), { headers: { "content-type": "application/json" } });
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      // `URL` in this file is the hosted facade's test URL: the class is globalThis.URL.
+      const url = new globalThis.URL(req.url);
+      if (req.method !== "POST" || url.pathname !== "/hook/hermes") return new Response("not found", { status: 404 });
+      posts++;
+      auth.push(req.headers.get("authorization") ?? "");
+      const e = JSON.parse(await req.text());
+      const key = JSON.stringify([e.tool_name, e.tool_input, e.cwd]);
+      if (mode === "policy-deny") return body({ exit_code: 2, stdout: hermesBlock(POLICY_MSG) });
+      let r = open.get(key);
+      if (!r || now() >= r.at + REQUEST_LIFE_S) {
+        r = { at: now(), posts: 0 };
+        open.set(key, r);
+        opened.push(key);
+      }
+      r.posts++;
+      switch (mode) {
+        case "grant":
+          open.delete(key);
+          return body({ stdout: "{}\n", stderr: HERMES_ALLOW_ERR });
+        case "tap":
+          if (r.posts === 1) return body({ exit_code: 2, stdout: hermesBlock(WAITING_MSG) });
+          open.delete(key);
+          return body({ stdout: "{}\n", stderr: HERMES_ALLOW_ERR });
+        case "expired":
+          open.delete(key);
+          return body({ exit_code: 2, stdout: hermesBlock(EXPIRED_MSG), stderr: '{"error":{"code":"hook-expired"}}\n' });
+        case "final-deny":
+          if (r.posts === 1) return body({ exit_code: 2, stdout: hermesBlock(WAITING_MSG) });
+          open.delete(key);
+          return body({ exit_code: 2, stdout: hermesBlock(WITHDRAWN_MSG) });
+        default:
+          return body({ exit_code: 2, stdout: hermesBlock(WAITING_MSG) });
+      }
+    },
+  });
+  return {
+    port: server.port as number,
+    setMode: (m: StubMode) => {
+      mode = m;
+    },
+    posts: () => posts,
+    opened: () => [...opened],
+    auth: () => [...auth],
+    stop: () => server.stop(true),
+  };
+}
+
+const lapseStubs: ReturnType<typeof stubFacade>[] = [];
+
+/**
+ * A tenant home with the gate installed by the real installer (facade on 127.0.0.1, the daemon's
+ * uid this user's), the installed shim made runnable as the shim tests above do it, and the stub.
+ */
+function lapseWorld() {
+  const root = scratch("av-approval-lapse-");
+  const vsec = join(root, "vsec");
+  const stub = stubFacade(vsec);
+  lapseStubs.push(stub);
+  const home = tenant({
+    env: {
+      AV_APPROVAL_ENABLED: "1",
+      AV_APPROVAL_URL: `http://127.0.0.1:${stub.port}`,
+      AV_APPROVAL_TOKEN: TOKEN,
+      AV_APPROVAL_DAEMON_UID: String(MY_UID),
+      TENANT_ID: TENANT,
+    },
+  });
+  const o = opts();
+  expect(installApproval(SOURCE_SKILLS, o)).toBe("installed");
+  const installed = readFileSync(approvalShimPath(), "utf8");
+  const marker = JSON.parse(readFileSync(approvalSurfacePath(), "utf8"));
+  expect(sha256(installed)).toBe(marker.shim_sha256);
+
+  // The fakes: a GNU clock that reads V0_S plus the virtual offset (it stands still in real time, so every
+  // count below is exact), a sleep that moves the offset, node behind a counter.
+  const fake = join(root, "bin");
+  mkdirSync(fake);
+  writeFileSync(
+    join(fake, "date"),
+    `#!/bin/sh\ncase "$1" in\n  +%s.%N) echo "$(( ${V0_S} + $(cat '${vsec}' 2>/dev/null || echo 0) )).266000000" ;;\n  *) exec /bin/date "$@" ;;\nesac\n`,
+    { mode: 0o755 },
+  );
+  writeFileSync(join(fake, "sleep"), `#!/bin/sh\nf='${vsec}'\necho $(( $(cat "$f" 2>/dev/null || echo 0) + $1 )) > "$f"\n`, { mode: 0o755 });
+  if (!NODE) throw new Error("node is required to run the shim tests");
+  writeFileSync(join(fake, "node"), `#!/bin/sh\necho x >> '${root}/node.calls'\nexec '${NODE}' "$@"\n`, { mode: 0o755 });
+  // The listener table: the stub's port on 127.0.0.1, held by this user (the daemon's uid here).
+  const proc = join(root, "proc");
+  mkdirSync(join(proc, "net"), { recursive: true });
+  writeFileSync(join(proc, "net", "tcp"), [TCP_HEADER, tcpLine("0100007F", stub.port, "0A", MY_UID), ""].join("\n"));
+  writeFileSync(join(proc, "net", "tcp6"), [TCP6_HEADER, ""].join("\n"));
+  expect(installed.split(DIR_LINE).length - 1).toBe(1);
+  expect(installed.split(PROC_LINE).length - 1).toBe(1);
+  const runnable = installed
+    .replace(DIR_LINE, `  for d in ${fake} /usr/bin /bin /usr/local/bin; do`)
+    .replace(PROC_LINE, `\nAV_PROC_ROOT=${proc}\n`);
+  // Nothing but those two lines differs from what the installer wrote.
+  const a = installed.split("\n");
+  const b = runnable.split("\n");
+  expect(b.length).toBe(a.length);
+  expect(a.filter((line, i) => line !== b[i])).toEqual([DIR_LINE, PROC_LINE.trim()]);
+  const shim = join(root, "hermes-hook-shim.sh");
+  writeFileSync(shim, runnable, { mode: 0o700 });
+
+  // The hook's environment as the gateway hands it over: .env (Hermes loads it with override), HERMES_HOME.
+  const env: Record<string, string> = { PATH: "/usr/bin:/bin", HOME: root, HERMES_HOME: home };
+  for (const line of readFileSync(join(home, ".env"), "utf8").split("\n")) {
+    const m = /^([A-Z][A-Z0-9_]*)=(.*)$/.exec(line);
+    if (m) env[m[1]!] = m[2]!;
+  }
+  expect(env.APPROVAL_HOOK_WAIT_S).toBe("235");
+  const lapseFile = join(home, "agent-hooks", "approval-lapses");
+  let n = 0;
+  return {
+    root,
+    home,
+    o,
+    stub,
+    env,
+    vsec,
+    lapseFile,
+    advance(seconds: number) {
+      const cur = existsSync(vsec) ? Number(readFileSync(vsec, "utf8")) || 0 : 0;
+      writeFileSync(vsec, String(cur + seconds));
+    },
+    /** The shim's clock, in ms. */
+    nowMs: () => (V0_S + (existsSync(vsec) ? Number(readFileSync(vsec, "utf8")) || 0 : 0)) * 1000 + 266,
+    nodeCalls: () => (existsSync(join(root, "node.calls")) ? readFileSync(join(root, "node.calls"), "utf8").split("\n").filter(Boolean).length : 0),
+    log: () => {
+      const p = join(home, "agent-hooks", "approval-hook.log");
+      return existsSync(p) ? readFileSync(p, "utf8") : "";
+    },
+    async run(envelope: string, extraEnv: Record<string, string> = {}): Promise<LapseRun> {
+      const path = join(root, `envelope.${++n}.json`);
+      writeFileSync(path, envelope);
+      const t0 = performance.now();
+      const p = Bun.spawn([shim], { stdin: Bun.file(path), stdout: "pipe", stderr: "pipe", env: { ...env, ...extraEnv } });
+      const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+      const wallMs = performance.now() - t0;
+      let message: string | null = null;
+      try {
+        const d = JSON.parse(stdout);
+        message = d && d.action === "block" && typeof d.message === "string" ? d.message : null;
+      } catch {
+        message = null;
+      }
+      return { code, stdout, stderr, message, wallMs };
+    },
+  };
+}
+
+function sha256(text: string | Buffer): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+describe("a lapsed request is not asked again in the same turn (the installed shim, a stub facade on 127.0.0.1)", () => {
+  afterEach(() => {
+    for (const stub of lapseStubs.splice(0)) stub.stop();
+  });
+  const SLOW = 120_000;
+
+  test("AC 1: a lapse, then the same call in the same turn: ONE request reached the facade; the second is refused at once with the sentence", async () => {
+    const w = lapseWorld();
+    const first = await w.run(hermesEnvelope({ call: "call-0001" }));
+    expect(first.code).toBe(2);
+    expect(first.message).toBe(`hook-timeout: ${LAPSED_SENTENCE}`);
+    // The installed window ran out on the virtual clock: one request, re-asked inside its life, never a second.
+    expect(w.stub.opened()).toHaveLength(1);
+    const postsAfterLapse = w.stub.posts();
+    expect(postsAfterLapse).toBe(47);
+    expect(Number(readFileSync(w.vsec, "utf8"))).toBeLessThan(REQUEST_LIFE_S);
+    // The model calls again a few seconds later, and once more after the request would have lapsed.
+    w.advance(6);
+    for (const call of ["call-0002", "call-0003"]) {
+      const again = await w.run(hermesEnvelope({ call }));
+      expect([call, again.code, again.message]).toEqual([call, 2, `hook-timeout: ${LAPSED_SENTENCE}`]);
+      expect(again.wallMs).toBeLessThan(1000);
+      w.advance(240);
+    }
+    expect(w.stub.posts()).toBe(postsAfterLapse);
+    expect(w.stub.opened()).toHaveLength(1);
+    expect(w.log()).toMatch(/ outcome=block-lapsed code=hook-timeout tool=terminal path=node elapsed_ms=\d+\n$/);
+  }, SLOW);
+
+  test("AC 1 (the final deny): a request that is still waiting and then withdrawn, and one that expired, give the sentence after their own code; the same call is then refused", async () => {
+    for (const [mode, code] of [
+      ["final-deny", "hook-timeout"],
+      ["expired", "hook-expired"],
+    ] as const) {
+      const w = lapseWorld();
+      w.stub.setMode(mode);
+      const first = await w.run(hermesEnvelope());
+      expect([mode, first.code, first.message]).toEqual([mode, 2, `${code}: ${LAPSED_SENTENCE}`]);
+      const posts = w.stub.posts();
+      const again = await w.run(hermesEnvelope({ call: "call-0009" }));
+      expect([mode, again.code, again.message, w.stub.posts(), w.stub.opened().length]).toEqual([mode, 2, `${code}: ${LAPSED_SENTENCE}`, posts, 1]);
+    }
+  }, SLOW);
+
+  test("AC 2: a lapse, then a call one byte different: asked as normal", async () => {
+    const w = lapseWorld();
+    await w.run(hermesEnvelope({ command: "curl -X POST https://api.example.com/send" }));
+    expect(w.stub.opened()).toHaveLength(1);
+    const posts = w.stub.posts();
+    w.stub.setMode("grant");
+    const other = await w.run(hermesEnvelope({ command: "curl -X POST https://api.example.com/sent", call: "call-0002" }));
+    expect([other.code, other.stdout]).toEqual([0, "{}\n"]);
+    expect(w.stub.posts()).toBe(posts + 1);
+    expect(w.stub.opened()).toHaveLength(2);
+    // Another tool with the same arguments, and the same call in another session, are other calls too.
+    const tool = await w.run(hermesEnvelope({ tool: "write_file", input: { command: "curl -X POST https://api.example.com/send", workdir: "/home/hermes/.hermes" } }));
+    const session = await w.run(hermesEnvelope({ session: "sess-0002" }));
+    expect([tool.code, session.code]).toEqual([0, 0]);
+    expect(w.stub.posts()).toBe(posts + 3);
+  }, SLOW);
+
+  test("AC 3: a lapse, then the person writes again (a new turn), then the same call: asked again", async () => {
+    const w = lapseWorld();
+    await w.run(hermesEnvelope({ turn: "sess-0001:task-0001:0a1b2c3d" }));
+    const posts = w.stub.posts();
+    w.advance(30);
+    w.stub.setMode("grant");
+    const next = await w.run(hermesEnvelope({ turn: "sess-0001:task-0002:4e5f6a7b", call: "call-0002" }));
+    expect([next.code, next.stdout]).toEqual([0, "{}\n"]);
+    expect(w.stub.posts()).toBe(posts + 1);
+  }, SLOW);
+
+  test("AC 3 (no turn id): where Hermes gives none, the same call is refused for ten minutes after the lapse and asked after that", async () => {
+    const w = lapseWorld();
+    await w.run(hermesEnvelope({ turn: null }));
+    const posts = w.stub.posts();
+    w.advance(9 * 60);
+    const inside = await w.run(hermesEnvelope({ turn: null, call: "call-0002" }));
+    expect([inside.code, inside.message, w.stub.posts()]).toEqual([2, `hook-timeout: ${LAPSED_SENTENCE}`, posts]);
+    // A call that carries a turn id is another key: the window entry does not reach it, nor it the window's.
+    w.stub.setMode("grant");
+    const turned = await w.run(hermesEnvelope({ call: "call-0003" }));
+    expect([turned.code, w.stub.posts()]).toEqual([0, posts + 1]);
+    w.advance(61);
+    const after = await w.run(hermesEnvelope({ turn: null, call: "call-0004" }));
+    expect([after.code, after.stdout, w.stub.posts()]).toEqual([0, "{}\n", posts + 2]);
+  }, SLOW);
+
+  test("AC 3 (the window bounds a turn too): the same call in the same turn more than ten minutes after the lapse is asked", async () => {
+    const w = lapseWorld();
+    await w.run(hermesEnvelope());
+    const posts = w.stub.posts();
+    w.advance(10 * 60 + 1);
+    w.stub.setMode("grant");
+    const late = await w.run(hermesEnvelope({ call: "call-0002" }));
+    expect([late.code, w.stub.posts()]).toEqual([0, posts + 1]);
+  }, SLOW);
+
+  test("AC 4: the agent-facing sentence, exact: no retry instruction, no request key, no clock time, no approver", async () => {
+    const w = lapseWorld();
+    const r = await w.run(hermesEnvelope());
+    expect(JSON.parse(r.stdout)).toEqual({ action: "block", message: `hook-timeout: ${LAPSED_SENTENCE}` });
+    for (const banned of [/run the command again/i, /retry/i, /approver/i, /q-\d/, /\d{1,2}:\d{2}/, /NOTHING WAS WITHDRAWN/]) {
+      expect([String(banned), banned.test(r.message!)]).toEqual([String(banned), false]);
+    }
+    // The code word stays where the events plugin and the logs read it: the start of the message, and the outcome line.
+    expect(r.message!.startsWith("hook-timeout: ")).toBe(true);
+    expect(w.log()).toMatch(/ outcome=block http=200 exit=2 code=hook-timeout tool=terminal attempt=47 path=\w+ elapsed_ms=\d+\n$/);
+  }, SLOW);
+
+  test("AC 5: grants and other refusals pass through unchanged, arm nothing, and the next same call is asked", async () => {
+    const w = lapseWorld();
+    w.stub.setMode("grant");
+    const granted = await w.run(hermesEnvelope());
+    expect([granted.code, granted.stdout, granted.stderr]).toEqual([0, "{}\n", HERMES_ALLOW_ERR]);
+    w.stub.setMode("policy-deny");
+    const denied = await w.run(hermesEnvelope({ call: "call-0002" }));
+    expect([denied.code, denied.stdout]).toEqual([2, hermesBlock(POLICY_MSG)]);
+    // The resident taps while the shim re-asks: the allow stands and nothing is remembered.
+    w.stub.setMode("tap");
+    const tapped = await w.run(hermesEnvelope({ call: "call-0003" }));
+    expect([tapped.code, tapped.stdout]).toEqual([0, "{}\n"]);
+    expect(existsSync(w.lapseFile)).toBe(false);
+    const posts = w.stub.posts();
+    w.stub.setMode("policy-deny");
+    const again = await w.run(hermesEnvelope({ call: "call-0004" }));
+    expect([again.code, again.stdout, w.stub.posts()]).toEqual([2, hermesBlock(POLICY_MSG), posts + 1]);
+    // After a lapse of one call, a grant of another still proceeds, and a policy deny of the lapsed one's
+    // neighbour still reads as the facade wrote it.
+    w.stub.setMode("unanswered");
+    await w.run(hermesEnvelope({ command: "ls /tmp/a" }));
+    w.stub.setMode("grant");
+    expect((await w.run(hermesEnvelope({ command: "ls /tmp/b" }))).code).toBe(0);
+    w.stub.setMode("policy-deny");
+    expect((await w.run(hermesEnvelope({ command: "ls /tmp/c" }))).stdout).toBe(hermesBlock(POLICY_MSG));
+  }, SLOW);
+
+  test("AC 6: the state file missing, corrupt, oversized, a symlink, a directory or unwritable: today's behaviour (asked), nothing allowed that was not", async () => {
+    const w = lapseWorld();
+    const env = hermesEnvelope();
+    // Corrupt: lines that are not entries, an entry for this very call with a bad field.
+    const hashLike = "a".repeat(64);
+    for (const content of ["garbage\n", `${Date.now()} t hook-timeout ${hashLike}x\n`, "\0\0\0", `${"9".repeat(17)} t hook-timeout ${hashLike}\n`, "x".repeat(70_000)]) {
+      writeFileSync(w.lapseFile, content);
+      w.stub.setMode("policy-deny");
+      const denied = await w.run(env);
+      expect([denied.code, denied.stdout]).toEqual([2, hermesBlock(POLICY_MSG)]);
+      w.stub.setMode("grant");
+      const granted = await w.run(env);
+      expect([granted.code, granted.stdout]).toEqual([0, "{}\n"]);
+    }
+    // A symlink or a directory where the file should be: asked, and the link's target is never written.
+    const target = join(w.root, "elsewhere");
+    writeFileSync(target, "");
+    rmSync(w.lapseFile, { force: true });
+    symlinkSync(target, w.lapseFile);
+    w.stub.setMode("unanswered");
+    const viaLink = await w.run(env);
+    expect(viaLink.message).toBe(`hook-timeout: ${LAPSED_SENTENCE}`);
+    expect(readFileSync(target, "utf8")).toBe("");
+    let posts = w.stub.posts();
+    w.stub.setMode("grant");
+    expect((await w.run(env)).code).toBe(0);
+    expect(w.stub.posts()).toBe(posts + 1);
+    rmSync(w.lapseFile);
+    mkdirSync(w.lapseFile);
+    w.stub.setMode("unanswered");
+    await w.run(env);
+    posts = w.stub.posts();
+    w.stub.setMode("grant");
+    expect((await w.run(env)).code).toBe(0);
+    expect(w.stub.posts()).toBe(posts + 1);
+    rmSync(w.lapseFile, { recursive: true });
+    // An unwritable hook directory: the lapse is told, nothing is remembered, the next call asks.
+    const dir = join(w.home, "agent-hooks");
+    chmodSync(dir, 0o500);
+    try {
+      w.stub.setMode("unanswered");
+      const told = await w.run(env);
+      expect(told.message).toBe(`hook-timeout: ${LAPSED_SENTENCE}`);
+      posts = w.stub.posts();
+      w.stub.setMode("policy-deny");
+      const asked = await w.run(env);
+      expect([asked.stdout, w.stub.posts()]).toEqual([hermesBlock(POLICY_MSG), posts + 1]);
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    expect(existsSync(w.lapseFile)).toBe(false);
+  }, SLOW);
+
+  test("AC 6 (bounded): an oversized file is replaced at the next lapse, and more than 32 entries are pruned to the live ones", async () => {
+    const w = lapseWorld();
+    writeFileSync(w.lapseFile, "x".repeat(70_000));
+    await w.run(hermesEnvelope({ command: "ls /tmp/one" }));
+    let lines = readFileSync(w.lapseFile, "utf8").trim().split("\n");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(LAPSE_LINE);
+    // 40 live entries for other calls and 10 stale ones, then one more lapse.
+    const live = w.nowMs() - 1000;
+    const old = w.nowMs() - 11 * 60 * 1000;
+    const filler = [
+      ...Array.from({ length: 10 }, (_, i) => `${old} t hook-timeout ${sha256(`old-${i}`)}`),
+      ...Array.from({ length: 40 }, (_, i) => `${live} t hook-timeout ${sha256(`live-${i}`)}`),
+    ];
+    writeFileSync(w.lapseFile, `${filler.join("\n")}\n`);
+    await w.run(hermesEnvelope({ command: "ls /tmp/two" }));
+    lines = readFileSync(w.lapseFile, "utf8").trim().split("\n");
+    expect(lines.length).toBeLessThanOrEqual(32);
+    for (const line of lines) expect(line).toMatch(LAPSE_LINE);
+    expect(lines.some((l) => l.startsWith(String(old)))).toBe(false);
+    // The newest lapse survived the prune: its retry is refused.
+    const posts = w.stub.posts();
+    const again = await w.run(hermesEnvelope({ command: "ls /tmp/two", call: "call-0002" }));
+    expect([again.message, w.stub.posts()]).toEqual([`hook-timeout: ${LAPSED_SENTENCE}`, posts]);
+    // Ten minutes on, nothing is live: the next call asks, and the file goes (no node on the next call).
+    w.advance(10 * 60 + 1);
+    w.stub.setMode("grant");
+    expect((await w.run(hermesEnvelope({ command: "ls /tmp/three" }))).code).toBe(0);
+    expect(existsSync(w.lapseFile)).toBe(false);
+    const nodeBefore = w.nodeCalls();
+    expect((await w.run(hermesEnvelope({ command: "ls /tmp/four" }))).code).toBe(0);
+    expect(w.nodeCalls()).toBe(nodeBefore);
+  }, SLOW);
+
+  test("AC 7: concurrent calls do not corrupt the state: six lapses at once are all remembered, then their retries and two new calls at once", async () => {
+    const w = lapseWorld();
+    // Pending, then the final deny: two posts each, so six runs on the one virtual clock stay inside a request's life.
+    w.stub.setMode("final-deny");
+    const commands = Array.from({ length: 6 }, (_, i) => `ls /tmp/concurrent-${i}`);
+    const firsts = await Promise.all(commands.map((command, i) => w.run(hermesEnvelope({ command, call: `call-a${i}` }))));
+    for (const r of firsts) expect(r.message).toBe(`hook-timeout: ${LAPSED_SENTENCE}`);
+    expect(w.stub.opened()).toHaveLength(6);
+    const lines = readFileSync(w.lapseFile, "utf8").split("\n");
+    expect(lines.pop()).toBe("");
+    expect(lines).toHaveLength(6);
+    for (const line of lines) expect(line).toMatch(LAPSE_LINE);
+    expect(new Set(lines.map((l) => l.split(" ")[3])).size).toBe(6);
+    const posts = w.stub.posts();
+    w.stub.setMode("grant");
+    const mixed = await Promise.all([
+      ...commands.map((command, i) => w.run(hermesEnvelope({ command, call: `call-b${i}` }))),
+      w.run(hermesEnvelope({ command: "ls /tmp/fresh-1" })),
+      w.run(hermesEnvelope({ command: "ls /tmp/fresh-2" })),
+    ]);
+    expect(mixed.map((r) => r.code)).toEqual([2, 2, 2, 2, 2, 2, 0, 0]);
+    for (const r of mixed.slice(0, 6)) expect(r.message).toBe(`hook-timeout: ${LAPSED_SENTENCE}`);
+    expect(w.stub.posts()).toBe(posts + 2);
+    for (const line of readFileSync(w.lapseFile, "utf8").trim().split("\n")) expect(line).toMatch(LAPSE_LINE);
+  }, SLOW);
+
+  test("AC 8: the integrity check verifies the installed shim (the av-approval pin, the marker, and its own check), before and after a lapse", async () => {
+    const w = lapseWorld();
+    const installed = readFileSync(approvalShimPath());
+    const py = readFileSync(join(REPO, "plugins", "av-approval", "__init__.py"), "utf8");
+    expect(py.match(/^VENDORED_SHIM_SHA256 = "([0-9a-f]{64})"$/m)?.[1]).toBe(sha256(installed));
+    expect(sha256(installed)).toBe(sha256(readFileSync(SHIM_SOURCE)));
+    const shimCodes = () => {
+      const out = Bun.spawnSync(
+        [
+          PYTHON!,
+          "-c",
+          [
+            "import importlib.util, json, sys, types",
+            "from pathlib import Path",
+            "sys.modules.setdefault('hermes_plugins', types.ModuleType('hermes_plugins')).__path__ = []",
+            `spec = importlib.util.spec_from_file_location('hermes_plugins.av_approval', ${JSON.stringify(join(REPO, "plugins", "av-approval", "__init__.py"))}, submodule_search_locations=[${JSON.stringify(join(REPO, "plugins", "av-approval"))}])`,
+            "m = importlib.util.module_from_spec(spec); m.__package__ = 'hermes_plugins.av_approval'; sys.modules[spec.name] = m; spec.loader.exec_module(m)",
+            `print(json.dumps(m._shim_codes(Path(${JSON.stringify(w.home)}))))`,
+          ].join("\n"),
+        ],
+        { env: { ...process.env, HERMES_HOME: w.home } },
+      );
+      expect(out.exitCode).toBe(0);
+      return JSON.parse(out.stdout.toString());
+    };
+    expect(shimCodes()).toEqual([]);
+    expect(approvalProblems(w.o)).toEqual([]);
+    await w.run(hermesEnvelope());
+    expect(existsSync(w.lapseFile)).toBe(true);
+    expect(shimCodes()).toEqual([]);
+    expect(approvalProblems(w.o)).toEqual([]);
+    expect(readFileSync(approvalShimPath())).toEqual(installed);
+    // The local facade got the credential as Authorization, on every post.
+    expect(new Set(w.stub.auth())).toEqual(new Set([`Bearer ${TOKEN}`]));
+  }, SLOW);
+
+  test("the installer's pre-warm neither reads nor writes the guard's state", async () => {
+    const w = lapseWorld();
+    const r = await w.run(hermesEnvelope(), { APPROVAL_HOOK_SOURCE: "prewarm", APPROVAL_HOOK_WAIT_S: "0" });
+    expect(r.code).toBe(2);
+    expect(existsSync(w.lapseFile)).toBe(false);
+    const line = `${Date.now()} t hook-timeout ${"b".repeat(64)}\n`;
+    writeFileSync(w.lapseFile, line);
+    const nodeBefore = w.nodeCalls();
+    await w.run(hermesEnvelope({ call: "call-0002" }), { APPROVAL_HOOK_SOURCE: "prewarm", APPROVAL_HOOK_WAIT_S: "0" });
+    expect(w.nodeCalls()).toBe(nodeBefore);
+    expect(readFileSync(w.lapseFile, "utf8")).toBe(line);
+  }, SLOW);
+});
