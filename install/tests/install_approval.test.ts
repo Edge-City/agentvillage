@@ -4198,7 +4198,9 @@ describe("a lapsed request is not asked again in the same turn (the installed sh
     for (const line of lines) expect(line).toMatch(LAPSE_LINE);
     expect(new Set(lines.map((l) => l.split(" ")[3])).size).toBe(6);
     // The virtual clock never ran backwards: six sleeps of 5 s all counted, and no lapse is dated after it.
-    expect(readFileSync(w.vsec, "utf8").trim()).toBe("30");
+    // On a miss the shims' own log lines go into the failure (outcome, attempt and elapsed per call; fixture values only).
+    const clock = readFileSync(w.vsec, "utf8").trim();
+    if (clock !== "30") throw new Error(`the virtual clock reads ${clock}, not 30; the lapse file:\n${lines.join("\n")}\nthe shims' log:\n${w.log()}`);
     const posts = w.stub.posts();
     w.stub.setMode("grant");
     const mixed = await Promise.all([
