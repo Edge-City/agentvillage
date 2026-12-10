@@ -3933,6 +3933,33 @@ describe("a lapsed request is not asked again in the same turn (the installed sh
   });
   const SLOW = 120_000;
 
+  test("where the state lives: the hook home's approval-lapses in the image, $HERMES_HOME/agent-hooks/approval-lapses by hand, nothing else", () => {
+    const source = readFileSync(SHIM_SOURCE, "utf8");
+    const image = source.slice(source.indexOf('if [ -e "$HOOK_HOME" ] || [ -L "$HOOK_HOME" ]; then'), source.indexOf("\nelse\n  LOG=${APPROVAL_HOOK_LOG:-"));
+    const byHand = source.slice(source.indexOf("\nelse\n  LOG=${APPROVAL_HOOK_LOG:-"), source.indexOf("\nis_int \"$WAIT_S\""));
+    expect(image).toContain("\n  HOME=$HOOK_HOME\n");
+    expect(image.match(/^ {2}LAPSE_FILE=.*$/gm)).toEqual(["  LAPSE_FILE=$HOOK_HOME/approval-lapses"]);
+    expect(byHand.match(/^ {2}LAPSE_FILE=.*$/gm)).toEqual(["  LAPSE_FILE=${HERMES_HOME:-/opt/data}/agent-hooks/approval-lapses"]);
+    // Every other assignment is the empty default before either branch runs.
+    expect(source.match(/^\s*LAPSE_FILE=.*$/gm)).toEqual(['LAPSE_FILE=""', "  LAPSE_FILE=$HOOK_HOME/approval-lapses", "  LAPSE_FILE=${HERMES_HOME:-/opt/data}/agent-hooks/approval-lapses"]);
+  });
+
+  test("a fresh home with no agent-hooks directory: the lapse is told, nothing is created, and the same call is asked again", async () => {
+    const w = lapseWorld();
+    const fresh = join(scratch("av-approval-fresh-"), ".hermes");
+    mkdirSync(fresh);
+    const env = { HERMES_HOME: fresh, APPROVAL_HOOK_LOG: join(w.root, "fresh-hook.log") };
+    const told = await w.run(hermesEnvelope(), env);
+    expect([told.code, told.message]).toEqual([2, `hook-timeout: ${LAPSED_SENTENCE}`]);
+    expect(readdirSync(fresh)).toEqual([]);
+    const posts = w.stub.posts();
+    w.stub.setMode("grant");
+    const asked = await w.run(hermesEnvelope({ call: "call-0002" }), env);
+    expect([asked.code, asked.stdout, w.stub.posts()]).toEqual([0, "{}\n", posts + 1]);
+    expect(readdirSync(fresh)).toEqual([]);
+    expect(existsSync(w.lapseFile)).toBe(false);
+  }, SLOW);
+
   test("AC 1: a lapse, then the same call in the same turn: ONE request reached the facade; the second is refused at once with the sentence", async () => {
     const w = lapseWorld();
     const first = await w.run(hermesEnvelope({ call: "call-0001" }));
