@@ -116,7 +116,7 @@ RESTART_WINDOW_S = 600.0
 GATEWAY_NPROC = 512
 #: The gateway's nice increment, on the supervisor's own (0 unless the host set one): root's exec runs first.
 GATEWAY_NICE = 10
-#: The gateway user's tasks (threads included) are counted at most this often while it runs (lead L83400).
+#: The gateway user's tasks (threads included) are counted at most this often while it runs.
 NPROC_CHECK_S = 60.0
 #: Above this share of GATEWAY_NPROC: one line `av-box: gateway-nproc-high tasks=<n> cap=<GATEWAY_NPROC>`.
 NPROC_WARN_SHARE = 0.8

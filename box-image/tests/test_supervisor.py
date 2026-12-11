@@ -390,7 +390,7 @@ def status(uid, threads, name="hermes"):
 
 
 def test_the_users_tasks_are_counted_from_proc_threads_included_and_a_bad_entry_is_skipped(tmp_path):
-    """O.196 (lead L83400): the count RLIMIT_NPROC makes, the Threads of every pid whose real uid (the Uid line's
+    """O.196: the count RLIMIT_NPROC makes, the Threads of every pid whose real uid (the Uid line's
     first field) is the gateway user's. A pid with no status, a malformed one, another uid's: skipped, never raised."""
     sup = load_plain_supervisor("av_test_box_supervisor_tasks")
     proc = fake_proc(tmp_path / "proc", {
@@ -405,7 +405,7 @@ def test_the_users_tasks_are_counted_from_proc_threads_included_and_a_bad_entry_
 
 
 def test_the_cap_warning_is_one_line_on_crossing_80_percent_and_again_only_after_falling_back(monkeypatch, capsys):
-    """O.196 (lead L83400): `av-box: gateway-nproc-high tasks=<n> cap=512` once when the count passes 80 percent of the
+    """O.196: `av-box: gateway-nproc-high tasks=<n> cap=512` once when the count passes 80 percent of the
     cap (409.6), not again while it stays high, again after it has fallen back. At most one count per NPROC_CHECK_S."""
     sup = load_plain_supervisor("av_test_box_supervisor_watch")
     assert sup.NPROC_CHECK_S == 60.0
