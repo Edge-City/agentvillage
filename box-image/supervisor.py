@@ -28,6 +28,7 @@ It owns two children, started in this order: approvald (the approval daemon's la
     `hermes`), with a fresh environment that holds only the names in `hermes-env.names` that the host env sets
     (`env -i` plus the named list, done with exec's own env so no value appears in an argv), HOME and the working
     directory its passwd home. Anything else in the host env (host tokens, the stop settings) never reaches Hermes.
+    Its tree runs under RLIMIT_NPROC GATEWAY_NPROC and nice +GATEWAY_NICE (gateway_limits); approvald does not.
     approvald must still be alive at that moment (a reap just before); else `av-box: approvald exited`, exit 69.
   - While both run: approvald exits (any status) -> the gateway is stopped, exit 69; approvald is never
     restarted. The gateway exits 75 (Hermes's own restart under --external-supervisor) -> it is started again, at
@@ -64,6 +65,7 @@ import json
 import os
 import pwd
 import re
+import resource
 import select
 import signal
 import socket
@@ -107,6 +109,12 @@ EX_NOT_STARTED = 127
 RESTART_STATUS = 75
 RESTART_LIMIT = 5
 RESTART_WINDOW_S = 600.0
+#: THE GATEWAY'S LIMITS (O.196), set in the gateway's child after the switch to its user and before exec, so a
+#: starved box still runs the control plane's root exec (a stricter approval choice). Never root, approvald or this.
+#: RLIMIT_NPROC, soft and hard: Linux counts every process and thread of the user, so the agent's user as a whole.
+GATEWAY_NPROC = 512
+#: The gateway's nice increment, on the supervisor's own (0 unless the host set one): root's exec runs first.
+GATEWAY_NICE = 10
 #: Every deadline and the restart window are read on this clock (a test steps it; nothing else sets it).
 CLOCK = time.monotonic
 #: COMMUNITY AUDIENCE (v3 O2a; hosting spec v8 8.0 item 10): the control plane's community record for this box, as
@@ -869,6 +877,23 @@ def start_approvald(ids):
                             start_new_session=True, **ids)
 
 
+def gateway_limits():
+    """The gateway's preexec_fn: in the child, after Popen's switch to the user and before exec. GATEWAY_NPROC as
+    both limits (never above the hard limit it inherits: the user cannot raise it, and a raise here would fail the
+    start), then nice +GATEWAY_NICE. Its whole tree inherits both. Neither call can fail: both only lower."""
+    hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]
+    cap = GATEWAY_NPROC if hard == resource.RLIM_INFINITY else min(GATEWAY_NPROC, hard)
+    resource.setrlimit(resource.RLIMIT_NPROC, (cap, cap))
+    os.nice(GATEWAY_NICE)
+
+
+def start_gateway_process(command, env, cwd, ids):
+    """The gateway as its user (`ids`, from drop_to), in its own session, stdin /dev/null. Under gateway_limits only
+    with a switch of user (root to the agent's): a run outside the image, as the user itself, keeps its own limits."""
+    return subprocess.Popen(command, env=env, cwd=cwd, stdin=subprocess.DEVNULL, start_new_session=True,
+                            preexec_fn=gateway_limits if ids else None, **ids)
+
+
 def exit_code(status):
     return 128 + os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
 
@@ -1413,10 +1438,8 @@ def run_children(events, command, env, ids, home, grace, approvald_grace, ready_
         events.reap()
         if approvald.pid in events.exited:
             return None
-        return events.track(subprocess.Popen(
-            command, env=env, cwd=home if home is not None and os.path.isdir(home) else "/",
-            stdin=subprocess.DEVNULL, start_new_session=True, **ids,
-        ))
+        return events.track(start_gateway_process(
+            command, env, home if home is not None and os.path.isdir(home) else "/", ids))
 
     def approvald_gone():
         say("av-box: approvald exited")

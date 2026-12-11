@@ -305,3 +305,70 @@ def test_no_listener():
     # The socket module is used for that one listener and nothing else: no other call, constant or import form.
     assert set(re.findall(r"\bsocket\.(\w+)", src)) == {"socket", "AF_UNIX", "SOCK_STREAM"}
     assert not re.search(r"^\s*from\s+socket\b", src, re.M)
+
+
+#: O.196: the gateway's child reports its own process cap and nice value to a file (a list: soft, hard, nice).
+REPORT_LIMITS = (
+    "import json, os, resource, sys\n"
+    "soft, hard = resource.getrlimit(resource.RLIMIT_NPROC)\n"
+    "open(sys.argv[1], 'w').write(json.dumps([soft, hard, os.nice(0)]))\n"
+)
+
+
+def load_plain_supervisor(name):
+    spec = importlib.util.spec_from_file_location(name, SUPERVISOR)
+    supervisor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(supervisor)
+    return supervisor
+
+
+@pytest.mark.parametrize("hard, cap", [("infinity", 512), (100000, 512), (300, 300)])
+def test_the_gateway_limits_set_the_process_cap_then_nice_10(monkeypatch, hard, cap):
+    """O.196: the preexec sets RLIMIT_NPROC, soft and hard, to GATEWAY_NPROC (never above the hard limit it inherits,
+    which the user cannot raise), then nice +GATEWAY_NICE. Recorded calls: nothing is changed in this process."""
+    sup = load_plain_supervisor("av_test_box_supervisor_limits")
+    import resource
+    assert (sup.GATEWAY_NPROC, sup.GATEWAY_NICE) == (512, 10)
+    hard = resource.RLIM_INFINITY if hard == "infinity" else hard
+    calls = []
+    monkeypatch.setattr(sup.resource, "getrlimit", lambda which: (calls.append(("getrlimit", which)), (64, hard))[1])
+    monkeypatch.setattr(sup.resource, "setrlimit", lambda which, limits: calls.append(("setrlimit", which, limits)))
+    monkeypatch.setattr(sup.os, "nice", lambda inc: calls.append(("nice", inc)))
+    sup.gateway_limits()
+    assert calls == [("getrlimit", resource.RLIMIT_NPROC), ("setrlimit", resource.RLIMIT_NPROC, (cap, cap)),
+                     ("nice", 10)]
+
+
+def test_the_gateway_popen_gets_the_limits_with_a_user_switch_and_approvald_never(monkeypatch):
+    """O.196: with a switch of user (root to the agent's, as in the image) the gateway's Popen carries gateway_limits
+    as its preexec_fn; with none (a run outside the image, as the user itself) it keeps its own limits. approvald's
+    Popen never carries a preexec_fn (test_b2.py holds its whole call too)."""
+    sup = load_plain_supervisor("av_test_box_supervisor_limits_popen")
+    seen = []
+    monkeypatch.setattr(sup.subprocess, "Popen", lambda argv, **kwargs: seen.append((argv, kwargs)) or "child")
+    ids = {"user": 1, "group": 2, "extra_groups": [2]}
+    assert sup.start_gateway_process(["hermes", "gateway"], {"PATH": "/bin"}, "/home/x", ids) == "child"
+    assert sup.start_gateway_process(["hermes", "gateway"], {"PATH": "/bin"}, "/home/x", {}) == "child"
+    assert sup.start_approvald(ids) == "child"
+    switched, own, approvald = (kwargs for _argv, kwargs in seen)
+    assert switched == {"env": {"PATH": "/bin"}, "cwd": "/home/x", "stdin": subprocess.DEVNULL,
+                        "start_new_session": True, "preexec_fn": sup.gateway_limits, **ids}
+    assert own["preexec_fn"] is None and not {"user", "group", "extra_groups"} & set(own)
+    assert "preexec_fn" not in approvald and approvald["user"] == 1
+
+
+def test_a_real_gateway_child_runs_under_the_cap_and_nice_10(tmp_path):
+    """O.196, end to end through Popen: a real child started as this uid (Popen's own setreuid to the same uid, then
+    the preexec, the order the image's root-to-hermes start runs in) reports RLIMIT_NPROC and its nice value. The
+    child starts nothing, so a user with more processes than the cap (a laptop) runs it all the same."""
+    import json
+    import resource
+    sup = load_plain_supervisor("av_test_box_supervisor_limits_real")
+    script, report = tmp_path / "limits.py", tmp_path / "limits.json"
+    script.write_text(REPORT_LIMITS)
+    hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]
+    cap = 512 if hard == resource.RLIM_INFINITY else min(512, hard)
+    proc = sup.start_gateway_process([sys.executable, str(script), str(report)], {"PATH": os.environ.get("PATH", "")},
+                                     str(tmp_path), {"user": os.getuid()})
+    assert proc.wait(timeout=20) == 0
+    assert json.loads(report.read_text()) == [cap, cap, min(os.nice(0) + 10, 19)]
