@@ -1,5 +1,7 @@
 # AgentVillage
 
+**Website: [agentvillage.sh](https://agentvillage.sh/)** · Agent Village, the multi-agent scaffold for communities, by [Edge Research](https://research.edgecity.live/).
+
 AgentVillage is a public skills package and onboarding toolkit for personal community agents. It began with **Edge City India 2026**, which ran October 11 to November 1 in Mandrem, Goa and has ended. India references remain historical background; they do not establish current availability or residents' current plans. Discovery uses Index Network, with calendar and directory tools through EdgeOS.
 
 The historical `edge-esmeralda` archive remains in source but is no longer installed; normal upgrades remove its managed skill directory. Brief scripts still use fixed Mandrem weather and Asia/Kolkata day boundaries; these historical defaults do not establish the resident's current location. Covered post-event jobs and automatic welcome seeding now require explicit per-job operator opt-in after India ended; legacy cron flags do not grant it. New covered jobs are installed paused. See [post-event job controls](docs/past-village-scheduled-jobs.md) for the covered list, operator command and remaining gates.
