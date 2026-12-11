@@ -372,3 +372,61 @@ def test_a_real_gateway_child_runs_under_the_cap_and_nice_10(tmp_path):
                                      str(tmp_path), {"user": os.getuid()})
     assert proc.wait(timeout=20) == 0
     assert json.loads(report.read_text()) == [cap, cap, min(os.nice(0) + 10, 19)]
+
+
+def fake_proc(root, entries):
+    """A stand-in /proc: one folder per pid, each with a status file holding the given text (None: no file)."""
+    root.mkdir()
+    (root / "self").mkdir()  # not a pid: skipped
+    for pid, text in entries.items():
+        (root / str(pid)).mkdir()
+        if text is not None:
+            (root / str(pid) / "status").write_text(text)
+    return root
+
+
+def status(uid, threads, name="hermes"):
+    return f"Name:\t{name}\nState:\tS (sleeping)\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nThreads:\t{threads}\n"
+
+
+def test_the_users_tasks_are_counted_from_proc_threads_included_and_a_bad_entry_is_skipped(tmp_path):
+    """O.196 (lead L83400): the count RLIMIT_NPROC makes, the Threads of every pid whose real uid (the Uid line's
+    first field) is the gateway user's. A pid with no status, a malformed one, another uid's: skipped, never raised."""
+    sup = load_plain_supervisor("av_test_box_supervisor_tasks")
+    proc = fake_proc(tmp_path / "proc", {
+        1: status(0, 3), 10: status(10000, 5), 11: status(10000, 7, name="a:b Uid: 0"), 12: status(10001, 9),
+        13: None, 14: "Name:\tx\nUid:\tnot-a-number\nThreads:\t40\n", 15: "Name:\tx\nThreads:\t40\n",
+        16: "Name:\tx\nUid:\t10000\t0\t0\t0\nThreads:\t2\n",  # the real uid is the one counted
+        17: "Name:\tx\nUid:\t0\t10000\t10000\t10000\nThreads:\t50\n",
+    })
+    assert sup.user_tasks(10000, str(proc)) == 14
+    assert sup.user_tasks(0, str(proc)) == 53
+    assert sup.user_tasks(10000, str(tmp_path / "no-proc")) is None
+
+
+def test_the_cap_warning_is_one_line_on_crossing_80_percent_and_again_only_after_falling_back(monkeypatch, capsys):
+    """O.196 (lead L83400): `av-box: gateway-nproc-high tasks=<n> cap=512` once when the count passes 80 percent of the
+    cap (409.6), not again while it stays high, again after it has fallen back. At most one count per NPROC_CHECK_S."""
+    sup = load_plain_supervisor("av_test_box_supervisor_watch")
+    assert sup.NPROC_CHECK_S == 60.0
+    counts = iter([100, 409, 410, 500, 450, 300, 411, None, 600])
+    counted = []
+    monkeypatch.setattr(sup, "user_tasks", lambda uid, proc: counted.append(uid) or next(counts))
+    watch = sup.TaskWatch(10000)
+    lines = []
+    for step in range(9):
+        now = 1000.0 + step * 60.0
+        assert watch.check(now) == 60.0
+        assert watch.check(now + 59.0) == 1.0  # not due: no count
+        lines.append(capsys.readouterr().err)
+    assert counted == [10000] * 9
+    assert lines == ["", "", "av-box: gateway-nproc-high tasks=410 cap=512\n", "", "", "",
+                     "av-box: gateway-nproc-high tasks=411 cap=512\n", "", ""]  # None (no /proc): no change
+
+
+def test_the_cap_warning_is_watched_only_with_a_user_switch():
+    """No switch of user (a run outside the image): no limits, so no watch and no line."""
+    sup = load_plain_supervisor("av_test_box_supervisor_watch_switch")
+    assert sup.task_watch({}) is None
+    watch = sup.task_watch({"user": 10000, "group": 10000, "extra_groups": [10000]})
+    assert watch.uid == 10000 and watch.proc == "/proc"
