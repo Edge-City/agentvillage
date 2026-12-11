@@ -305,3 +305,128 @@ def test_no_listener():
     # The socket module is used for that one listener and nothing else: no other call, constant or import form.
     assert set(re.findall(r"\bsocket\.(\w+)", src)) == {"socket", "AF_UNIX", "SOCK_STREAM"}
     assert not re.search(r"^\s*from\s+socket\b", src, re.M)
+
+
+#: O.196: the gateway's child reports its own process cap and nice value to a file (a list: soft, hard, nice).
+REPORT_LIMITS = (
+    "import json, os, resource, sys\n"
+    "soft, hard = resource.getrlimit(resource.RLIMIT_NPROC)\n"
+    "open(sys.argv[1], 'w').write(json.dumps([soft, hard, os.nice(0)]))\n"
+)
+
+
+def load_plain_supervisor(name):
+    spec = importlib.util.spec_from_file_location(name, SUPERVISOR)
+    supervisor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(supervisor)
+    return supervisor
+
+
+@pytest.mark.parametrize("hard, cap", [("infinity", 512), (100000, 512), (300, 300)])
+def test_the_gateway_limits_set_the_process_cap_then_nice_10(monkeypatch, hard, cap):
+    """O.196: the preexec sets RLIMIT_NPROC, soft and hard, to GATEWAY_NPROC (never above the hard limit it inherits,
+    which the user cannot raise), then nice +GATEWAY_NICE. Recorded calls: nothing is changed in this process."""
+    sup = load_plain_supervisor("av_test_box_supervisor_limits")
+    import resource
+    assert (sup.GATEWAY_NPROC, sup.GATEWAY_NICE) == (512, 10)
+    hard = resource.RLIM_INFINITY if hard == "infinity" else hard
+    calls = []
+    monkeypatch.setattr(sup.resource, "getrlimit", lambda which: (calls.append(("getrlimit", which)), (64, hard))[1])
+    monkeypatch.setattr(sup.resource, "setrlimit", lambda which, limits: calls.append(("setrlimit", which, limits)))
+    monkeypatch.setattr(sup.os, "nice", lambda inc: calls.append(("nice", inc)))
+    sup.gateway_limits()
+    assert calls == [("getrlimit", resource.RLIMIT_NPROC), ("setrlimit", resource.RLIMIT_NPROC, (cap, cap)),
+                     ("nice", 10)]
+
+
+def test_the_gateway_popen_gets_the_limits_with_a_user_switch_and_approvald_never(monkeypatch):
+    """O.196: with a switch of user (root to the agent's, as in the image) the gateway's Popen carries gateway_limits
+    as its preexec_fn; with none (a run outside the image, as the user itself) it keeps its own limits. approvald's
+    Popen never carries a preexec_fn (test_b2.py holds its whole call too)."""
+    sup = load_plain_supervisor("av_test_box_supervisor_limits_popen")
+    seen = []
+    monkeypatch.setattr(sup.subprocess, "Popen", lambda argv, **kwargs: seen.append((argv, kwargs)) or "child")
+    ids = {"user": 1, "group": 2, "extra_groups": [2]}
+    assert sup.start_gateway_process(["hermes", "gateway"], {"PATH": "/bin"}, "/home/x", ids) == "child"
+    assert sup.start_gateway_process(["hermes", "gateway"], {"PATH": "/bin"}, "/home/x", {}) == "child"
+    assert sup.start_approvald(ids) == "child"
+    switched, own, approvald = (kwargs for _argv, kwargs in seen)
+    assert switched == {"env": {"PATH": "/bin"}, "cwd": "/home/x", "stdin": subprocess.DEVNULL,
+                        "start_new_session": True, "preexec_fn": sup.gateway_limits, **ids}
+    assert own["preexec_fn"] is None and not {"user", "group", "extra_groups"} & set(own)
+    assert "preexec_fn" not in approvald and approvald["user"] == 1
+
+
+def test_a_real_gateway_child_runs_under_the_cap_and_nice_10(tmp_path):
+    """O.196, end to end through Popen: a real child started as this uid (Popen's own setreuid to the same uid, then
+    the preexec, the order the image's root-to-hermes start runs in) reports RLIMIT_NPROC and its nice value. The
+    child starts nothing, so a user with more processes than the cap (a laptop) runs it all the same."""
+    import json
+    import resource
+    sup = load_plain_supervisor("av_test_box_supervisor_limits_real")
+    script, report = tmp_path / "limits.py", tmp_path / "limits.json"
+    script.write_text(REPORT_LIMITS)
+    hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]
+    cap = 512 if hard == resource.RLIM_INFINITY else min(512, hard)
+    proc = sup.start_gateway_process([sys.executable, str(script), str(report)], {"PATH": os.environ.get("PATH", "")},
+                                     str(tmp_path), {"user": os.getuid()})
+    assert proc.wait(timeout=20) == 0
+    assert json.loads(report.read_text()) == [cap, cap, min(os.nice(0) + 10, 19)]
+
+
+def fake_proc(root, entries):
+    """A stand-in /proc: one folder per pid, each with a status file holding the given text (None: no file)."""
+    root.mkdir()
+    (root / "self").mkdir()  # not a pid: skipped
+    for pid, text in entries.items():
+        (root / str(pid)).mkdir()
+        if text is not None:
+            (root / str(pid) / "status").write_text(text)
+    return root
+
+
+def status(uid, threads, name="hermes"):
+    return f"Name:\t{name}\nState:\tS (sleeping)\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nThreads:\t{threads}\n"
+
+
+def test_the_users_tasks_are_counted_from_proc_threads_included_and_a_bad_entry_is_skipped(tmp_path):
+    """O.196: the count RLIMIT_NPROC makes, the Threads of every pid whose real uid (the Uid line's
+    first field) is the gateway user's. A pid with no status, a malformed one, another uid's: skipped, never raised."""
+    sup = load_plain_supervisor("av_test_box_supervisor_tasks")
+    proc = fake_proc(tmp_path / "proc", {
+        1: status(0, 3), 10: status(10000, 5), 11: status(10000, 7, name="a:b Uid: 0"), 12: status(10001, 9),
+        13: None, 14: "Name:\tx\nUid:\tnot-a-number\nThreads:\t40\n", 15: "Name:\tx\nThreads:\t40\n",
+        16: "Name:\tx\nUid:\t10000\t0\t0\t0\nThreads:\t2\n",  # the real uid is the one counted
+        17: "Name:\tx\nUid:\t0\t10000\t10000\t10000\nThreads:\t50\n",
+    })
+    assert sup.user_tasks(10000, str(proc)) == 14
+    assert sup.user_tasks(0, str(proc)) == 53
+    assert sup.user_tasks(10000, str(tmp_path / "no-proc")) is None
+
+
+def test_the_cap_warning_is_one_line_on_crossing_80_percent_and_again_only_after_falling_back(monkeypatch, capsys):
+    """O.196: `av-box: gateway-nproc-high tasks=<n> cap=512` once when the count passes 80 percent of the
+    cap (409.6), not again while it stays high, again after it has fallen back. At most one count per NPROC_CHECK_S."""
+    sup = load_plain_supervisor("av_test_box_supervisor_watch")
+    assert sup.NPROC_CHECK_S == 60.0
+    counts = iter([100, 409, 410, 500, 450, 300, 411, None, 600])
+    counted = []
+    monkeypatch.setattr(sup, "user_tasks", lambda uid, proc: counted.append(uid) or next(counts))
+    watch = sup.TaskWatch(10000)
+    lines = []
+    for step in range(9):
+        now = 1000.0 + step * 60.0
+        assert watch.check(now) == 60.0
+        assert watch.check(now + 59.0) == 1.0  # not due: no count
+        lines.append(capsys.readouterr().err)
+    assert counted == [10000] * 9
+    assert lines == ["", "", "av-box: gateway-nproc-high tasks=410 cap=512\n", "", "", "",
+                     "av-box: gateway-nproc-high tasks=411 cap=512\n", "", ""]  # None (no /proc): no change
+
+
+def test_the_cap_warning_is_watched_only_with_a_user_switch():
+    """No switch of user (a run outside the image): no limits, so no watch and no line."""
+    sup = load_plain_supervisor("av_test_box_supervisor_watch_switch")
+    assert sup.task_watch({}) is None
+    watch = sup.task_watch({"user": 10000, "group": 10000, "extra_groups": [10000]})
+    assert watch.uid == 10000 and watch.proc == "/proc"

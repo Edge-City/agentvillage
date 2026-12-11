@@ -28,6 +28,8 @@ It owns two children, started in this order: approvald (the approval daemon's la
     `hermes`), with a fresh environment that holds only the names in `hermes-env.names` that the host env sets
     (`env -i` plus the named list, done with exec's own env so no value appears in an argv), HOME and the working
     directory its passwd home. Anything else in the host env (host tokens, the stop settings) never reaches Hermes.
+    Its tree runs under RLIMIT_NPROC GATEWAY_NPROC and nice +GATEWAY_NICE (gateway_limits); approvald does not.
+    Past 80 percent of the cap, one line `av-box: gateway-nproc-high` (TaskWatch, a count each minute).
     approvald must still be alive at that moment (a reap just before); else `av-box: approvald exited`, exit 69.
   - While both run: approvald exits (any status) -> the gateway is stopped, exit 69; approvald is never
     restarted. The gateway exits 75 (Hermes's own restart under --external-supervisor) -> it is started again, at
@@ -64,6 +66,7 @@ import json
 import os
 import pwd
 import re
+import resource
 import select
 import signal
 import socket
@@ -107,6 +110,18 @@ EX_NOT_STARTED = 127
 RESTART_STATUS = 75
 RESTART_LIMIT = 5
 RESTART_WINDOW_S = 600.0
+#: THE GATEWAY'S LIMITS (O.196), set in the gateway's child after the switch to its user and before exec, so a
+#: starved box still runs the control plane's root exec (a stricter approval choice). Never root, approvald or this.
+#: RLIMIT_NPROC, soft and hard: Linux counts every process and thread of the user, so the agent's user as a whole.
+GATEWAY_NPROC = 512
+#: The gateway's nice increment, on the supervisor's own (0 unless the host set one): root's exec runs first.
+GATEWAY_NICE = 10
+#: The gateway user's tasks (threads included) are counted at most this often while it runs.
+NPROC_CHECK_S = 60.0
+#: Above this share of GATEWAY_NPROC: one line `av-box: gateway-nproc-high tasks=<n> cap=<GATEWAY_NPROC>`.
+NPROC_WARN_SHARE = 0.8
+#: Where the count is read. Like the paths below, only a test points it elsewhere.
+PROC_ROOT = "/proc"
 #: Every deadline and the restart window are read on this clock (a test steps it; nothing else sets it).
 CLOCK = time.monotonic
 #: COMMUNITY AUDIENCE (v3 O2a; hosting spec v8 8.0 item 10): the control plane's community record for this box, as
@@ -869,6 +884,70 @@ def start_approvald(ids):
                             start_new_session=True, **ids)
 
 
+def gateway_limits():
+    """The gateway's preexec_fn: in the child, after Popen's switch to the user and before exec. GATEWAY_NPROC as
+    both limits (never above the hard limit it inherits: the user cannot raise it, and a raise here would fail the
+    start), then nice +GATEWAY_NICE. Its whole tree inherits both. Neither call can fail: both only lower."""
+    hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]
+    cap = GATEWAY_NPROC if hard == resource.RLIM_INFINITY else min(GATEWAY_NPROC, hard)
+    resource.setrlimit(resource.RLIMIT_NPROC, (cap, cap))
+    os.nice(GATEWAY_NICE)
+
+
+def start_gateway_process(command, env, cwd, ids):
+    """The gateway as its user (`ids`, from drop_to), in its own session, stdin /dev/null. Under gateway_limits only
+    with a switch of user (root to the agent's): a run outside the image, as the user itself, keeps its own limits."""
+    return subprocess.Popen(command, env=env, cwd=cwd, stdin=subprocess.DEVNULL, start_new_session=True,
+                            preexec_fn=gateway_limits if ids else None, **ids)
+
+
+def user_tasks(uid, proc=PROC_ROOT):
+    """The tasks whose real uid is `uid`, threads included, as RLIMIT_NPROC counts them: the Threads of every
+    <proc>/<pid>/status whose Uid line's first field is `uid`. A pid gone, unreadable or malformed is skipped; None
+    when <proc> cannot be listed. Never raises."""
+    try:
+        pids = [name for name in os.listdir(proc) if name.isdigit()]
+    except OSError:
+        return None
+    total = 0
+    for pid in pids:
+        try:
+            with open(f"{proc}/{pid}/status", encoding="ascii", errors="replace") as f:
+                fields = {}
+                for line in f:
+                    key, _, value = line.partition(":")
+                    fields.setdefault(key, value)  # the first of each: the kernel's own lines come first
+            if int(fields["Uid"].split()[0]) == uid:
+                total += int(fields["Threads"])
+        except (OSError, ValueError, KeyError, IndexError):
+            continue
+    return total
+
+
+class TaskWatch:
+    """The gateway user's task count against GATEWAY_NPROC, at most once each NPROC_CHECK_S: one line when it
+    passes NPROC_WARN_SHARE of the cap, none while it stays there, another only after it has fallen back."""
+
+    def __init__(self, uid, proc=PROC_ROOT):
+        self.uid, self.proc, self.high, self.due = uid, proc, False, None
+
+    def check(self, now):
+        """Count if due; the seconds until the next count (the main loop's bound on its sleep)."""
+        if self.due is None or now >= self.due:
+            self.due = now + NPROC_CHECK_S
+            tasks = user_tasks(self.uid, self.proc)
+            if tasks is not None:  # no /proc: nothing known, nothing changes
+                if tasks > GATEWAY_NPROC * NPROC_WARN_SHARE and not self.high:
+                    say(f"av-box: gateway-nproc-high tasks={tasks} cap={GATEWAY_NPROC}")
+                self.high = tasks > GATEWAY_NPROC * NPROC_WARN_SHARE
+        return self.due - now
+
+
+def task_watch(ids):
+    """A TaskWatch on the gateway's user when the limits are in force (a switch of user), else None."""
+    return TaskWatch(ids["user"]) if ids else None
+
+
 def exit_code(status):
     return 128 + os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
 
@@ -1413,10 +1492,8 @@ def run_children(events, command, env, ids, home, grace, approvald_grace, ready_
         events.reap()
         if approvald.pid in events.exited:
             return None
-        return events.track(subprocess.Popen(
-            command, env=env, cwd=home if home is not None and os.path.isdir(home) else "/",
-            stdin=subprocess.DEVNULL, start_new_session=True, **ids,
-        ))
+        return events.track(start_gateway_process(
+            command, env, home if home is not None and os.path.isdir(home) else "/", ids))
 
     def approvald_gone():
         say("av-box: approvald exited")
@@ -1424,6 +1501,7 @@ def run_children(events, command, env, ids, home, grace, approvald_grace, ready_
         return EX_UNAVAILABLE
 
     restarts = RestartWindow()
+    watch = task_watch(ids)
     gateway = None
     while True:  # the gateway's (re)starts; `gateway` is None before each start
         if gateway is None:
@@ -1440,7 +1518,7 @@ def run_children(events, command, env, ids, home, grace, approvald_grace, ready_
                 return approvald_gone()
             log(f"started {command[0]} as pid {gateway.pid} with {len(env)} named variables")
 
-        events.wait()
+        events.wait(None if watch is None else watch.check(CLOCK()))  # a wake for the count only: nothing below fires
         events.recheck = False  # SIGUSR1 outside HOLD: ignored
         if events.stop is not None:
             stop_gateway(events, gateway.pid, events.stop, grace)

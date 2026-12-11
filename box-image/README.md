@@ -298,6 +298,15 @@ launcher) and the **Hermes gateway**. In order, at each start:
     open descriptor, so the agent cannot point root's chmod or chown at anything else.
 - **User.** `AV_BOX_USER` (default `hermes`). It refuses to start (exit 78) when that user is missing, is
   root, or when `AV_BOX_USER` is empty while the supervisor is root.
+- **Limits** (O.196). The gateway starts under `RLIMIT_NPROC` 512, soft and hard (`GATEWAY_NPROC`), and nice
+  +10 (`GATEWAY_NICE`), set in its child after the switch to `hermes` and before exec, so its whole tree
+  inherits both. Linux counts every process and thread of the user, so once `hermes` has 512 the gateway's
+  tree cannot start another, and a busy agent still leaves the CPU to root: a starved box still runs the
+  control plane's root exec, which applies a stricter approval choice. approvald, the supervisor and root's
+  exec are not limited. Outside the image, with no switch of user, the gateway keeps its own limits.
+  While the gateway runs, the supervisor counts `hermes`'s tasks, threads included, from `/proc` at most once a
+  minute. When the count passes 80 percent of the cap: one line `av-box: gateway-nproc-high tasks=<n> cap=512`,
+  not repeated while it stays there, written again only after it has fallen back.
 - **Stop.** On SIGINT or SIGTERM, in any state after the start: the same signal to the gateway only. When the
   gateway has exited, or its grace has passed, its whole process group is killed (its children too). Then
   SIGTERM to approvald, its own grace, and its whole process group is killed. So approvald outlives the gateway
