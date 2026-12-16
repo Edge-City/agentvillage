@@ -794,3 +794,19 @@ def test_a_prepare_script_is_not_an_install_script(tmp_path):
     meta["scripts"] = {"prepare": "npm run build", "prepublish": "npm run build"}
     meta_path.write_text(json.dumps(meta))
     assert lockcheck.check_tree(str(tree), lock) == ("ok", "")
+
+
+# ---- approvald-launcher.sh: the agent's home as the children's HOME -------------------------------------------
+
+def test_the_launchers_children_get_the_agents_home_and_the_store_keeps_the_state():
+    """The hook anchors its guarded list on HOME; with the store as HOME every path under /home/hermes is "another
+    user's home" and the two first-reply gates come back files.write.guarded. The launcher gives its children the
+    agent's home as HOME and names the daemon's own state in the store, before any child starts."""
+    text = (BOX / "vendor/approvald-launcher.sh").read_text()
+    exports = [line for line in text.splitlines() if line.startswith("export ")]
+    hermes = exports.index("export APPROVAL_HERMES_HOME=/home/hermes/.hermes")
+    assert exports[hermes + 1] == 'export APPROVAL_STATE_DIR="$APPROVAL_STORE/state"'
+    assert exports[hermes + 2] == "export HOME=/home/hermes"
+    assert sum(1 for line in exports if line.startswith("export HOME=")) == 1
+    first_child = min(text.index(word) for word in ("  approval init --dir", "up_args=(", "serve_args=("))
+    assert text.index("export HOME=/home/hermes") < first_child

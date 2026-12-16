@@ -279,6 +279,14 @@ command -v approval >/dev/null 2>&1 || die "approval is not on PATH ($PATH)"
 
 export APPROVAL_DAEMON_ID="$APPROVAL_TENANT"
 export APPROVAL_HERMES_HOME=/home/hermes/.hermes
+# Every child runs with the AGENT's home as HOME. The hook anchors its guarded list
+# on HOME: with the store there, every path under /home/hermes was "another user's home", so
+# even the agent's own skill scripts came back files.write.guarded, whose floor no policy
+# lifts (two cards on every first message). The daemon's own per-user state is named in the
+# store, so nothing of the daemon's is read from or written to the agent's home; the store
+# stays --dir and the working directory, as below.
+export APPROVAL_STATE_DIR="$APPROVAL_STORE/state"
+export HOME=/home/hermes
 
 # DATA-259: the EdgeOS relay's secret moves into an unexported variable before
 # any child starts, so only the relay (below) is ever handed it.
