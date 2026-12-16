@@ -64,7 +64,7 @@
     },
     "TELEGRAM_BOT_TOKEN": {
       "decision": "hermes",
-      "reason": "Messaging credential: Hermes's blocklist removes it from terminal children and the execute_code scrub removes it. The gateway uses it for its own transport; the Agent Plaza selfie script reads it from $HERMES_HOME/.env (a residual, see APPROVAL-CUSTODY)."
+      "reason": "Messaging credential: Hermes's blocklist removes it from terminal children and the execute_code scrub removes it. The gateway uses it for its own transport; the Agent Plaza selfie script reads it from $HERMES_HOME/.env (a residual, see APPROVAL-CUSTODY). On a Telegram relay pilot box (TELEGRAM_BOT_API_BASE set, docs/telegram-relay-pilot.md) it holds the relay token, good only at the control plane's relay for this one bot; the real token stays with the control plane, the installer and the nap restore remove any real-form bot token from $HERMES_HOME/.env, and the same residual then exposes only the relay token."
     },
     "GATEWAY_RELAY_SECRET": {
       "decision": "hermes",

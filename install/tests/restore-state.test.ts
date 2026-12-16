@@ -6,14 +6,14 @@
 import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 
 import { chunkName, dataEntryName, hasData, manifestName, TAR_END, tarPadding, toolSha256, ustarHeader } from "../nap-common";
-import { BUNDLE_FILES, CP_REMINTABLE, STORE_BLOB_ENTRY, STORE_MEMBERS_ENTRY } from "../nap-state-paths";
-import { envBytesWithoutRemintable, envEntriesToMerge } from "../restore-state";
+import { BUNDLE_FILES, CP_REMINTABLE, RELAY_PILOT_HOSTS, RELAY_PILOT_PATH, STORE_BLOB_ENTRY, STORE_MEMBERS_ENTRY, TELEGRAM_BOT_API_BASE_ENV } from "../nap-state-paths";
+import { envBytesWithoutRemintable, envEntriesToMerge, relayPilotOnForRestore } from "../restore-state";
 import {
   buildNapHome,
   cleanup,
@@ -970,4 +970,88 @@ test("N7: env_merge_skipped counts a skipped entry even when nothing is merged (
     .toEqual({ code: 0, status: "restored", merged: 0, skipped: 1 });
   expect(readFileSync(join(t.home, ".env")).equals(before)).toBe(true);
   expect(r.stdout).not.toContain("old-");
+});
+
+// ---- the Telegram relay pilot (install/telegram_relay_pilot.ts): no real bot token comes back with a wake ----------
+// Made-up tokens, built here: two of the real form (BotFather's `<id>:<secret>`) and one of the relay's (no colon).
+const PILOT_REAL = `1234567890:${"A".repeat(4)}${"b".repeat(31)}`;
+const PILOT_REAL_2 = `987654321:${"Z_-9".repeat(9)}`;
+const PILOT_RELAY = `relay-made-up-${"q1W2".repeat(8)}`;
+const PILOT_BASE = `https://${RELAY_PILOT_HOSTS[0]}${RELAY_PILOT_PATH}`;
+const REAL_ANYWHERE = /\d{8,}:[A-Za-z0-9_-]{30,}/;
+const PILOT_ARCHIVED_ENV = [
+  `TELEGRAM_BOT_TOKEN=${PILOT_REAL}`,
+  `OLD_BOT_TOKEN="${PILOT_REAL_2}"`,
+  `export SPARE_TOKEN=${PILOT_REAL} # kept by hand`,
+  "MY_NOTE=keep",
+  `${TELEGRAM_BOT_API_BASE_ENV}=${PILOT_BASE}`,
+  "",
+].join("\n");
+
+/** Every regular file under `dir` whose bytes hold a real-form bot token anywhere. */
+function filesWithRealToken(dir: string): string[] {
+  const out: string[] = [];
+  const walk = (d: string) => {
+    for (const name of readdirSync(d)) {
+      const p = join(d, name);
+      const st = lstatSync(p);
+      if (st.isDirectory()) walk(p);
+      else if (st.isFile() && REAL_ANYWHERE.test(readFileSync(p, "latin1"))) out.push(p.slice(dir.length + 1));
+    }
+  };
+  walk(dir);
+  return out.sort();
+}
+
+test("relay pilot on (the wake's .env names the switch): no real-form bot token is on the volume after the restore", async () => {
+  const a = await archiveFixture("pilot-on", (h) => {
+    writeFileSync(join(h.home, ".env"), PILOT_ARCHIVED_ENV, { mode: 0o600 });
+    linkSync(join(h.home, ".env"), join(h.root, "env-link"));
+  });
+  const t = wakeTarget("pilot-on-t");
+  // The wake wrote the switch and the relay token, and (a host fault) one stray real-form line of its own.
+  writeFileSync(join(t.home, ".env"), `AV_EVENTS_TOKEN=${FRESH.events}\nTELEGRAM_BOT_TOKEN=${PILOT_RELAY}\n${TELEGRAM_BOT_API_BASE_ENV}=${PILOT_BASE}\nSTRAY=${PILOT_REAL_2}\n`, { mode: 0o600 });
+  const r = await restore(t, a.manifestKey, a.manifest.chunks.length, { keyDoc: keyFor(a) });
+  expect({ code: r.code, status: r.line.status, stderr: r.stderr }).toEqual({ code: 0, status: "restored", stderr: "" });
+  expect(filesWithRealToken(t.root)).toEqual([]);
+  expect(readFileSync(join(t.home, ".env"), "utf8")).toBe(
+    `AV_EVENTS_TOKEN=${FRESH.events}\nTELEGRAM_BOT_TOKEN=${PILOT_RELAY}\n${TELEGRAM_BOT_API_BASE_ENV}=${PILOT_BASE}\nMY_NOTE=keep\n`,
+  );
+  expect(readFileSync(join(napDir(t.home), "env.archived"), "utf8")).toBe("MY_NOTE=keep\n");
+  expect(readFileSync(join(t.root, "env-link"), "utf8")).toBe("MY_NOTE=keep\n");
+  expect(r.stdout).not.toContain(PILOT_REAL);
+});
+
+test("relay pilot on from the restore's own environment (the wake's .env without the switch): the same sweep", async () => {
+  const a = await archiveFixture("pilot-env", (h) => writeFileSync(join(h.home, ".env"), PILOT_ARCHIVED_ENV, { mode: 0o600 }));
+  const t = wakeTarget("pilot-env-t");
+  const r = await restore(t, a.manifestKey, a.manifest.chunks.length, { keyDoc: keyFor(a), env: { [TELEGRAM_BOT_API_BASE_ENV]: PILOT_BASE } });
+  expect({ code: r.code, status: r.line.status }).toEqual({ code: 0, status: "restored" });
+  expect(filesWithRealToken(t.root)).toEqual([]);
+});
+
+test("relay pilot off (unset, empty, or a value the installer refuses): the restore is today's, byte for byte", async () => {
+  const a = await archiveFixture("pilot-off", (h) => writeFileSync(join(h.home, ".env"), PILOT_ARCHIVED_ENV.replace(`${TELEGRAM_BOT_API_BASE_ENV}=${PILOT_BASE}\n`, ""), { mode: 0o600 }));
+  const archived = PILOT_ARCHIVED_ENV.replace(`${TELEGRAM_BOT_API_BASE_ENV}=${PILOT_BASE}\n`, "");
+  for (const [label, env] of [["unset", {}], ["empty", { [TELEGRAM_BOT_API_BASE_ENV]: "" }], ["refused", { [TELEGRAM_BOT_API_BASE_ENV]: `http://${RELAY_PILOT_HOSTS[0]}${RELAY_PILOT_PATH}` }]] as const) {
+    const t = wakeTarget(`pilot-off-${label}`);
+    const wake = readFileSync(join(t.home, ".env"), "utf8");
+    const r = await restore(t, a.manifestKey, a.manifest.chunks.length, { keyDoc: keyFor(a), env });
+    expect({ label, code: r.code, status: r.line.status }).toEqual({ label, code: 0, status: "restored" });
+    // Today's merge and env.archived: the functions' own default (no pilot) on the same inputs.
+    const add = envEntriesToMerge(archived, wake).entries.flatMap((e) => e.lines);
+    expect(readFileSync(join(t.home, ".env"), "utf8")).toBe(`${wake}${add.join("\n")}\n`);
+    expect(readFileSync(join(napDir(t.home), "env.archived")).equals(envBytesWithoutRemintable(Buffer.from(archived)).bytes)).toBe(true);
+    // Today a real-form token under a key the cp does not re-mint comes back: exactly what the pilot closes.
+    expect(readFileSync(join(t.home, ".env"), "utf8")).toContain(PILOT_REAL_2);
+  }
+});
+
+test("the pilot's switch for a restore: the environment when present, else the wake's .env; only the accepted value", () => {
+  expect(relayPilotOnForRestore("", {})).toBe(false);
+  expect(relayPilotOnForRestore(`${TELEGRAM_BOT_API_BASE_ENV}=${PILOT_BASE}\n`, {})).toBe(true);
+  expect(relayPilotOnForRestore(`${TELEGRAM_BOT_API_BASE_ENV}=${PILOT_BASE}\n`, { [TELEGRAM_BOT_API_BASE_ENV]: "" })).toBe(false);
+  expect(relayPilotOnForRestore("", { [TELEGRAM_BOT_API_BASE_ENV]: PILOT_BASE })).toBe(true);
+  expect(relayPilotOnForRestore(`${TELEGRAM_BOT_API_BASE_ENV}=https://elsewhere.example${RELAY_PILOT_PATH}\n`, {})).toBe(false);
+  expect(relayPilotOnForRestore(`${TELEGRAM_BOT_API_BASE_ENV}="${PILOT_BASE}"\n`, {})).toBe(true);
 });
