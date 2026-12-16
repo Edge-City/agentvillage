@@ -33,6 +33,13 @@
  *     (`hermes_runtime_patches.ts`, docs/sleep-mode.md); one check line, `agentvillage-install: telegram_conflict_patch=<word>`,
  *     at the step and in the summary, `telegram_conflict_patch` in the status file, and a loud warning when it is not in
  *     place (never fatal). With sleep mode off the adapter is not read or written
+ *   - The Telegram relay pilot, when `TELEGRAM_BOT_API_BASE` is `https://<control plane host>/approval-relay/pilot`
+ *     (`telegram_relay_pilot.ts`, docs/telegram-relay-pilot.md): Hermes's Telegram Bot API address
+ *     (`platforms.telegram.extra.base_url`, `base_file_url`) set to the relay, `drop_pending_on_cold_boot: false` forced,
+ *     every bot token of the real form taken out of `$HERMES_HOME/.env`, and Hermes's standalone Telegram sends patched
+ *     to the same address (`hermes_runtime_patches.ts`; check line `agentvillage-install: telegram_sends_patch=<word>`).
+ *     Unset or empty: none of it, and an address the pilot wrote is taken out again. Any other value: one warning line,
+ *     nothing changed. The check line `agentvillage-install: telegram_relay_pilot=<on|invalid>` when it is set
  *   - Cron in village time (`timezone: Asia/Kolkata`, only when no zone is configured; a loud warning when another is)
  *   - `cron.script_timeout_seconds: 120` when unset, Hermes's default 3600, or lower (the proactive triggers' budgets)
  *   - `context_file_max_chars: 48000` unless already 48000 or more (Hermes's dynamic 21,600 cap truncated AGENTS.md)
@@ -145,7 +152,23 @@ import { cronFailedLine, recordSlashAccessStatus, slashAccessFailedLine, writeIn
 import { recordRelaySlashAccessStatus, relaySlashAccessFailedLine } from "./install_status";
 import { modelAllowFailedLine, recordModelAllowStatus } from "./install_status";
 import { recordTelegramConflictPatchStatus } from "./install_status";
-import { patchHermesTelegramConflict, TELEGRAM_CONFLICT_PATCH_OK, telegramConflictPatchLine, type TelegramConflictPatchStatus } from "./hermes_runtime_patches";
+import {
+  patchHermesTelegramConflict,
+  patchHermesTelegramSends,
+  TELEGRAM_CONFLICT_PATCH_OK,
+  TELEGRAM_SENDS_PATCH_OK,
+  telegramConflictPatchLine,
+  telegramSendsPatchLine,
+  type TelegramConflictPatchStatus,
+  type TelegramSendsPatchStatus,
+} from "./hermes_runtime_patches";
+import {
+  configureTelegramRelayPilot,
+  relayPilotLine,
+  relayPilotSwitch,
+  removeRealTelegramTokens,
+  warnRealTokenInEnvironment,
+} from "./telegram_relay_pilot";
 import { beginInstallAttempt } from "./install_attempt";
 import { archivePushOn } from "./archive_option";
 
@@ -413,12 +436,21 @@ function main(): void {
   configureRelayHomeChannel();
   // SEC-6 half 2: the model observer's local list; fail loud like the step above.
   const modelAllowFailed = configureModelAllow();
-  keepTelegramBacklogOnColdBoot();
+  // The Telegram relay pilot's switch (TELEGRAM_BOT_API_BASE, telegram_relay_pilot.ts): read once for every step below.
+  const relayPilot = relayPilotSwitch();
+  // On under sleep mode or the relay pilot: messages sent while the box restarts are kept.
+  keepTelegramBacklogOnColdBoot(sleepModeOn() || relayPilot.state === "on");
   // v3 sleep mode only: Hermes's idle tail before it suspends its own box (AV_IDLE_TAIL_MIN). Off: config untouched.
   configureSleepIdleTail();
   // v3 sleep mode only: a 409 from the doorbell webhook keeps the backlog (docs/sleep-mode.md). Off: adapter.py untouched.
   const telegramConflictPatch: TelegramConflictPatchStatus | null = sleepModeOn() ? patchHermesTelegramConflict() : null;
   disableTelegramLinkPreviews();
+  // The relay pilot: unset or empty, nothing is read or written here but an address the pilot wrote, taken out again.
+  configureTelegramRelayPilot(relayPilot);
+  removeRealTelegramTokens(relayPilot);
+  warnRealTokenInEnvironment(relayPilot);
+  const telegramSendsPatch: TelegramSendsPatchStatus | null = relayPilot.state === "on" ? patchHermesTelegramSends() : null;
+  if (relayPilot.state !== "off") console.log(relayPilotLine(relayPilot));
   configureVillageTimezone();
   configureCronScriptTimeout();
   configureCronWrapResponse();
@@ -537,6 +569,16 @@ function main(): void {
       console.error(
         `warning: sleep mode is on but the Hermes Telegram conflict patch is not in place (${telegramConflictPatch}); `
         + "a doorbell 409 drops the messages Telegram holds for this bot. See docs/sleep-mode.md.",
+      );
+    }
+  }
+  if (relayPilot.state !== "off") console.log(relayPilotLine(relayPilot));
+  if (telegramSendsPatch) {
+    console.log(telegramSendsPatchLine(telegramSendsPatch));
+    if (!TELEGRAM_SENDS_PATCH_OK.has(telegramSendsPatch)) {
+      console.error(
+        `warning: the Telegram relay pilot is on but the Hermes Telegram sends patch is not in place (${telegramSendsPatch}); `
+        + "the send_message tool and scheduled deliveries to Telegram fail. See docs/telegram-relay-pilot.md.",
       );
     }
   }

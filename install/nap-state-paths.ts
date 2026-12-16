@@ -131,6 +131,9 @@ export const CP_REMINTABLE = {
     "AV_ARCHIVE_READ_HASH",
     "AV_APPROVAL_TOKEN",
     "TELEGRAM_BOT_TOKEN",
+    // The Telegram relay pilot's switch (install/telegram_relay_pilot.ts TELEGRAM_BOT_API_BASE_ENV): written with the
+    // relay token in TELEGRAM_BOT_TOKEN, so it is the wake's to write or leave out, never an archived value's.
+    "TELEGRAM_BOT_API_BASE",
     "OPENROUTER_API_KEY",
     "INDEX_API_KEY",
     "EDGEOS_API_KEY",

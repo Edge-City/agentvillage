@@ -45,6 +45,11 @@ IMAGE_EXTENSIONS = {
 ALLOWED_TELEGRAM_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 TRUE_VALUES = {"1", "true", "yes", "on"}
 TURING_FALLS_ORIGIN = "https://turingfalls.com"
+TELEGRAM_API_BASE = "https://api.telegram.org"
+# The Telegram relay pilot (docs/telegram-relay-pilot.md): when the control plane sets this, the box reaches its bot
+# only through the relay, at <base>/bot<relay token>/<method>; unset or empty, Telegram's own address as before.
+TELEGRAM_BOT_API_BASE_ENV = "TELEGRAM_BOT_API_BASE"
+RELAY_PILOT_PATH = "/approval-relay/pilot"
 
 
 def now_utc() -> datetime:
@@ -280,6 +285,26 @@ def read_dotenv_value(root: Path, key: str) -> str:
             value = value[1:-1]
         return value.strip()
     return ""
+
+
+def telegram_api_base(root: Path) -> str | None:
+    """The Bot API base this box sends at: Telegram's own when TELEGRAM_BOT_API_BASE is unset or empty (the
+    environment when the name is present there, else $HERMES_HOME/.env, as the installer reads it); the relay's when
+    it is https://<host>/approval-relay/pilot exactly; None for any other value (nothing is sent)."""
+    raw = os.environ[TELEGRAM_BOT_API_BASE_ENV] if TELEGRAM_BOT_API_BASE_ENV in os.environ else read_dotenv_value(
+        root, TELEGRAM_BOT_API_BASE_ENV)
+    if raw == "":
+        return TELEGRAM_API_BASE
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        host = parsed.hostname or ""
+        port = parsed.port
+    except ValueError:
+        return None
+    if (parsed.scheme != "https" or not host or parsed.username is not None or parsed.password is not None
+            or port is not None or raw != f"https://{host}{RELAY_PILOT_PATH}"):
+        return None
+    return raw
 
 
 def turing_falls_credentials(root: Path) -> tuple[str, str, str]:
@@ -652,6 +677,7 @@ def multipart_form_data(fields: dict[str, str], files: dict[str, tuple[str, byte
 def send_telegram_photo(
     *,
     token: str,
+    api_base: str = TELEGRAM_API_BASE,
     chat_id: str,
     image_path: Path,
     caption: str,
@@ -676,7 +702,7 @@ def send_telegram_photo(
         {"photo": (image_path.name, content, content_type)},
     )
     req = urllib.request.Request(
-        f"https://api.telegram.org/bot{token}/sendPhoto",
+        f"{api_base}/bot{token}/sendPhoto",
         data=body,
         headers={"Content-Type": body_content_type},
         method="POST",
@@ -698,6 +724,7 @@ def send_telegram_photo(
 def send_telegram_photo_url(
     *,
     token: str,
+    api_base: str = TELEGRAM_API_BASE,
     chat_id: str,
     photo_url: str,
     caption: str,
@@ -708,7 +735,7 @@ def send_telegram_photo_url(
         return False, "untrusted_remote_image"
     body = urllib.parse.urlencode({"chat_id": chat_id, "caption": caption, "photo": photo_url}).encode("utf-8")
     req = urllib.request.Request(
-        f"https://api.telegram.org/bot{token}/sendPhoto",
+        f"{api_base}/bot{token}/sendPhoto",
         data=body,
         headers={"Content-Type": "application/x-www-form-urlencoded"},
         method="POST",
@@ -794,10 +821,16 @@ def main(argv: list[str]) -> int:
         record_silence(state_path, events_path, state, "missing_telegram_home_channel", nudge_id=nudge_id, packet_type=packet_type)
         emit({"wakeAgent": False, "reason": "missing_telegram_home_channel", "nudgeId": nudge_id})
         return 0
+    api_base = telegram_api_base(root)
+    if api_base is None:
+        record_silence(state_path, events_path, state, "telegram_api_base_invalid", nudge_id=nudge_id, packet_type=packet_type)
+        emit({"wakeAgent": False, "reason": "telegram_api_base_invalid", "nudgeId": nudge_id})
+        return 0
 
     if local_media_path:
         sent, send_reason = send_telegram_photo(
             token=bot_token,
+            api_base=api_base,
             chat_id=chat_id,
             image_path=Path(local_media_path),
             caption=CAPTION,
@@ -806,6 +839,7 @@ def main(argv: list[str]) -> int:
     else:
         sent, send_reason = send_telegram_photo_url(
             token=bot_token,
+            api_base=api_base,
             chat_id=chat_id,
             photo_url=remote_photo_url,
             caption=CAPTION,

@@ -307,3 +307,134 @@ export function patchHermesTelegramConflict(locate: () => string | null = locate
     return finish("write-failed", path, error instanceof Error ? error.message : String(error));
   }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// The Telegram relay pilot (docs/telegram-relay-pilot.md): Hermes's standalone Telegram sends at the gateway's Bot
+// API address. The gateway reaches the Bot API at `platforms.telegram.extra.base_url` / `base_file_url` when they are
+// set (plugins/platforms/telegram/adapter.py, connect), but the standalone sender, `_telegram_bot` in
+// tools/send_message_senders.py (the send_message tool and scheduled deliveries through `_send_telegram`), builds its
+// Bot with Telegram's own address. On a pilot box that sends the relay token to Telegram, which refuses it. The patch
+// adds one helper above `_telegram_bot` and one line in it, so each Bot it builds gets the gateway's address; with no
+// address configured (every box but a pilot one), or a config Hermes cannot read, the Bot is upstream's. The install
+// runs it only with the pilot switch on. box-image/patch_telegram_sends.py is its Python port (the image build runs
+// it as root); the two give the same bytes and words (install/tests/telegram_relay_pilot.test.ts).
+
+/** Written once, on the one line the patch adds inside `_telegram_bot`: what marks the file as patched. */
+export const SENDS_PATCH_MARKER = "agentvillage overlay patch: Telegram sends at the gateway's Bot API address";
+
+/** The helper's name: its presence in any other form is a foreign patch. */
+const SENDS_HELPER_NAME = "_av_bot_at_gateway_address";
+
+/** `_telegram_bot`'s head (tools/send_message_senders.py:107-110 at v2026.9.24). Exactly once. */
+export const SENDS_ANCHOR = "def _telegram_bot(token):\n"
+  + "    \"\"\"Bot honouring TELEGRAM_PROXY (standalone sends time out where api.telegram.org is\n"
+  + "    blocked); falls back to a direct connection.\"\"\"\n"
+  + "    from telegram import Bot\n";
+
+const SENDS_HELPER = "def " + SENDS_HELPER_NAME + "(bot_class):\n"
+  + "    \"\"\"agentvillage overlay (install/hermes_runtime_patches.ts, box-image/patch_telegram_sends.py), not upstream.\n"
+  + "\n"
+  + "    The Bot class at the Bot API address the gateway uses (platforms.telegram.extra.base_url and base_file_url,\n"
+  + "    read as the gateway reads them), so a standalone send reaches the same Bot API as the gateway. No address set,\n"
+  + "    or the config unreadable: the class unchanged (Telegram's own address), as upstream.\"\"\"\n"
+  + "    try:\n"
+  + "        from gateway.config import Platform, load_gateway_config\n"
+  + "        pconfig = load_gateway_config().platforms.get(Platform.TELEGRAM)\n"
+  + "        extra = dict(getattr(pconfig, \"extra\", None) or {})\n"
+  + "    except Exception as err:\n"
+  + "        logger.warning(\"send_message: agentvillage: the gateway's Telegram Bot API address could not be read (%s); \"\n"
+  + "                       \"sending at Telegram's own\", type(err).__name__)\n"
+  + "        return bot_class\n"
+  + "    base_url = extra.get(\"base_url\")\n"
+  + "    if not base_url:\n"
+  + "        return bot_class\n"
+  + "    import functools\n"
+  + "    return functools.partial(bot_class, base_url=base_url, base_file_url=extra.get(\"base_file_url\", base_url))\n"
+  + "\n"
+  + "\n";
+
+export const PATCHED_SENDS = SENDS_HELPER + SENDS_ANCHOR
+  + "    Bot = " + SENDS_HELPER_NAME + "(Bot)  # " + SENDS_PATCH_MARKER + "\n";
+
+/** What the sends patch found; the install's check line carries the word. */
+export type TelegramSendsPatchStatus =
+  | "applied" // patched now
+  | "already-applied" // this exact patch is there
+  | "anchor-missing" // `_telegram_bot`'s head is not there as written; nothing written
+  | "anchor-twice" // the head occurs more than once; nothing written
+  | "foreign-patch" // the marker or the helper is there, but not in the form this overlay writes; nothing written
+  | "senders-not-found" // Hermes's Python did not name a send_message_senders.py that exists
+  | "write-failed"; // read or write of the file failed
+
+/** The words that leave the standalone sends at the gateway's address. */
+export const TELEGRAM_SENDS_PATCH_OK: ReadonlySet<TelegramSendsPatchStatus> = new Set(["applied", "already-applied"]);
+
+/** Patch send_message_senders.py's text: all or nothing, idempotent (the patched text answers `already-applied`). */
+export function patchTelegramSendsSource(source: string): { source: string; status: TelegramSendsPatchStatus } {
+  const unchanged = (status: TelegramSendsPatchStatus) => ({ source, status });
+  if (source.includes(SENDS_PATCH_MARKER) || source.includes(SENDS_HELPER_NAME)) {
+    return occurrences(source, PATCHED_SENDS) === 1 && occurrences(source, SENDS_PATCH_MARKER) === 1
+      && occurrences(source, SENDS_HELPER_NAME) === 2 && occurrences(source, SENDS_ANCHOR) === 1
+      ? unchanged("already-applied") : unchanged("foreign-patch");
+  }
+  const heads = occurrences(source, SENDS_ANCHOR);
+  if (heads > 1) return unchanged("anchor-twice");
+  if (heads === 0) return unchanged("anchor-missing");
+  return { source: source.replace(SENDS_ANCHOR, PATCHED_SENDS), status: "applied" };
+}
+
+/** Where Hermes's standalone senders live: tools/ beside hermes_cli/ in the Hermes checkout. */
+const SENDS_SCRIPT = [
+  "import os, hermes_cli",
+  "print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))), 'tools', 'send_message_senders.py'))",
+].join("; ");
+
+export function locateHermesTelegramSenders(): string | null {
+  return locateHermesFile(SENDS_SCRIPT);
+}
+
+/** The install's check line. */
+export function telegramSendsPatchLine(status: TelegramSendsPatchStatus): string {
+  return `agentvillage-install: telegram_sends_patch=${status}`;
+}
+
+/**
+ * The install step, with the relay pilot switch on only (install.ts). Never throws: every outcome is a status word,
+ * printed as the check line; anything but applied or already-applied also warns on stderr (the box's send_message
+ * tool and scheduled deliveries then fail at Telegram, which refuses the relay token; nothing else changes). Reads
+ * before it writes; the file is replaced whole (a temp file beside it, then a rename, its mode kept).
+ */
+export function patchHermesTelegramSends(locate: () => string | null = locateHermesTelegramSenders): TelegramSendsPatchStatus {
+  const finish = (status: TelegramSendsPatchStatus, where: string | null, why?: string): TelegramSendsPatchStatus => {
+    console.log(`→ Hermes Telegram sends patch: ${status}${where ? ` (${where})` : ""}`);
+    console.log(telegramSendsPatchLine(status));
+    if (!TELEGRAM_SENDS_PATCH_OK.has(status)) {
+      console.warn(
+        `  WARNING: Hermes Telegram sends patch not in place (${status}${why ? `: ${why}` : ""}); the send_message tool `
+        + "and scheduled deliveries to Telegram fail on this box until it is. A Hermes upgrade that moved the anchor shows here "
+        + "(docs/telegram-relay-pilot.md).",
+      );
+    }
+    return status;
+  };
+  let path: string | null = null;
+  try {
+    const found = locate();
+    if (!found || !existsSync(found)) return finish("senders-not-found", found);
+    path = realpathSync(found);
+    const patched = patchTelegramSendsSource(readFileSync(path, "utf8"));
+    if (patched.status !== "applied") return finish(patched.status, path);
+    const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.av-tmp`);
+    try {
+      writeFileSync(tmp, patched.source, { encoding: "utf8", mode: 0o600 });
+      chmodSync(tmp, statSync(path).mode & 0o7777);
+      renameSync(tmp, path);
+    } catch (error) {
+      rmSync(tmp, { force: true });
+      throw error;
+    }
+    return finish("applied", path);
+  } catch (error) {
+    return finish("write-failed", path, error instanceof Error ? error.message : String(error));
+  }
+}
