@@ -117,6 +117,9 @@ def test_without_a_base_both_sends_go_to_telegram_as_before(tmp_path):
     assert urls == ["https://api.telegram.org/bott/sendPhoto"] * 2
 
 
+REAL = "1234567890:" + "A" * 4 + "b" * 31
+
+
 @pytest.mark.parametrize("value", [
     f"http://{HOST}/approval-relay/pilot",
     f"https://user@{HOST}/approval-relay/pilot",
@@ -127,22 +130,26 @@ def test_without_a_base_both_sends_go_to_telegram_as_before(tmp_path):
     f"https://{HOST}.example.net/approval-relay/pilot",
     "https://elsewhere.example/approval-relay/pilot",
     "https://api.telegram.org/approval-relay/pilot",
-    " ",
-    f" {BASE}",
+    " x",
+    f"{BASE}x",
 ])
-def test_any_other_base_is_refused(clean_env, tmp_path, value):
+def test_any_other_base_is_refused_and_sends_nowhere(clean_env, tmp_path, value):
     clean_env.setenv(selfie.TELEGRAM_BOT_API_BASE_ENV, value)
-    assert selfie.telegram_api_base(tmp_path) is None
+    assert selfie.relay_pilot_switch(tmp_path) == "invalid"
+    assert selfie.telegram_send_base(tmp_path, REAL) == (None, "telegram_api_base_invalid")
+    assert selfie.telegram_send_base(tmp_path, RELAY) == (None, "telegram_api_base_invalid")
 
 
-def test_the_base_is_read_as_the_installer_reads_it(clean_env, tmp_path):
-    assert selfie.telegram_api_base(tmp_path) == "https://api.telegram.org"
+def test_off_a_relay_form_token_is_sent_nowhere_and_a_real_one_to_telegram(clean_env, tmp_path):
+    assert selfie.relay_pilot_switch(tmp_path) == "off"
+    assert selfie.telegram_send_base(tmp_path, RELAY) == (None, "telegram_token_not_botfather_form")
+    assert selfie.telegram_send_base(tmp_path, REAL) == ("https://api.telegram.org", "")
+
+
+def test_on_either_token_goes_to_the_relay(clean_env, tmp_path):
     (tmp_path / ".env").write_text(f"{selfie.TELEGRAM_BOT_API_BASE_ENV}={BASE}\n", encoding="utf-8")
-    assert selfie.telegram_api_base(tmp_path) == BASE
-    clean_env.setenv(selfie.TELEGRAM_BOT_API_BASE_ENV, "")
-    assert selfie.telegram_api_base(tmp_path) == "https://api.telegram.org"
-    clean_env.setenv(selfie.TELEGRAM_BOT_API_BASE_ENV, BASE)
-    assert selfie.telegram_api_base(tmp_path) == BASE
+    assert selfie.telegram_send_base(tmp_path, RELAY) == (BASE, "")
+    assert selfie.telegram_send_base(tmp_path, REAL) == (BASE, "")
 
 
 def run_main(root: Path, monkeypatch) -> tuple[dict, list, list]:
@@ -167,6 +174,13 @@ def test_main_sends_at_the_relay_base_when_it_is_set(clean_env, tmp_path):
     payload, photo, by_url = run_main(tmp_path, clean_env)
     assert payload["reason"] == "telegram_photo_sent"
     assert [c["api_base"] for c in photo] == [BASE] and by_url == []
+
+
+def test_main_sends_a_relay_token_nowhere_when_the_switch_is_off(clean_env, tmp_path):
+    (tmp_path / ".env").write_text(f"TELEGRAM_BOT_TOKEN={RELAY}\nTELEGRAM_HOME_CHANNEL=-100123\n", encoding="utf-8")
+    payload, photo, by_url = run_main(tmp_path, clean_env)
+    assert payload["reason"] == "telegram_token_not_botfather_form"
+    assert photo == [] and by_url == []
 
 
 def test_main_refuses_an_unpinned_base_and_sends_nowhere_never_printing_it(clean_env, tmp_path):

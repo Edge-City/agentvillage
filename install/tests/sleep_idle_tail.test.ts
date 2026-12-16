@@ -116,7 +116,7 @@ test("sleep mode on: a gateway.scale_to_zero that is not a mapping is replaced, 
 
 test("the install runs the step, beside the other sleep-mode config steps", () => {
   const install = readFileSync(join(import.meta.dir, "..", "install.ts"), "utf8");
-  const at = install.indexOf('keepTelegramBacklogOnColdBoot(sleepModeOn() || relayPilot.state === "on");');
+  const at = install.indexOf("keepTelegramBacklogOnColdBoot();");
   expect(at).toBeGreaterThan(0);
   expect(install.indexOf("configureSleepIdleTail();")).toBeGreaterThan(at);
 });

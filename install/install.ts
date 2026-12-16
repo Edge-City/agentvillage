@@ -35,7 +35,8 @@
  *     place (never fatal). With sleep mode off the adapter is not read or written
  *   - The Telegram relay pilot, when `TELEGRAM_BOT_API_BASE` is `https://<control plane host>/approval-relay/pilot`
  *     (`telegram_relay_pilot.ts`, docs/telegram-relay-pilot.md): Hermes's Telegram Bot API address
- *     (`platforms.telegram.extra.base_url`, `base_file_url`) set to the relay, `drop_pending_on_cold_boot: false` forced,
+ *     (`platforms.telegram.extra.base_url`, `base_file_url`) set to the relay, `drop_pending_on_cold_boot: false` forced
+ *     by the pilot step itself,
  *     every bot token of the real form taken out of `$HERMES_HOME/.env`, and Hermes's standalone Telegram sends patched
  *     to the same address (`hermes_runtime_patches.ts`; check line `agentvillage-install: telegram_sends_patch=<word>`).
  *     Unset or empty: none of it, and an address the pilot wrote is taken out again. Any other value: one warning line,
@@ -431,8 +432,7 @@ function main(): void {
   const modelAllowFailed = configureModelAllow();
   // The Telegram relay pilot's switch (TELEGRAM_BOT_API_BASE, telegram_relay_pilot.ts): read once for every step below.
   const relayPilot = relayPilotSwitch();
-  // On under sleep mode or the relay pilot: messages sent while the box restarts are kept.
-  keepTelegramBacklogOnColdBoot(sleepModeOn() || relayPilot.state === "on");
+  keepTelegramBacklogOnColdBoot();
   // v3 sleep mode only: Hermes's idle tail before it suspends its own box (AV_IDLE_TAIL_MIN). Off: config untouched.
   configureSleepIdleTail();
   // v3 sleep mode only: a 409 from the doorbell webhook keeps the backlog (docs/sleep-mode.md). Off: adapter.py untouched.

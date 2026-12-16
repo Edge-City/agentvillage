@@ -128,14 +128,33 @@ def test_with_no_address_the_bot_is_upstreams(monkeypatch):
     assert bot.base_file_url == "https://api.telegram.org/file/bot123:abc"
 
 
-def test_an_unreadable_config_is_upstreams_with_one_warning(monkeypatch, caplog):
+REAL = "1234567890:" + "A" * 4 + "b" * 31
+
+
+def test_an_unreadable_config_with_a_real_form_token_is_upstreams_with_one_warning(monkeypatch, caplog):
     ns = senders(monkeypatch, {}, load_fails=True)
     with caplog.at_level(logging.WARNING, logger="tools.send_message_tool"):
-        bot = ns["_telegram_bot"](RELAY)
-    assert bot.base_url == f"https://api.telegram.org/bot{RELAY}"
+        bot = ns["_telegram_bot"](REAL)
+    assert bot.base_url == f"https://api.telegram.org/bot{REAL}"
     assert [r.getMessage() for r in caplog.records if "agentvillage" in r.getMessage()] == [
         "send_message: agentvillage: the gateway's Telegram Bot API address could not be read (RuntimeError); "
         "sending at Telegram's own"]
+
+
+@pytest.mark.parametrize("token", [RELAY, "1234567:" + "c" * 35, "no-colon-token-of-some-length-xyz"])
+def test_an_unreadable_config_with_any_other_token_refuses_the_send(monkeypatch, stand_in, token):
+    ns = senders(monkeypatch, {}, load_fails=True)
+    with pytest.raises(RuntimeError) as raised:
+        ns["_telegram_bot"](token)
+    assert str(raised.value) == ("agentvillage: the gateway's Telegram Bot API address could not be read; "
+                                 "a token that is not BotFather's is never sent to Telegram's own address")
+    assert token not in str(raised.value)
+    assert StandIn.seen == []
+
+
+def test_a_readable_config_with_no_address_is_upstreams_whatever_the_token(monkeypatch):
+    ns = senders(monkeypatch, {})
+    assert ns["_telegram_bot"](RELAY).base_url == f"https://api.telegram.org/bot{RELAY}"
 
 
 def test_upstream_unpatched_ignores_the_address_the_hole_the_patch_closes(monkeypatch, stand_in):

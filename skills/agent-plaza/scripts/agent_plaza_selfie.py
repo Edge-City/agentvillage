@@ -15,6 +15,7 @@ import hashlib
 import json
 import mimetypes
 import os
+import re
 import shutil
 import sys
 import urllib.error
@@ -53,6 +54,8 @@ RELAY_PILOT_PATH = "/approval-relay/pilot"
 # The control plane's host, the only one the relay base may name: install/nap-state-paths.ts RELAY_PILOT_HOSTS (the
 # installer's list; a test holds the two equal).
 RELAY_PILOT_HOSTS = ("control-plane-production-606c.up.railway.app",)
+# A bot token in BotFather's form: install/nap-state-paths.ts TELEGRAM_BOTFATHER_SOURCE (a test holds the two equal).
+TELEGRAM_BOTFATHER_SOURCE = r"\d{8,}:[A-Za-z0-9_-]{30,}"
 
 
 def now_utc() -> datetime:
@@ -290,19 +293,77 @@ def read_dotenv_value(root: Path, key: str) -> str:
     return ""
 
 
-def telegram_api_base(root: Path) -> str | None:
-    """The Bot API base this box sends at: Telegram's own when TELEGRAM_BOT_API_BASE is unset or empty (the
-    environment when the name is present there, else $HERMES_HOME/.env, as the installer reads it); the relay's when
-    it is exactly https://<a RELAY_PILOT_HOSTS host>/approval-relay/pilot; None for any other value: then nothing is
-    sent anywhere (neither the relay nor Telegram), and the run ends with the one reason telegram_api_base_invalid."""
-    raw = os.environ[TELEGRAM_BOT_API_BASE_ENV] if TELEGRAM_BOT_API_BASE_ENV in os.environ else read_dotenv_value(
+# The installer's .env reading (install/sleep_switch.ts dotenvFileValue and dotenvValue), ported so the switch reads
+# the same on every shape (install/tests/telegram_relay_pilot.test.ts runs one table of shapes through both). JavaScript's
+# whitespace (its \s and trim) and its "." (no line terminators) are spelled out, since Python's differ.
+_JS_SPACE = "\t\n\x0b\x0c\r \u00a0\u1680" + "".join(chr(c) for c in range(0x2000, 0x200B)) + "\u2028\u2029\u202f\u205f\u3000\ufeff"
+_S = "[" + re.escape(_JS_SPACE) + "]"
+_DOT = "[^\n\r\u2028\u2029]"
+
+
+def _dotenv_value(raw: str) -> str:
+    """One .env value as the installer reads it (python-dotenv's rules): quoted, up to the closing quote (a double
+    quote honours backslash escapes); unterminated, the raw text; unquoted, up to a # after whitespace, trimmed."""
+    text = raw.strip(_JS_SPACE)
+    if text[:1] in ("'", '"'):
+        quote, out, i = text[0], "", 1
+        while i < len(text):
+            ch = text[i]
+            if ch == quote:
+                return out
+            if quote == '"' and ch == "\\" and i + 1 < len(text):
+                i += 1
+                nxt = text[i]
+                out += "\n" if nxt == "n" else "\t" if nxt == "t" else nxt
+                i += 1
+                continue
+            out += ch
+            i += 1
+        return text
+    return re.sub(_S + "+#" + _DOT + "*\\Z", "", text, count=1).strip(_JS_SPACE)
+
+
+def dotenv_file_value(root: Path, name: str) -> str | None:
+    """`name` as $HERMES_HOME/.env alone assigns it, the last assignment winning; None when the file or the assignment
+    is absent (the installer's dotenvFileValue)."""
+    try:
+        text = (root / ".env").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    assignment = re.compile("^" + _S + "*(?:export" + _S + "+)?" + re.escape(name) + _S + "*=(" + _DOT + "*)\\Z")
+    found = None
+    for line in re.split("\r?\n", text):
+        m = assignment.match(line)
+        if m:
+            found = _dotenv_value(m.group(1))
+    return found
+
+
+def relay_pilot_switch(root: Path) -> str:
+    """The relay pilot's switch exactly as the installer reads it (install/telegram_relay_pilot.ts relayPilotSwitch):
+    the environment when the name is present there (even blank), else .env; "off" unset or empty, "on" for
+    https://<a RELAY_PILOT_HOSTS host>/approval-relay/pilot exactly, "invalid" for anything else."""
+    raw = os.environ[TELEGRAM_BOT_API_BASE_ENV] if TELEGRAM_BOT_API_BASE_ENV in os.environ else dotenv_file_value(
         root, TELEGRAM_BOT_API_BASE_ENV)
-    if raw == "":
-        return TELEGRAM_API_BASE
-    for host in RELAY_PILOT_HOSTS:
-        if raw == f"https://{host}{RELAY_PILOT_PATH}":
-            return raw
-    return None
+    if raw is None or raw == "":
+        return "off"
+    return "on" if any(raw == f"https://{host}{RELAY_PILOT_PATH}" for host in RELAY_PILOT_HOSTS) else "invalid"
+
+
+def telegram_send_base(root: Path, token: str) -> tuple[str | None, str]:
+    """Where this box's photo goes, as (Bot API base, reason); a None base means nothing is sent anywhere.
+
+    The rule: on, the relay's base, whatever the token. Refused value: nowhere. Off: Telegram's own address only for a
+    token of BotFather's form; any other token (a relay's, which works nowhere but the relay) is sent nowhere, so a
+    relay token is never sent to Telegram."""
+    state = relay_pilot_switch(root)
+    if state == "on":
+        return os.environ.get(TELEGRAM_BOT_API_BASE_ENV) or dotenv_file_value(root, TELEGRAM_BOT_API_BASE_ENV), ""
+    if state == "invalid":
+        return None, "telegram_api_base_invalid"
+    if not re.fullmatch(TELEGRAM_BOTFATHER_SOURCE, token or ""):
+        return None, "telegram_token_not_botfather_form"
+    return TELEGRAM_API_BASE, ""
 
 
 def turing_falls_credentials(root: Path) -> tuple[str, str, str]:
@@ -659,6 +720,7 @@ def multipart_form_data(fields: dict[str, str], files: dict[str, tuple[str, byte
             ]
         )
     for name, (filename, content, content_type) in files.items():
+        filename = re.sub(r'["\\\r\n]', "_", filename)  # a quote, backslash or line break would break the part header
         chunks.extend(
             [
                 f"--{boundary}\r\n".encode("utf-8"),
@@ -819,10 +881,10 @@ def main(argv: list[str]) -> int:
         record_silence(state_path, events_path, state, "missing_telegram_home_channel", nudge_id=nudge_id, packet_type=packet_type)
         emit({"wakeAgent": False, "reason": "missing_telegram_home_channel", "nudgeId": nudge_id})
         return 0
-    api_base = telegram_api_base(root)
+    api_base, refused = telegram_send_base(root, bot_token)
     if api_base is None:
-        record_silence(state_path, events_path, state, "telegram_api_base_invalid", nudge_id=nudge_id, packet_type=packet_type)
-        emit({"wakeAgent": False, "reason": "telegram_api_base_invalid", "nudgeId": nudge_id})
+        record_silence(state_path, events_path, state, refused, nudge_id=nudge_id, packet_type=packet_type)
+        emit({"wakeAgent": False, "reason": refused, "nudgeId": nudge_id})
         return 0
 
     if local_media_path:

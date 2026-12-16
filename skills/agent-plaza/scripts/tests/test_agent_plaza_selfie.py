@@ -11,6 +11,9 @@ from pathlib import Path
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "agent_plaza_selfie.py"
+# A made-up token of BotFather's form, built here so no token-shaped text sits in the file: with the relay pilot off the
+# script sends only such a token to Telegram's own address.
+BOTFATHER_FORM_TOKEN = "1234567890" + ":" + "A" * 4 + "b" * 31
 SPEC = importlib.util.spec_from_file_location("agent_plaza_selfie", SCRIPT)
 selfie = importlib.util.module_from_spec(SPEC)
 assert SPEC and SPEC.loader
@@ -413,7 +416,7 @@ class AgentPlazaSelfieTests(unittest.TestCase):
                 "safety": {"user_opted_in": True},
             }), encoding="utf-8")
             (root / ".env").write_text(
-                "TELEGRAM_BOT_TOKEN=secret-token\nTELEGRAM_HOME_CHANNEL=-100123\n",
+                "TELEGRAM_BOT_TOKEN=" + BOTFATHER_FORM_TOKEN + "\nTELEGRAM_HOME_CHANNEL=-100123\n",
                 encoding="utf-8",
             )
             calls = []
@@ -475,7 +478,7 @@ class AgentPlazaSelfieTests(unittest.TestCase):
                 "safety": {"plaza_opted_in": True},
             }), encoding="utf-8")
             (root / ".env").write_text(
-                "TELEGRAM_BOT_TOKEN=secret-token\nTELEGRAM_HOME_CHANNEL=-100123\n",
+                "TELEGRAM_BOT_TOKEN=" + BOTFATHER_FORM_TOKEN + "\nTELEGRAM_HOME_CHANNEL=-100123\n",
                 encoding="utf-8",
             )
             calls = []

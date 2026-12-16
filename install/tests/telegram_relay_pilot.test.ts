@@ -40,6 +40,8 @@ import {
   pilotBaseFrom,
   pilotUrls,
   relayPilotSwitch,
+  TELEGRAM_BOTFATHER_FORM_IN_TEXT,
+  TELEGRAM_BOTFATHER_SOURCE,
 } from "../telegram_relay_pilot";
 
 const REPO = join(import.meta.dir, "..", "..");
@@ -131,7 +133,7 @@ function todaysSteps(home: string): void {
 function pilotSteps(home: string, env: NodeJS.ProcessEnv, patch: () => TelegramSendsPatchStatus = () => "applied"): TelegramSendsPatchStatus | null {
   process.env.HERMES_HOME = home;
   const sw = relayPilotSwitch(env, home);
-  keepTelegramBacklogOnColdBoot(sleepModeOn() || sw.state === "on");
+  keepTelegramBacklogOnColdBoot();
   disableTelegramLinkPreviews();
   return applyTelegramRelayPilot(sw, patch);
 }
@@ -544,8 +546,169 @@ describe("the switch's name elsewhere on the box", () => {
   test("the pilot switch passed to a step is the one install.ts reads once", () => {
     const install = readFileSync(join(REPO, "install", "install.ts"), "utf8");
     expect(install.split("relayPilotSwitch()")).toHaveLength(2);
-    expect(install).toContain('keepTelegramBacklogOnColdBoot(sleepModeOn() || relayPilot.state === "on");');
+    expect(install).toContain("keepTelegramBacklogOnColdBoot();");
     expect(install).toContain("applyTelegramRelayPilot(relayPilot)");
   });
 });
 
+
+// ---- review round: one reading of the switch, one token form, the cold start by behaviour --------------------------
+
+const SELFIE = join(REPO, "skills", "agent-plaza", "scripts", "agent_plaza_selfie.py");
+const NAME = TELEGRAM_BOT_API_BASE_ENV;
+/** A made-up token of BotFather's form at the floor (8 digits), and one digit short of it. */
+const REAL_AT_FLOOR = `12345678:${"c".repeat(35)}`;
+const SHORT_ID = `1234567:${"c".repeat(35)}`;
+
+/** The shapes of the switch both readers must read alike: a .env text (null: no file) and the process environment. */
+const SHAPES: Array<[string, string | null, Record<string, string>]> = [
+  ["plain", `${NAME}=${BASE}\n`, {}],
+  ["spaces around =", `${NAME} = ${BASE}\n`, {}],
+  ["tabs around =", `${NAME}\t=\t${BASE}\n`, {}],
+  ["empty, then the value (last wins)", `${NAME}=\n${NAME}=${BASE}\n`, {}],
+  ["the value, then empty (last wins)", `${NAME}=${BASE}\n${NAME}=\n`, {}],
+  ["the value, then a refused one", `${NAME}=${BASE}\n${NAME}=http://x.example${RELAY_PILOT_PATH}\n`, {}],
+  ["a refused one, then the value", `${NAME}=http://x.example${RELAY_PILOT_PATH}\n${NAME}=${BASE}\n`, {}],
+  ["BOM before the first line", `﻿${NAME}=${BASE}\n`, {}],
+  ["BOM, then another line first", `﻿OTHER=1\n${NAME}=${BASE}\n`, {}],
+  ["export prefix", `export ${NAME}=${BASE}\n`, {}],
+  ["export, several spaces", `export   ${NAME}=${BASE}\n`, {}],
+  ["leading spaces", `   ${NAME}=${BASE}\n`, {}],
+  ["single quotes", `${NAME}='${BASE}'\n`, {}],
+  ["double quotes", `${NAME}="${BASE}"\n`, {}],
+  ["double quotes and a comment", `${NAME}="${BASE}" # pilot\n`, {}],
+  ["double quotes, escaped slashes", `${NAME}="https:\\/\\/${HOST}${RELAY_PILOT_PATH}"\n`, {}],
+  ["single quotes keep a backslash", `${NAME}='https:\\/\\/${HOST}${RELAY_PILOT_PATH}'\n`, {}],
+  ["an unterminated quote", `${NAME}="${BASE}\n`, {}],
+  ["a trailing comment", `${NAME}=${BASE} # the pilot\n`, {}],
+  ["a # with no space before it", `${NAME}=${BASE}#x\n`, {}],
+  ["trailing spaces", `${NAME}=${BASE}   \n`, {}],
+  ["CRLF", `OTHER=1\r\n${NAME}=${BASE}\r\nMORE=2\r\n`, {}],
+  ["empty value", `${NAME}=\n`, {}],
+  ["blank value", `${NAME}=   \n`, {}],
+  ["a comment line only", `# ${NAME}=${BASE}\n`, {}],
+  ["lower-case name", `${NAME.toLowerCase()}=${BASE}\n`, {}],
+  ["a longer name", `${NAME}_X=${BASE}\n`, {}],
+  ["no .env, nothing set", null, {}],
+  ["the environment only", null, { [NAME]: BASE }],
+  ["the environment only, refused", null, { [NAME]: `${BASE}/` }],
+  ["both: the environment blank, .env on", `${NAME}=${BASE}\n`, { [NAME]: "" }],
+  ["both: the environment on, .env refused", `${NAME}=http://x.example${RELAY_PILOT_PATH}\n`, { [NAME]: BASE }],
+  ["both: the environment refused, .env on", `${NAME}=${BASE}\n`, { [NAME]: `http://${HOST}${RELAY_PILOT_PATH}` }],
+];
+
+const SELFIE_RUNNER = [
+  "import importlib.util, json, os, sys, tempfile",
+  "spec = importlib.util.spec_from_file_location('selfie', sys.argv[1]); s = importlib.util.module_from_spec(spec)",
+  "spec.loader.exec_module(s)",
+  "cases = json.load(open(sys.argv[2], encoding='utf-8'))",
+  "out = []",
+  "for case in cases:",
+  "    root = tempfile.mkdtemp()",
+  "    if case['env_text'] is not None:",
+  "        open(os.path.join(root, '.env'), 'w', encoding='utf-8', newline='').write(case['env_text'])",
+  "    os.environ.pop(case['name'], None)",
+  "    for k, v in case['environ'].items(): os.environ[k] = v",
+  "    state = s.relay_pilot_switch(s.Path(root))",
+  "    sends = {kind: s.telegram_send_base(s.Path(root), token) for kind, token in case['tokens'].items()}",
+  "    out.append({'state': state, 'sends': sends})",
+  "json.dump(out, open(sys.argv[3], 'w', encoding='utf-8'))",
+].join("\n");
+
+function selfieReads(cases: Array<{ env_text: string | null; environ: Record<string, string>; name: string; tokens: Record<string, string> }>): any[] {
+  const dir = newHome("selfie-reads-");
+  writeFileSync(join(dir, "in.json"), JSON.stringify(cases));
+  const run = Bun.spawnSync(["python3", "-I", "-c", SELFIE_RUNNER, SELFIE, join(dir, "in.json"), join(dir, "out.json")], { stdout: "pipe", stderr: "pipe" });
+  expect({ code: run.exitCode, stderr: run.stderr.toString() }).toEqual({ code: 0, stderr: "" });
+  return JSON.parse(readFileSync(join(dir, "out.json"), "utf8"));
+}
+
+describe("the selfie script reads the switch exactly as the installer does, and never sends a relay token to Telegram", () => {
+  test("every shape: the same state from both readers; the send goes where the state says, and nowhere for a relay token unless on", () => {
+    const tokens = { relay: RELAY, real: REAL, short_id: SHORT_ID };
+    const cases = SHAPES.map(([, text, environ]) => ({ env_text: text, environ, name: NAME, tokens }));
+    const got = selfieReads(cases);
+    const states = new Set<string>();
+    SHAPES.forEach(([label, text, environ], i) => {
+      const home = newHome("shape-");
+      if (text !== null) writeFileSync(join(home, ".env"), text);
+      const installer = relayPilotSwitch(environ, home);
+      states.add(installer.state);
+      const script = got[i];
+      expect({ label, state: script.state }).toEqual({ label, state: installer.state });
+      const on = installer.state === "on";
+      // A relay-form token (or an id under the floor, which is not BotFather's form) goes to the relay or nowhere.
+      expect({ label, relay: script.sends.relay }).toEqual({ label, relay: on ? [BASE, ""] : [null, installer.state === "invalid" ? "telegram_api_base_invalid" : "telegram_token_not_botfather_form"] });
+      expect({ label, short: script.sends.short_id[0] }).toEqual({ label, short: on ? BASE : null });
+      // A real token: the relay when on, Telegram when off, nowhere when refused.
+      expect({ label, real: script.sends.real[0] }).toEqual({ label, real: on ? BASE : installer.state === "off" ? "https://api.telegram.org" : null });
+    });
+    expect([...states].sort()).toEqual(["invalid", "off", "on"]);
+  }, 60_000);
+});
+
+describe("one token form", () => {
+  test("BotFather's form has one source, an 8-digit id floor, used by the warning, both sweeps, the selfie and the patch", () => {
+    expect(TELEGRAM_BOTFATHER_SOURCE).toBe("\\d{8,}:[A-Za-z0-9_-]{30,}");
+    expect(TELEGRAM_BOTFATHER_FORM.source).toBe(`^${TELEGRAM_BOTFATHER_SOURCE}$`);
+    expect(TELEGRAM_BOTFATHER_FORM_IN_TEXT.source).toBe(`(?<!\\d)${TELEGRAM_BOTFATHER_SOURCE}`);
+    const script = readFileSync(SELFIE, "utf8");
+    expect(script).toContain(`TELEGRAM_BOTFATHER_SOURCE = r"${TELEGRAM_BOTFATHER_SOURCE}"`);
+    expect(PATCHED_SENDS).toContain(`re.fullmatch(r"${TELEGRAM_BOTFATHER_SOURCE}", str(token or ""))`);
+  });
+
+  test("at the floor: 8 digits is the real form everywhere, 7 nowhere", () => {
+    expect(TELEGRAM_BOTFATHER_FORM.test(REAL_AT_FLOOR)).toBe(true);
+    expect(TELEGRAM_BOTFATHER_FORM.test(SHORT_ID)).toBe(false);
+    const home = makeHome(null, `A=${REAL_AT_FLOOR}\nB=${SHORT_ID}\n`);
+    process.env.HERMES_HOME = home;
+    process.env[TELEGRAM_BOT_TOKEN_ENV] = REAL_AT_FLOOR;
+    applyTelegramRelayPilot({ state: "on", base: BASE }, () => "applied");
+    expect(readFileSync(join(home, ".env"), "utf8")).toBe(`B=${SHORT_ID}\n`);
+    expect(logged()).toContain("real bot token");
+    logSpy.mockClear();
+    process.env[TELEGRAM_BOT_TOKEN_ENV] = SHORT_ID;
+    applyTelegramRelayPilot({ state: "on", base: BASE }, () => "applied");
+    expect(logged()).not.toContain("real bot token");
+  });
+});
+
+describe("the pilot step itself keeps messages sent while the box restarts", () => {
+  test("on, sleep mode off: a hand-set drop_pending_on_cold_boot: true ends false through the pilot step alone", () => {
+    const home = makeHome(YAML.stringify({ platforms: { telegram: { extra: { drop_pending_on_cold_boot: true } } } }), null);
+    process.env.HERMES_HOME = home;
+    expect(sleepModeOn({})).toBe(false);
+    keepTelegramBacklogOnColdBoot(false); // today's step with sleep mode off: leaves the hand-set true
+    expect(YAML.parse(readFileSync(join(home, "config.yaml"), "utf8")).platforms.telegram.extra.drop_pending_on_cold_boot).toBe(true);
+    applyTelegramRelayPilot({ state: "on", base: BASE }, () => "applied");
+    expect(YAML.parse(readFileSync(join(home, "config.yaml"), "utf8")).platforms.telegram.extra.drop_pending_on_cold_boot).toBe(false);
+  });
+
+  test("install.ts calls the pilot step in code, not in a comment", () => {
+    const code = readFileSync(join(REPO, "install", "install.ts"), "utf8").split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
+    expect(code).toMatch(/^\s+const telegramSendsPatch: TelegramSendsPatchStatus \| null = applyTelegramRelayPilot\(relayPilot\);$/m);
+    expect(code).toMatch(/^\s+const relayPilot = relayPilotSwitch\(\);$/m);
+  });
+});
+
+describe("notes from review", () => {
+  test("a .env that is a symlink is not replaced (its target would keep the token): one warning, nothing written", () => {
+    const home = makeHome(null, null);
+    const target = join(home, "real.env");
+    writeFileSync(target, `TELEGRAM_BOT_TOKEN=${REAL}\n`);
+    require("node:fs").symlinkSync(target, join(home, ".env"));
+    process.env.HERMES_HOME = home;
+    applyTelegramRelayPilot({ state: "on", base: BASE }, () => "applied");
+    expect(require("node:fs").lstatSync(join(home, ".env")).isSymbolicLink()).toBe(true);
+    expect(logged()).toContain(".env is not a regular file");
+  });
+
+  test("the sweep keeps every other line's bytes, including bytes that are not UTF-8", () => {
+    const home = makeHome(null, null);
+    const bytes = Buffer.concat([Buffer.from("A=caf"), Buffer.from([0xe9, 0xff]), Buffer.from(`\nTELEGRAM_BOT_TOKEN=${REAL}\nB=2\n`)]);
+    writeFileSync(join(home, ".env"), bytes);
+    process.env.HERMES_HOME = home;
+    applyTelegramRelayPilot({ state: "on", base: BASE }, () => "applied");
+    expect(readFileSync(join(home, ".env")).equals(Buffer.concat([Buffer.from("A=caf"), Buffer.from([0xe9, 0xff]), Buffer.from("\nB=2\n")]))).toBe(true);
+  });
+});

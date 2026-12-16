@@ -19,17 +19,17 @@
  * Every name the pilot shares with the control plane is one constant: the switch, the path, the host pin and the real
  * token's form live in install/nap-state-paths.ts (the restore reads them too) and are re-exported here.
  */
-import { chmodSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { readConfig, writeConfig } from "./config";
+import { disableTelegramLinkPreviews, keepTelegramBacklogOnColdBoot, readConfig, writeConfig } from "./config";
 import { patchHermesTelegramSends, type TelegramSendsPatchStatus } from "./hermes_runtime_patches";
-import { TELEGRAM_BOTFATHER_FORM, TELEGRAM_BOTFATHER_FORM_IN_TEXT, RELAY_PILOT_HOSTS, RELAY_PILOT_PATH, TELEGRAM_BOT_API_BASE_ENV, pilotBaseFrom } from "./nap-state-paths";
+import { TELEGRAM_BOTFATHER_FORM, TELEGRAM_BOTFATHER_FORM_IN_TEXT, TELEGRAM_BOTFATHER_SOURCE, RELAY_PILOT_HOSTS, RELAY_PILOT_PATH, TELEGRAM_BOT_API_BASE_ENV, pilotBaseFrom } from "./nap-state-paths";
 import { hermesHome } from "./paths";
 import { dotenvFileValue } from "./sleep_switch";
 
 /** The switch (TELEGRAM_BOT_API_BASE), the relay's path, the host pin and the real token's form: one copy, kept in the
  * nap rules because the restore reads them too. */
-export { TELEGRAM_BOTFATHER_FORM, TELEGRAM_BOTFATHER_FORM_IN_TEXT, RELAY_PILOT_HOSTS, RELAY_PILOT_PATH, TELEGRAM_BOT_API_BASE_ENV, pilotBaseFrom };
+export { TELEGRAM_BOTFATHER_FORM, TELEGRAM_BOTFATHER_FORM_IN_TEXT, TELEGRAM_BOTFATHER_SOURCE, RELAY_PILOT_HOSTS, RELAY_PILOT_PATH, TELEGRAM_BOT_API_BASE_ENV, pilotBaseFrom };
 /** The box's bot token variable: on a pilot box it holds the relay token, never the real one. */
 export const TELEGRAM_BOT_TOKEN_ENV = "TELEGRAM_BOT_TOKEN";
 /** Hermes's keys under `platforms.telegram.extra` (plugins/platforms/telegram/adapter.py connect). */
@@ -154,20 +154,36 @@ export function removeRealTelegramTokens(sw: RelayPilotSwitch, home: string = he
   if (sw.state !== "on") return 0;
   const path = join(home, ".env");
   if (!existsSync(path)) return 0;
-  const lines = readFileSync(path, "utf8").split("\n");
+  // A symlink (or anything but a regular file) is never replaced: the rename would leave the token at its target.
+  if (!lstatSync(path).isFile()) {
+    console.log("→ warning: Telegram relay pilot on: .env is not a regular file; bot tokens in it were not removed");
+    return 0;
+  }
+  // Lines are cut from the bytes, so every kept line is byte-exact even where the file is not UTF-8 (the pattern is ASCII).
+  const bytes = readFileSync(path);
   const names = new Set<string>();
+  const kept: Buffer[] = [];
   let removed = 0;
-  const kept = lines.filter((line) => {
-    if (!TELEGRAM_BOTFATHER_FORM_IN_TEXT.test(line)) return true;
-    removed++;
-    const m = ENV_ASSIGNMENT.exec(line);
-    if (m) names.add(m[1]!);
-    return false;
-  });
+  for (let start = 0; ;) {
+    const nl = bytes.indexOf(0x0a, start);
+    const line = bytes.subarray(start, nl < 0 ? bytes.length : nl);
+    const text = line.toString("latin1");
+    if (TELEGRAM_BOTFATHER_FORM_IN_TEXT.test(text)) {
+      removed++;
+      const m = ENV_ASSIGNMENT.exec(text);
+      if (m) names.add(m[1]!);
+    } else {
+      kept.push(line);
+    }
+    if (nl < 0) break;
+    start = nl + 1;
+  }
   if (removed === 0) return 0;
+  const NL = Buffer.from([0x0a]);
+  const out = Buffer.concat(kept.flatMap((b, k) => (k === 0 ? [b] : [NL, b])));
   const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.av-tmp`);
   try {
-    writeFileSync(tmp, kept.join("\n"), { encoding: "utf8", mode: 0o600 });
+    writeFileSync(tmp, out, { mode: 0o600 });
     chmodSync(tmp, statSync(path).mode & 0o7777);
     renameSync(tmp, path);
   } catch (error) {
@@ -203,6 +219,13 @@ export function applyTelegramRelayPilot(
   sw: RelayPilotSwitch,
   patchSends: () => TelegramSendsPatchStatus = patchHermesTelegramSends,
 ): TelegramSendsPatchStatus | null {
+  // On: messages sent while the box restarts are kept, whatever sleep mode says (as sleep mode forces it). Forcing
+  // may fold a YAML merge key on the Telegram path into plain keys, which the link-preview step refuses to edit, so
+  // that step runs again after it (a no-op when the key is already true).
+  if (sw.state === "on") {
+    keepTelegramBacklogOnColdBoot(true);
+    disableTelegramLinkPreviews();
+  }
   configureTelegramRelayPilot(sw);
   removeRealTelegramTokens(sw);
   warnRealTokenInEnvironment(sw);

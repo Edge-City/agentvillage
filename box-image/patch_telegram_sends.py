@@ -35,17 +35,21 @@ SENDS_ANCHOR = (
 )
 
 SENDS_HELPER = (
-    "def " + SENDS_HELPER_NAME + "(bot_class):\n"
+    "def " + SENDS_HELPER_NAME + "(bot_class, token):\n"
     "    \"\"\"agentvillage overlay (install/hermes_runtime_patches.ts, box-image/patch_telegram_sends.py), not upstream.\n"
     "\n"
     "    The Bot class at the Bot API address the gateway uses (platforms.telegram.extra.base_url and base_file_url,\n"
     "    read as the gateway reads them), so a standalone send reaches the same Bot API as the gateway. No address set,\n"
-    "    or the config unreadable: the class unchanged (Telegram's own address), as upstream.\"\"\"\n"
+    "    or the config unreadable with a token of BotFather's form: the class unchanged (Telegram's own address), as\n"
+    "    upstream. Unreadable with any other token (a relay's): the send is refused, never made at Telegram's own.\"\"\"\n"
     "    try:\n"
     "        from gateway.config import Platform, load_gateway_config\n"
     "        pconfig = load_gateway_config().platforms.get(Platform.TELEGRAM)\n"
     "        extra = dict(getattr(pconfig, \"extra\", None) or {})\n"
     "    except Exception as err:\n"
+    "        if not re.fullmatch(r\"\\d{8,}:[A-Za-z0-9_-]{30,}\", str(token or \"\")):\n"
+    "            raise RuntimeError(\"agentvillage: the gateway's Telegram Bot API address could not be read; \"\n"
+    "                               \"a token that is not BotFather's is never sent to Telegram's own address\") from None\n"
     "        logger.warning(\"send_message: agentvillage: the gateway's Telegram Bot API address could not be read (%s); \"\n"
     "                       \"sending at Telegram's own\", type(err).__name__)\n"
     "        return bot_class\n"
@@ -58,7 +62,7 @@ SENDS_HELPER = (
     "\n"
 )
 
-PATCHED_SENDS = SENDS_HELPER + SENDS_ANCHOR + "    Bot = " + SENDS_HELPER_NAME + "(Bot)  # " + SENDS_PATCH_MARKER + "\n"
+PATCHED_SENDS = SENDS_HELPER + SENDS_ANCHOR + "    Bot = " + SENDS_HELPER_NAME + "(Bot, token)  # " + SENDS_PATCH_MARKER + "\n"
 
 
 def patch_source(source):
