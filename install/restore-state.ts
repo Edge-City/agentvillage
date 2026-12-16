@@ -41,7 +41,10 @@
  * `av-events/nap/env.archived`: the archived `.env` minus every line of a key in `CP_REMINTABLE.env_keys`
  * (the old values the wake revoked or rotated: each entry whole, and any other line that assigns one;
  * `env_archived_dropped` counts them), at any size and whether or not it merges, every other line
- * byte-exact; a hard link to `.env` at another path is restored as the same bytes. `secret_cp` is never
+ * byte-exact; a hard link to `.env` at another path is restored as the same bytes. With the Telegram relay pilot on
+ * (`relayPilotOnForRestore`: `TELEGRAM_BOT_API_BASE` is the one accepted value), a line holding a bot token of the
+ * real form, whatever its key, is treated as re-minted too (never merged, dropped from env.archived and a hard link),
+ * and taken out of the wake's own `.env`; off, all of this is byte-equal to before. `secret_cp` is never
  * written (the wake re-minted it). The approvald store copy (13 S3, S4; review-a (b) at L43357, release
  * L43372) is an opaque pair the cp encrypted to its own key: the store blob and its member list. The box never decrypts or
  * parses either, and neither ever lands in the home: with `--approvald-out <dir>` (a directory outside the
@@ -129,7 +132,10 @@ import {
   ENV_FILE,
   napPathsSha256,
   NAP_DIR,
+  pilotBaseFrom,
+  REAL_TELEGRAM_TOKEN_IN_TEXT,
   STORE_ENTRIES,
+  TELEGRAM_BOT_API_BASE_ENV,
   type PathRules,
   restorable,
   walkHome,
@@ -308,15 +314,16 @@ export function envEntries(text: string): EnvEntry[] {
  * A key given twice merges its LAST value, as python-dotenv (and so Hermes) reads the file. An entry with a
  * line `remintableEnvLines` drops (a re-minted key's line a stray quote swallowed into this entry's value) is
  * not merged; `skipped` counts those entries. */
-export function envEntriesToMerge(archived: string, current: string): { entries: EnvEntry[]; skipped: number } {
+export function envEntriesToMerge(archived: string, current: string, pilot = false): { entries: EnvEntry[]; skipped: number } {
   const have = new Set(envEntries(current).map((e) => e.key));
   const all = envEntries(archived);
   const last = new Map(all.map((e, i) => [e.key, i]));
-  const { drop } = remintableEnvLines(archived);
+  const { drop } = remintableEnvLines(archived, pilot);
   const entries: EnvEntry[] = [];
   let skipped = 0;
   all.forEach((e, i) => {
     if (last.get(e.key) !== i || CP_REMINTABLE.env_keys.includes(e.key) || have.has(e.key)) return;
+    if (pilot && e.lines.some(isRealTokenLine)) return; // the relay pilot: a real bot token is never brought back
     if (e.lines.some((_, k) => drop.has(e.start + k))) skipped++;
     else entries.push(e);
   });
@@ -327,7 +334,7 @@ export function envEntriesToMerge(archived: string, current: string): { entries:
  * they make: every line of each entry of such a key (a quoted value that spans lines whole), and any other
  * line that assigns such a key: one whose quote never closes (not an entry; python-dotenv skips it, but it
  * holds the old value) or one inside another key's quoted value (a stray quote can swallow it). */
-function remintableEnvLines(text: string): { drop: Set<number>; entries: number } {
+function remintableEnvLines(text: string, pilot = false): { drop: Set<number>; entries: number } {
   const drop = new Set<number>();
   let entries = 0;
   for (const e of envEntries(text)) {
@@ -339,7 +346,7 @@ function remintableEnvLines(text: string): { drop: Set<number>; entries: number 
   for (let i = 0; i < lines.length; i++) {
     if (drop.has(i)) continue;
     const m = ENV_LINE.exec(lines[i]);
-    if (m && CP_REMINTABLE.env_keys.includes(m[1])) {
+    if ((m && CP_REMINTABLE.env_keys.includes(m[1])) || (pilot && isRealTokenLine(lines[i]))) {
       drop.add(i);
       entries++;
     }
@@ -353,8 +360,8 @@ function remintableEnvLines(text: string): { drop: Set<number>; entries: number 
  * from the bytes, so every kept line is byte-exact even where the file is not valid UTF-8: a decoder never
  * folds a `\n` byte (0x0A) into a replacement character, so the decoding has the same `\n`-separated lines.
  * `dropped` counts the entries and stray lines taken out. */
-export function envBytesWithoutRemintable(archived: Buffer): { bytes: Buffer; dropped: number } {
-  const { drop, entries } = remintableEnvLines(archived.toString("utf8"));
+export function envBytesWithoutRemintable(archived: Buffer, pilot = false): { bytes: Buffer; dropped: number } {
+  const { drop, entries } = remintableEnvLines(archived.toString("utf8"), pilot);
   const kept: Buffer[] = [];
   let start = 0;
   for (let i = 0; ; i++) {
@@ -366,6 +373,43 @@ export function envBytesWithoutRemintable(archived: Buffer): { bytes: Buffer; dr
   }
   const NL = Buffer.from([0x0a]);
   return { bytes: Buffer.concat(kept.flatMap((b, k) => (k === 0 ? [b] : [NL, b]))), dropped: entries };
+}
+
+/** One `.env` line's value as python-dotenv reads a single-line one: quoted, the text up to the closing quote;
+ * unquoted, up to a `#` after whitespace, trimmed. */
+function envLineValue(line: string): string {
+  const text = line.replace(/\r$/, "").slice(line.indexOf("=") + 1).trim();
+  const q = text[0];
+  if (q === '"' || q === "'") {
+    const close = text.indexOf(q, 1);
+    return close < 0 ? text : text.slice(1, close);
+  }
+  return text.replace(/\s+#.*$/, "").trim();
+}
+
+/** Whether a `.env` line holds a bot token of the real form anywhere (`REAL_TELEGRAM_TOKEN_IN_TEXT`): an assignment
+ * of any key, a longer value, a comment. */
+function isRealTokenLine(line: string): boolean {
+  return REAL_TELEGRAM_TOKEN_IN_TEXT.test(line);
+}
+
+/**
+ * Whether the Telegram relay pilot is on for this restore: `TELEGRAM_BOT_API_BASE` in this process's environment when
+ * the name is present there, else its last assignment in the `.env` the wake wrote (`current`), is the one accepted
+ * value (`pilotBaseFrom`). Then no line holding a real-form bot token reaches the volume: not merged, not kept in
+ * env.archived or a hard link, and taken out of the wake's `.env` too.
+ */
+export function relayPilotOnForRestore(current: string, env: Record<string, string | undefined> = process.env): boolean {
+  let raw = env[TELEGRAM_BOT_API_BASE_ENV];
+  if (raw === undefined) {
+    for (const e of envEntries(current)) if (e.key === TELEGRAM_BOT_API_BASE_ENV && e.lines.length === 1) raw = envLineValue(e.lines[0]);
+  }
+  return raw !== undefined && pilotBaseFrom(raw) !== null;
+}
+
+/** `text` without its real-form bot token lines (the pilot's sweep of the wake's own `.env`); other bytes as they were. */
+export function envTextWithoutRealTokens(text: string): string {
+  return text.split("\n").filter((l) => !isRealTokenLine(l)).join("\n");
 }
 
 /** The lines of those entries, in order. */
@@ -782,6 +826,11 @@ async function restoreInner(
     const napDirPath = join(opts.home, ...NAP_DIR.split("/"));
     let envAdd: EnvEntry[] = [];
     let envSkipped = 0;
+    // The Telegram relay pilot: read from this process's environment, else the `.env` the wake wrote (not yet replaced).
+    const pilot = relayPilotOnForRestore(envCurrent !== "" ? envCurrent : (() => {
+      const st = lstatOrNull(join(root, ...segments(envRel)));
+      return st && st.isFile() ? readFileSync(join(root, ...segments(envRel)), "utf8") : "";
+    })());
     // Directories (Fable S2): created now, their mode and mtime set last, deepest first, after every rename.
     const dirItems = items.filter((i) => i.entry.class === "dir");
     try {
@@ -796,7 +845,7 @@ async function restoreInner(
         if (item.entry.class === "link") {
           symlinkSync(item.entry.target!, tmp);
         } else if (item.act === "env_link") {
-          writeFileSync(tmp, envBytesWithoutRemintable(envArchived!).bytes, { mode: 0o600, flag: "wx" });
+          writeFileSync(tmp, envBytesWithoutRemintable(envArchived!, pilot).bytes, { mode: 0o600, flag: "wx" });
           chmodSync(tmp, 0o600);
           const when = new Date(item.entry.mtime_ms);
           utimesSync(tmp, when, when);
@@ -814,17 +863,21 @@ async function restoreInner(
       if (status === "restored" && envArchived !== null) {
         keptTmp = tmpName(napDirPath, "env.archived");
         mkdirSync(napDirPath, { recursive: true, mode: 0o700 });
-        const kept = envBytesWithoutRemintable(envArchived);
+        const kept = envBytesWithoutRemintable(envArchived, pilot);
         keptDropped = kept.dropped;
         writeFileSync(keptTmp, kept.bytes, { mode: 0o600, flag: "wx" });
       }
       if (status === "restored" && envArchived !== null && opts.mergeEnv && envArchived.length <= MAX_ENV_BYTES) {
-        ({ entries: envAdd, skipped: envSkipped } = envEntriesToMerge(envArchived.toString("utf8"), envCurrent));
-        if (envAdd.length > 0) {
+        ({ entries: envAdd, skipped: envSkipped } = envEntriesToMerge(envArchived.toString("utf8"), envCurrent, pilot));
+        // The relay pilot: the wake's own `.env` keeps no real-form bot token either.
+        const base = pilot ? envTextWithoutRealTokens(envCurrent) : envCurrent;
+        if (envAdd.length > 0 || base !== envCurrent) {
           const envPath = join(root, ...segments(envRel));
           mkdirSync(dirname(envPath), { recursive: true, mode: 0o700 });
           envTmp = tmpName(dirname(envPath), ENV_FILE);
-          const text = `${envCurrent}${envCurrent && !envCurrent.endsWith("\n") ? "\n" : ""}${envAdd.flatMap((e) => e.lines).join("\n")}\n`;
+          const text = envAdd.length === 0
+            ? base
+            : `${base}${base && !base.endsWith("\n") ? "\n" : ""}${envAdd.flatMap((e) => e.lines).join("\n")}\n`;
           writeFileSync(envTmp, text, { mode: 0o600, flag: "wx" });
         }
       }

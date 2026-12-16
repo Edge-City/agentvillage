@@ -154,7 +154,6 @@ import { modelAllowFailedLine, recordModelAllowStatus } from "./install_status";
 import { recordTelegramConflictPatchStatus } from "./install_status";
 import {
   patchHermesTelegramConflict,
-  patchHermesTelegramSends,
   TELEGRAM_CONFLICT_PATCH_OK,
   TELEGRAM_SENDS_PATCH_OK,
   telegramConflictPatchLine,
@@ -162,13 +161,7 @@ import {
   type TelegramConflictPatchStatus,
   type TelegramSendsPatchStatus,
 } from "./hermes_runtime_patches";
-import {
-  configureTelegramRelayPilot,
-  relayPilotLine,
-  relayPilotSwitch,
-  removeRealTelegramTokens,
-  warnRealTokenInEnvironment,
-} from "./telegram_relay_pilot";
+import { applyTelegramRelayPilot, relayPilotLine, relayPilotSwitch } from "./telegram_relay_pilot";
 import { beginInstallAttempt } from "./install_attempt";
 import { archivePushOn } from "./archive_option";
 
@@ -446,11 +439,7 @@ function main(): void {
   const telegramConflictPatch: TelegramConflictPatchStatus | null = sleepModeOn() ? patchHermesTelegramConflict() : null;
   disableTelegramLinkPreviews();
   // The relay pilot: unset or empty, nothing is read or written here but an address the pilot wrote, taken out again.
-  configureTelegramRelayPilot(relayPilot);
-  removeRealTelegramTokens(relayPilot);
-  warnRealTokenInEnvironment(relayPilot);
-  const telegramSendsPatch: TelegramSendsPatchStatus | null = relayPilot.state === "on" ? patchHermesTelegramSends() : null;
-  if (relayPilot.state !== "off") console.log(relayPilotLine(relayPilot));
+  const telegramSendsPatch: TelegramSendsPatchStatus | null = applyTelegramRelayPilot(relayPilot);
   configureVillageTimezone();
   configureCronScriptTimeout();
   configureCronWrapResponse();

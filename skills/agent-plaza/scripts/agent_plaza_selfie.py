@@ -50,6 +50,9 @@ TELEGRAM_API_BASE = "https://api.telegram.org"
 # only through the relay, at <base>/bot<relay token>/<method>; unset or empty, Telegram's own address as before.
 TELEGRAM_BOT_API_BASE_ENV = "TELEGRAM_BOT_API_BASE"
 RELAY_PILOT_PATH = "/approval-relay/pilot"
+# The control plane's host, the only one the relay base may name: install/nap-state-paths.ts RELAY_PILOT_HOSTS (the
+# installer's list; a test holds the two equal).
+RELAY_PILOT_HOSTS = ("control-plane-production-606c.up.railway.app",)
 
 
 def now_utc() -> datetime:
@@ -290,21 +293,16 @@ def read_dotenv_value(root: Path, key: str) -> str:
 def telegram_api_base(root: Path) -> str | None:
     """The Bot API base this box sends at: Telegram's own when TELEGRAM_BOT_API_BASE is unset or empty (the
     environment when the name is present there, else $HERMES_HOME/.env, as the installer reads it); the relay's when
-    it is https://<host>/approval-relay/pilot exactly; None for any other value (nothing is sent)."""
+    it is exactly https://<a RELAY_PILOT_HOSTS host>/approval-relay/pilot; None for any other value: then nothing is
+    sent anywhere (neither the relay nor Telegram), and the run ends with the one reason telegram_api_base_invalid."""
     raw = os.environ[TELEGRAM_BOT_API_BASE_ENV] if TELEGRAM_BOT_API_BASE_ENV in os.environ else read_dotenv_value(
         root, TELEGRAM_BOT_API_BASE_ENV)
     if raw == "":
         return TELEGRAM_API_BASE
-    try:
-        parsed = urllib.parse.urlsplit(raw)
-        host = parsed.hostname or ""
-        port = parsed.port
-    except ValueError:
-        return None
-    if (parsed.scheme != "https" or not host or parsed.username is not None or parsed.password is not None
-            or port is not None or raw != f"https://{host}{RELAY_PILOT_PATH}"):
-        return None
-    return raw
+    for host in RELAY_PILOT_HOSTS:
+        if raw == f"https://{host}{RELAY_PILOT_PATH}":
+            return raw
+    return None
 
 
 def turing_falls_credentials(root: Path) -> tuple[str, str, str]:

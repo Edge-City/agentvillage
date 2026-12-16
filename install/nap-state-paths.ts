@@ -120,6 +120,26 @@ export const EXCLUDES: readonly Exclude[] = [
 /** Every exclude name, for the counts. */
 export const EXCLUDE_NAMES: readonly string[] = [...new Set(EXCLUDES.map((e) => e.name))];
 
+/**
+ * The Telegram relay pilot (install/telegram_relay_pilot.ts, docs/telegram-relay-pilot.md): its switch's name, the one
+ * form its value may take, and the form of a real bot token. One copy, here, because the restore (in the nap bundle)
+ * reads them too: with the switch on it never brings a real-form token back (restore-state.ts).
+ */
+export const TELEGRAM_BOT_API_BASE_ENV = "TELEGRAM_BOT_API_BASE";
+/** The relay's pilot route on the control plane (`<origin>/approval-relay/pilot/bot<token>/<method>`). */
+export const RELAY_PILOT_PATH = "/approval-relay/pilot";
+/** The control plane's host, the only one the switch may name (plugins/av-events/_pray.py CP_HOSTS; a test holds them equal). */
+export const RELAY_PILOT_HOSTS: readonly string[] = ["control-plane-production-606c.up.railway.app"];
+/** A bot token in the form BotFather issues it, `<bot id>:<secret>`. The relay token never has this form. */
+export const REAL_TELEGRAM_TOKEN = /^\d+:[A-Za-z0-9_-]{30,}$/;
+/** That form anywhere in a line (Hermes's own redaction pattern, agent/redact.py `_TELEGRAM_RE` at v2026.9.24): what
+ * the pilot's sweeps look for, so a token inside a longer value or a comment is a stored copy too. */
+export const REAL_TELEGRAM_TOKEN_IN_TEXT = /(?<!\d)\d{8,}:[A-Za-z0-9_-]{30,}/;
+/** `raw` when it is exactly `https://<a RELAY_PILOT_HOSTS host>/approval-relay/pilot`, else null. */
+export function pilotBaseFrom(raw: string): string | null {
+  return RELAY_PILOT_HOSTS.some((host) => raw === `https://${host}${RELAY_PILOT_PATH}`) ? raw : null;
+}
+
 /** What the control plane re-mints on every wake (design 1.4's "cp" rows, 13 M3): class `secret_cp`. */
 export const CP_REMINTABLE = {
   /** Files, relative to `$HERMES_HOME`. */
@@ -131,9 +151,9 @@ export const CP_REMINTABLE = {
     "AV_ARCHIVE_READ_HASH",
     "AV_APPROVAL_TOKEN",
     "TELEGRAM_BOT_TOKEN",
-    // The Telegram relay pilot's switch (install/telegram_relay_pilot.ts TELEGRAM_BOT_API_BASE_ENV): written with the
-    // relay token in TELEGRAM_BOT_TOKEN, so it is the wake's to write or leave out, never an archived value's.
-    "TELEGRAM_BOT_API_BASE",
+    // The Telegram relay pilot's switch: written with the relay token in TELEGRAM_BOT_TOKEN, so it is the wake's to
+    // write or leave out, never an archived value's.
+    TELEGRAM_BOT_API_BASE_ENV,
     "OPENROUTER_API_KEY",
     "INDEX_API_KEY",
     "EDGEOS_API_KEY",

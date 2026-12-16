@@ -16,40 +16,27 @@
  * - Any other value: one warning line naming the variable (never its value), and the Telegram settings, the `.env`
  *   and Hermes are left exactly as they are.
  *
- * Every name the pilot shares with the control plane is one constant here.
+ * Every name the pilot shares with the control plane is one constant: the switch, the path, the host pin and the real
+ * token's form live in install/nap-state-paths.ts (the restore reads them too) and are re-exported here.
  */
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { readConfig, writeConfig } from "./config";
+import { patchHermesTelegramSends, type TelegramSendsPatchStatus } from "./hermes_runtime_patches";
+import { REAL_TELEGRAM_TOKEN, REAL_TELEGRAM_TOKEN_IN_TEXT, RELAY_PILOT_HOSTS, RELAY_PILOT_PATH, TELEGRAM_BOT_API_BASE_ENV, pilotBaseFrom } from "./nap-state-paths";
 import { hermesHome } from "./paths";
-import { dotenvFileValue, dotenvValue } from "./sleep_switch";
+import { dotenvFileValue } from "./sleep_switch";
 
-/** The switch: the relay's Bot API address for this box. Set by the control plane with the relay token. */
-export const TELEGRAM_BOT_API_BASE_ENV = "TELEGRAM_BOT_API_BASE";
+/** The switch (TELEGRAM_BOT_API_BASE), the relay's path, the host pin and the real token's form: one copy, kept in the
+ * nap rules because the restore reads them too. */
+export { REAL_TELEGRAM_TOKEN, REAL_TELEGRAM_TOKEN_IN_TEXT, RELAY_PILOT_HOSTS, RELAY_PILOT_PATH, TELEGRAM_BOT_API_BASE_ENV, pilotBaseFrom };
 /** The box's bot token variable: on a pilot box it holds the relay token, never the real one. */
 export const TELEGRAM_BOT_TOKEN_ENV = "TELEGRAM_BOT_TOKEN";
-/** The relay's pilot route on the control plane (its `/approval-relay/pilot/bot<token>/<method>` routes). */
-export const RELAY_PILOT_PATH = "/approval-relay/pilot";
-/**
- * The control plane's host: the only host the switch may name. The same one host the av-events tools pin
- * (plugins/av-events/_pray.py CP_HOSTS); a test holds the two equal.
- */
-export const RELAY_PILOT_HOSTS: readonly string[] = ["control-plane-production-606c.up.railway.app"];
 /** Hermes's keys under `platforms.telegram.extra` (plugins/platforms/telegram/adapter.py connect). */
 export const BASE_URL_KEY = "base_url";
 export const BASE_FILE_URL_KEY = "base_file_url";
-/** A bot token in the form BotFather issues it: `<bot id>:<secret>`. The relay token never has this form. */
-export const REAL_TELEGRAM_TOKEN = /^\d+:[A-Za-z0-9_-]{30,}$/;
 
 export type RelayPilotSwitch = { state: "off" } | { state: "on"; base: string } | { state: "invalid" };
-
-/** `raw` when it is exactly `https://<a RELAY_PILOT_HOSTS host>/approval-relay/pilot`, else null. */
-export function pilotBaseFrom(raw: string): string | null {
-  for (const host of RELAY_PILOT_HOSTS) {
-    if (raw === `https://${host}${RELAY_PILOT_PATH}`) return raw;
-  }
-  return null;
-}
 
 /** Hermes's two Bot API addresses for a pilot base: PTB appends the token to each (`<base>/bot<token>/<method>`). */
 export function pilotUrls(base: string): { [BASE_URL_KEY]: string; [BASE_FILE_URL_KEY]: string } {
@@ -153,29 +140,31 @@ export function configureTelegramRelayPilot(sw: RelayPilotSwitch): boolean {
   return true;
 }
 
-const ENV_ASSIGNMENT = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/;
+const ENV_ASSIGNMENT = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/;
 
 /**
- * Switch on only: every line of `$HERMES_HOME/.env` whose value is a bot token of the real form
- * (`REAL_TELEGRAM_TOKEN`, as python-dotenv reads the value) is taken out, whatever its key, so the relay token is the
- * only bot token the file holds. Comments, blank lines and every other line are kept byte for byte; the file keeps
- * its mode and is replaced whole (a temp file beside it, then a rename). Nothing is written when nothing matches.
- * Prints the key names and a count, never a value. Off or invalid: the file is not read. Returns the count removed.
+ * Switch on only: every line of `$HERMES_HOME/.env` that holds a bot token of the real form anywhere
+ * (`REAL_TELEGRAM_TOKEN_IN_TEXT`: an assignment of any key, a token inside a longer value, a comment) is taken out, so
+ * the relay token is the only bot token the file holds. Every other line is kept byte for byte; the file keeps its
+ * mode and is replaced whole (a temp file beside it, then a rename). Nothing is written when nothing matches. Prints
+ * a count and the key names of the assignments, never a value. Off or invalid: the file is not read. The nap restore
+ * does the same over what it brings back (install/restore-state.ts). Returns the count of lines removed.
  */
 export function removeRealTelegramTokens(sw: RelayPilotSwitch, home: string = hermesHome()): number {
   if (sw.state !== "on") return 0;
   const path = join(home, ".env");
   if (!existsSync(path)) return 0;
-  const text = readFileSync(path, "utf8");
-  const lines = text.split("\n");
-  const removed: string[] = [];
+  const lines = readFileSync(path, "utf8").split("\n");
+  const names = new Set<string>();
+  let removed = 0;
   const kept = lines.filter((line) => {
-    const m = ENV_ASSIGNMENT.exec(line.replace(/\r$/, ""));
-    if (!m || !REAL_TELEGRAM_TOKEN.test(dotenvValue(m[2] ?? ""))) return true;
-    removed.push(m[1]!);
+    if (!REAL_TELEGRAM_TOKEN_IN_TEXT.test(line)) return true;
+    removed++;
+    const m = ENV_ASSIGNMENT.exec(line);
+    if (m) names.add(m[1]!);
     return false;
   });
-  if (removed.length === 0) return 0;
+  if (removed === 0) return 0;
   const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.av-tmp`);
   try {
     writeFileSync(tmp, kept.join("\n"), { encoding: "utf8", mode: 0o600 });
@@ -185,9 +174,9 @@ export function removeRealTelegramTokens(sw: RelayPilotSwitch, home: string = he
     rmSync(tmp, { force: true });
     throw error;
   }
-  const names = [...new Set(removed)].sort().join(", ");
-  console.log(`→ Telegram relay pilot on: removed ${removed.length} stored bot token(s) of the real form from .env (${names})`);
-  return removed.length;
+  const named = names.size ? ` (${[...names].sort().join(", ")})` : "";
+  console.log(`→ Telegram relay pilot on: removed ${removed} .env line(s) holding a bot token of the real form${named}`);
+  return removed;
 }
 
 /**
@@ -203,4 +192,21 @@ export function warnRealTokenInEnvironment(sw: RelayPilotSwitch, env: NodeJS.Pro
     + "the host must set the relay token",
   );
   return true;
+}
+
+/**
+ * The install's pilot step (install.ts, after the other Telegram settings): the relay address, the `.env` sweep, the
+ * environment check and, switch on only, Hermes's standalone sends patch. Returns the patch's word, or null when it
+ * did not run. Off, it reads or writes nothing but an address the pilot wrote (taken out); invalid, it writes nothing.
+ */
+export function applyTelegramRelayPilot(
+  sw: RelayPilotSwitch,
+  patchSends: () => TelegramSendsPatchStatus = patchHermesTelegramSends,
+): TelegramSendsPatchStatus | null {
+  configureTelegramRelayPilot(sw);
+  removeRealTelegramTokens(sw);
+  warnRealTokenInEnvironment(sw);
+  const sends = sw.state === "on" ? patchSends() : null;
+  if (sw.state !== "off") console.log(relayPilotLine(sw));
+  return sends;
 }

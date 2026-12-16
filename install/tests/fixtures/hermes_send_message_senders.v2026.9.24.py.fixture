@@ -1,0 +1,122 @@
+"""Standalone per-platform senders and error helpers for send_message."""
+
+import asyncio
+import contextlib
+import logging
+import os
+import re
+import time
+
+from agent.redact import redact_sensitive_text
+
+logger = logging.getLogger("tools.send_message_tool")
+
+_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+_VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".3gp"}
+_AUDIO_EXTS = {".ogg", ".opus", ".mp3", ".m2a", ".wav", ".m4a", ".flac"}
+_VOICE_EXTS = {".ogg", ".opus"}
+_TELEGRAM_SEND_AUDIO_EXTS = {".mp3", ".m4a"}  # sendAudio accepts only these; other audio -> sendVoice / document
+# Captionable on the media bubble; voice/audio notes excluded (a caption there reads as a separate label).
+_CAPTIONABLE_EXTS = _IMAGE_EXTS | _VIDEO_EXTS | {".pdf", ".doc", ".docx", ".txt", ".md", ".csv", ".xlsx", ".zip"}
+# Native caption limits (chars): Telegram caps photo/video at 1024; one conservative shared ceiling elsewhere.
+_TELEGRAM_CAPTION_LIMIT = 1024
+_DEFAULT_CAPTION_LIMIT = 4096
+
+
+def _media_caption_split(text, media_files, *, max_caption_len):
+    """Single chokepoint deciding whether text rides on the media bubble as its caption:
+    ``(caption, "")`` only for exactly one captionable file (not a voice/audio note) whose
+    text fits ``max_caption_len``, else ``(None, text)`` — multi-file caption→file association
+    is ambiguous. Length is codepoints (never under-counts Telegram's UTF-16 units for BMP
+    text); the Telegram sender re-checks the *formatted* caption since escaping inflates it."""
+    stripped = (text or "").strip()
+    media = media_files or []
+    if (not stripped or len(media) != 1 or len(stripped) > max_caption_len or media[0][1]
+            or os.path.splitext(media[0][0])[1].lower() not in _CAPTIONABLE_EXTS):
+        return None, text
+    return stripped, ""
+
+
+_URL_SECRET_QUERY_RE = re.compile(
+    r"([?&](?:access_token|api[_-]?key|auth[_-]?token|token|signature|sig)=)([^&#\s]+)", re.IGNORECASE)
+_GENERIC_SECRET_ASSIGN_RE = re.compile(
+    r"\b(access_token|api[_-]?key|auth[_-]?token|signature|sig)\s*=\s*([^\s,;]+)", re.IGNORECASE)
+
+
+def _sanitize_error_text(text) -> str:
+    """Redact secrets from error text before surfacing it to users/models."""
+    redacted = _URL_SECRET_QUERY_RE.sub(lambda m: f"{m.group(1)}***", redact_sensitive_text(text))
+    return _GENERIC_SECRET_ASSIGN_RE.sub(lambda m: f"{m.group(1)}=***", redacted)
+
+
+def _error(message: str) -> dict:
+    """Build a standardized error payload with redacted content."""
+    return {"error": _sanitize_error_text(message)}
+
+
+def _success(platform: str, chat_id, warnings=None, **fields) -> dict:
+    """Standard success payload; ``warnings`` is only included when non-empty."""
+    return {"success": True, "platform": platform, "chat_id": chat_id, **fields,
+            **({"warnings": warnings} if warnings else {})}
+
+
+_NO_DELIVERABLE = "No deliverable text or media remained after processing MEDIA tags"
+
+_TELEGRAM_TRANSIENT_MARKERS = ("bad gateway", "502", "too many requests", "429", "service unavailable", "503",
+                               "gateway timeout", "504")
+
+
+def _telegram_retry_delay(exc: Exception, attempt: int) -> float | None:
+    """Retry delay in seconds, or None when final: honours ``retry_after``; timeouts are
+    never retried (the send may have gone through); 5xx/429 back off exponentially."""
+    retry_after = getattr(exc, "retry_after", None)
+    if retry_after is not None:
+        try:
+            return max(float(retry_after), 0.0)
+        except (TypeError, ValueError):
+            return 1.0
+    text = str(exc).lower()
+    if "timed out" in text or "timeout" in text:
+        return None
+    return float(2 ** attempt) if any(marker in text for marker in _TELEGRAM_TRANSIENT_MARKERS) else None
+
+
+async def _send_telegram_message_with_retry(bot, *, attempts: int = 3, **kwargs):
+    """``bot.send_message`` with bounded retries on transient failures."""
+    for attempt in range(attempts):
+        try:
+            return await bot.send_message(**kwargs)
+        except Exception as exc:
+            delay = _telegram_retry_delay(exc, attempt)
+            if delay is None or attempt >= attempts - 1:
+                raise
+            logger.warning("Transient Telegram send failure (attempt %d/%d), retrying in %.1fs: %s",
+                           attempt + 1, attempts, delay, _sanitize_error_text(exc))
+            await asyncio.sleep(delay)
+
+
+def _is_telegram_thread_not_found(error: Exception) -> bool:
+    """Mirror of the gateway adapter's ``_is_thread_not_found_error``.
+
+    Matches the gateway adapter's ``_is_thread_not_found_error`` for the standalone ``_send_telegram`` path
+    (issue #27012).
+    """
+    return "thread not found" in str(error).lower()
+
+
+def _telegram_bot(token):
+    """Bot honouring TELEGRAM_PROXY (standalone sends time out where api.telegram.org is
+    blocked); falls back to a direct connection."""
+    from telegram import Bot
+    try:
+        from gateway.platforms.base import resolve_proxy_url
+        proxy = resolve_proxy_url("TELEGRAM_PROXY", target_hosts=["api.telegram.org"])
+        if not proxy:
+            return Bot(token=token)
+        from telegram.request import HTTPXRequest
+        logger.info("send_message: standalone Telegram send routed through proxy %s", proxy)
+        return Bot(token=token, request=HTTPXRequest(proxy=proxy), get_updates_request=HTTPXRequest(proxy=proxy))
+    except Exception as proxy_err:
+        logger.warning("send_message: failed to attach Telegram proxy (%s), falling back to direct connection", proxy_err)
+    return Bot(token=token)
+
