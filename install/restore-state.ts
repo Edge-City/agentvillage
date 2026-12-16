@@ -133,7 +133,7 @@ import {
   napPathsSha256,
   NAP_DIR,
   pilotBaseFrom,
-  REAL_TELEGRAM_TOKEN_IN_TEXT,
+  TELEGRAM_BOTFATHER_FORM_IN_TEXT,
   STORE_ENTRIES,
   TELEGRAM_BOT_API_BASE_ENV,
   type PathRules,
@@ -387,10 +387,10 @@ function envLineValue(line: string): string {
   return text.replace(/\s+#.*$/, "").trim();
 }
 
-/** Whether a `.env` line holds a bot token of the real form anywhere (`REAL_TELEGRAM_TOKEN_IN_TEXT`): an assignment
+/** Whether a `.env` line holds a bot token of the real form anywhere (`TELEGRAM_BOTFATHER_FORM_IN_TEXT`): an assignment
  * of any key, a longer value, a comment. */
 function isRealTokenLine(line: string): boolean {
-  return REAL_TELEGRAM_TOKEN_IN_TEXT.test(line);
+  return TELEGRAM_BOTFATHER_FORM_IN_TEXT.test(line);
 }
 
 /**

@@ -23,13 +23,13 @@ import { chmodSync, existsSync, readFileSync, renameSync, rmSync, statSync, writ
 import { basename, dirname, join } from "node:path";
 import { readConfig, writeConfig } from "./config";
 import { patchHermesTelegramSends, type TelegramSendsPatchStatus } from "./hermes_runtime_patches";
-import { REAL_TELEGRAM_TOKEN, REAL_TELEGRAM_TOKEN_IN_TEXT, RELAY_PILOT_HOSTS, RELAY_PILOT_PATH, TELEGRAM_BOT_API_BASE_ENV, pilotBaseFrom } from "./nap-state-paths";
+import { TELEGRAM_BOTFATHER_FORM, TELEGRAM_BOTFATHER_FORM_IN_TEXT, RELAY_PILOT_HOSTS, RELAY_PILOT_PATH, TELEGRAM_BOT_API_BASE_ENV, pilotBaseFrom } from "./nap-state-paths";
 import { hermesHome } from "./paths";
 import { dotenvFileValue } from "./sleep_switch";
 
 /** The switch (TELEGRAM_BOT_API_BASE), the relay's path, the host pin and the real token's form: one copy, kept in the
  * nap rules because the restore reads them too. */
-export { REAL_TELEGRAM_TOKEN, REAL_TELEGRAM_TOKEN_IN_TEXT, RELAY_PILOT_HOSTS, RELAY_PILOT_PATH, TELEGRAM_BOT_API_BASE_ENV, pilotBaseFrom };
+export { TELEGRAM_BOTFATHER_FORM, TELEGRAM_BOTFATHER_FORM_IN_TEXT, RELAY_PILOT_HOSTS, RELAY_PILOT_PATH, TELEGRAM_BOT_API_BASE_ENV, pilotBaseFrom };
 /** The box's bot token variable: on a pilot box it holds the relay token, never the real one. */
 export const TELEGRAM_BOT_TOKEN_ENV = "TELEGRAM_BOT_TOKEN";
 /** Hermes's keys under `platforms.telegram.extra` (plugins/platforms/telegram/adapter.py connect). */
@@ -144,7 +144,7 @@ const ENV_ASSIGNMENT = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/;
 
 /**
  * Switch on only: every line of `$HERMES_HOME/.env` that holds a bot token of the real form anywhere
- * (`REAL_TELEGRAM_TOKEN_IN_TEXT`: an assignment of any key, a token inside a longer value, a comment) is taken out, so
+ * (`TELEGRAM_BOTFATHER_FORM_IN_TEXT`: an assignment of any key, a token inside a longer value, a comment) is taken out, so
  * the relay token is the only bot token the file holds. Every other line is kept byte for byte; the file keeps its
  * mode and is replaced whole (a temp file beside it, then a rename). Nothing is written when nothing matches. Prints
  * a count and the key names of the assignments, never a value. Off or invalid: the file is not read. The nap restore
@@ -158,7 +158,7 @@ export function removeRealTelegramTokens(sw: RelayPilotSwitch, home: string = he
   const names = new Set<string>();
   let removed = 0;
   const kept = lines.filter((line) => {
-    if (!REAL_TELEGRAM_TOKEN_IN_TEXT.test(line)) return true;
+    if (!TELEGRAM_BOTFATHER_FORM_IN_TEXT.test(line)) return true;
     removed++;
     const m = ENV_ASSIGNMENT.exec(line);
     if (m) names.add(m[1]!);
@@ -186,7 +186,7 @@ export function removeRealTelegramTokens(sw: RelayPilotSwitch, home: string = he
 export function warnRealTokenInEnvironment(sw: RelayPilotSwitch, env: NodeJS.ProcessEnv = process.env): boolean {
   if (sw.state !== "on") return false;
   const value = (env[TELEGRAM_BOT_TOKEN_ENV] ?? "").trim();
-  if (!REAL_TELEGRAM_TOKEN.test(value)) return false;
+  if (!TELEGRAM_BOTFATHER_FORM.test(value)) return false;
   console.log(
     `→ warning: ${TELEGRAM_BOT_TOKEN_ENV} in this environment is a real bot token, not the relay's; `
     + "the host must set the relay token",

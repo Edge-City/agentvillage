@@ -131,10 +131,10 @@ export const RELAY_PILOT_PATH = "/approval-relay/pilot";
 /** The control plane's host, the only one the switch may name (plugins/av-events/_pray.py CP_HOSTS; a test holds them equal). */
 export const RELAY_PILOT_HOSTS: readonly string[] = ["control-plane-production-606c.up.railway.app"];
 /** A bot token in the form BotFather issues it, `<bot id>:<secret>`. The relay token never has this form. */
-export const REAL_TELEGRAM_TOKEN = /^\d+:[A-Za-z0-9_-]{30,}$/;
+export const TELEGRAM_BOTFATHER_FORM = /^\d+:[A-Za-z0-9_-]{30,}$/;
 /** That form anywhere in a line (Hermes's own redaction pattern, agent/redact.py `_TELEGRAM_RE` at v2026.9.24): what
  * the pilot's sweeps look for, so a token inside a longer value or a comment is a stored copy too. */
-export const REAL_TELEGRAM_TOKEN_IN_TEXT = /(?<!\d)\d{8,}:[A-Za-z0-9_-]{30,}/;
+export const TELEGRAM_BOTFATHER_FORM_IN_TEXT = /(?<!\d)\d{8,}:[A-Za-z0-9_-]{30,}/;
 /** `raw` when it is exactly `https://<a RELAY_PILOT_HOSTS host>/approval-relay/pilot`, else null. */
 export function pilotBaseFrom(raw: string): string | null {
   return RELAY_PILOT_HOSTS.some((host) => raw === `https://${host}${RELAY_PILOT_PATH}`) ? raw : null;

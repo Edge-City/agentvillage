@@ -33,7 +33,7 @@ import {
   BASE_URL_KEY,
   RELAY_PILOT_HOSTS,
   RELAY_PILOT_PATH,
-  REAL_TELEGRAM_TOKEN,
+  TELEGRAM_BOTFATHER_FORM,
   TELEGRAM_BOT_API_BASE_ENV,
   TELEGRAM_BOT_TOKEN_ENV,
   applyTelegramRelayPilot,
@@ -382,8 +382,8 @@ describe("on: every real-form bot token leaves $HERMES_HOME/.env", () => {
   });
 
   test("the real form is BotFather's id:secret only; the relay token's form never matches it", () => {
-    expect(REAL_TELEGRAM_TOKEN.test(REAL)).toBe(true);
-    expect(REAL_TELEGRAM_TOKEN.test(RELAY)).toBe(false);
+    expect(TELEGRAM_BOTFATHER_FORM.test(REAL)).toBe(true);
+    expect(TELEGRAM_BOTFATHER_FORM.test(RELAY)).toBe(false);
     expect(/^[A-Za-z0-9_-]{24,256}$/.test(RELAY)).toBe(true); // the relay's own form (the control plane's PILOT_TOKEN)
   });
 
