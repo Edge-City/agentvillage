@@ -63,12 +63,14 @@ CHILD_EMIT_THEN_EXIT = CHILD_PRELUDE + textwrap.dedent(
         ctx.fire("on_session_end", session_id=session_id, completed=True, interrupted=False,
                  model="m", platform=platform)
     root = collector.config.buffer_dir
-    ids = []
+    ids, types = [], []
     for name in sorted(os.listdir(root)):
         if name.endswith(".jsonl"):
             with open(os.path.join(root, name), encoding="utf-8") as handle:
-                ids += [json.loads(line)["event_id"] for line in handle if line.strip()]
-    print(json.dumps({"pid": os.getpid(), "ids": ids, "files": sorted(os.listdir(root))}), flush=True)
+                events = [json.loads(line) for line in handle if line.strip()]
+            ids += [event["event_id"] for event in events]
+            types += [event["event_type"] for event in events]
+    print(json.dumps({"pid": os.getpid(), "ids": ids, "types": types, "files": sorted(os.listdir(root))}), flush=True)
     os._exit(0)
     """
 )
@@ -128,8 +130,11 @@ def test_events_buffered_before_os_exit_are_delivered_by_the_next_process(home, 
         ids = report["ids"]
         # Both sessions' events, cron included, sit in the dead process's
         # current file: nothing was rotated, nothing was sent, and os._exit
-        # ran no atexit flush.
-        assert len(ids) == 2, report
+        # ran no atexit flush. With them, the first turn's daily
+        # `memory.backup_status` (no backup is configured here: `unconfigured`).
+        assert len(ids) == 3, report
+        assert sorted(set(report["types"]) - {"memory.backup_status"}) == ["session.started"], report
+        assert report["types"].count("memory.backup_status") == 1, report
         batches = [name for name in report["files"] if name.endswith(".jsonl")]
         assert batches == [f"current-{report['pid']}.jsonl"], report
         assert ingest.request_count == 0
