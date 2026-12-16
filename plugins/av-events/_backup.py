@@ -27,7 +27,9 @@ until someone adds it here.
 
 The archive is content-addressed: the same files give the same bytes and the
 same SHA-256 (sorted entries, zeroed tar metadata, gzip `mtime=0` and OS byte
-255), so an unchanged workspace uploads nothing and emits nothing.
+255), so an unchanged workspace uploads nothing and emits no `memory.snapshot`.
+Once a UTC day each pass's outcome is said anyway (`memory.backup_status`,
+`note_status`), so an unchanged box and a broken one do not look alike.
 
 Python 3.11, standard library only.
 """
@@ -634,14 +636,149 @@ def run_once(collector: Any, now: Optional[float] = None, timeout: float = UPLOA
     `unconfigured`, `blocked`, `blocked_by_restore`, `empty`, `unchanged`,
     `emitted` (an earlier upload's event, owed because the emit was inert
     then), `too_large`, `failed`, `uploaded`, `error`.
+
+    After the pass, `note_status` emits the day's `memory.backup_status`
+    when one is due (O.235). It cannot change the word returned here.
     """
+    at = time.time() if now is None else now
     try:
-        return _run_once(collector, time.time() if now is None else now, timeout)
+        result = _run_once(collector, at, timeout)
     except SystemExit:
         raise
     except BaseException:  # noqa: BLE001 - off the product path, by contract
         collector.count("backup_error")
-        return "error"
+        result = "error"
+    note_status(collector, result, at)
+    return result
+
+
+# --------------------------------------------------------------------------
+# The daily status (O.235)
+# --------------------------------------------------------------------------
+
+#: `memory.backup_status`'s status words. An unchanged workspace uploads
+#: nothing and emits no `memory.snapshot`, so without this event a box that is
+#: fine and a box whose backup cannot run look the same from outside: silent.
+STATUS_WORDS = (
+    "uploaded",
+    "unchanged",
+    "empty",
+    "unconfigured",
+    "blocked",
+    "blocked_by_restore",
+    "too_large",
+    "failed",
+)
+
+#: The words that say the backup is current. Every other word is a fault.
+STATUS_OK = frozenset({"uploaded", "unchanged"})
+
+#: At most this many statuses per UTC day: the day's first, and one more when
+#: a later pass turns a good word into a fault (`status_due`).
+MAX_STATUS_PER_DAY = 2
+
+#: Which statuses this box has emitted today, beside `backup.json`.
+STATUS_FILE = "backup_status.json"
+
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def status_word(result: str) -> Optional[str]:
+    """The status word for a pass's result, or None when no status is due.
+
+    `emitted` (an earlier upload's owed event) is `unchanged`: the files are
+    what the route already holds. `error` (the pass raised) is `failed`.
+    `disabled` (the plugin off for this process) has no word.
+    """
+    if result in STATUS_WORDS:
+        return result
+    if result == "emitted":
+        return "unchanged"
+    if result == "error":
+        return "failed"
+    return None
+
+
+def status_due(sent: list[str], word: str) -> bool:
+    """Whether `word` is emitted, given the words already emitted today.
+
+    The day's first pass always is. After that, one more only when the last
+    word was good (`uploaded`, `unchanged`) and this one is a fault: a box
+    that said `unchanged` at 01:00 and fails from 09:00 would otherwise read as
+    fine for the rest of the day. Not the other way: a recovery uploads, and
+    an upload emits `memory.snapshot`, which already says so. Capped at
+    `MAX_STATUS_PER_DAY`, so a flapping box costs two events a day at most.
+    """
+    if not sent:
+        return True
+    if len(sent) >= MAX_STATUS_PER_DAY:
+        return False
+    return sent[-1] in STATUS_OK and word not in STATUS_OK
+
+
+def status_payload(word: str, last: Optional[dict]) -> dict:
+    """`memory.backup_status@1`: counts and words only.
+
+    `last_upload_date`, `file_count` and `bytes` describe the last snapshot
+    the route accepted (`backup.json`, the same figures as its
+    `memory.snapshot`): the date only, never the time, and null when this box
+    has none on record. Never a file name, a path, content or a hash.
+    """
+    date = None
+    file_count = None
+    total = None
+    if last is not None:
+        stamp = last["created_at"][:10]
+        date = stamp if _DATE.fullmatch(stamp) else None
+        file_count = last["file_count"]
+        total = last["bytes"]
+    return {"status": word, "last_upload_date": date, "file_count": file_count, "bytes": total}
+
+
+def _sent_today(raw: Any, day: str) -> list[str]:
+    if not isinstance(raw, dict) or raw.get("date") != day or not isinstance(raw.get("sent"), list):
+        return []
+    return [w for w in raw["sent"] if w in STATUS_WORDS][:MAX_STATUS_PER_DAY]
+
+
+def note_status(collector: Any, result: str, now: float) -> bool:
+    """Emit `memory.backup_status` for this pass when one is due today.
+
+    Never raises and never touches `backup.json` or the upload state: its
+    only write is `STATUS_FILE`, and only after the event is in the buffer.
+    An inert emit (no events token, the plugin off) records nothing, so the
+    next pass tries again. True when an event was emitted.
+    """
+    try:
+        word = status_word(result)
+        if word is None or "memory_snapshot" in getattr(collector.config, "disabled_hooks", ()):
+            return False
+        day = utc_date(now)
+        path = os.path.join(collector.config.state_dir, STATUS_FILE)
+        sent = _sent_today(collector._read_json(path), day)
+        # The process's own record too: a state file that cannot be written
+        # must not turn "one a day" into one a pass.
+        remembered = _sent_today(getattr(collector, "backup_status_sent", None), day)
+        if len(remembered) > len(sent):
+            sent = remembered
+        if not status_due(sent, word):
+            return False
+        last = _valid_state(collector._read_json(os.path.join(collector.config.state_dir, "backup.json")))
+        event = collector.emit("memory.backup_status", status_payload(word, last))
+        if event is None:
+            return False
+        record = {"date": day, "sent": sent + [word]}
+        collector.backup_status_sent = record
+        collector._write_json(path, record)
+        return True
+    except SystemExit:
+        raise
+    except BaseException:  # noqa: BLE001 - a status never costs the pass anything
+        try:
+            collector.count("backup_status_error")
+        except BaseException:  # noqa: BLE001
+            pass
+        return False
 
 
 def _run_once(collector: Any, now: float, timeout: float) -> str:

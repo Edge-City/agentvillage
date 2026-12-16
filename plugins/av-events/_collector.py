@@ -554,6 +554,11 @@ class Collector:
         self.backup_failures = 0
         #: Test seam. When set, used in place of `_backup.put_object`.
         self.backup_uploader: Optional[_backup.Uploader] = None
+        #: `memory.backup_status` (O.235): what this process emitted today
+        #: (`_backup.note_status`), and the UTC date an unconfigured box last
+        #: tried, so a turn costs at most a date comparison.
+        self.backup_status_sent: Optional[dict] = None
+        self._backup_status_tried: Optional[str] = None
 
     # -- lifecycle --------------------------------------------------------
 
@@ -996,7 +1001,7 @@ class Collector:
             logger.warning("av-events: %s=%d", name, value)
 
     def request_snapshot(self, urgent: bool = False) -> bool:
-        """Ask for a memory snapshot. Returns at once; never I/O, never raises.
+        """Ask for a memory snapshot. Returns at once; no network, never raises.
 
         Called from `on_session_end` (every turn) and `on_session_finalize`
         (`urgent`). Collecting, compressing and uploading all happen on a
@@ -1010,14 +1015,21 @@ class Collector:
         + AV_BACKUP_GRACE_S)`. The earliest request fixes the due time, so a
         busy chat cannot push it back indefinitely. A finalize's pass runs at
         once, and the grace still schedules a trailing pass after it.
+
+        A box whose backup is not configured (or whose URL was refused) starts
+        no thread and reads no memory file, but once per UTC day says so:
+        `memory.backup_status` `unconfigured` (`_note_unconfigured`), the one
+        I/O here, at most once a day per process.
         """
         try:
             if self.plugin_disabled:
                 return False
             if self.config.backup_url_refused:
                 self.count("backup_url_refused")
+                self._note_unconfigured()
                 return False
             if not self.config.backup_configured:
+                self._note_unconfigured()
                 return False
             with self._backup_lock:
                 now = time.monotonic()
@@ -1036,6 +1048,26 @@ class Collector:
         except Exception:  # noqa: BLE001 - a snapshot never costs the hook anything
             self.count("backup_error")
             return False
+
+    def _note_unconfigured(self) -> None:
+        """O.235: an unconfigured box's daily `memory.backup_status`.
+
+        Tried at most once per UTC day per process (a date comparison on every
+        other turn). Nothing when the plugin is off, events cannot be sent, or
+        `AV_HOOKS_DISABLED=memory_snapshot` (the backup's own off-switch
+        silences its status too). Never raises.
+        """
+        try:
+            if not self.config.active or "memory_snapshot" in self.config.disabled_hooks:
+                return
+            now = time.time()
+            day = _backup.utc_date(now)
+            if self._backup_status_tried == day:
+                return
+            self._backup_status_tried = day
+            _backup.note_status(self, "unconfigured", now)
+        except Exception:  # noqa: BLE001 - never costs the hook anything
+            self.count("backup_status_error")
 
     def _start_backup_thread(self) -> threading.Thread:
         """Under `_backup_lock`. May raise (no threads at interpreter shutdown, 3.12+)."""
