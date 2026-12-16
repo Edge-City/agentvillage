@@ -810,3 +810,21 @@ def test_the_launchers_children_get_the_agents_home_and_the_store_keeps_the_stat
     assert sum(1 for line in exports if line.startswith("export HOME=")) == 1
     first_child = min(text.index(word) for word in ("  approval init --dir", "up_args=(", "serve_args=("))
     assert text.index("export HOME=/home/hermes") < first_child
+
+
+def test_no_configuration_the_daemon_reads_comes_from_the_agents_home():
+    """HOME is the agent's and the agent can write there, so git's global config and every XDG location point into the
+    store, before any child starts."""
+    text = (BOX / "vendor/approvald-launcher.sh").read_text()
+    exports = [line for line in text.splitlines() if line.startswith("export ")]
+    want = [
+        'export GIT_CONFIG_GLOBAL="$APPROVAL_STORE/gitconfig"',
+        'export XDG_CONFIG_HOME="$APPROVAL_STORE/xdg/config"',
+        'export XDG_CACHE_HOME="$APPROVAL_STORE/xdg/cache"',
+        'export XDG_DATA_HOME="$APPROVAL_STORE/xdg/data"',
+        'export XDG_STATE_HOME="$APPROVAL_STORE/xdg/state"',
+    ]
+    home = exports.index("export HOME=/home/hermes")
+    assert exports[home + 1 : home + 1 + len(want)] == want
+    first_child = min(text.index(word) for word in ("  approval init --dir", "up_args=(", "serve_args=("))
+    assert all(text.index(line) < first_child for line in want)

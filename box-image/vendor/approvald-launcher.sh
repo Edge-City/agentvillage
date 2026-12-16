@@ -287,6 +287,14 @@ export APPROVAL_HERMES_HOME=/home/hermes/.hermes
 # stays --dir and the working directory, as below.
 export APPROVAL_STATE_DIR="$APPROVAL_STORE/state"
 export HOME=/home/hermes
+# HOME is the agent's, and the agent can write there, so nothing the daemon or its children
+# read as configuration may come from it: git's global config and every XDG location point
+# into the store. (Neither up nor serve runs npm or bun.)
+export GIT_CONFIG_GLOBAL="$APPROVAL_STORE/gitconfig"
+export XDG_CONFIG_HOME="$APPROVAL_STORE/xdg/config"
+export XDG_CACHE_HOME="$APPROVAL_STORE/xdg/cache"
+export XDG_DATA_HOME="$APPROVAL_STORE/xdg/data"
+export XDG_STATE_HOME="$APPROVAL_STORE/xdg/state"
 
 # DATA-259: the EdgeOS relay's secret moves into an unexported variable before
 # any child starts, so only the relay (below) is ever handed it.
