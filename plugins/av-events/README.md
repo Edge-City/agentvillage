@@ -40,7 +40,7 @@ plugins/av-events/
   _user_md_gate.py  the USER.md gate (the same block as village-memory): Private entries out of non-private prompts, memory results and writes
   _setting_guard.py  pre_tool_call refuses agent tool calls that would change av-events/post-village-policy.json, run its operator command's set, edit the code that enforces it, or switch on a job it keeps off (A79; no switch)
   _miniapp_epoch.py   an open chat picks up a mini-app install or removal at its next turn: the installed-apps stamp and check (MINIAPP-PICKUP)
-  _backup.py       memory.snapshot: collect, pack and upload the memory files (backup thread only)
+  _backup.py       memory.snapshot: collect, pack and upload the memory files (backup thread only); memory.backup_status, the daily status (O.235)
   _consent.py      the consent_status tool: GET /v1/consent and the answer in words (DATA-157)
   _pray.py         the shared helpers of the control-plane tools: the direct-messages-only session rule, the host pin, the contact net (no tool: `pray` is retired)
   _ask_village.py  the ask_village tool, dark behind AV_ASK_VILLAGE: one question about the main group, answered by the god agents through the control plane
@@ -84,7 +84,7 @@ plugins/av-events/
 | `AV_CAPTURE` | `sanitized` | `metadata` \| `sanitized` \| `full`. An unrecognised value falls back to `sanitized`. |
 | `TENANT_ID`, `AV_TENANT_ID` | *(unset)* | The tenant id, used for one thing only: `cron.run`'s derived event id (spec §4.3). `TENANT_ID` is what the control plane already sets for `dashboard-auth-edgecity`; `AV_TENANT_ID` overrides it. Unset means `cron.run` gets a uuid v7 derived from the execution (see "Cron capture"). |
 | `HERMES_VERSION`, `OVERLAY_REF` | *(unset)* | Optional; populate the envelope fields of the same name. See "What the API does not provide". |
-| `AV_BACKUP_URL` | *(unset)* | Base URL of the ingest service's backup route (`…/v1/backup` accepted too). **Process environment only, never `.env`**; https, or http only to `*.railway.internal` or the local machine. **Unset, blank or refused: no memory snapshot, nothing read, no thread.** See "Memory snapshot". |
+| `AV_BACKUP_URL` | *(unset)* | Base URL of the ingest service's backup route (`…/v1/backup` accepted too). **Process environment only, never `.env`**; https, or http only to `*.railway.internal` or the local machine. **Unset, blank or refused: no memory snapshot, nothing read, no thread**; once a UTC day a `memory.backup_status` `unconfigured` says so. See "Memory snapshot". |
 | `AV_BACKUP_TOKEN` | *(unset)* | The tenant's `backup_write` token (DATA-93). Required with the URL. Redacted like `AV_EVENTS_TOKEN`. |
 | `AV_BACKUP_MAX_BYTES` | `33554432` | Most file bytes a snapshot reads (the rest are skipped and the snapshot marked partial) and largest compressed archive it uploads. |
 | `AV_BACKUP_MIN_INTERVAL_S` | `300` | Least time between two turn-triggered snapshot passes. A session finalize is not held to it. |
@@ -301,6 +301,7 @@ backlog can differ from `emitted_at` by minutes. Every `marts` time series is bu
 | `model.observed` | `av-approval:model.observed` on the plugin event bus (av-approval 0.5.0's model observer: first sight of a wire model id per process, and the config default at boot, on change and daily), behind `AV_MODEL_EVENTS` (default off) | closed, every key required, in this order, no prompt, session id, provider, URL or key: `model` (the cp's model id shape `vendor/model[:variant]`, lower case, at most 100 characters, never lower-cased here; anything else is sent as null), `source` (`request` \| `config_default` \| `session_override`), `trigger` (`first_sight` \| `daily`), `off_list_local` (bool, or null with no local list), `allowlist_version` (12 lowercase hex or null), `hermes_version` (data's `hermesVersion` shape, else null), `ts` (int epoch seconds, 1700000000..4102444800); actor `system`, a fresh id per emit — see "Events from other plugins" |
 | `model.offlist` | `av-approval:model.offlist`, next to every `model.observed` whose `off_list_local` is true, behind `AV_MODEL_EVENTS` | the same seven fields and rules as `model.observed`; actor `system`, a fresh id per emit. Data stores it; data's `model_off_allowlist` rule alerts from `model.observed` against the cp's own list, not from this local hint |
 | `memory.snapshot` | the backup thread, after `on_session_end` (rate-limited) or `on_session_finalize` asked for a snapshot and both uploads succeeded | `bytes`, `file_count`, `content_hash`, `manifest_ref` — exactly `memory.snapshot@1`'s closed key set, the same in every capture mode — see "Memory snapshot" |
+| `memory.backup_status` | after a snapshot pass (backup thread or `quiesce`), or a turn on a box whose backup is not configured; the day's first, plus one more the same UTC day only when a good word turns into a fault | `status`, `last_upload_date`, `file_count`, `bytes` — closed, counts and words only, the same in every capture mode — see "The daily status" under "Memory snapshot" |
 
 `prompt.registered` is content-addressed against a seen-set at `$HERMES_HOME/av-events/seen.json`,
 so the same tool schemas register once and never again, across sessions and process restarts. The
@@ -2089,7 +2090,7 @@ segment disables snapshots.
 **Unchanged means nothing.** `$HERMES_HOME/av-events/backup.json` records the last snapshot's
 `content_hash`, manifest hash and destination (a hash of URL and tenant, never the URL). A pass whose
 archive hashes the same, with the same skips, to the same destination, uploads nothing and emits
-nothing. "The same" is the pair `(content_hash, skipped {count, reasons})`. The manifest itself
+no `memory.snapshot` (the day's `memory.backup_status` still says `unchanged`, below). "The same" is the pair `(content_hash, skipped {count, reasons})`. The manifest itself
 carries `created_at` and so is never byte-stable. A new file that is skipped (too large, say)
 leaves the archive unchanged but makes the snapshot partial, and the latest manifest must say so.
 The route keeps what it has accepted. `backup.json` remembers the archive hashes the current
@@ -2125,6 +2126,29 @@ the snapshot's `created_at`. `bytes` is file bytes, not archive bytes, so it is 
 `memory.restored.bytes` reports. The backup does not need `AV_EVENTS_TOKEN`. When the emit is inert
 (no token, the plugin off), `backup.json` records `emitted: false`, and a later pass emits the owed
 event without uploading again.
+
+**The daily status (O.235).** An unchanged workspace uploads nothing and emits no
+`memory.snapshot`, so from outside a box that is fine and one whose backup cannot run look the
+same. After every pass the plugin therefore emits `memory.backup_status` when one is due for the
+pass's UTC date: `{status, last_upload_date, file_count, bytes}`. `status` is one of `uploaded`,
+`unchanged`, `empty`, `unconfigured`, `blocked`, `blocked_by_restore`, `too_large`, `failed` (an
+owed `memory.snapshot` sent late is `unchanged`; a pass that raised is `failed`).
+`last_upload_date` (the date only), `file_count` and `bytes` are the last snapshot the route
+accepted, as `backup.json` records it (the figures of its `memory.snapshot`), and null when there
+is none on record. Never a file name, a path, content or a hash. The day's first pass always
+emits one. A second the same day only when the last word was good (`uploaded`, `unchanged`) and
+this one is a fault, so a box that said `unchanged` at 01:00 and fails from 09:00 is not read as
+fine until the next day; never the other way, because a recovery uploads and its `memory.snapshot`
+says so; never more than two a day. `av-events/backup_status.json` records the day's words (the
+process keeps its own copy too, so a file that cannot be written does not turn one a day into one
+a pass). An inert emit (no events token) records nothing and the next pass tries again. A box with
+no backup configured (or a refused URL) starts no thread and reads no memory file, but its turn
+hook emits `unconfigured` once a UTC day per process. The status never raises, never changes the
+pass's result, `backup.json` or the backoff (`backup_status_error` counts a failure), and
+`AV_HOOKS_DISABLED=memory_snapshot` silences it with the backup. Ingest must register
+`memory.backup_status@1` (closed, the shape above) and keep it without research consent like
+`memory.snapshot`; until it does, ingest quarantines each one as an unknown type, which a replay
+admits once the schema ships.
 
 **Failure.** Any non-2xx or network error is `backup_upload_failed`, and no snapshot is recorded
 as done. Consecutive failures back off exponentially: 5 min, doubling, capped at 6 h
