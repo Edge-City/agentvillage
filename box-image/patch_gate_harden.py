@@ -32,7 +32,8 @@ environment as it stands before any env file is loaded; unset or anything but `1
                             held, in its order, when the gateway's start registration ends. From then on those two
                             lists always read as held: whatever is registered under them, by a plugin pass
                             (`discover_and_load`, every caller's single path) or anything else, is set aside and never
-                            read, so no call meets it, during a pass or after one; it takes effect at the next start,
+                            read, so no call meets it, during a pass or after one (a map put in its place is held
+                            again when a pass starts, after its unload and when it ends); it takes effect at the next start,
                             and each pass logs one coded line counting the callbacks of a new form it set aside. A
                             plugin may replace a tool after the start only where it did at the start. A forced pass
                             before the start registration has ended is refused, with one coded line.
@@ -351,7 +352,8 @@ PLUGINS_METHODS = '''    # ''' + MARKER + ''', not upstream: AV_GATE_HARDEN. Wha
     # arguments and their "modify" results are merged after all have run, so no order lets the gate's entries see the
     # final arguments: nothing new is added after the start instead. From then on the hook and middleware maps read
     # those two keys as held, always: whatever is registered under them (by a pass, a shell hook or anything else) is
-    # kept aside and never read, so a call on another thread never meets it, during a pass or after it. A new hook or
+    # kept aside and never read, so a call on another thread never meets it, during a pass or after it; a map put in
+    # their place by any means is held again when a pass starts, after its unload and when it ends. A new hook or
     # plugin callback takes effect at the next start; each pass ends with one coded line counting the callbacks of a
     # new form it set aside. A plugin may replace a tool after the start only where it did at the start. A forced pass
     # before the start registration has ended is refused: the start registration reads the same files. Off: none of
@@ -425,12 +427,34 @@ PLUGINS_METHODS = '''    # ''' + MARKER + ''', not upstream: AV_GATE_HARDEN. Wha
         logging.getLogger(self._AV_GATE_LOG).warning("av_gate_harden=refused count=1 at=tool-override")
         return True
 
+    def _av_gate_rewrap(self, at: str) -> None:
+        """When a pass starts, right after its unload and when it ends: each map is still the held one. A map put in its place by
+        any means is held again, with what it carried under a held key set aside; one coded line counts that."""
+        held = getattr(self, "_av_gate_held", None)
+        if held is None:
+            return
+        rewrapped, found = False, 0
+        for attr, key in self._AV_GATE_HELD:
+            mapping = getattr(self, attr)
+            if isinstance(mapping, _AvGateHeldMap):
+                continue
+            if not isinstance(mapping, dict):
+                mapping = {}
+            wrapped = _AvGateHeldMap(mapping, key, held[key])
+            wrapped._av_aside_add(dict.get(mapping, key, None))
+            found += len(wrapped._av_aside)
+            setattr(self, attr, wrapped)
+            rewrapped = True
+        if rewrapped:
+            logging.getLogger(self._AV_GATE_LOG).warning("av_gate_harden=rewrapped count=%d at=%s", found, at)
+
     def _av_gate_settle(self) -> None:
         """When a pass ends (it raised or not): what was set aside goes, one coded line counts the callbacks of a
         form not held, and a held shell hook stays registered for agent/shell_hooks.py's idempotence."""
         held = getattr(self, "_av_gate_held", None)
         if held is None:
             return
+        self._av_gate_rewrap("plugin-pass")
         added = 0
         for attr, key in self._AV_GATE_HELD:
             take = getattr(getattr(self, attr), "_av_gate_take_aside", None)
@@ -460,7 +484,14 @@ PLUGINS_EARLY = (
     PLUGINS_EARLY_ANCHOR
     + "            if self._av_gate_refuses_early(force):  # " + MARKER + "\n"
     "                return\n"
+    "            self._av_gate_rewrap(\"pass-start\")\n"
 )
+
+PLUGINS_UNLOAD_ANCHOR = (
+    "            if force:\n"
+    "                self.unload()  # the ledger owns teardown of process-global registries\n"
+)
+PLUGINS_UNLOAD = PLUGINS_UNLOAD_ANCHOR + "                self._av_gate_rewrap(\"unload\")  # " + MARKER + "\n"
 
 PLUGINS_SETTLE_ANCHOR = (
     "            except BaseException:\n"
@@ -495,13 +526,17 @@ PLUGINS_START_ANCHOR = "def get_plugin_manager() -> PluginManager:\n"
 PLUGINS_START = '''class _AvGateHeldMap(dict):
     """''' + MARKER + ''', not upstream: a plugin manager's hook or middleware map
     once the gateway's start registration has ended, hardened. Its held key always reads as the callbacks held then,
-    in their order (a fresh list each read); whatever is set, registered or removed under it is kept aside and never
-    read. Every other key is a plain dict entry."""
+    in their order, as a fresh list each time, through every way a dict is read (get, [], in, iteration, keys, items,
+    values, copy, dict(), unpacking, |). Every way a dict is written (item assignment, setdefault, update, |=, del,
+    pop, popitem, clear) leaves it as it is; what is written under it is kept aside and never read. Every other key
+    is a plain dict entry."""
 
     def __init__(self, base, key, held):
-        super().__init__(base)
+        super().__init__()
         self._av_key, self._av_held, self._av_aside = key, tuple(held), []
-        dict.pop(self, key, None)
+        for name in list(base):
+            if name != key:
+                dict.__setitem__(self, name, base[name])
         if self._av_held:
             dict.__setitem__(self, key, list(self._av_held))
 
@@ -509,20 +544,48 @@ PLUGINS_START = '''class _AvGateHeldMap(dict):
         aside, self._av_aside = self._av_aside, []
         return aside
 
+    def _av_value(self, name):
+        return list(self._av_held) if name == self._av_key else dict.__getitem__(self, name)
+
     def get(self, key, default=None):
         if key == self._av_key:
             return list(self._av_held) if self._av_held else default
         return dict.get(self, key, default)
 
     def __getitem__(self, key):
-        if key == self._av_key:
-            if not self._av_held:
-                raise KeyError(key)
-            return list(self._av_held)
-        return dict.__getitem__(self, key)
+        if key == self._av_key and not self._av_held:
+            raise KeyError(key)
+        return self._av_value(key)
 
     def __contains__(self, key):
         return bool(self._av_held) if key == self._av_key else dict.__contains__(self, key)
+
+    def __iter__(self):
+        return iter(list(dict.keys(self)))
+
+    def keys(self):
+        return list(dict.keys(self))
+
+    def items(self):
+        return [(name, self._av_value(name)) for name in dict.keys(self)]
+
+    def values(self):
+        return [self._av_value(name) for name in dict.keys(self)]
+
+    def copy(self):
+        return {name: self._av_value(name) for name in dict.keys(self)}
+
+    def __or__(self, other):
+        return {**self.copy(), **other}
+
+    def __ror__(self, other):
+        return {**other, **self.copy()}
+
+    def __reduce__(self):
+        return (dict, (self.copy(),))
+
+    def _av_aside_add(self, callbacks):
+        self._av_aside.extend(c for c in (callbacks or ()) if not any(c is h for h in self._av_held))
 
     def setdefault(self, key, default=None):
         if key == self._av_key:
@@ -531,9 +594,17 @@ PLUGINS_START = '''class _AvGateHeldMap(dict):
 
     def __setitem__(self, key, value):
         if key == self._av_key:
-            self._av_aside.extend(c for c in (value or ()) if not any(c is h for h in self._av_held))
-            return
-        dict.__setitem__(self, key, value)
+            self._av_aside_add(value)
+        else:
+            dict.__setitem__(self, key, value)
+
+    def update(self, *args, **kwargs):
+        for name, value in dict(*args, **kwargs).items():
+            self[name] = value
+
+    def __ior__(self, other):
+        self.update(other)
+        return self
 
     def __delitem__(self, key):
         if key != self._av_key:
@@ -544,10 +615,20 @@ PLUGINS_START = '''class _AvGateHeldMap(dict):
             return list(self._av_held) if self._av_held else (default[0] if default else None)
         return dict.pop(self, key, *default)
 
+    def popitem(self):
+        for name in reversed(list(dict.keys(self))):
+            if name != self._av_key:
+                return name, dict.pop(self, name)
+        raise KeyError("popitem(): no entry but the held one")
+
     def clear(self):
         dict.clear(self)
         if self._av_held:
             dict.__setitem__(self, self._av_key, list(self._av_held))
+
+    @classmethod
+    def fromkeys(cls, iterable, value=None):
+        return dict.fromkeys(iterable, value)
 
 
 def _av_gate_start_registered() -> None:
@@ -630,7 +711,8 @@ EDITS = (
                                   (ENV_PASS_ANCHOR, ENV_PASS))),
     ("hermes_cli/config.py", ((CONFIG_SET_ANCHOR, CONFIG_SET), (CONFIG_RELOAD_ANCHOR, CONFIG_RELOAD))),
     ("hermes_cli/plugins.py", ((PLUGINS_TOOL_ANCHOR, PLUGINS_TOOL), (PLUGINS_METHODS_ANCHOR, PLUGINS_METHODS),
-                               (PLUGINS_EARLY_ANCHOR, PLUGINS_EARLY), (PLUGINS_SETTLE_ANCHOR, PLUGINS_SETTLE),
+                               (PLUGINS_EARLY_ANCHOR, PLUGINS_EARLY), (PLUGINS_UNLOAD_ANCHOR, PLUGINS_UNLOAD),
+                               (PLUGINS_SETTLE_ANCHOR, PLUGINS_SETTLE),
                                (PLUGINS_START_ANCHOR, PLUGINS_START))),
     ("gateway/run.py", ((BRIDGE_ANCHOR, BRIDGE),)),
     ("gateway/run_startup.py", ((STARTUP_ANCHOR, STARTUP),)),
