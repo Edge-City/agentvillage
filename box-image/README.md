@@ -20,6 +20,7 @@ the overlay install, and no build job or installer reads this folder.
 | `fly_proxy.py` | The suspend-only proxy for Fly's machine socket: the supervisor's third child, as root. It passes one request, this machine's suspend, and refuses every other (below). Standard library only. |
 | `hermes-env.names` | The named list: the only variables Hermes may see (box agent design 2.1). |
 | `patch_telegram_conflict.py` | The Telegram conflict patch (upstream's v0.23.1 fix, carried early), applied to the base's Hermes by the build, as root (below). |
+| `patch_gate_harden.py` | The gate hardening patch, behind `AV_GATE_HARDEN`, applied to the base's Hermes by the build, as root, sha256 pinned (below). |
 
 ## The image
 
@@ -129,8 +130,8 @@ build on anything unexpected. In order:
 4. `exec_programs`: `/usr/sbin/runuser`, `/bin/bash` (the control plane's host exec runs `runuser -u hermes --
    bash`) and `/bin/sh` (approvald's loop) are on the base, and each resolved file and every folder above it is
    root's and not writable by group or other.
-5. `telegram_conflict_patch`, then `shell_hooks_patch`, both as root, against the checkout Hermes's own Python
-   finds (the folder above `hermes_cli`).
+5. `telegram_conflict_patch`, then `shell_hooks_patch`, then `gate_harden_patch`, all as root, against the checkout
+   Hermes's own Python finds (the folder above `hermes_cli`).
 6. `hermes_bytecode`: a lenient pass over the whole checkout and venv (as the control plane's checkpoint build,
    which ignores files that do not compile, such as test fixtures), then a strict pass: Hermes's `agent`,
    `gateway` and `hermes_cli` packages and both patched files must compile.
@@ -509,6 +510,30 @@ and mode.
 
 `AV_SLEEP_MODE` is on the named list, so the switch the host sets reaches Hermes's environment, where the patched line
 reads it at run time; off or unset, the restart passes `True`, as before.
+
+## The gate hardening patch (build step)
+
+`patch_gate_harden.py` (its docstring is the full statement) changes nothing unless `AV_GATE_HARDEN=1` is in Hermes's
+own process environment, read once, before any env file is loaded; the supervisor passes it from the host env by its
+named list. On, Hermes refuses:
+
+- from every env file it loads, the start load included, and from the direct set and remove of one value: the
+  switch itself, the runtime's home, its switches that skip plugins and hooks or move where plugins and the managed
+  scope come from, and the start-up names of the image's loader, shells and interpreters;
+- after the start load, any change or removal of the approval gate's own names (what the gateway, the av-approval
+  backstop and the approval hook read), by any later load, reload, set or remove: a changed value takes effect at the
+  next start;
+- a forced plugin pass that ends without the gate's entries in the `pre_tool_call` hook list: those held when the
+  first forced pass began are kept (`hermes_cli/plugins.py` `discover_and_load`, the one function every forced pass
+  runs).
+
+Each load logs counts only (`av_gate_harden=refused|frozen count=<n> at=<where>`, `av_gate_harden=kept count=<n>`),
+never a value. The step checks the script against `GATE_HARDEN_PATCH_SHA256`, runs it under Hermes's own venv Python
+as root on the checkout's three files (`hermes_cli/env_loader.py`, `config.py`, `plugins.py`; all or nothing, owner and
+mode kept), and the script then runs the patched Hermes against a temporary home, hardening on and off. **The build
+passes only on `gate_harden_patch=applied`**: a moved or doubled anchor, a base already patched, a foreign patch, a
+missing file, a failed compile or write, or a probe that did not see the promised behaviour fails it.
+`box-image/tests/test_gate_harden_patch.py` holds the rest (its Hermes-backed half needs the pinned checkout).
 
 ## Tests
 
