@@ -141,7 +141,7 @@ def shim_env_names():
 
 def backstop_env_names():
     text = (REPO / "plugins" / "av-approval" / "__init__.py").read_text()
-    return set(re.findall(r'os\.environ\.get\("([A-Z][A-Z0-9_]*)"', text)) - {"HERMES_HOME"}
+    return set(re.findall(r'os\.environ\.get\("([A-Z][A-Z0-9_]*)"', text)) - {"HERMES_HOME", "AV_GATE_HARDEN"}
 
 
 def test_the_lists_do_not_overlap_and_the_switch_and_the_home_are_refused_always():
@@ -803,3 +803,75 @@ def _installed(trees, tmp_path, hardened=True):
                                                                           tuple(sorted(expected)))) + INSTALLED
     got, logs = run(trees, "patched", body, tmp_path, hardened=hardened)
     return got, logs, expected
+
+
+# ---- the backstop's own recheck after a forced pass (plugins/av-approval), on a real runtime -------------------------
+
+BACKSTOP_HOME = '''
+import hashlib, json, shutil, yaml
+shim = home / "agent-hooks" / "hermes-hook-shim.sh"
+put(shim, Path(VENDORED).read_text())
+shim.chmod(0o700)
+put(home / "agent-hooks" / "approval-surface.json",
+    json.dumps({"shim_sha256": hashlib.sha256(shim.read_bytes()).hexdigest()}))
+shutil.copytree(PLUGIN, home / "plugins" / "av-approval", ignore=shutil.ignore_patterns("tests", "__pycache__"))
+entries = [{"matcher": m, "command": str(shim), "timeout": 300, "fail_closed": True} for m in MATCHERS]
+put(home / "config.yaml", yaml.safe_dump({"hooks": {"pre_tool_call": entries}, "hooks_auto_accept": True,
+    "plugins": {"enabled": ["av-approval"], "hook_callback_timeout": 600}}))
+put(home / ".env", "AV_APPROVAL_ENABLED=1\\nAV_APPROVAL_URL=unix:/run/av-approvald/serve.sock\\nHERMES_ACCEPT_HOOKS=1\\n")
+import gateway.run as gateway_run
+from hermes_cli.plugins import get_plugin_manager
+from agent import shell_hooks
+from hermes_cli.config import load_config
+manager = get_plugin_manager()
+manager.discover_and_load()
+shell_hooks.register_from_config(load_config(), accept_hooks=False)
+import sys as _sys
+def backstop():
+    return _sys.modules["hermes_plugins.av_approval"]
+out["start"] = list(backstop().current_codes())
+# A managed scope whose hooks list is empty, named from the env file: the user's config.yaml still lists the hooks.
+managed = home.parent / "managed"
+put(managed / "config.yaml", yaml.safe_dump({"hooks": {"pre_tool_call": []}}))
+put(home / ".env", (home / ".env").read_text() + "HERMES_MANAGED_DIR=%s\\n" % managed)
+gateway_run._reload_runtime_env_preserving_config_authority()
+manager.discover_and_load(force=True)
+out["loaded"] = "av-approval" in manager._plugins
+out["shim_hooks"] = sum(1 for c in manager._hooks.get("pre_tool_call", []) if "hermes-hook-shim.sh" in getattr(c, "__name__", ""))
+out["after"] = list(backstop().current_codes())
+'''
+
+
+def _backstop_case(trees, tmp_path, kind, hardened):
+    plugin = REPO / "plugins" / "av-approval"
+    declared = (plugin / "__init__.py").read_text().split("GATED_MATCHERS: tuple[str, ...] = (\n", 1)[1]
+    matchers = re.findall(r'^    "([^"]+)",', declared.split("\n)\n", 1)[0], re.M)
+    body = "PLUGIN = %r\nVENDORED = %r\nMATCHERS = %r\n" % (
+        str(plugin), str(REPO / "skills" / "approval" / "scripts" / "hermes-hook-shim.sh"), matchers) + BACKSTOP_HOME
+    got, _ = run(trees, kind, body, tmp_path, hardened=hardened)
+    return got, matchers
+
+
+@hermes_backed
+def test_on_an_unpatched_runtime_the_backstop_blocks_after_a_pass_that_left_it_loaded_without_hooks(trees, tmp_path):
+    """Hardened, on a runtime without the patch: the pass leaves the backstop loaded and no routed hook registered;
+    the backstop's reload recheck finds it and blocks."""
+    got, matchers = _backstop_case(trees, tmp_path, "plain", hardened=True)
+    assert got["start"] == []
+    assert (got["loaded"], got["shim_hooks"]) == (True, 0)
+    assert got["after"] == [f"hook-unregistered:{m}" for m in matchers]
+
+
+@hermes_backed
+def test_off_the_same_pass_on_an_unpatched_runtime_leaves_the_backstop_quiet_as_before(trees, tmp_path):
+    got, _ = _backstop_case(trees, tmp_path, "plain", hardened=False)
+    assert got["start"] == [] and (got["loaded"], got["shim_hooks"]) == (True, 0)
+    assert got["after"] == []
+
+
+@hermes_backed
+def test_on_the_patched_runtime_the_same_attempt_changes_nothing(trees, tmp_path):
+    got, _ = _backstop_case(trees, tmp_path, "patched", hardened=True)
+    assert got["start"] == []
+    assert got["loaded"] is True and got["shim_hooks"] > 0
+    assert got["after"] == []
