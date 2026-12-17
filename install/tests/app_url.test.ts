@@ -127,9 +127,18 @@ test("copyRendered: unset copies the bytes and mode; set renders and keeps the s
   expect(statSync(join(dir, "old.sh")).mode & 0o777).toBe(0o750);
 });
 
-test("no runnable-pinned file names the address, so a rendered box keeps every runtime pin", () => {
+test("an address that holds Edge City's host is rendered once, never over its own output", () => {
+  const app = parseAppUrl("https://agents.edgecity.live.example.org")!;
+  expect(renderAppUrlText('a https://agents.edgecity.live/x b agents.edgecity.live c r"agents\\.edgecity\\.live"', app)).toBe(
+    'a https://agents.edgecity.live.example.org/x b agents.edgecity.live.example.org c r"agents\\.edgecity\\.live\\.example\\.org"',
+  );
+});
+
+test("no file a runtime pin covers names the address, so a rendered box keeps every pin", () => {
   const app = parseAppUrl(ORIGIN);
-  for (const relative of Object.keys(pins.files)) {
+  // The runnable pins, the policy reader (POLICY_READER_SHA256) and the vendored approval shim (VENDORED_SHIM_SHA256).
+  const pinned = [...Object.keys(pins.files), "plugins/village-bridge/_post_village_policy.py", "skills/approval/scripts/hermes-hook-shim.sh"];
+  for (const relative of pinned) {
     const bytes = readFileSync(join(REPO, relative));
     expect({ relative, same: renderAppUrl(bytes, app) === bytes }).toEqual({ relative, same: true });
   }
@@ -166,6 +175,14 @@ function stagedPairs(home: string): [string, string][] {
     }
   }
   return pairs;
+}
+
+/** python3 -I with no AV_APP_URL in its environment (the box's value is the one in its .env). */
+function pythonRun(code: string, args: string[]) {
+  const env: Record<string, string | undefined> = { ...process.env };
+  delete env[APP_URL_ENV];
+  const run = Bun.spawnSync({ cmd: ["python3", "-I", "-c", code, ...args], env, stdout: "pipe", stderr: "pipe" });
+  return { code: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString() };
 }
 
 function runInstall(home: string, env: Record<string, string> = {}, dotenv?: string) {
@@ -230,6 +247,17 @@ test("set in $HERMES_HOME/.env (the control plane's path): every staged file is 
     'PERSON_URL = re.compile(r"(?:https://village\\.example\\.org)?/rolodex\\?person=[0-9a-f-]{36}")',
   );
   expect(readFileSync(join(home, "skills", "index-network", "scripts", "proactive-text.ts"), "utf8")).toContain(`export const APP_WEB = "${ORIGIN}";`);
+  // The zzzbot runner's skill read (SKILL_SHIPPED) takes each rendered skill on this box: the installer's real render
+  // fed to the runner's real check, with the address read from .env as the box holds it.
+  const runner = join(REPO, "skills", "zzzbot", "scripts", "zzz_autonomy_runner.py");
+  const readBack = pythonRun(
+    "import importlib.machinery,importlib.util,sys\nfrom pathlib import Path\n"
+    + "l=importlib.machinery.SourceFileLoader('r',sys.argv[1]);s=importlib.util.spec_from_loader('r',l);m=importlib.util.module_from_spec(s);l.exec_module(m)\n"
+    + "for n in m.SKILL_SHIPPED: m._shipped(Path(sys.argv[2]),n); print(n)",
+    [runner, home],
+  );
+  expect(readBack).toEqual({ code: 0, stdout: "edgeos\nedge-india\nindex-network\n", stderr: "" });
+  expect(readFileSync(join(home, "skills", "edgeos", "SKILL.md"), "utf8")).toContain(HOST);
   // Every rendered Python plugin still compiles.
   const py = walk(join(home, "plugins")).filter((rel) => rel.endsWith(".py")).map((rel) => join(home, "plugins", rel));
   const compiled = Bun.spawnSync({ cmd: ["python3", "-I", "-c", "import ast,sys\nfor p in sys.argv[1:]: ast.parse(open(p,encoding='utf-8').read(),p)", ...py], stdout: "pipe", stderr: "pipe" });

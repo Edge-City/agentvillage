@@ -80,6 +80,23 @@ function forms(app: AppUrl): [string, string][] {
   ];
 }
 
+/** The three forms in that order, as one alternation: at each position the most specific form that starts there. */
+const FORM_PATTERN = new RegExp(
+  [DEFAULT_APP_URL, DEFAULT_APP_HOST.replaceAll(".", "\\."), DEFAULT_APP_HOST]
+    .map((form) => form.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"))
+    .join("|"),
+  "g",
+);
+
+/**
+ * One pass: each form found is replaced once and the text written in its place is never read again, so a new address
+ * that itself contains Edge City's host (`https://agents.edgecity.live.example.org`) is not rendered twice.
+ */
+function renderForms(text: string, app: AppUrl): string {
+  const to = new Map(forms(app));
+  return text.replace(FORM_PATTERN, (found) => to.get(found)!);
+}
+
 /**
  * `bytes` with Edge City's address replaced by `app`'s; the same Buffer when `app` is null or the bytes name none of
  * its forms. Byte-exact everywhere else: both addresses are ASCII, so the text is read and written as latin1.
@@ -87,17 +104,14 @@ function forms(app: AppUrl): [string, string][] {
 export function renderAppUrl(bytes: Buffer, app: AppUrl | null): Buffer {
   if (app === null) return bytes;
   const text = bytes.toString("latin1");
-  let out = text;
-  for (const [from, to] of forms(app)) out = out.split(from).join(to);
+  const out = renderForms(text, app);
   return out === text ? bytes : Buffer.from(out, "latin1");
 }
 
 /** `renderAppUrl` for a string (a template the installer fills before writing it). */
 export function renderAppUrlText(text: string, app: AppUrl | null): string {
   if (app === null) return text;
-  let out = text;
-  for (const [from, to] of forms(app)) out = out.split(from).join(to);
-  return out;
+  return renderForms(text, app);
 }
 
 /**
