@@ -160,14 +160,34 @@ def test_child_environ_is_names_only(tmp_path):
     proc = run_supervisor(tmp_path, PRINT_ENV, host)
     out, err = proc.communicate(timeout=20)
     assert proc.returncode == 0, err
-    assert names_in(out) - OS_NOISE == set(names())
+    assert names_in(out) - OS_NOISE == set(names()) | set(GATEWAY_CONSTANTS)
 
 
 def test_an_unset_name_is_not_invented(tmp_path):
     proc = run_supervisor(tmp_path, PRINT_ENV, {"TZ": "x", "FLY_API_TOKEN": "x", "FLY_REGION": "x"})
     out, err = proc.communicate(timeout=20)
     assert proc.returncode == 0, err
-    assert names_in(out) - OS_NOISE == {"PATH", "TZ"}
+    assert names_in(out) - OS_NOISE == {"PATH", "TZ"} | set(GATEWAY_CONSTANTS)
+
+
+#: Set by the supervisor in the gateway's environment whatever the host env says (supervisor.GATEWAY_CONSTANTS).
+GATEWAY_CONSTANTS = {"HERMES_GATEWAY_EXTERNAL_SUPERVISOR": "1"}
+
+
+def test_the_gateway_is_marked_supervised_from_its_first_line_whatever_the_host_env_says(tmp_path):
+    """The marker that makes Hermes keep the home the supervisor gives it (a profile pointer file in the home is not
+    followed): a constant in the gateway's environment, never the host's value, never from the named list."""
+    for host in ({}, {"HERMES_GATEWAY_EXTERNAL_SUPERVISOR": "0"}):
+        proc = run_supervisor(tmp_path, PRINT_ENV, host)
+        out, err = proc.communicate(timeout=20)
+        assert proc.returncode == 0, err
+        env = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        assert {k: env.get(k) for k in GATEWAY_CONSTANTS} == GATEWAY_CONSTANTS
+    spec = importlib.util.spec_from_file_location("av_test_box_supervisor_marker", SUPERVISOR)
+    supervisor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(supervisor)
+    assert supervisor.GATEWAY_CONSTANTS == GATEWAY_CONSTANTS
+    assert not set(GATEWAY_CONSTANTS) & set(names())
 
 
 def test_child_exit_code_is_the_supervisors(tmp_path):

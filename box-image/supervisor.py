@@ -26,8 +26,9 @@ It owns two children, started in this order: approvald (the approval daemon's la
     approvald's group is stopped, `av-box: approvald not ready`, exit 69, and the gateway never starts.
   - It starts the gateway (`hermes gateway run --external-supervisor`) as the non-root user AV_BOX_USER (default
     `hermes`), with a fresh environment that holds only the names in `hermes-env.names` that the host env sets
-    (`env -i` plus the named list, done with exec's own env so no value appears in an argv), HOME and the working
-    directory its passwd home. Anything else in the host env (host tokens, the stop settings) never reaches Hermes.
+    (`env -i` plus the named list, done with exec's own env so no value appears in an argv) and GATEWAY_CONSTANTS,
+    HOME and the working directory its passwd home. Anything else in the host env (host tokens, the stop settings)
+    never reaches Hermes.
     Its tree runs under RLIMIT_NPROC GATEWAY_NPROC and nice +GATEWAY_NICE (gateway_limits); approvald does not.
     Past 80 percent of the cap, one line `av-box: gateway-nproc-high` (TaskWatch, a count each minute).
     approvald must still be alive at that moment (a reap just before); else `av-box: approvald exited`, exit 69.
@@ -164,6 +165,12 @@ JS_TRIM = ("\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2
 #: $HOME/.hermes/.env the control plane's setEnv writes, and keep its state where a stop loses it. The Dockerfile sets
 #: the same value for the processes this supervisor does not start (the control plane's host exec).
 HERMES_DIR = ".hermes"
+#: SET IN THE GATEWAY'S ENVIRONMENT AS CONSTANTS, whatever the host env says (none is on hermes-env.names).
+#: HERMES_GATEWAY_EXTERNAL_SUPERVISOR=1 (Hermes v2026.9.24, hermes_cli/main.py _under_gateway_supervisor,
+#: gateway/restart.py): the gateway runs under this supervisor from its first line, so its home is the HERMES_HOME
+#: given here and never one a profile pointer file in the home names. The gate hardening patch refuses the name from
+#: every env file and config value.
+GATEWAY_CONSTANTS = {"HERMES_GATEWAY_EXTERNAL_SUPERVISOR": "1"}
 #: A home made or handed over here: useradd -m's on Debian trixie, the base's distribution (Railway's, by cp notes).
 HOME_MODE = 0o700
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -1386,6 +1393,7 @@ def supervise(events, argv):
     command = argv[1:] or DEFAULT_COMMAND
     try:  # THE ONE-TIME CHECKS: never run again
         env = child_env(os.environ, named_list())
+        env.update(GATEWAY_CONSTANTS)
         ids, user = drop_to(os.environ.get("AV_BOX_USER", "hermes"))
         grace, approvald_grace, ready_bound = stop_settings(os.environ)
         write_community(os.environ, COMMUNITY_FILE)
