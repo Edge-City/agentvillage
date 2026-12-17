@@ -62,15 +62,20 @@ process), the backstop also reads what Hermes holds:
 - that it is loaded, else `backstop-unloaded`;
 - that a shell hook running the shim, `fail_closed` with the installer's
   timeout, is registered for every gated matcher, else
-  `hook-unregistered:<matcher>`.
+  `hook-unregistered:<matcher>`;
+- on every gated call, that no pre-call callback is there beside the start
+  set, else `hook-added`. The start set is what the patched runtime held when
+  the gateway's start registration ended, else what this process's first look
+  found.
 
-It reads this at its first gated call after every `register` (a forced pass
-imports it again), at its once-a-minute recheck, and whenever its own entry in
-Hermes is replaced or gone. After a reload anything missing blocks every gated
-call for the life of the process, as a failed start check does. On the plugin
-bus these codes travel as `other`. Off, none of this runs. The box image's
-Hermes patch (`box-image/patch_gate_harden.py`) is the first line: it keeps the
-gate's entries through a forced pass.
+It reads the first two at its first gated call after every `register` (a
+forced pass imports it again), at its once-a-minute recheck, and whenever its
+own entry in Hermes is replaced or gone. After a reload anything missing or
+added blocks every gated call for the life of the process, as a failed start
+check does; before one, it blocks while it lasts. On the plugin bus these codes
+travel as `other`. Off, none of this runs. The box image's Hermes patch
+(`box-image/patch_gate_harden.py`) is the first line: a plugin pass ends with
+exactly the pre-call callbacks held from the start.
 
 ## Receipts: a documented stub
 

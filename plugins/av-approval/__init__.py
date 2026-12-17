@@ -120,14 +120,18 @@ copy's `register` runs the start check again; hardened, it also knows it is a
 reload, and at its first gated call it reads what Hermes actually holds: this
 plugin loaded (`backstop-unloaded` otherwise), and a shell hook running the
 shim, `fail_closed` and the installer's timeout, for every gated matcher
-(`hook-unregistered:<matcher>` otherwise). After a reload anything missing
-blocks every gated call for the life of the process, as a failed start check
-does. A copy whose callback stays registered through a pass that did not
-import it again reads the same at its next gated call, when it sees its own
-entry in Hermes replaced or gone. The same read runs at the first gated call
-after the start and with the once-a-minute recheck, where a failure blocks
-while it lasts. On the plugin bus these codes travel as `other`. Off (unset, or
-anything but `1`), none of this runs.
+(`hook-unregistered:<matcher>` otherwise). On every gated call it also
+compares Hermes's pre-call callbacks with the start set: what the patched
+runtime held when its start registration ended (box-image/patch_gate_harden.py),
+else what this process's first look found. Any callback outside it is
+`hook-added`. After a reload anything missing or added blocks every gated
+call for the life of the process, as a failed start check does. A copy whose
+callback stays registered through a pass that did not import it again reads
+the same at its next gated call, when it sees its own entry in Hermes replaced
+or gone. The same read runs at the first gated call after the start and with
+the once-a-minute recheck, where a failure blocks while it lasts. On the
+plugin bus these codes travel as `other`. Off (unset, or anything but `1`),
+none of this runs.
 
 Python 3.11, standard library and PyYAML (Hermes ships it). Never raises out
 of `register`; the pre-call callback raises only to block a gated call.
@@ -250,6 +254,8 @@ _LOGGED_ATTR = "_av_approval_logged"
 #: Also on the logger: AV_GATE_HARDEN as the first register() of the process read it, and that a register() ran.
 _HARDEN_ATTR = "_av_approval_harden"
 _REGISTERED_ATTR = "_av_approval_registered"
+#: Also on the logger: the pre-call callbacks this process's first look found, when the runtime holds no start set.
+_START_HOOKS_ATTR = "_av_approval_start_hooks"
 #: This plugin's name in Hermes's plugin manager.
 PLUGIN_NAME = "av-approval"
 
@@ -590,8 +596,9 @@ def current_codes(now: Optional[float] = None) -> tuple[str, ...]:
         before = _state["codes"]
         codes = _join(_state["slow"], _shim_check())
         if _state["hardened"]:
-            codes = tuple(dict.fromkeys([*codes, *_registry_step(due)]))
-            if _state["registry"] and _state["reload"]:
+            registry = [*_registry_step(due), *_added_codes()]
+            codes = tuple(dict.fromkeys([*codes, *registry]))
+            if registry and _state["reload"]:
                 # After a reload, what Hermes holds is missing: sticky, as a failed start check.
                 _state["start"] = _state["codes"] = codes
                 _log_once("reload:" + ",".join(codes), UNVERIFIED_RELOAD_FMT.format(codes=", ".join(codes)))
@@ -623,6 +630,26 @@ def _registry_step(due: bool) -> list[str]:
         _state["registry_due"] = False
         _state["seen"] = entry
     return list(_state["registry"])
+
+
+def _added_codes() -> list[str]:
+    """Hardened, on every gated call: `hook-added` while Hermes holds a pre-call callback outside the start set. The
+    start set is what the patched runtime held when its start registration ended, else (a runtime that holds none)
+    the callbacks this process's first look found, kept on the logger."""
+    try:
+        manager = _runtime()
+        hooks = list(manager._hooks.get("pre_tool_call", []))
+        start = getattr(manager, "_av_gate_start_hooks", None)
+    except Exception:  # noqa: BLE001 - a runtime that cannot be read verifies nothing
+        return ["check-error"]
+    if not isinstance(start, tuple):
+        start = getattr(logger, _START_HOOKS_ATTR, None)
+        if not isinstance(start, tuple):
+            start = tuple(hooks)
+            setattr(logger, _START_HOOKS_ATTR, start)
+    if any(not any(callback is held for held in start) for callback in hooks):
+        return ["hook-added"]
+    return []
 
 
 def _pre_tool_call(tool_name: Any = None, **_kwargs: Any) -> None:

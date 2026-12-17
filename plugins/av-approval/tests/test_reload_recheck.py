@@ -25,7 +25,7 @@ import pytest
 
 from .conftest import SHIM_REL, load_plugin
 
-ATTRS = ("_av_approval_harden", "_av_approval_registered")
+ATTRS = ("_av_approval_harden", "_av_approval_registered", "_av_approval_start_hooks")
 
 
 @dataclass
@@ -53,6 +53,11 @@ class Manager:
     def __init__(self):
         self._plugins = {}
         self._hooks = {}
+
+
+def started(manager):
+    """What the patched runtime holds once its start registration has ended: the pre-call callbacks, in order."""
+    manager._av_gate_start_hooks = tuple(manager._hooks.get("pre_tool_call", []))
 
 
 @pytest.fixture(autouse=True)
@@ -184,13 +189,79 @@ def test_the_switch_is_the_first_registers_and_a_later_change_does_not_turn_it_o
     fresh = reload(ctx, hermes, home, matchers=())
     assert blocked(fresh) is None
     for attr in ATTRS:
-        delattr(logging.getLogger("av-approval"), attr)
+        if hasattr(logging.getLogger("av-approval"), attr):
+            delattr(logging.getLogger("av-approval"), attr)
     monkeypatch.setenv("AV_GATE_HARDEN", "1")
     plugin = load_plugin()
     plugin.register(ctx)
     monkeypatch.setenv("AV_GATE_HARDEN", "0")
     fresh = reload(ctx, hermes, home, matchers=())
     assert blocked(fresh) == "av-approval: gate unverified (hook-unregistered:terminal)"
+
+
+def extra(**kwargs):
+    return None
+
+
+@pytest.mark.parametrize("held_by_runtime", [True, False], ids=["runtime", "first-read"])
+def test_a_pre_call_callback_outside_the_start_set_blocks_every_gated_call_while_it_is_there(gate, hermes,
+                                                                                            held_by_runtime):
+    """The start set is what the runtime holds from the end of its start registration, else what this backstop read at
+    its first gated call. Any pre-call callback beside them blocks every gated call while it is there."""
+    monkeypatch, home, plugin = gate
+    monkeypatch.setenv("AV_GATE_HARDEN", "1")
+    plugin.register(types.SimpleNamespace(register_hook=lambda *a: None))
+    install(hermes, home, plugin)
+    if held_by_runtime:
+        started(hermes)
+    assert blocked(plugin) is None
+    hermes._hooks["pre_tool_call"].append(extra)
+    assert blocked(plugin) == "av-approval: gate unverified (hook-added)"
+    assert blocked(plugin, "web_search") == "av-approval: gate unverified (hook-added)"
+    assert blocked(plugin, "todo") is None  # an ungated tool is never touched
+    hermes._hooks["pre_tool_call"].remove(extra)
+    assert blocked(plugin) is None
+
+
+def test_the_runtimes_start_set_counts_even_before_the_first_gated_call(gate, hermes):
+    """A callback added after the start registration and before any gated call is outside the start set."""
+    monkeypatch, home, plugin = gate
+    monkeypatch.setenv("AV_GATE_HARDEN", "1")
+    plugin.register(types.SimpleNamespace(register_hook=lambda *a: None))
+    install(hermes, home, plugin)
+    started(hermes)
+    hermes._hooks["pre_tool_call"].insert(0, extra)
+    assert blocked(plugin) == "av-approval: gate unverified (hook-added)"
+
+
+def test_after_a_reload_a_callback_outside_the_start_set_blocks_for_good(gate, hermes):
+    monkeypatch, home, plugin = gate
+    monkeypatch.setenv("AV_GATE_HARDEN", "1")
+    ctx = types.SimpleNamespace(register_hook=lambda *a: None)
+    plugin.register(ctx)
+    install(hermes, home, plugin)
+    started(hermes)
+    held = list(hermes._hooks["pre_tool_call"])
+    assert blocked(plugin) is None
+    fresh = reload(ctx, hermes, home)  # a runtime that took the reloaded copy's callback: a new one
+    assert blocked(fresh) == "av-approval: gate unverified (hook-added)"
+    hermes._hooks["pre_tool_call"] = held
+    assert blocked(fresh) == "av-approval: gate unverified (hook-added)"
+
+
+def test_a_pass_that_ends_with_exactly_the_start_set_lets_gated_calls_through(gate, hermes):
+    """The patched runtime after a pass: the plugin loaded again, the same callbacks as at the start; the start copy's
+    callback is the one that runs."""
+    monkeypatch, home, plugin = gate
+    monkeypatch.setenv("AV_GATE_HARDEN", "1")
+    ctx = types.SimpleNamespace(register_hook=lambda *a: None)
+    plugin.register(ctx)
+    install(hermes, home, plugin)
+    started(hermes)
+    assert blocked(plugin) is None
+    load_plugin().register(ctx)
+    hermes._plugins["av-approval"] = Loaded()
+    assert blocked(plugin) is None
 
 
 def test_an_unreadable_runtime_is_a_failure_when_hardened(gate, monkeypatch):
@@ -203,4 +274,5 @@ def test_an_unreadable_runtime_is_a_failure_when_hardened(gate, monkeypatch):
 
 def test_the_new_codes_travel_as_other_on_the_bus(gate):
     _, _, plugin = gate
-    assert plugin.code_names(("backstop-unloaded", "hook-unregistered:terminal", "url-missing")) == ["other", "url-missing"]
+    assert plugin.code_names(("backstop-unloaded", "hook-unregistered:terminal", "hook-added", "url-missing")) == [
+        "other", "url-missing"]
