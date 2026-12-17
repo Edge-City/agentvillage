@@ -3,7 +3,7 @@
  * installer stages is the shipped bytes (Edge City's deployment unchanged); set, every staged file names the new
  * address and none names `agents.edgecity.live`; a value that is not a bare https origin installs nothing.
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -31,7 +31,9 @@ const OLD_FORMS = ["agents.edgecity.live", "agents\\.edgecity\\.live"];
 const temps: string[] = [];
 
 function temp(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  // The real path: macOS's tmpdir is under /var, a symlink, and the zzzbot runner refuses a .env with a linked parent
+  // (as it should on a box, whose home has none).
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   temps.push(dir);
   return dir;
 }
@@ -129,9 +131,15 @@ test("copyRendered: unset copies the bytes and mode; set renders and keeps the s
 
 test("an address that holds Edge City's host is rendered once, never over its own output", () => {
   const app = parseAppUrl("https://agents.edgecity.live.example.org")!;
-  expect(renderAppUrlText('a https://agents.edgecity.live/x b agents.edgecity.live c r"agents\\.edgecity\\.live"', app)).toBe(
-    'a https://agents.edgecity.live.example.org/x b agents.edgecity.live.example.org c r"agents\\.edgecity\\.live\\.example\\.org"',
-  );
+  const source = 'a https://agents.edgecity.live/x b agents.edgecity.live c r"agents\\.edgecity\\.live"\n';
+  const once = 'a https://agents.edgecity.live.example.org/x b agents.edgecity.live.example.org c r"agents\\.edgecity\\.live\\.example\\.org"\n';
+  // Every way the installer renders: a template string, a file's bytes, and the copy itself.
+  expect(renderAppUrlText(source, app)).toBe(once);
+  expect(renderAppUrl(Buffer.from(source), app).toString("latin1")).toBe(once);
+  const dir = temp("g1-once-");
+  writeFileSync(join(dir, "SKILL.md"), source);
+  copyRendered(join(dir, "SKILL.md"), join(dir, "out.md"), app);
+  expect(readFileSync(join(dir, "out.md"), "utf8")).toBe(once);
 });
 
 test("no file a runtime pin covers names the address, so a rendered box keeps every pin", () => {
