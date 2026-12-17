@@ -14,7 +14,8 @@ import YAML from "yaml";
 
 import { EDGE_SKILL_NAMES } from "../paths";
 import { copySkillBundles, removeSkillFiles } from "../skill_copy";
-import { AGENTS_INDEX_SKILL_LINE, INDEX_LINKS_PLUGIN, INDEX_SKILL_ENTRY_FILES, withoutIndexSkillLine } from "../skip_index";
+import { INDEX_LINKS_PLUGIN } from "../config";
+import { AGENTS_INDEX_SKILL_LINE, INDEX_SKILL_ENTRY_FILES, withoutIndexSkillLine } from "../skip_index";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SKILLS = join(REPO, "skills");

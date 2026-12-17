@@ -147,7 +147,7 @@ import { configureAvGodconst } from "./av_godconst";
 import { configureAvVote } from "./av_vote";
 import { configureAvRate } from "./av_rate";
 import { copySkillBundles, removeRetiredSkillDirs, removeSkillFiles } from "./skill_copy";
-import { INDEX_LINKS_PLUGIN, INDEX_SKILL_ENTRY_FILES, skipIndexRun, withoutIndexSkillLine } from "./skip_index";
+import { INDEX_SKILL_ENTRY_FILES, skipIndexRun, withoutIndexSkillLine } from "./skip_index";
 import { hermesBin, hermesExecEnv, hermesRunner } from "./hermes_cli";
 import {
   EDGE_SKILL_NAMES,
@@ -492,9 +492,7 @@ function main(): void {
   if (resident) configureVillageBridge();
   else for (const name of unlistPlugins(RESIDENT_ONLY_PLUGINS)) console.log(`→ removed plugin ${name} from plugins.enabled (profile odin)`);
   for (const name of unlistPlugins(NOT_STAGED_PLUGINS)) console.log(`→ removed plugin ${name} from plugins.enabled (not staged: OV-300 M1)`);
-  // --skip-index (skip_index.ts): no Index tools to rewrite, so index-links is not listed; an earlier entry is dropped.
-  if (resident && !skipIndex) configureIndexLinks();
-  else if (resident) for (const name of unlistPlugins([INDEX_LINKS_PLUGIN])) console.log(`→ removed plugin ${name} from plugins.enabled (--skip-index)`);
+  if (resident) configureIndexLinks();
   configureAvDisplay();
   if (resident) configureAvVote();
   // rc44 (RESIDENT-UX): av-display's /village in Telegram's command menu (past the 60-slot cap otherwise).
