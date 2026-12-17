@@ -785,6 +785,13 @@ export function cleanMatchField(raw: unknown, max: number): string | null {
 
 export const DEFAULT_CONNECTIONS_URL = "https://agents.edgecity.live/insights";
 
+/**
+ * The app's web address, the base of proactive.ts's portal links. Here, not in proactive.ts: the installer renders
+ * the app's address into each file it stages (install/app_url.ts, `AV_APP_URL`), and proactive.ts is a runnable-pinned
+ * file (post-village-runnable-pins.json), whose bytes must stay the shipped ones on every box.
+ */
+export const APP_WEB = "https://agents.edgecity.live";
+
 /** A variable from the process environment, else `$HERMES_HOME/.env` (cron scripts may not inherit it). */
 export function envOrDotenv(name: string, home: string): string {
   const fromEnv = process.env[name];

@@ -9,9 +9,10 @@
  *
  * See docs/odin-profile.md for what ODIN does and does not get.
  */
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { type AppUrl, appUrlSetting, copyRendered, renderAppUrlText } from "./app_url";
 import { dotenvFileValue } from "./config";
 
 export type Profile = "resident" | "odin";
@@ -62,12 +63,14 @@ export function renderOdinSoul(template: string, home: string): string {
  * Write the profile's SOUL.md (and, for `odin`, AGENTS.md) into `home`.
  * `resident` writes SOUL.md only: the resident AGENTS.md goes out with the other project files.
  * Returns the names written. `preserve` leaves an existing file alone (`--preserve-context`).
+ * Each file goes through the app address render (`app_url.ts`): with `AV_APP_URL` unset, as before.
  */
 export function installProfileIdentity(
   workspace: string,
   home: string,
   profile: Profile,
   preserve = false,
+  app: AppUrl | null = appUrlSetting(),
 ): string[] {
   const written: string[] = [];
   const dir = profileSourceDir(workspace, profile);
@@ -75,16 +78,17 @@ export function installProfileIdentity(
   const soulTarget = join(home, "SOUL.md");
   if (existsSync(soulSource) && !(preserve && existsSync(soulTarget))) {
     if (profile === "odin") {
-      writeFileSync(soulTarget, renderOdinSoul(readFileSync(soulSource, "utf8"), home));
+      // The app address in the template only, never in the operator's constitution.
+      writeFileSync(soulTarget, renderOdinSoul(renderAppUrlText(readFileSync(soulSource, "utf8"), app), home));
     } else {
-      copyFileSync(soulSource, soulTarget);
+      copyRendered(soulSource, soulTarget, app);
     }
     written.push("SOUL.md");
   }
   if (profile === "odin") {
     const agentsTarget = join(home, "AGENTS.md");
     if (!(preserve && existsSync(agentsTarget))) {
-      copyFileSync(join(dir, "AGENTS.md"), agentsTarget);
+      copyRendered(join(dir, "AGENTS.md"), agentsTarget, app);
       written.push("AGENTS.md");
     }
   }

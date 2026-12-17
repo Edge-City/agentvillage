@@ -90,7 +90,7 @@ import { contextInterests, contextPreferences, readContextTags } from "./context
 import { OPPORTUNITY_DELIVERY_KEY, deliveryLogChanged, pruneDeliveryLog, readDeliveryLog, recordShowings } from "./delivery-state";
 import { dropOpportunity } from "./drop-opportunity";
 import { type DueCard, pendingAlert, pendingAlertZone, respondByText } from "./pending-alert";
-import { type MatchFieldReason, type MatchFieldStage, cleanMatchField, cleanName, cleanText, cleanTitle, connectionsUrl, cronScanHit, envOrDotenv, matchFieldVerdict } from "./proactive-text";
+import { type MatchFieldReason, type MatchFieldStage, APP_WEB, cleanMatchField, cleanName, cleanText, cleanTitle, connectionsUrl, cronScanHit, envOrDotenv, matchFieldVerdict } from "./proactive-text";
 import { type LockOptions, LockStuck, LockTimeout, releaseHeldLocks, withStateLock } from "./state-lock";
 import { writeStateFile } from "./state-file";
 import { followUp } from "./summarize-negotiations";
@@ -457,7 +457,7 @@ export function indexUrl(kind: "u" | "o" | "i", url: unknown): string | null {
 }
 
 /** Portal forms of Index links. Cron Script Output never passes through the index-links plugin. */
-const PORTAL_WEB = "https://agents.edgecity.live";
+const PORTAL_WEB = APP_WEB;
 /** The Agent Village front page: the morning brief's one `villageLink`, near its end. */
 export const VILLAGE_LINK = PORTAL_WEB;
 const lastSegment = (url: string) => url.slice(url.lastIndexOf("/") + 1);
