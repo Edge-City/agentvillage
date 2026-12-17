@@ -164,6 +164,23 @@ RUN set -eu; \
     case "$out" in "shell_hooks_patch applied $root/agent/shell_hooks.py sha256="*) ;; *) echo shell_hooks_patch=not-applied; exit 1;; esac; \
     echo shell_hooks_patch=applied
 
+# The gate hardening patch (box-image/patch_gate_harden.py says what it refuses; all of it behind AV_GATE_HARDEN, which
+# the supervisor passes from the host env by its named list, and unset Hermes behaves as upstream): its sha256 is
+# pinned (GATE_HARDEN_PATCH_SHA256) and checked here before it runs. It takes the Hermes checkout's root, found as the
+# shell_hooks step finds it, and runs under Hermes's own venv Python, -I, as root, the checkout's owner: it patches
+# three files, then runs the patched Hermes against a temporary home, hardening on and off, and checks each answer.
+# It prints `gate_harden_patch=applied` and exits 0, or another word and exits 1; the build passes only on that line.
+COPY --chown=root:root --chmod=0644 box-image/patch_gate_harden.py /opt/av-box/build/patch_gate_harden.py
+RUN set -eu; \
+    /usr/bin/python3 -I /opt/av-box/build/check_pins.py /opt/av-box/pins.env >&2; \
+    . /opt/av-box/pins.env; \
+    patch=/opt/av-box/build/patch_gate_harden.py; \
+    [ "$(sha256sum "$patch" | cut -d' ' -f1)" = "$GATE_HARDEN_PATCH_SHA256" ] || { echo gate_harden_patch=sha-mismatch; exit 1; }; \
+    root="$(/opt/hermes/.venv/bin/python -I -c 'import os, hermes_cli; print(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))))')"; \
+    out="$(/opt/hermes/.venv/bin/python -I "$patch" "$root")"; \
+    [ "$out" = gate_harden_patch=applied ] || { echo gate_harden_patch=not-applied; exit 1; }; \
+    echo gate_harden_patch=checked
+
 # Bytecode, after both patches, as root: /opt/hermes is root's, so hermes could never write __pycache__ there, and
 # uv installs no bytecode (on Railway a cold first start compiled ~2,000 modules and took over two minutes). Two
 # passes. The first is the control plane's, as lenient as its checkpoint build: the whole checkout and Hermes's

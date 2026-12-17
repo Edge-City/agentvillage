@@ -65,3 +65,6 @@ HERMES_SCALE_TO_ZERO
 # leaves HERMES_SCALE_TO_ZERO unset (with it unset Hermes never arms), and nothing in this repo sets it.
 FLY_APP_NAME
 FLY_MACHINE_ID
+# The gate hardening switch (box-image/patch_gate_harden.py): Hermes reads it only from its own process environment,
+# before any env file is loaded, and refuses it from every env file. Not a secret: a switch the host sets.
+AV_GATE_HARDEN

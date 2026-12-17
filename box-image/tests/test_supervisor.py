@@ -119,7 +119,9 @@ def test_the_named_list_is_the_design_notes_list_the_community_zone_and_sleep_mo
     listed = names()
     assert len(DESIGN_NAMES) == 26
     assert len(listed) == len(set(listed))
-    assert set(listed) == (DESIGN_NAMES - {"HOME"}) | {"AV_COMMUNITY_TIMEZONE", "AV_SLEEP_MODE"} | RELAY_NAMES
+    # AV_GATE_HARDEN: the gate hardening switch (box-image/patch_gate_harden.py), read by Hermes from its own env only.
+    assert set(listed) == ((DESIGN_NAMES - {"HOME"}) | {"AV_COMMUNITY_TIMEZONE", "AV_SLEEP_MODE"} | RELAY_NAMES
+                           | {"AV_GATE_HARDEN"})
     assert not set(listed) & set(HOST_ONLY)
     for setting in ["AV_BOX_STOP_GRACE_S", "AV_BOX_APPROVALD_STOP_GRACE_S", "AV_BOX_APPROVALD_READY_S",
                     "AV_BOX_STOP_TIMEOUT_S"]:

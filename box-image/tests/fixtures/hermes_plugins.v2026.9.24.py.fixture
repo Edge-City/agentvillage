@@ -1,0 +1,51 @@
+# Excerpt of hermes-agent v2026.9.24 (commit f97608f178d1ffeca59860195ab7da295f7c8e5f), hermes_cli/plugins.py, lines 1259-1306 (MIT, NousResearch):
+# the gate hardening patch's anchors for box-image/tests/test_gate_harden_patch.py. The build checks the base's whole files.
+class PluginManager:
+
+    def discover_and_load(self, force: bool = False) -> None:
+        """Scan all plugin sources and load each plugin found; ``force`` unloads first so config
+        changes / new bundled backends become visible in long-lived sessions."""
+        if self._discovered and not force and in_plugin_load_worker():
+            # A plugin whose register() re-enters discovery (importing model_tools does) runs on a
+            # deadline worker that cannot re-acquire the sweep's RLock; the flag is already set for the
+            # whole sweep, so return where the locked re-entry used to. Every other caller still waits.
+            return
+        with self._discovery_lock, _plugin_home_scope(self.home_path):
+            if self._discovered and not force:
+                return
+            # ``on_plugin_loaded`` reports the plugins this sweep loads that the process did not have before
+            # (boot: everything; a mid-run install/enable: just the newcomer), keyed on the pre-sweep set.
+            loaded_before = frozenset(k for k, p in self._plugins.items() if not p.error and not p.deferred)
+            if force:
+                self.unload()  # the ledger owns teardown of process-global registries
+            if env_var_enabled("HERMES_SAFE_MODE"):
+                logger.info("HERMES_SAFE_MODE=1 — plugin discovery skipped")
+                self._discovered = True
+                return
+            # Flag set up front as a re-entrancy guard (register() can trigger discovery again) but
+            # reset on failure so a failed scan is NOT cached as "discovered with an empty registry"
+            # — callers swallow the exception and would be stranded on the early return above.
+            self._discovered = True
+            try:
+                self._discover_and_load_inner()
+                # Persistent registrations survived the unload-all; now that plugins re-registered,
+                # dispose the ones whose plugin did not come back.
+                # Now that plugins have had their chance to re-register, dispose the ones whose plugin did
+                # not come back (disabled, removed, or omitted from this discovery pass) so e.g. a disabled
+                # auth plugin's provider does not stay live process-wide until restart. See #91701.
+                self._evict_stale_persistent_registrations()
+                # load_hermes_dotenv() ran at import, before plugin secret sources existed: re-pull.
+                # Plugin secret sources register during discover; the initial load_hermes_dotenv() already
+                # ran at import time. Re-pull so the first process sees plugin backends (tracking #64177).
+                self._refresh_secret_sources_after_discovery()
+                if force:
+                    # config.yaml shell hooks / outbound webhooks live in ``_hooks`` but are
+                    # config-owned; unload() wiped them and cannot restore them.
+                    # Re-register so force-reload is symmetric (#60036; tracking #64178 — salvaged from PR
+                    # #64188; outbound webhooks added per #92682 review).
+                    self._re_register_config_hooks_after_force()
+            except BaseException:
+                self._discovered = False
+                raise
+        # Outside the lock: a listener (the gateway's re-wire) may read the registry from another thread.
+        self._notify_plugin_loaded(loaded_before)
