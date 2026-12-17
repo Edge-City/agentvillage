@@ -9,6 +9,9 @@
  *   - `AV_PROFILE=odin` installs `workspace/odin/{SOUL,AGENTS}.md` instead (`profile.ts`, docs/odin-profile.md)
  *   - Edge skill bundles → `$HERMES_HOME/skills/{index-network,edgeos,edge-india,…}/`
  *     (`skill_copy.ts`; `edge-india/references` is replaced, not merged, so upstream deletions land)
+ *   - every file above and every staged plugin names the app at `AV_APP_URL` (`app_url.ts`: unset, Edge City's
+ *     `https://agents.edgecity.live`, byte for byte as shipped); a value that is not a bare https origin stops the run
+ *     before any step, `agentvillage-install: app_url_invalid`, exit 1. Set, one check line `agentvillage-install: app_url=<origin>`
  *   - retired skill bundles (`RETIRED_SKILL_DIRS`, e.g. `geo-esmeralda`) → removed from `$HERMES_HOME/skills/`
  *   - `terminal.cwd` in config.yaml → `$HERMES_HOME`
  *   - `model.default` from `$HERMES_HOME/.env` `HERMES_MODEL` when config.yaml names no model (`configureModelFromEnv`;
@@ -83,7 +86,6 @@
 
 import {
   existsSync,
-  copyFileSync,
   lstatSync,
   readdirSync,
   rmSync,
@@ -92,6 +94,8 @@ import {
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execSync, spawnSync } from "node:child_process";
+
+import { APP_URL_INVALID_LINE, type AppUrl, AppUrlInvalid, appUrlLine, appUrlSetting, copyRendered } from "./app_url";
 
 import { installProfileIdentity, resolveProfile, RESIDENT_ONLY_PLUGINS } from "./profile";
 import { installIndex } from "./install_index";
@@ -212,7 +216,7 @@ function copySoulFile(): void {
   for (const name of written) console.log(`→ wrote ${name} to ${join(hermesHome(), name)} (profile ${profile})`);
 }
 
-function copyWorkspaceFiles(wipeUser: boolean): void {
+function copyWorkspaceFiles(wipeUser: boolean, app: AppUrl | null = appUrlSetting()): void {
   if (!existsSync(SOURCE_WORKSPACE)) {
     console.error(`error: bundled workspace missing at ${SOURCE_WORKSPACE}`);
     process.exit(1);
@@ -239,7 +243,7 @@ function copyWorkspaceFiles(wipeUser: boolean): void {
       preservedUserNotes = true;
       continue;
     }
-    copyFileSync(sourcePath, targetPath);
+    copyRendered(sourcePath, targetPath, app);
     copied++;
   }
 
@@ -401,18 +405,32 @@ function main(): void {
     return;
   }
 
+  // The app's address (AV_APP_URL, app_url.ts): every file staged below names it. A value that is not a bare https
+  // origin stops here, before any step, fail closed: no box runs half on one address and half on another.
+  let app: AppUrl | null;
+  try {
+    app = appUrlSetting();
+  } catch (error) {
+    if (!(error instanceof AppUrlInvalid)) throw error;
+    console.log(APP_URL_INVALID_LINE);
+    console.error(`error: ${error.message}; nothing installed`);
+    process.exitCode = 1;
+    return;
+  }
+
   const wipeUser = process.argv.includes("--wipe-user");
   const welcomeState = wipeUser ? null : captureWelcomeState(TARGET_HOME);
 
   console.log("Edge Hermes installer");
   console.log("===================");
   console.log("");
+  if (app) console.log(appUrlLine(app));
 
   const resident = resolveProfile() === "resident";
   removeLegacyWorkspaceEdge();
   removeRetiredFiles();
   copySoulFile();
-  copyWorkspaceFiles(wipeUser);
+  copyWorkspaceFiles(wipeUser, app);
   copySkillFiles();
   copyPluginFiles("before-approval");
   setTerminalCwd();

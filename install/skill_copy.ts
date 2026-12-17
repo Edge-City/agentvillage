@@ -1,10 +1,14 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
+import { type AppUrl, appUrlSetting, copyRendered } from "./app_url";
 import { EDGE_SKILL_NAMES, REPLACED_SKILL_DIRS, RETIRED_SKILL_DIRS } from "./paths";
 
-/** Recursive copy that overwrites files and keeps anything already at the target. Returns files copied. */
-export function copyTree(sourceDir: string, targetDir: string): number {
+/**
+ * Recursive copy that overwrites files and keeps anything already at the target. Returns files copied.
+ * Each file goes through the app address render (`app_url.ts`): with `AV_APP_URL` unset, a plain byte copy.
+ */
+export function copyTree(sourceDir: string, targetDir: string, app: AppUrl | null = appUrlSetting()): number {
   if (!existsSync(targetDir)) mkdirSync(targetDir, { recursive: true });
 
   let copied = 0;
@@ -14,9 +18,9 @@ export function copyTree(sourceDir: string, targetDir: string): number {
     const stat = statSync(sourcePath);
 
     if (stat.isDirectory()) {
-      copied += copyTree(sourcePath, targetPath);
+      copied += copyTree(sourcePath, targetPath, app);
     } else {
-      copyFileSync(sourcePath, targetPath);
+      copyRendered(sourcePath, targetPath, app);
       copied++;
     }
   }
@@ -36,6 +40,7 @@ export function copySkillBundles(
   sourceSkillsRoot: string,
   targetSkillsRoot: string,
   names: readonly string[] = EDGE_SKILL_NAMES,
+  app: AppUrl | null = appUrlSetting(),
 ): number {
   if (!existsSync(targetSkillsRoot)) mkdirSync(targetSkillsRoot, { recursive: true });
 
@@ -48,7 +53,7 @@ export function copySkillBundles(
       if (!existsSync(join(sourceSkillsRoot, replaced))) continue;
       rmSync(join(targetSkillsRoot, replaced), { recursive: true, force: true });
     }
-    copied += copyTree(sourcePath, join(targetSkillsRoot, name));
+    copied += copyTree(sourcePath, join(targetSkillsRoot, name), app);
   }
   return copied;
 }
