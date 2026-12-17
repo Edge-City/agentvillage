@@ -527,14 +527,18 @@ named list. On, Hermes refuses:
 - after the start load, any change or removal of the approval gate's own names (what the gateway, the av-approval
   backstop and the approval hook read), by any later load, reload, source, config value, set or remove: a changed
   value takes effect at the next start. A held name is never written, not even for the length of a load;
-- after the gateway's start registration, any new pre-call callback or tool execution middleware: a plugin pass ends
-  with exactly the ones held when the start registration ended, in their order (`hermes_cli/plugins.py`
-  `discover_and_load`, the one function every pass runs). A new hook or plugin callback of those kinds takes effect at
-  the next start;
+- after the gateway's start registration, any new pre-call callback or tool execution middleware: from then on the
+  two lists always read as they were when the start registration ended, in their order, and whatever is registered
+  under them (by a plugin pass in `hermes_cli/plugins.py` `discover_and_load`, the one function every pass runs, or
+  anything else) is set aside and never read, during the pass or after it. A new hook or plugin callback of those
+  kinds takes effect at the next start;
+- after the gateway's start registration, a plugin replacing a tool, except a tool the same plugin replaced at the
+  start;
 - a forced plugin pass before the gateway's start registration has ended.
 
 Each load or pass logs counts only (`av_gate_harden=refused|frozen count=<n> at=<where>`,
-`av_gate_harden=not-added count=<n> at=plugin-pass`), never a value. The step checks the script against
+`av_gate_harden=not-added count=<n> at=plugin-pass`, `av_gate_harden=refused count=1 at=tool-override`), never a
+value. The step checks the script against
 `GATE_HARDEN_PATCH_SHA256`, runs it under Hermes's own venv Python as root on the checkout's six files
 (`hermes_cli/env_loader.py`, `config.py`, `plugins.py`, `gateway/run.py`, `gateway/run_startup.py`,
 `agent/secret_sources/registry.py`; all or nothing, owner and mode kept), and the script then runs the patched Hermes
