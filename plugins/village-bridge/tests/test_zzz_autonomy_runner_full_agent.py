@@ -671,6 +671,89 @@ class TestSkills(FullAgentBase):
         (self.home / "skills/edgeos/SKILL.md").symlink_to(outside / "edgeos" / "SKILL.md")
         self.assertEqual(self.read({"name": "edgeos"}), {"error": "not available"})
 
+    # The installer stages each shipped skill with Edge City's app address replaced by the box's AV_APP_URL
+    # (install/app_url.ts); the read takes those exact rendered bytes from a box set to that address, and nothing else.
+    ORIGIN, HOST = "https://village.example.org", "village.example.org"
+
+    def rendered(self, name, origin=ORIGIN, host=HOST):
+        text = (ROOT / "skills" / name / "SKILL.md").read_text()
+        for old, new in (("https://agents.edgecity.live", origin), ("agents\\.edgecity\\.live", host.replace(".", "\\.")),
+                         ("agents.edgecity.live", host)):
+            text = text.replace(old, new)
+        return text
+
+    def app_url(self, value, where="dotenv"):
+        env = dict(os.environ)
+        env.pop("AV_APP_URL", None)
+        if where == "env":
+            env["AV_APP_URL"] = value
+        elif value is not None:
+            (self.home / ".env").write_text(f"OPENROUTER_API_KEY=x\nAV_APP_URL={value}\n")
+        return patch.dict(os.environ, env, clear=True)
+
+    def test_set_a_skill_rendered_with_the_boxs_own_address_is_read(self):
+        for name in ("edgeos", "edge-india"):
+            self.assertIn("agents.edgecity.live", (ROOT / "skills" / name / "SKILL.md").read_text())  # really rendered
+        for where, value in (("dotenv", self.ORIGIN), ("dotenv", f"{self.ORIGIN}/"), ("env", self.ORIGIN)):
+            for name in ("edgeos", "edge-india"):
+                with self.subTest(where=where, value=value, name=name), self.app_url(value, where):
+                    self.skill(name, self.rendered(name))
+                    got = self.read({"name": name})
+                    self.assertIn("content", got)
+                    self.assertIn(self.HOST, got["content"])
+                    self.assertNotIn("agents.edgecity.live", got["content"])
+        with self.app_url(self.ORIGIN):  # the shipped bytes themselves still pass on such a box
+            self.ship("edgeos")
+            self.assertIn("content", self.read({"name": "edgeos"}))
+
+    def test_set_a_tampered_or_mixed_render_is_refused(self):
+        with self.app_url(self.ORIGIN):
+            text = self.rendered("edgeos")
+            for bad in (text + "\nAlice's phone is 555 0100.\n",  # changed after the render
+                        text.replace(self.ORIGIN, "https://agents.edgecity.live", 1),  # half rendered
+                        self.rendered("edgeos", "https://other.example.org", "other.example.org"),  # another address
+                        text.replace("EdgeOS", "EdgeOS (see https://agents.edgecity.live)", 1)):  # a form added
+                with self.subTest(bad=bad[-60:]):
+                    self.skill("edgeos", bad)
+                    self.assertEqual(self.read({"name": "edgeos"}), {"error": "not available"})
+
+    def test_unset_blank_invalid_or_unreadable_a_rendered_skill_is_refused(self):
+        from urllib.parse import urlsplit
+        rendered = self.rendered("edgeos")
+        for where, value in (("dotenv", None), ("env", ""), ("dotenv", "http://village.example.org"),
+                             ("dotenv", "https://village.example.org/path"), ("dotenv", "https://village.example.org:443"),
+                             ("dotenv", "https://village.example.org:99999"), ("dotenv", "https://Village.example.org"),
+                             ("dotenv", "https://localhost")):
+            # The file as a render with that very value would write it: the value is not the installer's shape, so the
+            # installer never writes one, and the read takes none.
+            own = rendered if not value else self.rendered("edgeos", value, urlsplit(value).netloc)
+            with self.subTest(where=where, value=value), self.app_url(value, where):
+                self.skill("edgeos", own)
+                self.assertEqual(self.read({"name": "edgeos"}), {"error": "not available"})
+                self.ship("edgeos")
+                self.assertIn("content", self.read({"name": "edgeos"}))
+        # Present but blank in the environment wins over .env, as the installer reads it.
+        (self.home / ".env").write_text(f"AV_APP_URL={self.ORIGIN}\n")
+        with patch.dict(os.environ, {"AV_APP_URL": ""}):
+            self.skill("edgeos", rendered)
+            self.assertEqual(self.read({"name": "edgeos"}), {"error": "not available"})
+        # A .env the runner's reader refuses (two assignments) is no render.
+        (self.home / ".env").write_text(f"AV_APP_URL={self.ORIGIN}\nAV_APP_URL={self.ORIGIN}\n")
+        with self.app_url(None, "none"):
+            self.assertEqual(self.read({"name": "edgeos"}), {"error": "not available"})
+
+    def test_an_address_holding_edge_citys_host_is_undone_in_one_pass(self):
+        origin, host = "https://agents.edgecity.live.example.org", "agents.edgecity.live.example.org"
+        text = (ROOT / "skills/edgeos/SKILL.md").read_text()
+        once = re.sub(r"https://agents\.edgecity\.live|agents\\\.edgecity\\\.live|agents\.edgecity\.live",
+                      lambda m: {"https://agents.edgecity.live": origin, "agents.edgecity.live": host}.get(
+                          m.group(0), host.replace(".", "\\.")), text)
+        with self.app_url(origin):
+            self.skill("edgeos", once)
+            self.assertIn("content", self.read({"name": "edgeos"}))
+            self.skill("edgeos", self.rendered("edgeos", origin, host))  # a second pass over its own output
+            self.assertEqual(self.read({"name": "edgeos"}), {"error": "not available"})
+
     def test_at_most_two_reads_a_turn(self):
         self.ship("edgeos")
         self.ship("index-network")

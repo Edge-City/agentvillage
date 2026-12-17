@@ -1053,6 +1053,14 @@ SKILL_SHIPPED = {
 }
 AGENT_SKILLS = tuple(SKILL_SHIPPED)
 SKILL_MAX_BYTES = 65536
+# The installer stages each of these with Edge City's app address replaced by the box's own AV_APP_URL
+# (install/app_url.ts). A box with it set holds exactly those rendered bytes: the read takes them only when undoing the
+# render gives a SKILL_SHIPPED digest AND rendering that again gives the file byte for byte. The value is read as the
+# installer reads it (the environment when the name is there, even blank, else $HERMES_HOME/.env) and must be the
+# shape the installer takes; anything else is no render, so only the shipped bytes pass.
+APP_URL_ENV, APP_HOST = "AV_APP_URL", "agents.edgecity.live"
+_APP_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+APP_ORIGIN = re.compile(rf"https://({_APP_LABEL}(?:\.{_APP_LABEL})+(?::([1-9][0-9]{{0,4}}))?)")
 # Spend (release's security review (3); lead L36075 S1): at most AGENT_ITERATIONS model calls in the agent loop (plus
 # Hermes's max-iterations summary call and its one retry) and AGENT_SKILL_CALLS skill reads per turn. An agent turn is
 # ONE claimed turn against the daily cap, like today's call, and the box has its own budget of AGENT_DAILY_TURNS agent
@@ -1211,10 +1219,47 @@ def _private_line(line: str) -> bool:
             any(text in folded for text in private))
 
 
+def _app_forms(home: Path) -> list:
+    """[(Edge City's form, the box's)] for the box's AV_APP_URL in install/app_url.ts's order, or [] (no render) when it
+    is unset, blank, Edge City's own, unreadable or not a bare https origin."""
+    try:
+        raw = os.environ[APP_URL_ENV] if APP_URL_ENV in os.environ else _key(home, APP_URL_ENV)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return []
+    value = (raw or "").strip()
+    value = value[:-1] if value.endswith("/") else value
+    match = APP_ORIGIN.fullmatch(value)
+    port = match.group(2) if match else None
+    # As the installer's URL check: 443 is not written out in an origin, and a port is at most 65535.
+    if not match or len(match.group(1)) > 253 or value == f"https://{APP_HOST}" or (port and int(port) in (443,)) or (
+            port and int(port) > 65535):
+        return []
+    host = match.group(1)
+    return [(f"https://{APP_HOST}", value), (APP_HOST.replace(".", "\\."), host.replace(".", "\\.")), (APP_HOST, host)]
+
+
+def _swap(text: str, pairs: list) -> str:
+    """One pass, as the installer renders: at each position the first of `pairs` that starts there, never re-read."""
+    to = dict(pairs)
+    return re.sub("|".join(re.escape(found) for found, _ in pairs), lambda m: to[m.group(0)], text)
+
+
+def _rendered_shipped(home: Path, name: str, raw: bytes) -> bool:
+    """`raw` is a SKILL_SHIPPED file rendered with the box's own address, byte for byte."""
+    forms = _app_forms(home)
+    if not forms:
+        return False
+    text = raw.decode("latin-1")
+    base = _swap(text, [(new, old) for old, new in forms])
+    return (_swap(base, forms) == text and
+            hashlib.sha256(base.encode("latin-1")).hexdigest() in SKILL_SHIPPED[name])
+
+
 def _shipped(home: Path, name: str) -> bytes:
     """The installed <home>/skills/<name>/SKILL.md, opened one component at a time below home with O_NOFOLLOW (no
     symlink anywhere, none swapped in between a check and the open: release's security review (2)), and only when its
-    bytes hash to a SKILL_SHIPPED digest; else OSError."""
+    bytes hash to a SKILL_SHIPPED digest, or are one rendered with the box's own app address (_rendered_shipped);
+    else OSError."""
     folders = [os.open(home, os.O_RDONLY | os.O_DIRECTORY)]
     try:
         for part in ("skills", name):
@@ -1227,7 +1272,8 @@ def _shipped(home: Path, name: str) -> bytes:
     finally:
         for folder in folders:
             os.close(folder)
-    if len(raw) > SKILL_MAX_BYTES or hashlib.sha256(raw).hexdigest() not in SKILL_SHIPPED[name]:
+    if len(raw) > SKILL_MAX_BYTES or (hashlib.sha256(raw).hexdigest() not in SKILL_SHIPPED[name] and
+                                      not _rendered_shipped(home, name, raw)):
         raise OSError("skill-not-shipped")
     return raw
 
