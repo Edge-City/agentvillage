@@ -880,3 +880,61 @@ def test_description_shares_only_lines_tagged_edge_city_india_2026(av_mod):
     is conditional on a tagged profile (copy describes live only) and short (the findable tests rank by BM25)."""
     assert ("once their profile tags its lines share only lines tagged Edge City India 2026, never a Private or "
             "untagged line, their setup profile or their Context page files") in av_mod.TOOL_DESCRIPTION
+
+
+@pytest.mark.parametrize("marker", ["1", "0", "true", "", "yes"])
+def test_community_availability_is_explicit_and_local(av_mod, cp, on, monkeypatch, marker):
+    monkeypatch.setenv("AV_COMMUNITY_FEATURES_OFF", marker)
+    monkeypatch.setenv("EDGEOS_API_KEY", "")
+    result, facts = av_mod.ask_answer({"question": "What is happening?"}, SESSION)
+    if marker == "1":
+        assert result == {"error": "community_unavailable", "message": "Not available in this community."}
+    else:
+        assert result == av_mod._error("not_configured")
+    assert facts["attempts"] == 0
+    assert cp.requests == []
+
+
+def test_community_marker_keeps_keyed_endpoint_unchanged(av_mod, cp, on, monkeypatch):
+    before = av_mod.endpoint()
+    answer_before = av_mod.ask_answer({"question": "What is happening?"}, SESSION)
+    monkeypatch.setenv("AV_COMMUNITY_FEATURES_OFF", "1")
+    assert av_mod.endpoint() == before
+    assert before[2] is None
+    assert av_mod.ask_answer({"question": "What is happening?"}, SESSION) == answer_before
+    assert len(cp.requests) == 2
+    assert cp.requests[0] == cp.requests[1]
+
+
+def test_community_marker_preserves_tool_off(av_mod, cp, on, monkeypatch):
+    monkeypatch.setenv("AV_COMMUNITY_FEATURES_OFF", "1")
+    monkeypatch.setenv("EDGEOS_API_KEY", "")
+    monkeypatch.setenv("AV_ASK_VILLAGE", "0")
+    result, facts = av_mod.ask_answer({"question": "What is happening?"}, SESSION)
+    assert result == av_mod._error("disabled")
+    assert facts["attempts"] == 0
+    assert cp.requests == []
+
+
+def test_community_message_reaches_registered_tool(tctx, cp, monkeypatch):
+    monkeypatch.setenv("AV_COMMUNITY_FEATURES_OFF", "1")
+    monkeypatch.setenv("EDGEOS_API_KEY", "")
+    assert call(tctx, {"question": "What is happening?"}) == {
+        "error": "community_unavailable", "message": "Not available in this community."}
+    assert cp.requests == []
+
+
+def test_community_marker_reads_dotenv(av_mod, cp, on, home, monkeypatch):
+    monkeypatch.delenv("AV_COMMUNITY_FEATURES_OFF", raising=False)
+    monkeypatch.setenv("EDGEOS_API_KEY", "")
+    (home / ".env").write_text("AV_COMMUNITY_FEATURES_OFF=1\n", encoding="utf-8")
+    assert av_mod.endpoint() == (None, None, "community_unavailable")
+    assert cp.requests == []
+
+
+def test_process_marker_overrides_dotenv(av_mod, cp, on, home, monkeypatch):
+    (home / ".env").write_text("AV_COMMUNITY_FEATURES_OFF=1\n", encoding="utf-8")
+    monkeypatch.setenv("AV_COMMUNITY_FEATURES_OFF", "0")
+    monkeypatch.setenv("EDGEOS_API_KEY", "")
+    assert av_mod.endpoint() == (None, None, "not_configured")
+    assert cp.requests == []

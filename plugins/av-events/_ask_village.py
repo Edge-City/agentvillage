@@ -180,6 +180,7 @@ TOOL_SCHEMA: dict[str, Any] = {
 
 _LATER = "Tell your resident you could not read the group right now; try again later."
 MESSAGES: dict[str, str] = {
+    "community_unavailable": "Not available in this community.",
     "disabled": "Asking about the village group is switched off. Nothing was sent.",
     "group_session": (
         "Not sent: you can ask about the village group only in your private chat with your resident or in "
@@ -275,6 +276,8 @@ cp_origin = _pray.cp_origin
 def endpoint() -> tuple[Optional[str], Optional[str], Optional[str]]:
     origin = cp_origin(env(URL_ENV).strip())
     key = env(CREDENTIAL_ENV)
+    if env("AV_COMMUNITY_FEATURES_OFF") == "1" and not key:
+        return None, None, "community_unavailable"
     tenant = (env("AV_TENANT_ID") or env("TENANT_ID")).strip().lower()
     if origin is None or not key or not _pray.TENANT.fullmatch(tenant):
         return None, None, "not_configured"

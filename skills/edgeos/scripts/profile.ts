@@ -136,6 +136,9 @@ export async function run(argv: string[], env: Env = process.env, fetchImpl: typ
   const timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
 
   const key = setting("EDGEOS_API_KEY", env);
+  if (!key && setting("AV_COMMUNITY_FEATURES_OFF", env) === "1") {
+    return { code: EXIT_NOT_CONNECTED, out: "", err: "Not available in this community.\n" };
+  }
   if (!key) return notConnected("EDGEOS_API_KEY is not set");
 
   const rawBase = setting("CONTROL_PLANE_URL", env);
