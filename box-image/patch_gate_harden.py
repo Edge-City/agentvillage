@@ -27,8 +27,9 @@ environment as it stands before any env file is loaded; unset or anything but `1
                             ends without the approval gate's entries in the `pre_tool_call` hook list: the approval
                             hook's shell-hook callbacks and the av-approval plugin's callbacks, as they were in
                             memory when the first forced pass began. They go back into the list right after the pass
-                            unloads; one the pass registers again in the same form replaces its held copy; one
-                            coded log line says how many were kept.
+                            unloads; a shell-hook entry the pass registers again in the same form replaces its held
+                            copy, and the plugin's held callbacks stay beside whatever the pass loads; one coded log
+                            line counts the held entries the pass did not bring back.
 
 Prints one line, gate_harden_patch=<word>, and exits 0 only for `applied`. Any other word fails the build: a base whose
 anchors moved (anchor-missing, anchor-twice), a base already patched (already-applied: a fresh image is never
@@ -307,8 +308,10 @@ PLUGINS_METHODS = '''    # ''' + MARKER + ''', not upstream: AV_GATE_HARDEN. A f
     # without the approval gate's entries in the pre_tool_call hook list: the approval hook's shell-hook callbacks
     # and the av-approval plugin's callbacks, as they were in memory when the first forced pass began (what the
     # gateway registered at start; held here, never re-read from a file). They go back into the list right after the
-    # pass unloads, and one the pass registers again in the same form replaces its held copy, so the pass ends with
-    # the gate's entries whole and once each. Off: none of this runs.
+    # pass unloads. A shell-hook entry the pass registers again in the same form (Hermes's own code, the same command,
+    # matcher, timeout and fail_closed) replaces its held copy. The plugin's held callbacks stay whatever the pass
+    # loads: their code is what was in memory at the start, and the pass may have read changed files. Off: none of
+    # this runs.
     _AV_GATE_PLUGIN = "av-approval"
     _AV_GATE_HOOK = "pre_tool_call"
     _AV_GATE_SHIM = ("agent-hooks", "hermes-hook-shim.sh")
@@ -372,8 +375,9 @@ PLUGINS_METHODS = '''    # ''' + MARKER + ''', not upstream: AV_GATE_HARDEN. A f
                 hooks.append(callback)
 
     def _av_gate_settle(self, held) -> None:
-        """After the pass: a held entry the pass registered again in the same form gives way to it; the rest stay
-        (a shell entry's idempotence key with it), with one coded log line."""
+        """After the pass: a held shell-hook entry the pass registered again in the same form gives way to it; the
+        rest stay (a shell entry's idempotence key with it). One coded log line counts the held entries the pass did
+        not bring back in any form."""
         if not held:
             return
         hooks = self._hooks.setdefault(self._AV_GATE_HOOK, [])
@@ -381,12 +385,13 @@ PLUGINS_METHODS = '''    # ''' + MARKER + ''', not upstream: AV_GATE_HARDEN. A f
         again = {identity for identity, callback in self._av_gate_entries() if id(callback) not in held_ids}
         kept = 0
         for identity, callback in held:
-            if identity in again:
+            if identity in again and identity[0] == "shell":
                 hooks[:] = [c for c in hooks if c is not callback]
                 continue
             if not any(c is callback for c in hooks):
                 hooks.append(callback)
-            kept += 1
+            if identity not in again:
+                kept += 1
             if identity[0] == "shell":
                 try:
                     from agent import shell_hooks as _av_shell

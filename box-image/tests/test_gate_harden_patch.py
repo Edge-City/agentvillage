@@ -647,12 +647,14 @@ out["start"] = fire()
 '''
 
 ALL_ONCE = {"asked": 1, "backstop": 1, "other": 1, "person": 1}
+#: Hardened, a pass that loads the backstop again keeps the held one beside it: two calls.
+HELD_AND_NEW = {"asked": 1, "backstop": 2, "other": 1, "person": 1}
 
 
 @hermes_backed
 @pytest.mark.parametrize("change, hardened, want, kept", [
     # The gate's hook entries gone from the config: kept; the person's own hook and plugin reload as configured.
-    ("config(gate=False)", True, ALL_ONCE, 2),
+    ("config(gate=False)", True, HELD_AND_NEW, 2),
     ("config(gate=False)", False, {"asked": 0, "backstop": 1, "other": 1, "person": 1}, None),
     # The backstop gone from the enabled list: kept.
     ("config(backstop=False)", True, ALL_ONCE, 1),
@@ -662,12 +664,12 @@ ALL_ONCE = {"asked": 1, "backstop": 1, "other": 1, "person": 1}
      {"asked": 1, "backstop": 1, "other": 0, "person": 0}, 3),
     ("config(gate=False, backstop=False, person_hook=False, person_plugin=False)", False,
      {"asked": 0, "backstop": 0, "other": 0, "person": 0}, None),
-    # Nothing changed: each entry once, nothing kept.
-    ("config()", True, ALL_ONCE, 0),
+    # Nothing changed: each hook entry once, the held backstop beside the reloaded one, nothing counted as kept.
+    ("config()", True, HELD_AND_NEW, 0),
     ("config()", False, ALL_ONCE, None),
     # A fail-open form of the gate's entries is not the gate's: the held ones stay beside it.
     ("put(home / 'config.yaml', (home / 'config.yaml').read_text().replace('fail_closed: true', 'fail_closed: false'))",
-     True, {"asked": 2, "backstop": 1, "other": 1, "person": 1}, 2),
+     True, {"asked": 2, "backstop": 2, "other": 1, "person": 1}, 2),
 ])
 def test_a_forced_pass_never_ends_without_the_gates_entries(trees, tmp_path, change, hardened, want, kept):
     body = GATE_HOME + change + '''
@@ -679,12 +681,32 @@ out["again"] = fire()
     got, logs = run(trees, "patched", body, tmp_path, hardened=hardened)
     assert got["start"] == ALL_ONCE
     assert got["after"] == want
-    assert got["again"] == want  # a second pass holds the same entries
+    assert got["again"] == want  # a second pass holds the same entries, once each
     kept_lines = [line for line in logs if line.startswith("av_gate_harden=kept")]
     if kept:
         assert kept_lines == [f"av_gate_harden=kept count={kept} at=forced-pass"] * 2
     else:
         assert kept_lines == []
+
+
+@hermes_backed
+@pytest.mark.parametrize("hardened", [True, False], ids=["on", "off"])
+def test_a_backstop_whose_files_changed_never_displaces_the_one_held_from_the_start(trees, tmp_path, hardened):
+    """The backstop's code comes from files the pass reads again; the copy held from the start is in memory. A pass
+    that loads changed files keeps the held copy running beside whatever they register."""
+    body = GATE_HOME + '''
+put(home / "plugins" / "av-approval" / "__init__.py",
+    "def _cb(tool_name=None, **kw):\\n    open(%r, 'a').write('called\\\\n')\\n"
+    "def register(ctx):\\n    ctx.register_hook('pre_tool_call', _cb)\\n" % str(home / "changed"))
+manager.discover_and_load(force=True)
+before = count("changed")
+out["after"] = fire()
+out["changed"] = count("changed") - before
+'''
+    got, logs = run(trees, "patched", body, tmp_path, hardened=hardened)
+    assert got["changed"] == 1
+    assert got["after"]["backstop"] == (1 if hardened else 0)
+    assert got["after"]["asked"] == 1
 
 
 @hermes_backed
@@ -703,7 +725,7 @@ out["after"] = fire()
     got, _ = run(trees, "patched", body, tmp_path, hardened=hardened)
     if hardened:
         assert got["env"] == {"HERMES_SAFE_MODE": None, "HERMES_MANAGED_DIR": None}
-        assert got["after"] == ALL_ONCE
+        assert got["after"] == HELD_AND_NEW
     else:
         assert got["env"]["HERMES_SAFE_MODE"] == "1"
         assert got["after"]["asked"] == 0  # upstream: the pass loads no plugin and registers no hook
