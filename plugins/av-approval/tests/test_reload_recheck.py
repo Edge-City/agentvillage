@@ -53,11 +53,14 @@ class Manager:
     def __init__(self):
         self._plugins = {}
         self._hooks = {}
+        self._middleware = {}
 
 
 def started(manager):
-    """What the patched runtime holds once its start registration has ended: the pre-call callbacks, in order."""
-    manager._av_gate_start_hooks = tuple(manager._hooks.get("pre_tool_call", []))
+    """What the patched runtime holds once its start registration has ended: the pre-call callbacks and the tool
+    execution middleware, in order."""
+    manager._av_gate_start_sets = {"pre_tool_call": tuple(manager._hooks.get("pre_tool_call", [])),
+                                   "tool_execution": tuple(manager._middleware.get("tool_execution", []))}
 
 
 @pytest.fixture(autouse=True)
@@ -223,6 +226,23 @@ def test_a_pre_call_callback_outside_the_start_set_blocks_every_gated_call_while
     assert blocked(plugin) is None
 
 
+@pytest.mark.parametrize("held_by_runtime", [True, False], ids=["runtime", "first-read"])
+def test_a_tool_execution_middleware_outside_the_start_set_blocks_every_gated_call(gate, hermes, held_by_runtime):
+    monkeypatch, home, plugin = gate
+    monkeypatch.setenv("AV_GATE_HARDEN", "1")
+    plugin.register(types.SimpleNamespace(register_hook=lambda *a: None))
+    install(hermes, home, plugin)
+    hermes._middleware["tool_execution"] = [extra]  # the person's, at the start
+    if held_by_runtime:
+        started(hermes)
+    assert blocked(plugin) is None
+    hermes._middleware["tool_execution"] = [extra, lambda **kw: None]
+    assert blocked(plugin) == "av-approval: gate unverified (middleware-added)"
+    assert blocked(plugin, "todo") is None
+    hermes._middleware["tool_execution"] = [extra]
+    assert blocked(plugin) is None
+
+
 def test_the_runtimes_start_set_counts_even_before_the_first_gated_call(gate, hermes):
     """A callback added after the start registration and before any gated call is outside the start set."""
     monkeypatch, home, plugin = gate
@@ -274,5 +294,5 @@ def test_an_unreadable_runtime_is_a_failure_when_hardened(gate, monkeypatch):
 
 def test_the_new_codes_travel_as_other_on_the_bus(gate):
     _, _, plugin = gate
-    assert plugin.code_names(("backstop-unloaded", "hook-unregistered:terminal", "hook-added", "url-missing")) == [
+    assert plugin.code_names(("backstop-unloaded", "hook-unregistered:terminal", "hook-added", "middleware-added", "url-missing")) == [
         "other", "url-missing"]

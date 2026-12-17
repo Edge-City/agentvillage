@@ -63,8 +63,9 @@ process), the backstop also reads what Hermes holds:
 - that a shell hook running the shim, `fail_closed` with the installer's
   timeout, is registered for every gated matcher, else
   `hook-unregistered:<matcher>`;
-- on every gated call, that no pre-call callback is there beside the start
-  set, else `hook-added`. The start set is what the patched runtime held when
+- on every gated call, that no pre-call callback or tool execution
+  middleware is there beside the start set, else `hook-added` or
+  `middleware-added`. The start set is what the patched runtime held when
   the gateway's start registration ended, else what this process's first look
   found.
 

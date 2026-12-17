@@ -121,11 +121,12 @@ reload, and at its first gated call it reads what Hermes actually holds: this
 plugin loaded (`backstop-unloaded` otherwise), and a shell hook running the
 shim, `fail_closed` and the installer's timeout, for every gated matcher
 (`hook-unregistered:<matcher>` otherwise). On every gated call it also
-compares Hermes's pre-call callbacks with the start set: what the patched
-runtime held when its start registration ended (box-image/patch_gate_harden.py),
-else what this process's first look found. Any callback outside it is
-`hook-added`. After a reload anything missing or added blocks every gated
-call for the life of the process, as a failed start check does. A copy whose
+compares Hermes's pre-call callbacks and tool execution middleware with the
+start set: what the patched runtime held when its start registration ended
+(box-image/patch_gate_harden.py), else what this process's first look found.
+Anything outside it is `hook-added` or `middleware-added`. After a reload
+anything missing or added blocks every gated call for the life of the
+process, as a failed start check does. A copy whose
 callback stays registered through a pass that did not import it again reads
 the same at its next gated call, when it sees its own entry in Hermes replaced
 or gone. The same read runs at the first gated call after the start and with
@@ -254,7 +255,7 @@ _LOGGED_ATTR = "_av_approval_logged"
 #: Also on the logger: AV_GATE_HARDEN as the first register() of the process read it, and that a register() ran.
 _HARDEN_ATTR = "_av_approval_harden"
 _REGISTERED_ATTR = "_av_approval_registered"
-#: Also on the logger: the pre-call callbacks this process's first look found, when the runtime holds no start set.
+#: Also on the logger: what this process's first look found of the start-set lists, when the runtime holds none.
 _START_HOOKS_ATTR = "_av_approval_start_hooks"
 #: This plugin's name in Hermes's plugin manager.
 PLUGIN_NAME = "av-approval"
@@ -632,24 +633,32 @@ def _registry_step(due: bool) -> list[str]:
     return list(_state["registry"])
 
 
+#: What the backstop holds to the start set: (the runtime's map, its key, the code while something else is there).
+_START_SET_LISTS: tuple[tuple[str, str, str], ...] = (("_hooks", "pre_tool_call", "hook-added"),
+                                                     ("_middleware", "tool_execution", "middleware-added"))
+
+
 def _added_codes() -> list[str]:
-    """Hardened, on every gated call: `hook-added` while Hermes holds a pre-call callback outside the start set. The
-    start set is what the patched runtime held when its start registration ended, else (a runtime that holds none)
-    the callbacks this process's first look found, kept on the logger."""
+    """Hardened, on every gated call: a code while Hermes holds a pre-call callback or a tool execution middleware
+    outside the start set. The start set is what the patched runtime held when its start registration ended, else (a
+    runtime that holds none) what this process's first look found, kept on the logger."""
     try:
         manager = _runtime()
-        hooks = list(manager._hooks.get("pre_tool_call", []))
-        start = getattr(manager, "_av_gate_start_hooks", None)
+        now = {key: list(getattr(manager, attr, {}).get(key, None) or ()) for attr, key, _code in _START_SET_LISTS}
+        start = getattr(manager, "_av_gate_start_sets", None)
     except Exception:  # noqa: BLE001 - a runtime that cannot be read verifies nothing
         return ["check-error"]
-    if not isinstance(start, tuple):
+    if not isinstance(start, dict):
         start = getattr(logger, _START_HOOKS_ATTR, None)
-        if not isinstance(start, tuple):
-            start = tuple(hooks)
+        if not isinstance(start, dict):
+            start = {key: tuple(callbacks) for key, callbacks in now.items()}
             setattr(logger, _START_HOOKS_ATTR, start)
-    if any(not any(callback is held for held in start) for callback in hooks):
-        return ["hook-added"]
-    return []
+    codes = []
+    for _attr, key, code in _START_SET_LISTS:
+        held = tuple(start.get(key) or ())
+        if any(not any(callback is h for h in held) for callback in now[key]):
+            codes.append(code)
+    return codes
 
 
 def _pre_tool_call(tool_name: Any = None, **_kwargs: Any) -> None:
