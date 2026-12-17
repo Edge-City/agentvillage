@@ -258,7 +258,9 @@ launcher) and the **Hermes gateway**. In order, at each start:
   after a stop signal starts nothing.
 
  Hermes gets a fresh environment holding the names in `hermes-env.names` that the host
-  env sets, and nothing else. It is `env -i` plus the list, done through exec's own environment, so no
+  env sets, and nothing else but the supervisor's constants (`GATEWAY_CONSTANTS`:
+  `HERMES_GATEWAY_EXTERNAL_SUPERVISOR=1`, so the home stays the one the supervisor gives and a profile pointer file
+  in it is not followed). It is `env -i` plus the list, done through exec's own environment, so no
   value is written into a command line. `PATH` gets a default when the host sets none. `HOME` is not on
   the list (see Home). `AV_COMMUNITY_TIMEZONE` and `AV_SLEEP_MODE` are on the list beside 25 of the design note's 26 names (all
   but `HOME`): the community's zone is harmless and is read from the environment or `$HERMES_HOME/.env`, and the
@@ -517,23 +519,29 @@ reads it at run time; off or unset, the restart passes `True`, as before.
 own process environment, read once, before any env file is loaded; the supervisor passes it from the host env by its
 named list. On, Hermes refuses:
 
-- from every env file it loads, the start load included, and from the direct set and remove of one value: the
-  switch itself, the runtime's home, its switches that skip plugins and hooks or move where plugins and the managed
-  scope come from, and the start-up names of the image's loader, shells and interpreters;
+- from every env file it loads, the start load included, from an external secret source, from the config file's
+  top-level values the gateway exports into its environment, and from the direct set and remove of one value: the
+  switch itself, the runtime's home, the supervisor's marker that keeps it, its switches that skip plugins and hooks or
+  move where plugins and the managed scope come from, and the start-up names of the image's loader, shells and
+  interpreters;
 - after the start load, any change or removal of the approval gate's own names (what the gateway, the av-approval
-  backstop and the approval hook read), by any later load, reload, set or remove: a changed value takes effect at the
-  next start;
-- a forced plugin pass that ends without the gate's entries in the `pre_tool_call` hook list: those held when the
-  first forced pass began are kept (`hermes_cli/plugins.py` `discover_and_load`, the one function every forced pass
-  runs).
+  backstop and the approval hook read), by any later load, reload, source, config value, set or remove: a changed
+  value takes effect at the next start. A held name is never written, not even for the length of a load;
+- after the gateway's start registration, any new pre-call callback or tool execution middleware: a plugin pass ends
+  with exactly the ones held when the start registration ended, in their order (`hermes_cli/plugins.py`
+  `discover_and_load`, the one function every pass runs). A new hook or plugin callback of those kinds takes effect at
+  the next start;
+- a forced plugin pass before the gateway's start registration has ended.
 
-Each load logs counts only (`av_gate_harden=refused|frozen count=<n> at=<where>`, `av_gate_harden=kept count=<n>`),
-never a value. The step checks the script against `GATE_HARDEN_PATCH_SHA256`, runs it under Hermes's own venv Python
-as root on the checkout's three files (`hermes_cli/env_loader.py`, `config.py`, `plugins.py`; all or nothing, owner and
-mode kept), and the script then runs the patched Hermes against a temporary home, hardening on and off. **The build
-passes only on `gate_harden_patch=applied`**: a moved or doubled anchor, a base already patched, a foreign patch, a
-missing file, a failed compile or write, or a probe that did not see the promised behaviour fails it.
-`box-image/tests/test_gate_harden_patch.py` holds the rest (its Hermes-backed half needs the pinned checkout).
+Each load or pass logs counts only (`av_gate_harden=refused|frozen count=<n> at=<where>`,
+`av_gate_harden=not-added count=<n> at=plugin-pass`), never a value. The step checks the script against
+`GATE_HARDEN_PATCH_SHA256`, runs it under Hermes's own venv Python as root on the checkout's six files
+(`hermes_cli/env_loader.py`, `config.py`, `plugins.py`, `gateway/run.py`, `gateway/run_startup.py`,
+`agent/secret_sources/registry.py`; all or nothing, owner and mode kept), and the script then runs the patched Hermes
+against a temporary home, hardening on and off. **The build passes only on `gate_harden_patch=applied`**: a moved or
+doubled anchor, a base already patched, a foreign patch, a missing file, a failed compile or write, or a probe that did
+not see the promised behaviour fails it. `box-image/tests/test_gate_harden_patch.py` holds the rest (its Hermes-backed
+half needs the pinned checkout).
 
 ## Tests
 
