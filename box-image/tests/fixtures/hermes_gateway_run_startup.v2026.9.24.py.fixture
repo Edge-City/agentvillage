@@ -1,0 +1,45 @@
+# Excerpt of hermes-agent v2026.9.24 (commit f97608f178d1ffeca59860195ab7da295f7c8e5f), gateway/run_startup.py, lines 1013-1054 (MIT, NousResearch):
+# the gate hardening patch's anchors for box-image/tests/test_gate_harden_patch.py. The build checks the base's whole files.
+class GatewayStartupMixin:
+    @staticmethod
+    def _start_register_plugins_relay_hooks() -> None:
+        """Plugin discovery, relay registration and shell-hook/webhook registration. Never raises."""
+        # Discover plugins before shell hooks (plugin block decisions win ties). Explicit: the gateway
+        # lazily imports run_agent, so model_tools' discover_plugins() side-effect may not have run.
+        with _log_suppressed(logging.WARNING, "plugin discovery failed at gateway startup", exc_info=True):
+            from hermes_cli.plugins import discover_plugins
+            discover_plugins()
+        # Relay entrypoints share the effective profile opt-out, including when a
+        # deployment injects a URL. No URL or explicitly disabled -> no side effects.
+        try:
+            from gateway.relay import (
+                register_relay_adapter, relay_url, self_provision_relay, send_relay_policy
+            )
+            # Relay self-provision sets GATEWAY_RELAY_* in os.environ BEFORE registration reads them.
+            self_provision_relay()
+            if register_relay_adapter():
+                logger.info("relay adapter registered (connector at %s)", relay_url())
+                # Declare the relevance policy to the connector so the SAME behavior governs relay delivery.
+                send_relay_policy()
+        except Exception:
+            logger.warning("relay adapter registration failed at gateway startup", exc_info=True)
+        GatewayStartupMixin._register_launch_profile_config_hooks()
+
+    @staticmethod
+    def _register_launch_profile_config_hooks() -> None:
+        """The launch profile's ``hooks:`` block, registered under ITS runtime scope when multiplexing.
+
+        Startup runs before any turn scope exists and ``get_secret`` fails closed outside a scope
+        while multiplexing is on, so the launch profile needs the scope secondaries already get
+        (``_start_secondary_profile_adapters``) or its ``secret_env`` targets cannot resolve.
+        """
+        from agent.secret_scope import is_multiplex_active
+        if not is_multiplex_active():
+            GatewayStartupMixin._register_config_hooks(
+                "shell-hook/webhook registration failed at gateway startup", level=logging.WARNING)
+            return
+        from gateway.run import _profile_runtime_scope
+        from hermes_constants import get_process_hermes_home
+        with _profile_runtime_scope(get_process_hermes_home()):
+            GatewayStartupMixin._register_config_hooks(
+                "shell-hook/webhook registration failed at gateway startup", level=logging.WARNING)

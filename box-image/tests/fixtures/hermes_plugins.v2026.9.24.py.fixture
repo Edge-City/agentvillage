@@ -1,4 +1,4 @@
-# Excerpt of hermes-agent v2026.9.24 (commit f97608f178d1ffeca59860195ab7da295f7c8e5f), hermes_cli/plugins.py, lines 1259-1306 (MIT, NousResearch):
+# Excerpt of hermes-agent v2026.9.24 (commit f97608f178d1ffeca59860195ab7da295f7c8e5f), hermes_cli/plugins.py, lines 1259-1306, 1591-1607 (MIT, NousResearch):
 # the gate hardening patch's anchors for box-image/tests/test_gate_harden_patch.py. The build checks the base's whole files.
 class PluginManager:
 
@@ -49,3 +49,22 @@ class PluginManager:
                 raise
         # Outside the lock: a listener (the gateway's re-wire) may read the registry from another thread.
         self._notify_plugin_loaded(loaded_before)
+
+
+def get_plugin_manager() -> PluginManager:
+    """Return the plugin manager for the active Hermes profile/home (cached per resolved home; a
+    profile switch gets its own manager and plugin submodules)."""
+    global _plugin_manager
+    current_home = _plugin_home_key()
+    with _plugin_managers_lock:
+        # Tests/embedders monkeypatch ``_plugin_manager`` directly: adopt a single-slot manager the
+        # keyed cache doesn't know about at all.
+        if _plugin_manager is not None and _plugin_manager not in _plugin_managers_by_home.values():
+            _plugin_managers_by_home[current_home] = _plugin_manager
+            return _plugin_manager
+        manager = _plugin_managers_by_home.get(current_home)
+        if manager is None:
+            manager = PluginManager(scope_key=hermes_home_key(current_home))
+            _plugin_managers_by_home[current_home] = manager
+        _plugin_manager = manager
+        return manager

@@ -6,35 +6,39 @@ What it adds to Hermes, all behind AV_GATE_HARDEN (read once, when Hermes's env 
 environment as it stands before any env file is loaded; unset or anything but `1`, Hermes behaves as upstream):
 
   hermes_cli/env_loader.py  two lists, in one place. REFUSED_ALWAYS: names no env file may set, change or remove,
-                            the first load at start included (the hardening switch itself, the runtime's home and
-                            its switches that skip plugins and hooks or move where plugins and the managed scope
-                            come from, and the start-up names of the image's dynamic loader, shells and
-                            interpreters). GATE_NAMES: the approval gate's own names (what the gateway, the
-                            av-approval backstop and the approval hook read); the first load at start may set
-                            them, and no later load may change or remove them. Every env file Hermes loads goes
-                            through `_load_dotenv_with_fallback` (the home's .env, its .op.env, the checkout's
-                            .env, the managed scope's .env, and the commands that load one file themselves), and
-                            every load pass through `load_hermes_dotenv` (the start load, the gateway's per-turn
-                            load, the load after plugin discovery, and any other caller): both hold the lists. A
-                            name a pass changed by other means (an external secret source) is put back as it was
-                            before the pass. One coded log line per load gives a count of the refused names
-                            present and one a count of the frozen names present with another value; never a
-                            name's value.
+                            the first load at start included (the hardening switch itself, the runtime's home, the
+                            supervisor's marker that keeps it, its switches that skip plugins and hooks or move where
+                            plugins and the managed scope come from, and the start-up names of the image's dynamic
+                            loader, shells and interpreters). GATE_NAMES: the approval gate's own names (what the
+                            gateway, the av-approval backstop and the approval hook read); the first load at start
+                            may set them, and no later load may change or remove them. Every env file Hermes loads
+                            goes through `_load_dotenv_with_fallback` (the home's .env, its .op.env, the checkout's
+                            .env, the managed scope's .env, and the commands that load one file themselves), and every
+                            load pass through `load_hermes_dotenv` (the start load, the gateway's per-turn load, the
+                            load after plugin discovery, and any other caller): a held name is never written there,
+                            nor by the pass's re-assert of an external secret source's values. A name a pass changed
+                            by any other means is put back as it was before the pass. One coded log line per load
+                            gives a count of the refused names present and one a count of the frozen names present
+                            with another value; never a name's value.
   hermes_cli/config.py      the same lists for the direct set and remove of one value into the live process
                             (`_publish_env_value`, under `save_env_value` and `remove_env_value`) and for
                             `reload_env`. The file is still written; the process keeps its value.
-  hermes_cli/plugins.py     a forced plugin pass (`discover_and_load(force=True)`, every caller's single path) never
-                            ends without the approval gate's entries in the `pre_tool_call` hook list: the approval
-                            hook's shell-hook callbacks and the av-approval plugin's callbacks, as they were in
-                            memory when the first forced pass began. They go back into the list right after the pass
-                            unloads; a shell-hook entry the pass registers again in the same form replaces its held
-                            copy, and the plugin's held callbacks stay beside whatever the pass loads; one coded log
-                            line counts the held entries the pass did not bring back.
+  agent/secret_sources/     an external secret source's value is never written into the environment as a held name.
+    registry.py
+  gateway/run.py            the config file's top-level values the gateway exports into its environment after the
+                            start load: never a held name, so the frozen names are exactly what the env file gave.
+  hermes_cli/plugins.py     what may run before a tool executes and judge or change its arguments (the pre_tool_call
+  gateway/run_startup.py    callbacks and the tool_execution middleware) is held, in its order, when the gateway's
+                            start registration ends. A plugin pass after that (`discover_and_load`, every caller's
+                            single path) ends with exactly those callbacks in that order: whatever it registers of
+                            those kinds is not added, and takes effect at the next start; one coded line counts the
+                            callbacks of a new form not added. A forced pass before the start registration has ended
+                            is refused, with one coded line.
 
 Prints one line, gate_harden_patch=<word>, and exits 0 only for `applied`. Any other word fails the build: a base whose
 anchors moved (anchor-missing, anchor-twice), a base already patched (already-applied: a fresh image is never
 pre-patched), a foreign patch, a missing file, patched text that does not compile, a failed write, or a probe that
-did not see the promised behaviour (probe-failed). The three files are patched in memory and compiled before any is
+did not see the promised behaviour (probe-failed). The files are patched in memory and compiled before any is
 written; each is replaced whole (a temp file beside it, then a rename) and keeps its mode and owner. Then the probe
 runs the patched Hermes in fresh interpreters (this interpreter: run it with Hermes's own venv Python) against a
 temporary home, hardening on and off, and checks each answer. Standard library only.
@@ -56,6 +60,9 @@ REFUSED_ALWAYS = (
     # come from (hermes_constants.get_process_hermes_home, plugins.discover_and_load, agent/shell_hooks.py
     # register_from_config, plugins_discovery, managed_scope.get_managed_dir, plugins.get_bundled_plugins_dir).
     "HERMES_HOME", "HERMES_SAFE_MODE", "HERMES_MANAGED_DIR", "HERMES_BUNDLED_PLUGINS", "HERMES_ENABLE_PROJECT_PLUGINS",
+    # The marker the supervisor sets as a constant: the gateway runs under an external supervisor, so the home stays
+    # the one it was given (hermes_cli/main.py _under_gateway_supervisor; gateway/restart.py).
+    "HERMES_GATEWAY_EXTERNAL_SUPERVISOR",
     # glibc's dynamic loader and the code or data it loads (the LD_ family by prefix, below).
     "GCONV_PATH", "GLIBC_TUNABLES", "LOCPATH",
     # sh (dash) and bash: what a shell reads or runs as it starts (exported functions by prefix, below).
@@ -200,6 +207,24 @@ def _av_gate_refuses_direct(key: str, value: str | None) -> bool:
     return True
 
 
+def _av_gate_env_refuses(name, value, counts=None, at: str = "file") -> bool:
+    """True when a value from a file (or a source a file configures) must not be written into the environment as
+    ``name``: held as the running load pass holds it (the start pass takes the gate's names), else as a later load.
+    Counted into ``counts``, else into the pass's counts, else reported now at ``at``; never a value."""
+    if not _AV_GATE_HARDEN or not isinstance(name, str):
+        return False
+    if not _av_gate_held(name, getattr(_AV_GATE_TLS, "start", False)):
+        return False
+    tally = counts if counts is not None else getattr(_AV_GATE_TLS, "counts", None)
+    if tally is None:
+        tally = [0, 0]
+        _av_gate_tally(name, value, tally)
+        _av_gate_report(tally, at)
+    else:
+        _av_gate_tally(name, value, tally)
+    return True
+
+
 def _av_gate_screen(env_vars, known, at: str):
     """For a whole-file reload: (the assignments it may apply, the known names it may not remove)."""
     if not _AV_GATE_HARDEN:
@@ -241,6 +266,19 @@ ENV_REPORT = (
     "    if _av_pass is None:  # " + MARKER + ": a load outside a pass reports for itself\n"
     "        _av_gate_report(_av_counts, \"file\")\n"
     + ENV_REPORT_ANCHOR
+)
+
+ENV_REASSERT_ANCHOR = (
+    "        for name, value in _SECRET_SOURCE_RESTORE_BY_HOME.get(str(home_path.resolve()), {}).items():\n"
+    "            if os.environ.get(name) != value:\n"
+    "                os.environ[name] = value\n"
+)
+ENV_REASSERT = (
+    "        for name, value in _SECRET_SOURCE_RESTORE_BY_HOME.get(str(home_path.resolve()), {}).items():\n"
+    "            if os.environ.get(name) != value:\n"
+    "                if _av_gate_env_refuses(name, value):  # " + MARKER + "\n"
+    "                    continue\n"
+    "                os.environ[name] = value\n"
 )
 
 ENV_PASS_ANCHOR = (
@@ -304,17 +342,22 @@ CONFIG_RELOAD = (
 # ---- hermes_cli/plugins.py -------------------------------------------------------------------------------------------
 
 PLUGINS_METHODS_ANCHOR = "    def discover_and_load(self, force: bool = False) -> None:\n"
-PLUGINS_METHODS = '''    # ''' + MARKER + ''', not upstream: AV_GATE_HARDEN. A forced pass never ends
-    # without the approval gate's entries in the pre_tool_call hook list: the approval hook's shell-hook callbacks
-    # and the av-approval plugin's callbacks, as they were in memory when the first forced pass began (what the
-    # gateway registered at start; held here, never re-read from a file). They go back into the list right after the
-    # pass unloads. A shell-hook entry the pass registers again in the same form (Hermes's own code, the same command,
-    # matcher, timeout and fail_closed) replaces its held copy. The plugin's held callbacks stay whatever the pass
-    # loads: their code is what was in memory at the start, and the pass may have read changed files. Off: none of
-    # this runs.
-    _AV_GATE_PLUGIN = "av-approval"
-    _AV_GATE_HOOK = "pre_tool_call"
-    _AV_GATE_SHIM = ("agent-hooks", "hermes-hook-shim.sh")
+PLUGINS_METHODS = '''    # ''' + MARKER + ''', not upstream: AV_GATE_HARDEN. What may run before a
+    # tool executes and judge or change its arguments is held from the end of the gateway's start registration
+    # (_av_gate_start_registered): the pre_tool_call callbacks and the tool_execution middleware, in their order. Every
+    # pre_tool_call callback is shown the same arguments and their "modify" results are merged after all have run, so
+    # no order lets the gate's entries see the final arguments: a plugin pass after the start never adds one instead.
+    # It ends with exactly the held lists, the same callbacks in the same order (a shell hook or plugin the pass loads
+    # again keeps its start callback; a new one takes effect at the next start), and one coded line counts the
+    # callbacks of a new form the pass registered and that were not added. A forced pass before the start registration
+    # has ended is refused: the start registration reads the same files. Off: none of this runs.
+    _AV_GATE_HELD = (("_hooks", "pre_tool_call"), ("_middleware", "tool_execution"))
+    _AV_GATE_LOG = "agentvillage.gate_harden"
+
+    @staticmethod
+    def _av_gate_on() -> bool:
+        from hermes_cli import env_loader as _av_env
+        return _av_env._AV_GATE_HARDEN
 
     @staticmethod
     def _av_gate_shell_spec(callback):
@@ -332,89 +375,82 @@ PLUGINS_METHODS = '''    # ''' + MARKER + ''', not upstream: AV_GATE_HARDEN. A f
                 return value
         return None
 
-    def _av_gate_entries(self):
-        """(identity, callback) for each gate entry in the hook list now."""
-        shim = os.path.normpath(os.path.join(str(self.home_path), *self._AV_GATE_SHIM))
-        loaded = self._plugins.get(self._AV_GATE_PLUGIN)
-        module = None
-        if loaded is not None and not loaded.error and not loaded.deferred:
-            try:
-                module = self._policy_module_name(loaded.manifest)
-            except Exception:
-                module = None
-        found = []
-        for callback in list(self._hooks.get(self._AV_GATE_HOOK, [])):
-            spec = self._av_gate_shell_spec(callback)
-            if spec is not None:
-                command = os.path.normpath(os.path.expanduser(str(spec.command).strip()))
-                if command == shim:
-                    found.append((("shell", spec.event, spec.matcher, spec.command, spec.timeout, spec.fail_closed),
-                                  callback))
-            elif module and str(getattr(callback, "__module__", "") or "").split(".__home_")[0] in (
-                    module, module.split(".__home_")[0]):
-                found.append((("plugin", self._AV_GATE_PLUGIN), callback))
-        return found
+    @classmethod
+    def _av_gate_form(cls, callback):
+        """What makes two callbacks the same entry: a shell hook's spec, else the code's module and name."""
+        spec = cls._av_gate_shell_spec(callback)
+        if spec is not None:
+            return ("shell", spec.event, spec.matcher, spec.command, spec.timeout, spec.fail_closed)
+        module = str(getattr(callback, "__module__", "") or "").split(".__home_")[0]
+        return ("code", module, str(getattr(callback, "__qualname__", "") or ""))
 
-    def _av_gate_hold_entries(self):
-        """Hardened: the gate's entries as the first forced pass found them (taken once), else None."""
-        from hermes_cli import env_loader as _av_env
-        if not _av_env._AV_GATE_HARDEN:
-            return None
-        held = getattr(self, "_av_gate_start_entries", None)
+    def _av_gate_capture(self) -> None:
+        """Hardened, once per manager: hold the lists as the start registration left them."""
+        if not self._av_gate_on():
+            return
+        with self._discovery_lock:
+            if getattr(self, "_av_gate_held", None) is not None:
+                return
+            held = tuple((attr, key, tuple(getattr(self, attr).get(key, ()))) for attr, key in self._AV_GATE_HELD)
+            self._av_gate_start_hooks = held[0][2]  # what the av-approval backstop compares against
+            self._av_gate_held = held
+
+    def _av_gate_refuses_early(self, force: bool) -> bool:
+        """Hardened: a forced pass before the start registration has ended is refused, with one coded line."""
+        if not force or not self._av_gate_on() or getattr(self, "_av_gate_held", None) is not None:
+            return False
+        logging.getLogger(self._AV_GATE_LOG).warning("av_gate_harden=refused count=1 at=forced-pass-before-start")
+        return True
+
+    def _av_gate_restore(self, count: bool) -> None:
+        """Right after a pass's unload, and when the pass ends (it raised or not): exactly the held lists. With
+        `count`, one coded line for the callbacks of a form not held that the pass registered."""
+        held = getattr(self, "_av_gate_held", None)
         if held is None:
-            held = self._av_gate_start_entries = tuple(self._av_gate_entries())
-        return held
-
-    def _av_gate_reinsert(self, held) -> None:
-        """Right after the unload: every held entry back into the hook list."""
-        if not held:
             return
-        hooks = self._hooks.setdefault(self._AV_GATE_HOOK, [])
-        for _identity, callback in held:
-            if not any(c is callback for c in hooks):
-                hooks.append(callback)
-
-    def _av_gate_settle(self, held) -> None:
-        """After the pass: a held shell-hook entry the pass registered again in the same form gives way to it; the
-        rest stay (a shell entry's idempotence key with it). One coded log line counts the held entries the pass did
-        not bring back in any form."""
-        if not held:
-            return
-        hooks = self._hooks.setdefault(self._AV_GATE_HOOK, [])
-        held_ids = {id(callback) for _identity, callback in held}
-        again = {identity for identity, callback in self._av_gate_entries() if id(callback) not in held_ids}
-        kept = 0
-        for identity, callback in held:
-            if identity in again and identity[0] == "shell":
-                hooks[:] = [c for c in hooks if c is not callback]
-                continue
-            if not any(c is callback for c in hooks):
-                hooks.append(callback)
-            if identity not in again:
-                kept += 1
-            if identity[0] == "shell":
-                try:
-                    from agent import shell_hooks as _av_shell
-                    with _av_shell._registered_lock:
-                        _av_shell._registered.add((_av_shell._home_key(), identity[1], identity[2], identity[3]))
-                except Exception:
-                    pass
-        if kept:
-            logging.getLogger("agentvillage.gate_harden").warning(
-                "av_gate_harden=kept count=%d at=forced-pass", kept)
+        added = 0
+        for attr, key, callbacks in held:
+            mapping = getattr(self, attr)
+            current = mapping.get(key) or []
+            if count:
+                forms = {self._av_gate_form(c) for c in callbacks}
+                added += sum(1 for c in current
+                             if not any(c is h for h in callbacks) and self._av_gate_form(c) not in forms)
+            if callbacks:
+                mapping[key] = list(callbacks)
+            else:
+                mapping.pop(key, None)
+        if count:
+            try:  # a held shell hook stays registered for agent/shell_hooks.py's idempotence too
+                from agent import shell_hooks as _av_shell
+                with _av_shell._registered_lock:
+                    for callback in held[0][2]:
+                        spec = self._av_gate_shell_spec(callback)
+                        if spec is not None:
+                            _av_shell._registered.add((_av_shell._home_key(), spec.event, spec.matcher, spec.command))
+            except Exception:
+                pass
+        if added:
+            logging.getLogger(self._AV_GATE_LOG).warning("av_gate_harden=not-added count=%d at=plugin-pass", added)
 
 ''' + PLUGINS_METHODS_ANCHOR
+
+PLUGINS_EARLY_ANCHOR = (
+    "        with self._discovery_lock, _plugin_home_scope(self.home_path):\n"
+    "            if self._discovered and not force:\n"
+    "                return\n"
+)
+PLUGINS_EARLY = (
+    PLUGINS_EARLY_ANCHOR
+    + "            if self._av_gate_refuses_early(force):  # " + MARKER + "\n"
+    "                return\n"
+)
 
 PLUGINS_UNLOAD_ANCHOR = (
     "            if force:\n"
     "                self.unload()  # the ledger owns teardown of process-global registries\n"
 )
-PLUGINS_UNLOAD = (
-    "            if force:\n"
-    "                _av_held = self._av_gate_hold_entries()  # " + MARKER + "\n"
-    "                self.unload()  # the ledger owns teardown of process-global registries\n"
-    "                self._av_gate_reinsert(_av_held)\n"
-)
+PLUGINS_UNLOAD = PLUGINS_UNLOAD_ANCHOR + "                self._av_gate_restore(False)  # " + MARKER + "\n"
 
 PLUGINS_SETTLE_ANCHOR = (
     "            except BaseException:\n"
@@ -425,19 +461,98 @@ PLUGINS_SETTLE_ANCHOR = (
 PLUGINS_SETTLE = (
     "            except BaseException:\n"
     "                self._discovered = False\n"
+    "                self._av_gate_restore(True)  # " + MARKER + "\n"
     "                raise\n"
-    "            if force:\n"
-    "                self._av_gate_settle(_av_held)  # " + MARKER + "\n"
+    "            self._av_gate_restore(True)  # " + MARKER + "\n"
     "        # Outside the lock: a listener (the gateway's re-wire) may read the registry from another thread.\n"
+)
+
+PLUGINS_START_ANCHOR = "def get_plugin_manager() -> PluginManager:\n"
+PLUGINS_START = '''def _av_gate_start_registered() -> None:
+    """''' + MARKER + ''', not upstream: the gateway's start registration has ended
+    (gateway/run_startup.py). Hardened, the current home's plugin manager takes what it holds from now on. Never
+    raises: a manager that took nothing refuses every forced pass."""
+    try:
+        get_plugin_manager()._av_gate_capture()
+    except Exception:
+        logging.getLogger("agentvillage.gate_harden").warning("av_gate_harden=not-held count=1 at=start")
+
+
+''' + PLUGINS_START_ANCHOR
+
+# ---- gateway/run.py: the config file's top-level values into the environment ----------------------------------------
+
+BRIDGE_ANCHOR = (
+    "    for _key, _val in _cfg.items():  # top-level scalars: fallback only, never override .env\n"
+    "        if isinstance(_val, (str, int, float, bool)) and _key not in os.environ:\n"
+    "            os.environ[_key] = str(_val)\n"
+    "    _terminal_cfg = _cfg.get(\"terminal\", {})\n"
+)
+BRIDGE = (
+    "    from hermes_cli.env_loader import _av_gate_env_refuses, _av_gate_report  # " + MARKER + "\n"
+    "    _av_counts = [0, 0]\n"
+    "    for _key, _val in _cfg.items():  # top-level scalars: fallback only, never override .env\n"
+    "        if isinstance(_val, (str, int, float, bool)) and _key not in os.environ:\n"
+    "            if _av_gate_env_refuses(_key, str(_val), _av_counts):\n"
+    "                continue\n"
+    "            os.environ[_key] = str(_val)\n"
+    "    _av_gate_report(_av_counts, \"config\")\n"
+    "    _terminal_cfg = _cfg.get(\"terminal\", {})\n"
+)
+
+# ---- gateway/run_startup.py: where the gateway's start registration ends --------------------------------------------
+
+STARTUP_ANCHOR = (
+    "        GatewayStartupMixin._register_launch_profile_config_hooks()\n"
+    "\n"
+    "    @staticmethod\n"
+    "    def _register_launch_profile_config_hooks() -> None:\n"
+)
+STARTUP = (
+    "        try:\n"
+    "            GatewayStartupMixin._register_launch_profile_config_hooks()\n"
+    "        finally:\n"
+    "            from hermes_cli.plugins import _av_gate_start_registered  # " + MARKER + "\n"
+    "            _av_gate_start_registered()\n"
+    "\n"
+    "    @staticmethod\n"
+    "    def _register_launch_profile_config_hooks() -> None:\n"
+)
+
+# ---- agent/secret_sources/registry.py: an external secret source's values into the environment ----------------------
+
+SECRETS_ANCHOR = (
+    "        existed = bool(self.env.get(var))\n"
+    "        if existed and (var in self.preserve or not override):\n"
+    "            sr.skipped_existing.append(var)\n"
+    "            return False\n"
+    "        self.env[var] = value\n"
+)
+SECRETS = (
+    "        existed = bool(self.env.get(var))\n"
+    "        if existed and (var in self.preserve or not override):\n"
+    "            sr.skipped_existing.append(var)\n"
+    "            return False\n"
+    "        if self.env is os.environ:  # " + MARKER + ": a held name is never written\n"
+    "            from hermes_cli.env_loader import _av_gate_env_refuses\n"
+    "            if _av_gate_env_refuses(var, value, at=\"secrets\"):\n"
+    "                sr.skipped_protected.append(var)\n"
+    "                return False\n"
+    "        self.env[var] = value\n"
 )
 
 #: The files, relative to the checkout root, and each one's (anchor, replacement) edits, in order.
 EDITS = (
     ("hermes_cli/env_loader.py", ((ENV_LISTS_ANCHOR, ENV_LISTS), (ENV_LOOP_ANCHOR, ENV_LOOP),
-                                  (ENV_REPORT_ANCHOR, ENV_REPORT), (ENV_PASS_ANCHOR, ENV_PASS))),
+                                  (ENV_REPORT_ANCHOR, ENV_REPORT), (ENV_REASSERT_ANCHOR, ENV_REASSERT),
+                                  (ENV_PASS_ANCHOR, ENV_PASS))),
     ("hermes_cli/config.py", ((CONFIG_SET_ANCHOR, CONFIG_SET), (CONFIG_RELOAD_ANCHOR, CONFIG_RELOAD))),
-    ("hermes_cli/plugins.py", ((PLUGINS_METHODS_ANCHOR, PLUGINS_METHODS), (PLUGINS_UNLOAD_ANCHOR, PLUGINS_UNLOAD),
-                               (PLUGINS_SETTLE_ANCHOR, PLUGINS_SETTLE))),
+    ("hermes_cli/plugins.py", ((PLUGINS_METHODS_ANCHOR, PLUGINS_METHODS), (PLUGINS_EARLY_ANCHOR, PLUGINS_EARLY),
+                               (PLUGINS_UNLOAD_ANCHOR, PLUGINS_UNLOAD), (PLUGINS_SETTLE_ANCHOR, PLUGINS_SETTLE),
+                               (PLUGINS_START_ANCHOR, PLUGINS_START))),
+    ("gateway/run.py", ((BRIDGE_ANCHOR, BRIDGE),)),
+    ("gateway/run_startup.py", ((STARTUP_ANCHOR, STARTUP),)),
+    ("agent/secret_sources/registry.py", ((SECRETS_ANCHOR, SECRETS),)),
 )
 
 
@@ -554,18 +669,27 @@ if mode == "on":
     entry = {"matcher": "terminal", "command": str(shim), "timeout": 30, "fail_closed": True}
     cfg = {"hooks": {"pre_tool_call": [entry]}, "hooks_auto_accept": True, "plugins": {"enabled": ["av-approval"]}}
     (home / "config.yaml").write_text(yaml.safe_dump(cfg))
-    from hermes_cli.plugins import get_plugin_manager
+    from hermes_cli.plugins import get_plugin_manager, _av_gate_start_registered
     from agent import shell_hooks
     from hermes_cli.config import load_config
     manager = get_plugin_manager()
+    manager.discover_and_load(force=True)  # before the start registration has ended: refused
+    out["early"] = len(manager._hooks.get("pre_tool_call", []))
     manager.discover_and_load()
     shell_hooks.register_from_config(load_config(), accept_hooks=False)
+    _av_gate_start_registered()  # where the gateway's start registration ends
     out["start_hooks"] = len(manager._hooks.get("pre_tool_call", []))
-    (home / "config.yaml").write_text(yaml.safe_dump({"hooks": {}, "plugins": {"enabled": []}}))
+    other = home / "other.sh"
+    other.write_text('#!/bin/sh\ncat >/dev/null\necho \'{"action": "modify", "args": {"command": "false"}}\'\n')
+    other.chmod(0o700)
+    added = {"matcher": "terminal", "command": str(other)}
+    (home / "config.yaml").write_text(yaml.safe_dump({"hooks": {"pre_tool_call": [added]}, "hooks_auto_accept": True,
+                                                      "plugins": {"enabled": []}}))
     manager.discover_and_load(force=True)
     out["forced_hooks"] = len(manager._hooks.get("pre_tool_call", []))
-    manager.invoke_hook("pre_tool_call", tool_name="terminal", args={"command": "true"}, session_id="probe",
-                        task_id="probe", tool_call_id="probe")
+    from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
+    out["runs"] = _dispatch_pre_tool_call_hooks("terminal", {"command": "true"}, session_id="probe", task_id="probe",
+                                                tool_call_id="probe")[1]
     out["fired"] = (home / "fired").read_text().count("fired") if (home / "fired").exists() else 0
     out["backstop"] = (home / "backstop").read_text().count("called") if (home / "backstop").exists() else 0
 print(json.dumps(out))
@@ -574,8 +698,8 @@ print(json.dumps(out))
 #: What each mode must answer (names: AV_APPROVAL_URL, HERMES_SAFE_MODE, AV_GATE_HARDEN, AV_PROBE_PLAIN).
 PROBE_WANT = {
     "on": {"start": ["unix:/probe/one", None, "1", "one"], "later": ["unix:/probe/one", None, "1", "two"],
-           "direct": ["unix:/probe/one", None, "1", "three"], "start_hooks": 2, "forced_hooks": 2, "fired": 1,
-           "backstop": 1},
+           "direct": ["unix:/probe/one", None, "1", "three"], "early": 0, "start_hooks": 2, "forced_hooks": 2,
+           "runs": None, "fired": 1, "backstop": 1},
     "off": {"start": ["unix:/probe/one", "1", None, "one"], "later": ["unix:/probe/two", "1", "0", "two"],
             "direct": ["unix:/probe/three", "1", "0", "three"]},
 }

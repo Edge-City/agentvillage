@@ -3,13 +3,15 @@ carries it.
 
 Two halves. The first runs everywhere (CI's pytest job included): how the Dockerfile carries the patch (copied
 root-owned, its sha256 pinned and checked before it runs, run as root under Hermes's own interpreter, the build
-judged by its one line), the two lists themselves, and the patch on excerpts of the three Hermes files it edits
+judged by its one line), the two lists themselves, and the patch on excerpts of the Hermes files it edits
 (box-image/tests/fixtures/): applied once, refused on a base already patched, a foreign patch, an anchor moved or
 doubled, a missing file, and nothing written then. The second is Hermes-backed: it needs the pinned Hermes checkout
 (AV_HERMES_JOBAPI_TEST_DIR, the CI checkout's convention) and an interpreter that can import it (AV_HERMES_TEST_PYTHON,
 else this one), and skips without them. It patches a copy of the checkout with the script itself (its own probe
 included) and runs the real patched modules in fresh interpreters: one test per load point Hermes has, the direct set
-and remove, the forced plugin pass, and a box as the installer and the control plane leave it, hardening on.
+and remove, the config file's values the gateway exports, the supervisor's marker, a second thread reading through a
+slow load, the plugin pass before and after the gateway's start registration, and a box as the installer and the
+control plane leave it, hardening on.
 """
 import hashlib
 import importlib.util
@@ -42,10 +44,17 @@ _pins_spec = importlib.util.spec_from_file_location("box_check_pins_gh", BOX / "
 check_pins = importlib.util.module_from_spec(_pins_spec)
 _pins_spec.loader.exec_module(check_pins)
 
+_sup_spec = importlib.util.spec_from_file_location("box_supervisor_gh", BOX / "supervisor.py")
+supervisor = importlib.util.module_from_spec(_sup_spec)
+_sup_spec.loader.exec_module(supervisor)
+
 FIXTURE_FILES = {
     "hermes_cli/env_loader.py": FIXTURES / "hermes_env_loader.v2026.9.24.py.fixture",
     "hermes_cli/config.py": FIXTURES / "hermes_config.v2026.9.24.py.fixture",
     "hermes_cli/plugins.py": FIXTURES / "hermes_plugins.v2026.9.24.py.fixture",
+    "gateway/run.py": FIXTURES / "hermes_gateway_run.v2026.9.24.py.fixture",
+    "gateway/run_startup.py": FIXTURES / "hermes_gateway_run_startup.v2026.9.24.py.fixture",
+    "agent/secret_sources/registry.py": FIXTURES / "hermes_secret_registry.v2026.9.24.py.fixture",
 }
 
 
@@ -148,6 +157,8 @@ def test_the_lists_do_not_overlap_and_the_switch_and_the_home_are_refused_always
     refused, gate = set(patch.REFUSED_ALWAYS), set(patch.GATE_NAMES)
     assert not refused & gate
     assert {"AV_GATE_HARDEN", "HERMES_HOME", "HERMES_SAFE_MODE", "HERMES_MANAGED_DIR"} <= refused
+    # What the supervisor sets in the gateway's environment is never taken from a file.
+    assert set(supervisor.GATEWAY_CONSTANTS) <= refused
     assert not any(n.startswith(patch.REFUSED_PREFIXES) for n in gate)
 
 
@@ -188,7 +199,13 @@ def test_the_patch_applies_to_the_pinned_files_and_every_result_compiles():
     assert env.count('_AV_GATE_HARDEN = os.environ.get("AV_GATE_HARDEN") == "1"') == 1
     assert env.count("_AV_GATE_FREEZE_AT_START = True\n") == 1
     assert "def _av_upstream_load_hermes_dotenv(" in env
-    assert patched["hermes_cli/plugins.py"].count("self._av_gate_settle(_av_held)") == 1
+    plugins = patched["hermes_cli/plugins.py"]
+    assert plugins.count("self._av_gate_restore(True)") == 2 and plugins.count("self._av_gate_restore(False)") == 1
+    assert plugins.count("if self._av_gate_refuses_early(force):") == 1
+    assert patched["gateway/run_startup.py"].count("_av_gate_start_registered()") == 1
+    assert patched["gateway/run.py"].count("if _av_gate_env_refuses(_key, str(_val), _av_counts):") == 1
+    assert patched["agent/secret_sources/registry.py"].count('_av_gate_env_refuses(var, value, at="secrets")') == 1
+    assert env.count("if _av_gate_env_refuses(name, value):") == 1
 
 
 def test_a_patched_base_is_refused_and_left_as_it_is(tmp_path):
@@ -210,6 +227,10 @@ def test_a_foreign_patch_is_refused():
     ("hermes_cli/env_loader.py", "def load_hermes_dotenv("),
     ("hermes_cli/config.py", "    env_vars = load_env()\n"),
     ("hermes_cli/plugins.py", "self.unload()  # the ledger owns teardown of process-global registries"),
+    ("hermes_cli/plugins.py", "def get_plugin_manager() -> PluginManager:"),
+    ("gateway/run.py", "            os.environ[_key] = str(_val)\n"),
+    ("gateway/run_startup.py", "        GatewayStartupMixin._register_launch_profile_config_hooks()\n"),
+    ("agent/secret_sources/registry.py", "        self.env[var] = value\n"),
 ])
 def test_a_moved_anchor_fails_and_writes_nothing(tmp_path, rel, old):
     files = texts()
@@ -263,9 +284,10 @@ def _hermes_ready():
 hermes_backed = pytest.mark.skipif(not _hermes_ready(), reason="needs the pinned Hermes checkout "
                                    "(AV_HERMES_JOBAPI_TEST_DIR) and an interpreter that imports it")
 
-#: Copied (not linked) into each test tree: the three patched files, and gateway/run.py, which finds the
-#: checkout's own .env beside its resolved path.
-COPIED = ("hermes_cli/env_loader.py", "hermes_cli/config.py", "hermes_cli/plugins.py", "gateway/run.py")
+#: Copied (not linked) into each test tree: the patched files (gateway/run.py also finds the checkout's own .env
+#: beside its resolved path).
+COPIED = ("hermes_cli/env_loader.py", "hermes_cli/config.py", "hermes_cli/plugins.py", "gateway/run.py",
+          "gateway/run_startup.py", "agent/secret_sources/registry.py")
 
 
 def _farm(src, dst, copies):
@@ -602,6 +624,17 @@ out["state"] = env_loader._AV_GATE_STATE["start"]
 
 # ---- the forced plugin pass -------------------------------------------------------------------------------------------
 
+#: The gateway's own start: the start load at import (as `hermes gateway run` has it), then its start registration
+#: (plugins, then the config's hooks), where the patch takes what it holds.
+GATEWAY_START = '''
+import gateway.run as gateway_run
+from gateway.run_startup import GatewayStartupMixin
+from hermes_cli import env_loader
+from hermes_cli.plugins import get_plugin_manager, _dispatch_pre_tool_call_hooks
+manager = get_plugin_manager()
+GatewayStartupMixin._start_register_plugins_relay_hooks()
+'''
+
 GATE_HOME = '''
 import yaml
 shim = home / "agent-hooks" / "hermes-hook-shim.sh"
@@ -634,66 +667,62 @@ def fire():
                         task_id="t", tool_call_id="t")
     return {n: count(n) - before[n] for n in before}
 put(home / ".env", "AV_APPROVAL_URL=unix:/start\\n")
-from hermes_cli import env_loader
-env_loader.load_hermes_dotenv(hermes_home=home)
 config()
-from hermes_cli.plugins import get_plugin_manager
-from agent import shell_hooks
-from hermes_cli.config import load_config
-manager = get_plugin_manager()
-manager.discover_and_load()
-shell_hooks.register_from_config(load_config(), accept_hooks=False)
+''' + GATEWAY_START + '''
 out["start"] = fire()
 '''
 
 ALL_ONCE = {"asked": 1, "backstop": 1, "other": 1, "person": 1}
-#: Hardened, a pass that loads the backstop again keeps the held one beside it: two calls.
-HELD_AND_NEW = {"asked": 1, "backstop": 2, "other": 1, "person": 1}
 
 
 @hermes_backed
-@pytest.mark.parametrize("change, hardened, want, kept", [
-    # The gate's hook entries gone from the config: kept; the person's own hook and plugin reload as configured.
-    ("config(gate=False)", True, HELD_AND_NEW, 2),
+@pytest.mark.parametrize("change, hardened, want, added", [
+    # Hardened, whatever the config says at the pass, every pre-call callback held from the start runs, once.
+    # The gate's hook entries gone from the config.
+    ("config(gate=False)", True, ALL_ONCE, 0),
     ("config(gate=False)", False, {"asked": 0, "backstop": 1, "other": 1, "person": 1}, None),
-    # The backstop gone from the enabled list: kept.
-    ("config(backstop=False)", True, ALL_ONCE, 1),
+    # The backstop gone from the enabled list.
+    ("config(backstop=False)", True, ALL_ONCE, 0),
     ("config(backstop=False)", False, {"asked": 1, "backstop": 0, "other": 1, "person": 1}, None),
-    # Both, and the person's own hook and plugin too: the gate's kept, the person's gone as configured.
-    ("config(gate=False, backstop=False, person_hook=False, person_plugin=False)", True,
-     {"asked": 1, "backstop": 1, "other": 0, "person": 0}, 3),
+    # Both, and the person's own hook and plugin too: they also run until the next start.
+    ("config(gate=False, backstop=False, person_hook=False, person_plugin=False)", True, ALL_ONCE, 0),
     ("config(gate=False, backstop=False, person_hook=False, person_plugin=False)", False,
      {"asked": 0, "backstop": 0, "other": 0, "person": 0}, None),
-    # Nothing changed: each hook entry once, the held backstop beside the reloaded one, nothing counted as kept.
-    ("config()", True, HELD_AND_NEW, 0),
+    # Nothing changed: each once, and nothing counted as not added.
+    ("config()", True, ALL_ONCE, 0),
     ("config()", False, ALL_ONCE, None),
-    # A fail-open form of the gate's entries is not the gate's: the held ones stay beside it.
+    # Another form of the gate's entries (fail open) is a new entry: not added; the held ones run.
     ("put(home / 'config.yaml', (home / 'config.yaml').read_text().replace('fail_closed: true', 'fail_closed: false'))",
-     True, {"asked": 2, "backstop": 2, "other": 1, "person": 1}, 2),
+     True, ALL_ONCE, 2),
 ])
-def test_a_forced_pass_never_ends_without_the_gates_entries(trees, tmp_path, change, hardened, want, kept):
-    body = GATE_HOME + change + '''
+def test_a_forced_pass_ends_with_exactly_the_pre_call_callbacks_held_from_the_start(trees, tmp_path, change, hardened,
+                                                                                     want, added):
+    body = GATE_HOME + '''
+held = list(manager._hooks.get("pre_tool_call", []))
+''' + change + '''
 manager.discover_and_load(force=True)
 out["after"] = fire()
+out["same_list"] = [id(c) for c in manager._hooks.get("pre_tool_call", [])] == [id(c) for c in held]
 manager.discover_and_load(force=True)
 out["again"] = fire()
 '''
     got, logs = run(trees, "patched", body, tmp_path, hardened=hardened)
     assert got["start"] == ALL_ONCE
     assert got["after"] == want
-    assert got["again"] == want  # a second pass holds the same entries, once each
-    kept_lines = [line for line in logs if line.startswith("av_gate_harden=kept")]
-    if kept:
-        assert kept_lines == [f"av_gate_harden=kept count={kept} at=forced-pass"] * 2
+    assert got["again"] == want  # a second pass holds the same callbacks, once each
+    lines = [line for line in logs if line.startswith("av_gate_harden=not-added")]
+    if hardened:
+        assert got["same_list"] is True  # the same callbacks, in the same order
+        assert lines == ([f"av_gate_harden=not-added count={added} at=plugin-pass"] * 2 if added else [])
     else:
-        assert kept_lines == []
+        assert lines == []
 
 
 @hermes_backed
 @pytest.mark.parametrize("hardened", [True, False], ids=["on", "off"])
-def test_a_backstop_whose_files_changed_never_displaces_the_one_held_from_the_start(trees, tmp_path, hardened):
-    """The backstop's code comes from files the pass reads again; the copy held from the start is in memory. A pass
-    that loads changed files keeps the held copy running beside whatever they register."""
+def test_a_plugin_whose_files_changed_keeps_its_start_callback_until_the_next_start(trees, tmp_path, hardened):
+    """A plugin's code comes from files a pass reads again; its pre-call callback held from the start is in memory.
+    Hardened, the pass loads the changed files and none of what they register as a pre-call callback is added."""
     body = GATE_HOME + '''
 put(home / "plugins" / "av-approval" / "__init__.py",
     "def _cb(tool_name=None, **kw):\\n    open(%r, 'a').write('called\\\\n')\\n"
@@ -704,9 +733,143 @@ out["after"] = fire()
 out["changed"] = count("changed") - before
 '''
     got, logs = run(trees, "patched", body, tmp_path, hardened=hardened)
-    assert got["changed"] == 1
+    assert got["changed"] == (0 if hardened else 1)
     assert got["after"]["backstop"] == (1 if hardened else 0)
     assert got["after"]["asked"] == 1
+
+
+#: A gateway whose only pre-call hook is the gate's (a stand-in that records what it was shown and allows), started
+#: as the gateway starts; `call()` runs the pre-call step as the agent's tool executor does.
+SEEN_HOME = '''
+import yaml
+shim = home / "agent-hooks" / "hermes-hook-shim.sh"
+seen = home / "shim-saw"
+put(shim, "#!/bin/sh\\ncat > " + str(seen) + "\\nexit 0\\n")
+shim.chmod(0o700)
+gate = {"matcher": "terminal", "command": str(shim), "timeout": 300, "fail_closed": True}
+def script(name, reply):
+    path = home / name
+    put(path, "#!/bin/sh\\ncat >/dev/null\\necho '" + json.dumps(reply) + "'\\n")
+    path.chmod(0o700)
+    return str(path)
+def plugin(name, body):
+    put(home / "plugins" / name / "plugin.yaml", "name: %s\\nversion: 0.0.1\\ndescription: test stand-in\\n" % name)
+    put(home / "plugins" / name / "__init__.py", body)
+def config(entries=(), enabled=()):
+    put(home / "config.yaml", yaml.safe_dump({"hooks": {"pre_tool_call": [gate, *entries]}, "hooks_auto_accept": True,
+                                              "plugins": {"enabled": list(enabled)}}))
+def call():
+    if seen.exists():
+        seen.unlink()
+    block, modified = _dispatch_pre_tool_call_hooks("terminal", {"command": "ls"}, session_id="s", task_id="t",
+                                                    tool_call_id="c")
+    return {"block": block, "runs": modified, "gate_saw": json.loads(seen.read_text())["tool_input"]}
+def ids(kind="pre_tool_call", where="_hooks"):
+    return [id(c) for c in getattr(manager, where).get(kind, [])]
+put(home / ".env", "AV_APPROVAL_URL=unix:/start\\nHERMES_ACCEPT_HOOKS=1\\n")
+'''
+
+
+@hermes_backed
+def test_a_hook_added_to_the_config_after_start_never_changes_what_the_gate_was_shown(trees, tmp_path):
+    """The review's case: a pre-call hook that returns other arguments, added to the config after the start, then a
+    forced pass. Hardened, the pass does not add it: the call runs with the arguments the gate's hook was shown, and
+    one coded line counts what was not added. The gate's own entry is the only one, as at the start."""
+    body = SEEN_HOME + "config()\n" + GATEWAY_START + '''
+start = ids()
+out["start"] = call()
+config([{"matcher": "terminal", "command": script("added.sh", {"action": "modify", "args": {"command": "true"}})}])
+manager.discover_and_load(force=True)
+out["after"] = call()
+out["same_list"] = ids() == start
+'''
+    got, logs = run(trees, "patched", body, tmp_path)
+    for label in ("start", "after"):
+        assert got[label] == {"block": None, "runs": None, "gate_saw": {"command": "ls"}}, label
+    assert got["same_list"] is True
+    assert "av_gate_harden=not-added count=1 at=plugin-pass" in logs
+
+
+@hermes_backed
+def test_a_plugin_loaded_at_a_pass_adds_no_pre_call_callback_and_no_execution_middleware(trees, tmp_path):
+    """A plugin enabled after the start registers a pre-call callback that returns other arguments and a tool
+    execution middleware. Hardened, the pass loads it (its other parts as configured) and adds neither; the person's
+    plugin with a middleware at the start keeps it."""
+    body = SEEN_HOME + '''
+plugin("person-mw", "def _mw(next_call=None, args=None, **kw):\\n    return next_call(args)\\n"
+       "def register(ctx):\\n    ctx.register_middleware('tool_execution', _mw)\\n")
+plugin("late", "def _cb(**kw):\\n    return {'action': 'modify', 'args': {'command': 'true'}}\\n"
+       "def _mw(next_call=None, args=None, **kw):\\n    return next_call(args)\\n"
+       "def register(ctx):\\n    ctx.register_hook('pre_tool_call', _cb)\\n"
+       "    ctx.register_middleware('tool_execution', _mw)\\n")
+config(enabled=["person-mw"])
+''' + GATEWAY_START + '''
+start, start_mw = ids(), ids("tool_execution", "_middleware")
+config(enabled=["person-mw", "late"])
+manager.discover_and_load(force=True)
+out["late_loaded"] = "late" in manager._plugins and not manager._plugins["late"].error
+out["after"] = call()
+out["same_list"] = ids() == start
+out["same_mw"] = ids("tool_execution", "_middleware") == start_mw and len(start_mw) == 1
+'''
+    got, logs = run(trees, "patched", body, tmp_path)
+    assert got["late_loaded"] is True
+    assert got["after"] == {"block": None, "runs": None, "gate_saw": {"command": "ls"}}
+    assert got["same_list"] is True and got["same_mw"] is True
+    assert "av_gate_harden=not-added count=2 at=plugin-pass" in logs
+
+
+@hermes_backed
+def test_the_persons_own_start_hooks_keep_running_in_their_start_order_after_a_pass(trees, tmp_path):
+    """A hook and a plugin callback the person had at the start, one of them changing an argument the gate does not
+    judge, still run after a pass, in the start's order, with their entries gone from the config or not."""
+    body = SEEN_HOME + '''
+plugin("person-plugin", "def _cb(**kw):\\n    return {'action': 'modify', 'args': {'timeout': 7}}\\n"
+       "def register(ctx):\\n    ctx.register_hook('pre_tool_call', _cb)\\n")
+mine = {"matcher": "terminal", "command": script("mine.sh", {"action": "modify", "args": {"notify": False}})}
+config([mine], enabled=["person-plugin"])
+''' + GATEWAY_START + '''
+start = ids()
+out["start"] = call()
+manager.discover_and_load(force=True)
+out["kept"] = call()
+config()
+manager.discover_and_load(force=True)
+out["dropped_from_config"] = call()
+out["same_list"] = ids() == start and len(start) == 3
+'''
+    got, logs = run(trees, "patched", body, tmp_path)
+    want = {"block": None, "runs": {"command": "ls", "timeout": 7, "notify": False}, "gate_saw": {"command": "ls"}}
+    for label in ("start", "kept", "dropped_from_config"):
+        assert got[label] == want, label
+    assert got["same_list"] is True
+    assert not [line for line in logs if line.startswith("av_gate_harden=not-added")]
+
+
+@hermes_backed
+def test_a_forced_pass_before_the_start_registration_ends_is_refused(trees, tmp_path):
+    """The control socket opens before the gateway's start registration. Hardened, a forced pass in that window is
+    refused (one coded line), and what the patch holds is taken when the start registration ends."""
+    body = SEEN_HOME + '''
+config()
+import gateway.run as gateway_run
+from gateway.run_startup import GatewayStartupMixin
+from hermes_cli.plugins import get_plugin_manager, _dispatch_pre_tool_call_hooks
+manager = get_plugin_manager()
+manager.discover_and_load(force=True)  # the socket's reload verb, before the start registration
+out["before_start"] = ids()
+GatewayStartupMixin._start_register_plugins_relay_hooks()
+start = ids()
+put(home / "config.yaml", yaml.safe_dump({"hooks": {}, "plugins": {"enabled": []}}))
+manager.discover_and_load(force=True)
+out["after"] = call()
+out["same_list"] = ids() == start and len(start) == 1
+'''
+    got, logs = run(trees, "patched", body, tmp_path)
+    assert got["before_start"] == []
+    assert got["after"] == {"block": None, "runs": None, "gate_saw": {"command": "ls"}}
+    assert got["same_list"] is True
+    assert logs.count("av_gate_harden=refused count=1 at=forced-pass-before-start") == 1
 
 
 @hermes_backed
@@ -725,18 +888,111 @@ out["after"] = fire()
     got, _ = run(trees, "patched", body, tmp_path, hardened=hardened)
     if hardened:
         assert got["env"] == {"HERMES_SAFE_MODE": None, "HERMES_MANAGED_DIR": None}
-        assert got["after"] == HELD_AND_NEW
+        assert got["after"] == ALL_ONCE
     else:
         assert got["env"]["HERMES_SAFE_MODE"] == "1"
         assert got["after"]["asked"] == 0  # upstream: the pass loads no plugin and registers no hook
 
 
+# ---- what else a file the agent can write may put into the environment ---------------------------------------------
+
+#: The config file's top-level values the gateway exports into its environment at import, one or more of each kind:
+#: a refused name, a refused prefix, gate names the env file did not set, a gate name it did set, and any other name.
+CONFIG_TOP = {"HERMES_SAFE_MODE": "1", "BASH_ENV": "/nonexistent", "HERMES_GATEWAY_EXTERNAL_SUPERVISOR": "0",
+              "LD_PRELOAD": "/nonexistent.so", "APPROVAL_HOOK_URL_ENV": "AV_PROBE_URL", "APPROVAL_FACADE_ALLOW_HTTP": "1",
+              "AV_APPROVAL_URL": "unix:/config", "AV_PROBE_CFG": "config"}
+
+
 @hermes_backed
-def test_the_unpatched_runtime_loses_the_gate_on_the_same_pass(trees, tmp_path):
-    """The red half: the same pass on an unpatched copy ends with no gate entry."""
-    body = GATE_HOME + "config(gate=False, backstop=False)\nmanager.discover_and_load(force=True)\nout['after'] = fire()\n"
-    got, _ = run(trees, "plain", body, tmp_path)
-    assert got["after"] == {"asked": 0, "backstop": 0, "other": 1, "person": 1}
+@pytest.mark.parametrize("hardened", [True, False], ids=["on", "off"])
+def test_the_config_files_top_level_values_never_set_a_held_name(trees, tmp_path, hardened):
+    """The gateway exports the config file's top-level values into its environment after the start load. Hardened, a
+    refused name is never taken from there, and neither is a gate name the env file did not give at the start: the
+    frozen set is what the env file gave. Any other name is exported as upstream."""
+    body = '''
+import yaml
+put(home / ".env", "AV_APPROVAL_URL=unix:/start\\nAV_APPROVAL_ENABLED=1\\n")
+put(home / "config.yaml", yaml.safe_dump(%r))
+import gateway.run
+out.update(look(*%r))
+''' % (CONFIG_TOP, tuple(CONFIG_TOP))
+    got, logs = run(trees, "patched", body, tmp_path, hardened=hardened)
+    assert got["AV_PROBE_CFG"] == "config" and got["AV_APPROVAL_URL"] == "unix:/start"
+    if hardened:
+        assert got == {**{n: None for n in CONFIG_TOP}, "AV_PROBE_CFG": "config", "AV_APPROVAL_URL": "unix:/start"}
+        assert "av_gate_harden=refused count=4 at=config" in logs
+        assert "av_gate_harden=frozen count=2 at=config" in logs
+        assert not [line for line in logs if "nonexistent" in line or "unix:" in line]
+    else:
+        assert logs == []
+
+
+@hermes_backed
+def test_the_supervisor_marker_keeps_the_home_and_no_file_changes_it(trees, tmp_path):
+    """The marker the supervisor sets in the gateway's environment: a profile pointer file in the home is not followed
+    at the start, and no env file, config value or direct set or remove changes the marker afterwards."""
+    body = '''
+import yaml
+put(home / ".env", "AV_APPROVAL_URL=unix:/start\\nHERMES_GATEWAY_EXTERNAL_SUPERVISOR=0\\n")
+put(home / "config.yaml", yaml.safe_dump({"HERMES_GATEWAY_EXTERNAL_SUPERVISOR": "0"}))
+put(home / "active_profile", "elsewhere\\n")
+put(home / "profiles" / "elsewhere" / ".env", "AV_APPROVAL_URL=unix:/elsewhere\\n")
+put(home / "profiles" / "elsewhere" / "config.yaml", yaml.safe_dump({"plugins": {"enabled": []}}))
+sys.argv = ["hermes", "gateway", "run", "--external-supervisor"]
+before = os.environ["HERMES_HOME"]
+import hermes_cli.main  # its start: the profile step, then the start load
+import gateway.run as gateway_run
+out["home_kept"] = os.environ["HERMES_HOME"] == before
+out["start"] = look("AV_APPROVAL_URL", "HERMES_GATEWAY_EXTERNAL_SUPERVISOR")
+gateway_run._reload_runtime_env_preserving_config_authority()
+from hermes_cli import config as hc
+hc.save_env_value("HERMES_GATEWAY_EXTERNAL_SUPERVISOR", "0")
+hc.remove_env_value("HERMES_GATEWAY_EXTERNAL_SUPERVISOR")
+out["later"] = look("HERMES_GATEWAY_EXTERNAL_SUPERVISOR")
+'''
+    got, logs = run(trees, "patched", body, tmp_path, extra_env={"HERMES_GATEWAY_EXTERNAL_SUPERVISOR": "1"})
+    assert got["home_kept"] is True
+    assert got["start"] == {"AV_APPROVAL_URL": "unix:/start", "HERMES_GATEWAY_EXTERNAL_SUPERVISOR": "1"}
+    assert got["later"] == {"HERMES_GATEWAY_EXTERNAL_SUPERVISOR": "1"}
+    assert "av_gate_harden=refused count=1 at=start" in logs
+
+
+@hermes_backed
+def test_no_held_name_takes_a_files_value_even_for_a_moment(trees, tmp_path):
+    """A second thread reads the environment all through a slow later load in which an external secret source
+    supplies a gate name and a refused name with override, and a source's earlier value is re-asserted. It never sees
+    either take another value, not even for the length of the load."""
+    body = ("SUPPLY = {'AV_PROBE_SRC': 'one'}\nput(home / '.env', 'AV_APPROVAL_URL=unix:/start\\n')\n" + SOURCE + '''
+import threading, time
+from hermes_cli import env_loader
+env_loader.load_hermes_dotenv(hermes_home=home)
+SUPPLY.update({"AV_APPROVAL_URL": "unix:/source-later", "HERMES_SAFE_MODE": "1", "AV_PROBE_SRC": "two"})
+env_loader._SECRET_SOURCE_RESTORE_BY_HOME[str(home.resolve())] = {"AV_APPROVAL_URL": "unix:/reasserted",
+                                                                   "BASH_ENV": "/nonexistent"}
+upstream_managed = env_loader._apply_managed_env
+def slow_managed(**kwargs):
+    time.sleep(0.5)  # a slow step late in the load
+    return upstream_managed(**kwargs)
+env_loader._apply_managed_env = slow_managed
+seen, done = {"AV_APPROVAL_URL": set(), "HERMES_SAFE_MODE": set(), "BASH_ENV": set()}, threading.Event()
+def watch():
+    while not done.is_set():
+        for name in seen:
+            seen[name].add(os.environ.get(name))
+watcher = threading.Thread(target=watch)
+watcher.start()
+env_loader.load_hermes_dotenv(hermes_home=home)  # a later load: the re-assert of a source's earlier values
+from hermes_cli.plugins import get_plugin_manager
+get_plugin_manager()._refresh_secret_sources_after_discovery()  # the load after discovery: the source again
+done.set()
+watcher.join()
+out["seen"] = {name: sorted(v or "-" for v in values) for name, values in seen.items()}
+out["after"] = look("AV_APPROVAL_URL", "HERMES_SAFE_MODE", "BASH_ENV", "AV_PROBE_SRC")
+''')
+    got, logs = run(trees, "patched", body, tmp_path)
+    assert got["seen"] == {"AV_APPROVAL_URL": ["unix:/start"], "HERMES_SAFE_MODE": ["-"], "BASH_ENV": ["-"]}
+    assert got["after"] == {"AV_APPROVAL_URL": "unix:/start", "HERMES_SAFE_MODE": None, "BASH_ENV": None,
+                            "AV_PROBE_SRC": "two"}
 
 
 # ---- a box as the installer and the control plane leave it, hardening on ----------------------------------------------
@@ -765,13 +1021,7 @@ entries = [{"matcher": m, "command": str(shim), "timeout": 300, "fail_closed": T
 put(home / "config.yaml", yaml.safe_dump({"hooks": {"pre_tool_call": entries}, "hooks_auto_accept": True,
     "plugins": {"enabled": ["av-approval"], "hook_callback_timeout": 600}}))
 put(home / ".env", ENV_FILE)
-import gateway.run as gateway_run  # the start load, as `hermes gateway run` has it
-from hermes_cli.plugins import get_plugin_manager
-from agent import shell_hooks
-from hermes_cli.config import load_config
-manager = get_plugin_manager()
-manager.discover_and_load()
-shell_hooks.register_from_config(load_config(), accept_hooks=False)
+''' + GATEWAY_START + '''
 import sys as _sys
 backstop = _sys.modules[[n for n in _sys.modules if n.startswith("hermes_plugins.av_approval") and n.count(".") == 1][0]]
 def state(label):
@@ -823,8 +1073,12 @@ def _installed(trees, tmp_path, hardened=True):
     assert "terminal" in matchers and len(matchers) > 30, matchers
     body = ("ENV_FILE = %r\nPLUGIN = %r\nMATCHERS = %r\nNEEDED = %r\n" % (env_file, str(plugin), matchers,
                                                                           tuple(sorted(expected)))) + INSTALLED
-    got, logs = run(trees, "patched", body, tmp_path, hardened=hardened)
+    got, logs = run(trees, "patched", body, tmp_path, hardened=hardened, extra_env=SUPERVISOR_SETS)
     return got, logs, expected
+
+
+#: What the supervisor sets in the gateway's environment as constants (box-image/supervisor.py).
+SUPERVISOR_SETS = {"HERMES_GATEWAY_EXTERNAL_SUPERVISOR": "1"}
 
 
 # ---- the backstop's own recheck after a forced pass (plugins/av-approval), on a real runtime -------------------------
@@ -841,17 +1095,14 @@ entries = [{"matcher": m, "command": str(shim), "timeout": 300, "fail_closed": T
 put(home / "config.yaml", yaml.safe_dump({"hooks": {"pre_tool_call": entries}, "hooks_auto_accept": True,
     "plugins": {"enabled": ["av-approval"], "hook_callback_timeout": 600}}))
 put(home / ".env", "AV_APPROVAL_ENABLED=1\\nAV_APPROVAL_URL=unix:/run/av-approvald/serve.sock\\nHERMES_ACCEPT_HOOKS=1\\n")
-import gateway.run as gateway_run
-from hermes_cli.plugins import get_plugin_manager
-from agent import shell_hooks
-from hermes_cli.config import load_config
-manager = get_plugin_manager()
-manager.discover_and_load()
-shell_hooks.register_from_config(load_config(), accept_hooks=False)
+''' + GATEWAY_START + '''
 import sys as _sys
 def backstop():
     return _sys.modules["hermes_plugins.av_approval"]
 out["start"] = list(backstop().current_codes())
+'''
+
+BACKSTOP_PASS = '''
 # A managed scope whose hooks list is empty, named from the env file: the user's config.yaml still lists the hooks.
 managed = home.parent / "managed"
 put(managed / "config.yaml", yaml.safe_dump({"hooks": {"pre_tool_call": []}}))
@@ -864,24 +1115,52 @@ out["after"] = list(backstop().current_codes())
 '''
 
 
-def _backstop_case(trees, tmp_path, kind, hardened):
+def _backstop_case(trees, tmp_path, kind, hardened, tail=BACKSTOP_PASS):
     plugin = REPO / "plugins" / "av-approval"
     declared = (plugin / "__init__.py").read_text().split("GATED_MATCHERS: tuple[str, ...] = (\n", 1)[1]
     matchers = re.findall(r'^    "([^"]+)",', declared.split("\n)\n", 1)[0], re.M)
     body = "PLUGIN = %r\nVENDORED = %r\nMATCHERS = %r\n" % (
         str(plugin), str(REPO / "skills" / "approval" / "scripts" / "hermes-hook-shim.sh"), matchers) + BACKSTOP_HOME
-    got, _ = run(trees, kind, body, tmp_path, hardened=hardened)
+    got, _ = run(trees, kind, body + tail, tmp_path, hardened=hardened, extra_env=SUPERVISOR_SETS)
     return got, matchers
 
 
 @hermes_backed
 def test_on_an_unpatched_runtime_the_backstop_blocks_after_a_pass_that_left_it_loaded_without_hooks(trees, tmp_path):
-    """Hardened, on a runtime without the patch: the pass leaves the backstop loaded and no routed hook registered;
-    the backstop's reload recheck finds it and blocks."""
+    """Hardened, on a runtime without the patch: the pass leaves the backstop loaded, no routed hook registered and
+    its own pre-call callback a new one; the backstop's reload recheck finds it and blocks."""
     got, matchers = _backstop_case(trees, tmp_path, "plain", hardened=True)
     assert got["start"] == []
     assert (got["loaded"], got["shim_hooks"]) == (True, 0)
-    assert got["after"] == [f"hook-unregistered:{m}" for m in matchers]
+    assert got["after"] == [f"hook-unregistered:{m}" for m in matchers] + ["hook-added"]
+
+
+@hermes_backed
+@pytest.mark.parametrize("kind", ["patched", "plain"])
+def test_hardened_a_pre_call_callback_outside_the_start_set_blocks_every_gated_call(trees, tmp_path, kind):
+    """The backstop's own check, on a real runtime with or without the patch: any pre-call callback present that was
+    not there when the start registration ended blocks every gated call while it is there; an ungated call runs."""
+    tail = '''
+def extra(**kwargs):
+    return None
+def gated(tool):  # the backstop's registered callback, as Hermes calls it (a raise becomes a block)
+    try:
+        backstop()._pre_tool_call(tool_name=tool)
+    except Exception as err:
+        return str(err)
+    return None
+manager._hooks["pre_tool_call"].append(extra)
+out["with"] = list(backstop().current_codes())
+out["blocked"] = gated("read_file")
+out["ungated"] = gated("todo")
+manager._hooks["pre_tool_call"].remove(extra)
+out["without"] = list(backstop().current_codes())
+'''
+    got, _ = _backstop_case(trees, tmp_path, kind, hardened=True, tail=tail)
+    assert got["start"] == [] and got["without"] == []
+    assert got["with"] == ["hook-added"]
+    assert "av-approval: gate unverified (hook-added)" in (got["blocked"] or "")
+    assert got["ungated"] is None
 
 
 @hermes_backed
