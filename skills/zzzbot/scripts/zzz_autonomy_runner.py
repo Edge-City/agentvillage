@@ -1044,7 +1044,10 @@ AGENT_TOOLSET, AGENT_TOOL = "zzz-autonomy-read", "village_skill"
 # to a digest this runner ships (a test holds each to the overlay's own file), so a file the resident's agent wrote or
 # changed (Hermes skill_manage, DM creation nudges), in any folder, is never read. The text is never rendered.
 SKILL_SHIPPED = {
-    "edgeos": ("bfc5985877a0577149de7c04a7f2bca87fde26c79a41958f9cdb64b844e6b69c",),
+    "edgeos": (
+        "bfc5985877a0577149de7c04a7f2bca87fde26c79a41958f9cdb64b844e6b69c",
+        "52999f715e1f5decc44360f4f33cdb747eabe7d1bf132734b938c525179c534a",
+    ),
     "edge-india": ("005c5e9580369540e57fec39b8c962fa987d9462dee6e5837f1a7e10b9eaf70c",),
     "index-network": ("8121b97005019bc3b3399925656e69b541f35a97875006fccdbf482d01934ea4",),
 }
