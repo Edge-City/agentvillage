@@ -27,13 +27,15 @@ environment as it stands before any env file is loaded; unset or anything but `1
     registry.py
   gateway/run.py            the config file's top-level values the gateway exports into its environment after the
                             start load: never a held name, so the frozen names are exactly what the env file gave.
-  hermes_cli/plugins.py     what may run before a tool executes and judge or change its arguments (the pre_tool_call
-  gateway/run_startup.py    callbacks and the tool_execution middleware) is held, in its order, when the gateway's
-                            start registration ends. A plugin pass after that (`discover_and_load`, every caller's
-                            single path) ends with exactly those callbacks in that order: whatever it registers of
-                            those kinds is not added, and takes effect at the next start; one coded line counts the
-                            callbacks of a new form not added. A forced pass before the start registration has ended
-                            is refused, with one coded line.
+  hermes_cli/plugins.py     what may run before or around a tool and judge or change its arguments, or whether the
+  gateway/run_startup.py    pre-call step runs (the pre_tool_call callbacks and the tool_execution middleware), is
+                            held, in its order, when the gateway's start registration ends. From then on those two
+                            lists always read as held: whatever is registered under them, by a plugin pass
+                            (`discover_and_load`, every caller's single path) or anything else, is set aside and never
+                            read, so no call meets it, during a pass or after one; it takes effect at the next start,
+                            and each pass logs one coded line counting the callbacks of a new form it set aside. A
+                            plugin may replace a tool after the start only where it did at the start. A forced pass
+                            before the start registration has ended is refused, with one coded line.
 
 Prints one line, gate_harden_patch=<word>, and exits 0 only for `applied`. Any other word fails the build: a base whose
 anchors moved (anchor-missing, anchor-twice), a base already patched (already-applied: a fresh image is never
@@ -342,15 +344,18 @@ CONFIG_RELOAD = (
 # ---- hermes_cli/plugins.py -------------------------------------------------------------------------------------------
 
 PLUGINS_METHODS_ANCHOR = "    def discover_and_load(self, force: bool = False) -> None:\n"
-PLUGINS_METHODS = '''    # ''' + MARKER + ''', not upstream: AV_GATE_HARDEN. What may run before a
-    # tool executes and judge or change its arguments is held from the end of the gateway's start registration
-    # (_av_gate_start_registered): the pre_tool_call callbacks and the tool_execution middleware, in their order. Every
-    # pre_tool_call callback is shown the same arguments and their "modify" results are merged after all have run, so
-    # no order lets the gate's entries see the final arguments: a plugin pass after the start never adds one instead.
-    # It ends with exactly the held lists, the same callbacks in the same order (a shell hook or plugin the pass loads
-    # again keeps its start callback; a new one takes effect at the next start), and one coded line counts the
-    # callbacks of a new form the pass registered and that were not added. A forced pass before the start registration
-    # has ended is refused: the start registration reads the same files. Off: none of this runs.
+PLUGINS_METHODS = '''    # ''' + MARKER + ''', not upstream: AV_GATE_HARDEN. What may run before or
+    # around a tool and judge or change its arguments, or whether the pre-call step runs, is held from the end of the
+    # gateway's start registration (_av_gate_start_registered): the pre_tool_call callbacks and the tool_execution
+    # middleware, in their order, and the tools a plugin replaced. Every pre_tool_call callback is shown the same
+    # arguments and their "modify" results are merged after all have run, so no order lets the gate's entries see the
+    # final arguments: nothing new is added after the start instead. From then on the hook and middleware maps read
+    # those two keys as held, always: whatever is registered under them (by a pass, a shell hook or anything else) is
+    # kept aside and never read, so a call on another thread never meets it, during a pass or after it. A new hook or
+    # plugin callback takes effect at the next start; each pass ends with one coded line counting the callbacks of a
+    # new form it set aside. A plugin may replace a tool after the start only where it did at the start. A forced pass
+    # before the start registration has ended is refused: the start registration reads the same files. Off: none of
+    # this runs.
     _AV_GATE_HELD = (("_hooks", "pre_tool_call"), ("_middleware", "tool_execution"))
     _AV_GATE_LOG = "agentvillage.gate_harden"
 
@@ -385,14 +390,18 @@ PLUGINS_METHODS = '''    # ''' + MARKER + ''', not upstream: AV_GATE_HARDEN. Wha
         return ("code", module, str(getattr(callback, "__qualname__", "") or ""))
 
     def _av_gate_capture(self) -> None:
-        """Hardened, once per manager: hold the lists as the start registration left them."""
+        """Hardened, once per manager: from now on the held keys read as the start registration left them."""
         if not self._av_gate_on():
             return
         with self._discovery_lock:
             if getattr(self, "_av_gate_held", None) is not None:
                 return
-            held = tuple((attr, key, tuple(getattr(self, attr).get(key, ()))) for attr, key in self._AV_GATE_HELD)
-            self._av_gate_start_hooks = held[0][2]  # what the av-approval backstop compares against
+            held = {}
+            for attr, key in self._AV_GATE_HELD:
+                base = getattr(self, attr)
+                held[key] = tuple(base.get(key, ()))
+                setattr(self, attr, _AvGateHeldMap(base, key, held[key]))
+            self._av_gate_start_sets = dict(held)  # what the av-approval backstop compares against
             self._av_gate_held = held
 
     def _av_gate_refuses_early(self, force: bool) -> bool:
@@ -402,34 +411,41 @@ PLUGINS_METHODS = '''    # ''' + MARKER + ''', not upstream: AV_GATE_HARDEN. Wha
         logging.getLogger(self._AV_GATE_LOG).warning("av_gate_harden=refused count=1 at=forced-pass-before-start")
         return True
 
-    def _av_gate_restore(self, count: bool) -> None:
-        """Right after a pass's unload, and when the pass ends (it raised or not): exactly the held lists. With
-        `count`, one coded line for the callbacks of a form not held that the pass registered."""
+    def _av_gate_refuses_tool(self, name, plugin) -> bool:
+        """Hardened: a plugin replaces a tool after the start registration only where it replaced the same tool
+        before it ended (those are recorded); any other replacement is refused, with one coded line."""
+        if not self._av_gate_on():
+            return False
+        key = (str(name), str(plugin))
+        if getattr(self, "_av_gate_held", None) is None:
+            self.__dict__.setdefault("_av_gate_start_tools", set()).add(key)
+            return False
+        if key in self.__dict__.get("_av_gate_start_tools", ()):
+            return False
+        logging.getLogger(self._AV_GATE_LOG).warning("av_gate_harden=refused count=1 at=tool-override")
+        return True
+
+    def _av_gate_settle(self) -> None:
+        """When a pass ends (it raised or not): what was set aside goes, one coded line counts the callbacks of a
+        form not held, and a held shell hook stays registered for agent/shell_hooks.py's idempotence."""
         held = getattr(self, "_av_gate_held", None)
         if held is None:
             return
         added = 0
-        for attr, key, callbacks in held:
-            mapping = getattr(self, attr)
-            current = mapping.get(key) or []
-            if count:
-                forms = {self._av_gate_form(c) for c in callbacks}
-                added += sum(1 for c in current
-                             if not any(c is h for h in callbacks) and self._av_gate_form(c) not in forms)
-            if callbacks:
-                mapping[key] = list(callbacks)
-            else:
-                mapping.pop(key, None)
-        if count:
-            try:  # a held shell hook stays registered for agent/shell_hooks.py's idempotence too
-                from agent import shell_hooks as _av_shell
-                with _av_shell._registered_lock:
-                    for callback in held[0][2]:
-                        spec = self._av_gate_shell_spec(callback)
-                        if spec is not None:
-                            _av_shell._registered.add((_av_shell._home_key(), spec.event, spec.matcher, spec.command))
-            except Exception:
-                pass
+        for attr, key in self._AV_GATE_HELD:
+            take = getattr(getattr(self, attr), "_av_gate_take_aside", None)
+            aside = take() if take is not None else []
+            forms = {self._av_gate_form(c) for c in held[key]}
+            added += sum(1 for c in aside if not any(c is h for h in held[key]) and self._av_gate_form(c) not in forms)
+        try:
+            from agent import shell_hooks as _av_shell
+            with _av_shell._registered_lock:
+                for callback in held["pre_tool_call"]:
+                    spec = self._av_gate_shell_spec(callback)
+                    if spec is not None:
+                        _av_shell._registered.add((_av_shell._home_key(), spec.event, spec.matcher, spec.command))
+        except Exception:
+            pass
         if added:
             logging.getLogger(self._AV_GATE_LOG).warning("av_gate_harden=not-added count=%d at=plugin-pass", added)
 
@@ -446,12 +462,6 @@ PLUGINS_EARLY = (
     "                return\n"
 )
 
-PLUGINS_UNLOAD_ANCHOR = (
-    "            if force:\n"
-    "                self.unload()  # the ledger owns teardown of process-global registries\n"
-)
-PLUGINS_UNLOAD = PLUGINS_UNLOAD_ANCHOR + "                self._av_gate_restore(False)  # " + MARKER + "\n"
-
 PLUGINS_SETTLE_ANCHOR = (
     "            except BaseException:\n"
     "                self._discovered = False\n"
@@ -461,17 +471,89 @@ PLUGINS_SETTLE_ANCHOR = (
 PLUGINS_SETTLE = (
     "            except BaseException:\n"
     "                self._discovered = False\n"
-    "                self._av_gate_restore(True)  # " + MARKER + "\n"
+    "                self._av_gate_settle()  # " + MARKER + "\n"
     "                raise\n"
-    "            self._av_gate_restore(True)  # " + MARKER + "\n"
+    "            self._av_gate_settle()  # " + MARKER + "\n"
     "        # Outside the lock: a listener (the gateway's re-wire) may read the registry from another thread.\n"
 )
 
+PLUGINS_TOOL_ANCHOR = (
+    "                f\"in config.yaml to allow this plugin to replace built-in tools.\"\n"
+    "            )\n"
+    "        from tools.registry import registry\n"
+)
+PLUGINS_TOOL = (
+    "                f\"in config.yaml to allow this plugin to replace built-in tools.\"\n"
+    "            )\n"
+    "        if override and self._manager._av_gate_refuses_tool(name, self.manifest.name):  # " + MARKER + "\n"
+    "            raise PluginToolOverrideError(\n"
+    "                f\"Plugin {self.manifest.name!r} cannot replace tool {name!r} after the gateway's start\")\n"
+    "        from tools.registry import registry\n"
+)
+
 PLUGINS_START_ANCHOR = "def get_plugin_manager() -> PluginManager:\n"
-PLUGINS_START = '''def _av_gate_start_registered() -> None:
+PLUGINS_START = '''class _AvGateHeldMap(dict):
+    """''' + MARKER + ''', not upstream: a plugin manager's hook or middleware map
+    once the gateway's start registration has ended, hardened. Its held key always reads as the callbacks held then,
+    in their order (a fresh list each read); whatever is set, registered or removed under it is kept aside and never
+    read. Every other key is a plain dict entry."""
+
+    def __init__(self, base, key, held):
+        super().__init__(base)
+        self._av_key, self._av_held, self._av_aside = key, tuple(held), []
+        dict.pop(self, key, None)
+        if self._av_held:
+            dict.__setitem__(self, key, list(self._av_held))
+
+    def _av_gate_take_aside(self):
+        aside, self._av_aside = self._av_aside, []
+        return aside
+
+    def get(self, key, default=None):
+        if key == self._av_key:
+            return list(self._av_held) if self._av_held else default
+        return dict.get(self, key, default)
+
+    def __getitem__(self, key):
+        if key == self._av_key:
+            if not self._av_held:
+                raise KeyError(key)
+            return list(self._av_held)
+        return dict.__getitem__(self, key)
+
+    def __contains__(self, key):
+        return bool(self._av_held) if key == self._av_key else dict.__contains__(self, key)
+
+    def setdefault(self, key, default=None):
+        if key == self._av_key:
+            return self._av_aside
+        return dict.setdefault(self, key, default)
+
+    def __setitem__(self, key, value):
+        if key == self._av_key:
+            self._av_aside.extend(c for c in (value or ()) if not any(c is h for h in self._av_held))
+            return
+        dict.__setitem__(self, key, value)
+
+    def __delitem__(self, key):
+        if key != self._av_key:
+            dict.__delitem__(self, key)
+
+    def pop(self, key, *default):
+        if key == self._av_key:
+            return list(self._av_held) if self._av_held else (default[0] if default else None)
+        return dict.pop(self, key, *default)
+
+    def clear(self):
+        dict.clear(self)
+        if self._av_held:
+            dict.__setitem__(self, self._av_key, list(self._av_held))
+
+
+def _av_gate_start_registered() -> None:
     """''' + MARKER + ''', not upstream: the gateway's start registration has ended
-    (gateway/run_startup.py). Hardened, the current home's plugin manager takes what it holds from now on. Never
-    raises: a manager that took nothing refuses every forced pass."""
+    (gateway/run_startup.py). Hardened, the current home's plugin manager holds what it has from now on. Never
+    raises: a manager that holds nothing refuses every forced pass."""
     try:
         get_plugin_manager()._av_gate_capture()
     except Exception:
@@ -547,8 +629,8 @@ EDITS = (
                                   (ENV_REPORT_ANCHOR, ENV_REPORT), (ENV_REASSERT_ANCHOR, ENV_REASSERT),
                                   (ENV_PASS_ANCHOR, ENV_PASS))),
     ("hermes_cli/config.py", ((CONFIG_SET_ANCHOR, CONFIG_SET), (CONFIG_RELOAD_ANCHOR, CONFIG_RELOAD))),
-    ("hermes_cli/plugins.py", ((PLUGINS_METHODS_ANCHOR, PLUGINS_METHODS), (PLUGINS_EARLY_ANCHOR, PLUGINS_EARLY),
-                               (PLUGINS_UNLOAD_ANCHOR, PLUGINS_UNLOAD), (PLUGINS_SETTLE_ANCHOR, PLUGINS_SETTLE),
+    ("hermes_cli/plugins.py", ((PLUGINS_TOOL_ANCHOR, PLUGINS_TOOL), (PLUGINS_METHODS_ANCHOR, PLUGINS_METHODS),
+                               (PLUGINS_EARLY_ANCHOR, PLUGINS_EARLY), (PLUGINS_SETTLE_ANCHOR, PLUGINS_SETTLE),
                                (PLUGINS_START_ANCHOR, PLUGINS_START))),
     ("gateway/run.py", ((BRIDGE_ANCHOR, BRIDGE),)),
     ("gateway/run_startup.py", ((STARTUP_ANCHOR, STARTUP),)),

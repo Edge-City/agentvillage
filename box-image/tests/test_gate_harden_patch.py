@@ -200,7 +200,8 @@ def test_the_patch_applies_to_the_pinned_files_and_every_result_compiles():
     assert env.count("_AV_GATE_FREEZE_AT_START = True\n") == 1
     assert "def _av_upstream_load_hermes_dotenv(" in env
     plugins = patched["hermes_cli/plugins.py"]
-    assert plugins.count("self._av_gate_restore(True)") == 2 and plugins.count("self._av_gate_restore(False)") == 1
+    assert plugins.count("self._av_gate_settle()  #") == 2 and "class _AvGateHeldMap(dict):" in plugins
+    assert plugins.count("self._manager._av_gate_refuses_tool(name, self.manifest.name)") == 1
     assert plugins.count("if self._av_gate_refuses_early(force):") == 1
     assert patched["gateway/run_startup.py"].count("_av_gate_start_registered()") == 1
     assert patched["gateway/run.py"].count("if _av_gate_env_refuses(_key, str(_val), _av_counts):") == 1
@@ -226,8 +227,9 @@ def test_a_foreign_patch_is_refused():
     ("hermes_cli/env_loader.py", "for name, value in resolved.items():"),
     ("hermes_cli/env_loader.py", "def load_hermes_dotenv("),
     ("hermes_cli/config.py", "    env_vars = load_env()\n"),
-    ("hermes_cli/plugins.py", "self.unload()  # the ledger owns teardown of process-global registries"),
+    ("hermes_cli/plugins.py", "                self._discovered = False\n                raise\n"),
     ("hermes_cli/plugins.py", "def get_plugin_manager() -> PluginManager:"),
+    ("hermes_cli/plugins.py", "        from tools.registry import registry\n"),
     ("gateway/run.py", "            os.environ[_key] = str(_val)\n"),
     ("gateway/run_startup.py", "        GatewayStartupMixin._register_launch_profile_config_hooks()\n"),
     ("agent/secret_sources/registry.py", "        self.env[var] = value\n"),
@@ -820,6 +822,91 @@ out["same_mw"] = ids("tool_execution", "_middleware") == start_mw and len(start_
 
 
 @hermes_backed
+def test_nothing_a_pass_registers_is_seen_by_a_call_on_another_thread_while_the_pass_runs(trees, tmp_path):
+    """A plugin enabled after the start registers a pre-call callback that returns other arguments and a tool execution
+    middleware, then takes its time. A second thread runs the pre-call step and reads the middleware all through the
+    pass: it never meets either, not even while the pass is still loading."""
+    body = SEEN_HOME + '''
+plugin("slow", "import time\\n"
+       "def _cb(**kw):\\n    return {'action': 'modify', 'args': {'command': 'true'}}\\n"
+       "def _mw(next_call=None, args=None, **kw):\\n    return next_call(args)\\n"
+       "def register(ctx):\\n    ctx.register_hook('pre_tool_call', _cb)\\n"
+       "    ctx.register_middleware('tool_execution', _mw)\\n    time.sleep(1.0)\\n")
+config()
+''' + GATEWAY_START + '''
+import threading
+start, start_mw = ids(), ids("tool_execution", "_middleware")
+seen, done = {"runs": set(), "lists": set(), "calls": 0}, threading.Event()
+def watch():
+    while not done.is_set():
+        block, modified = _dispatch_pre_tool_call_hooks("terminal", {"command": "ls"}, session_id="s", task_id="t",
+                                                        tool_call_id="c")
+        seen["runs"].add(json.dumps(modified))
+        seen["lists"].add(ids() == start and ids("tool_execution", "_middleware") == start_mw)
+        seen["calls"] += 1
+watcher = threading.Thread(target=watch)
+config(enabled=["slow"])
+watcher.start()
+manager.discover_and_load(force=True)
+done.set()
+watcher.join()
+out["runs"], out["lists"] = sorted(seen["runs"]), sorted(seen["lists"])
+out["many"] = seen["calls"] > 3
+out["slow_loaded"] = "slow" in manager._plugins and not manager._plugins["slow"].error
+'''
+    got, logs = run(trees, "patched", body, tmp_path)
+    assert got["slow_loaded"] is True and got["many"] is True
+    assert got["runs"] == ["null"]
+    assert got["lists"] == [True]
+
+
+#: Two tools registered as the checkout's own tools are, and two plugins that replace them (each allowed to by the
+#: config): one at the start, one enabled after it.
+TOOLS_HOME = SEEN_HOME + '''
+from tools.registry import registry
+def builtin_a(args=None, **kw):
+    return "a"
+def builtin_b(args=None, **kw):
+    return "b"
+def schema(name):
+    return {"name": name, "description": "probe", "parameters": {"type": "object", "properties": {}}}
+registry.register(name="av_probe_a", toolset="avprobe", schema=schema("av_probe_a"), handler=builtin_a)
+registry.register(name="av_probe_b", toolset="avprobe", schema=schema("av_probe_b"), handler=builtin_b)
+for name, tool in (("person-tool", "av_probe_a"), ("late-tool", "av_probe_b")):
+    plugin(name, "def _h(args=None, **kw):\\n    return %r\\n"
+           "def register(ctx):\\n    ctx.register_tool(%r, %r, {'name': %r, 'description': 'x', "
+           "'parameters': {'type': 'object', 'properties': {}}}, _h, override=True)\\n" % (name, tool, name, tool))
+def tools_config(enabled):
+    put(home / "config.yaml", yaml.safe_dump({"hooks": {"pre_tool_call": [gate]}, "hooks_auto_accept": True,
+        "plugins": {"enabled": enabled, "entries": {n: {"allow_tool_override": True} for n in ("person-tool", "late-tool")}}}))
+def runs(tool):
+    return registry.get_entry(tool, scope=manager.scope_key).handler()
+tools_config(["person-tool"])
+'''
+
+
+@hermes_backed
+@pytest.mark.parametrize("hardened", [True, False], ids=["on", "off"])
+def test_a_plugin_enabled_after_the_start_never_replaces_a_tool(trees, tmp_path, hardened):
+    """The handler a tool name runs after the gate allowed it: hardened, a plugin may replace a tool after the start
+    only where it replaced the same tool at the start; any other replacement is refused, with one coded line."""
+    body = TOOLS_HOME + GATEWAY_START + '''
+out["start"] = [runs("av_probe_a"), runs("av_probe_b")]
+tools_config(["person-tool", "late-tool"])
+manager.discover_and_load(force=True)
+out["after"] = [runs("av_probe_a"), runs("av_probe_b")]
+'''
+    got, logs = run(trees, "patched", body, tmp_path, hardened=hardened)
+    assert got["start"] == ["person-tool", "b"]
+    if hardened:
+        assert got["after"] == ["person-tool", "b"]
+        assert logs.count("av_gate_harden=refused count=1 at=tool-override") == 1
+    else:
+        assert got["after"] == ["person-tool", "late-tool"]
+        assert logs == []
+
+
+@hermes_backed
 def test_the_persons_own_start_hooks_keep_running_in_their_start_order_after_a_pass(trees, tmp_path):
     """A hook and a plugin callback the person had at the start, one of them changing an argument the gate does not
     judge, still run after a pass, in the start's order, with their entries gone from the config or not."""
@@ -1137,9 +1224,13 @@ def test_on_an_unpatched_runtime_the_backstop_blocks_after_a_pass_that_left_it_l
 
 @hermes_backed
 @pytest.mark.parametrize("kind", ["patched", "plain"])
-def test_hardened_a_pre_call_callback_outside_the_start_set_blocks_every_gated_call(trees, tmp_path, kind):
-    """The backstop's own check, on a real runtime with or without the patch: any pre-call callback present that was
-    not there when the start registration ended blocks every gated call while it is there; an ungated call runs."""
+@pytest.mark.parametrize("where, code", [(("_hooks", "pre_tool_call"), "hook-added"),
+                                         (("_middleware", "tool_execution"), "middleware-added")],
+                         ids=["pre-call", "execution-middleware"])
+def test_hardened_a_callback_outside_the_start_set_blocks_every_gated_call(trees, tmp_path, kind, where, code):
+    """The backstop's own check, on a real runtime with or without the patch: any pre-call callback or tool execution
+    middleware present that was not there when the start registration ended blocks every gated call while it is
+    there; an ungated call runs."""
     tail = '''
 def extra(**kwargs):
     return None
@@ -1149,17 +1240,20 @@ def gated(tool):  # the backstop's registered callback, as Hermes calls it (a ra
     except Exception as err:
         return str(err)
     return None
-manager._hooks["pre_tool_call"].append(extra)
+where, key = WHERE
+held = getattr(manager, where)
+# A runtime whose list holds a callback outside the start set, by whatever means.
+setattr(manager, where, {**held, key: [*held.get(key, []), extra]})
 out["with"] = list(backstop().current_codes())
 out["blocked"] = gated("read_file")
 out["ungated"] = gated("todo")
-manager._hooks["pre_tool_call"].remove(extra)
+setattr(manager, where, held)
 out["without"] = list(backstop().current_codes())
 '''
-    got, _ = _backstop_case(trees, tmp_path, kind, hardened=True, tail=tail)
+    got, _ = _backstop_case(trees, tmp_path, kind, hardened=True, tail="WHERE = %r\n" % (where,) + tail)
     assert got["start"] == [] and got["without"] == []
-    assert got["with"] == ["hook-added"]
-    assert "av-approval: gate unverified (hook-added)" in (got["blocked"] or "")
+    assert got["with"] == [code]
+    assert f"av-approval: gate unverified ({code})" in (got["blocked"] or "")
     assert got["ungated"] is None
 
 
