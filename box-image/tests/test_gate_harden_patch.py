@@ -774,8 +774,9 @@ put(home / ".env", "AV_APPROVAL_URL=unix:/start\\nHERMES_ACCEPT_HOOKS=1\\n")
 
 @hermes_backed
 def test_a_hook_added_to_the_config_after_start_never_changes_what_the_gate_was_shown(trees, tmp_path):
-    """A pre-call hook that returns other arguments, added to the config after the start, then a forced pass. Hardened, the pass does not add it: the call runs with the arguments the gate's hook was shown, and
-    one coded line counts what was not added. The gate's own entry is the only one, as at the start."""
+    """A pre-call hook that returns other arguments, added to the config after the start, then a forced pass.
+    Hardened, the pass does not add it: the call runs with the arguments the gate's hook was shown, and one coded line
+    counts what was not added. The gate's own entry is the only one, as at the start."""
     body = SEEN_HOME + "config()\n" + GATEWAY_START + '''
 start = ids()
 out["start"] = call()
