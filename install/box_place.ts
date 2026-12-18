@@ -54,8 +54,8 @@ export const boxNameInvalidLine = (e: BoxNameInvalid): string => `agentvillage-i
  * Each place the staged AGENTS.md names the community or gives the agent's default name, as one exact phrase of the
  * shipped file (box_place.test.ts holds each to exactly one occurrence). Not here, on purpose: the context tags
  * header `[Context tags, kept in the Agent Village app]` (a literal the control plane writes into USER.md and the
- * plugins match), `Edge — knowledge sync` (a job's name), "an Edge moment" and every "Edge City" (the event, not the
- * agent).
+ * plugins match), `Edge — knowledge sync` (a job's name), "an Edge moment" and "Edge City" as the event (not the
+ * agent; the app the resident uses is AGENTS_APP_PHRASES below).
  */
 export const AGENTS_PHRASES: ReadonlyArray<(c: string, a: string) => string> = [
   (c, a) => `You are **${a}** (or the name gate's name for you), personal agent to one resident of **${c}**, the only community in scope`,
@@ -68,6 +68,18 @@ export const AGENTS_PHRASES: ReadonlyArray<(c: string, a: string) => string> = [
   (c) => `- **Mosaic** — ${c}'s page to build your profile`,
 ];
 
+/**
+ * A place the staged AGENTS.md names the app the resident uses as "the Edge City app": for a box given a community
+ * name it is that community's app. Replaced only then (today's words do not come from the default names). The same
+ * three words in the name gate's quoted example of a product name ("Edge City India", "the Edge City app") stay.
+ */
+export const AGENTS_APP_PHRASES: ReadonlyArray<Phrase & { uses: "community" }> = [
+  {
+    today: "their about-me lines from the Edge City app, read by the name gate above.", uses: "community",
+    placed: (c) => `their about-me lines from the ${c} app, read by the name gate above.`,
+  },
+];
+
 /** The start of the Mosaic line, left out whole for a community with no EdgeOS features. */
 export const AGENTS_MOSAIC_LINE = "- **Mosaic** — ";
 
@@ -76,9 +88,10 @@ export const AGENTS_MOSAIC_LINE = "- **Mosaic** — ";
  * community has no EdgeOS features, without the Mosaic line. With no names and the features on: `text` unchanged.
  */
 export function placeAgentsMd(text: string, names: BoxNames, featuresOff: boolean): string {
-  let out = placePhrases(text, AGENTS_PHRASES.map((phrase) => ({
-    today: phrase(DEFAULT_COMMUNITY_NAME, DEFAULT_AGENT_NAME), placed: phrase,
-  })), names);
+  let out = placePhrases(text, [
+    ...AGENTS_PHRASES.map((phrase) => ({ today: phrase(DEFAULT_COMMUNITY_NAME, DEFAULT_AGENT_NAME), placed: phrase })),
+    ...AGENTS_APP_PHRASES,
+  ], names);
   if (featuresOff) out = out.split("\n").filter((line) => !line.startsWith(AGENTS_MOSAIC_LINE)).join("\n");
   return out;
 }
@@ -138,6 +151,19 @@ export const STAGED_PHRASES: Readonly<Record<string, ReadonlyArray<StagedPhrase>
     },
   ],
   "skills/agent-profile/SKILL.md": [
+    // "The Edge City app" here is the app the resident uses: a named community's own, so only when that name was given.
+    {
+      line: 3, today: "what they wrote about themselves in the Edge City app.", uses: "community",
+      placed: (c) => `what they wrote about themselves in the ${c} app.`,
+    },
+    {
+      line: 11, today: "In the Edge City app the resident can give you a nickname", uses: "community",
+      placed: (c) => `In the ${c} app the resident can give you a nickname`,
+    },
+    {
+      line: 38, today: "say they can do it in the Edge City app,", uses: "community",
+      placed: (c) => `say they can do it in the ${c} app,`,
+    },
     { line: 29, today: "could not be read, you are Edge. The name", placed: (_c, a) => `could not be read, you are ${a}. The name` },
     { line: 45, today: "Carry on as Edge with what you already know.", placed: (_c, a) => `Carry on as ${a} with what you already know.` },
   ],

@@ -85,7 +85,7 @@ test("each phrase occurs exactly once in its shipped file and starts on its line
       expect(lines[p.line - 1]).toContain(p.today.split("\n")[0]!);
     }
   }
-  expect(phrases).toBe(13);
+  expect(phrases).toBe(16);
 });
 
 test("a phrase gives today's words back for today's names, unless it is a rephrase that waits for its name", () => {
@@ -129,10 +129,13 @@ test("names: each phrase with the names, and nothing else in the file changed", 
       expect({ key, gone: count(placed, p.today) }).toEqual({ key, gone: 0 });
       expect({ key, there: count(placed, p.placed(COMMUNITY, AGENT)) }).toEqual({ key, there: 1 });
     }
-    // Untouched: Edge City and its places, the app's address, the context tags header, a job's name.
+    // Untouched: Edge City and its places, the app's address, the context tags header, a job's name. The one
+    // "Edge City" that moves is "the Edge City app" where a phrase names it as the app the resident uses.
     for (const literal of ["Edge City", "Edge Esmeralda", "https://agents.edgecity.live", "[Context tags, kept in the Agent Village app]", "Edge — knowledge sync"]) {
-      expect({ key, literal, n: count(placed, literal) }).toEqual({ key, literal, n: count(before, literal) });
+      const moved = literal === "Edge City" ? list.filter((p) => p.today.includes("the Edge City app")).length : 0;
+      expect({ key, literal, n: count(placed, literal) }).toEqual({ key, literal, n: count(before, literal) - moved });
     }
+    expect({ key, apps: list.filter((p) => p.today.includes("Edge City")).every((p) => p.uses === "community" && p.today.includes("the Edge City app")) }).toEqual({ key, apps: true });
     // Every line outside the phrases is as shipped.
     const strip = (text: string, phrases: string[]) => phrases.reduce((t, ph) => t.split(ph).join("\u0000"), text);
     expect(strip(placed, list.map((p) => p.placed(COMMUNITY, AGENT)))).toBe(strip(before, list.map((p) => p.today)));
