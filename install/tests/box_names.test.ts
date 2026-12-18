@@ -84,7 +84,7 @@ const shipped = () => readFileSync(SHIPPED_AGENTS, "utf8");
 
 test("names that pass: any script, the five punctuation marks, single spaces, 60 characters", () => {
   for (const ok of [COMMUNITY, AGENT, JAPANESE, "Ōtautahi", "Café Société", "Saint-Élie", "O'Brien’s Place", "No. 9 Village",
-    "Ivy·Hall", "Arts & Letters", "मुंबई", "Ελλάδα", "a", "x".repeat(NAME_MAX), "  trimmed  "]) {
+    "Ivy·Hall", "Arts & Letters", "मुंबई", "Ελλάδα", "a", "x".repeat(NAME_MAX), "二〇二七", "Ⅻ Hall", "②"]) {
     expect({ ok, problem: nameProblem(ok) }).toEqual({ ok, problem: null });
   }
 });
@@ -96,20 +96,42 @@ test("names the check refuses: every forbidden character class, length, spacing,
     expect({ c, problem: nameProblem(`Harbor${c}Commons`) }).toEqual({ c, problem: "character" });
   }
   expect(nameProblem("")).toBe("empty");
-  expect(nameProblem("   ")).toBe("empty");
+  // Outer whitespace is refused by the check; the installer trims outer spaces before it asks (trimName).
+  for (const outer of ["   ", " x", "x ", "  trimmed  ", "\tx", "x\n"]) {
+    expect({ outer, problem: nameProblem(outer) }).toEqual({ outer, problem: "outer_space" });
+  }
   expect(nameProblem("x".repeat(NAME_MAX + 1))).toBe("too_long");
   expect(nameProblem("海".repeat(NAME_MAX + 1))).toBe("too_long");
   expect(nameProblem("Harbor  Commons")).toBe("double_space");
-  // Only the five punctuation marks: not the Japanese middle dot (U+30FB), not a letter-number like 〇 (U+3007).
+  // Only the five punctuation marks: not the Japanese middle dot (U+30FB).
   expect(nameProblem("海辺の村・みなと")).toBe("character");
-  expect(nameProblem("二〇二七")).toBe("character");
   expect(nameProblem(7)).toBe("not_text");
-  // The first character is a letter or a digit of any script: never punctuation, a mark or a switch.
+  // The first character is a letter or a number of any script: never punctuation, a mark or a switch.
   for (const first of ["-wipe-user", "--wipe-user", "'Harbor", "’Harbor", ".Harbor", "·Harbor", "&Harbor", "\u0301Harbor"]) {
     expect({ first, problem: nameProblem(first) }).toEqual({ first, problem: "first_character" });
   }
-  for (const first of ["9 Harbor", "海辺", "Éle", "٣ Palms"]) expect({ first, problem: nameProblem(first) }).toEqual({ first, problem: null });
+  for (const first of ["9 Harbor", "海辺", "Éle", "٣ Palms", "〇〇", "Ⅳ", "①"]) expect({ first, problem: nameProblem(first) }).toEqual({ first, problem: null });
 });
+
+// The same vectors are held against the control plane's installer-names rule (validName): a name it boots with must
+// install here, and a name it refuses must be refused here. Change both lists together.
+const PARITY_ACCEPTED = ["Example Community", "千葉工業大学", "〇〇大学", "ⅣLab", "①班", "Kai", "O'Neil & Co."];
+const PARITY_REFUSED = ["A\u30FBB", "-x", "--wipe-user", ".x", " x", "a  b", "a/b", "a`b", "", "x".repeat(61)];
+
+test("parity with the control plane's rule: the fixed vector list", () => {
+  expect(NAME_MAX).toBe(60);
+  for (const name of PARITY_ACCEPTED) expect({ name, ok: nameProblem(name) === null }).toEqual({ name, ok: true });
+  for (const name of PARITY_REFUSED) expect({ name, ok: nameProblem(name) === null }).toEqual({ name, ok: false });
+});
+
+test("parity at the installer: each accepted vector installs and is recorded as given", () => {
+  for (const name of PARITY_ACCEPTED) {
+    const home = temp("box-parity-");
+    const run = install(home, [`--community-name=${name}`, `--agent-name=${name}`]);
+    expect({ name, code: run.code, stderr: run.stderr.includes("_invalid=") }).toEqual({ name, code: 0, stderr: false });
+    expect(recordedNames(home)).toEqual({ community: name, agent: name });
+  }
+}, 180_000);
 
 test("every refused class stops the install before anything is staged, without printing the value", () => {
   // The supported form is one argument, --community-name=<value>; the cases below use it, then the split form.

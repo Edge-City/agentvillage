@@ -25,8 +25,8 @@ export interface BoxNames {
 
 export class BoxNameInvalid extends Error {
   constructor(readonly field: "community_name" | "agent_name", readonly problem: NameProblem) {
-    super(`${field} is not a name a box may be given (${problem}): 1 to 60 characters, a letter or digit first, then `
-      + "letters, marks, digits, single spaces and - ' ’ . · &");
+    super(`${field} is not a name a box may be given (${problem}): 1 to 60 characters, a letter or number first, then `
+      + "letters, marks, numbers, single spaces and - ' ’ . · &");
   }
 }
 
@@ -35,9 +35,10 @@ export function boxNamesFromArgs(): BoxNames {
   const read = (flag: string, field: "community_name" | "agent_name"): string | null => {
     const raw = readFlag(flag);
     if (raw === undefined) return null;
-    const problem = nameProblem(raw);
+    const name = trimName(raw);
+    const problem = nameProblem(name);
     if (problem) throw new BoxNameInvalid(field, problem);
-    return trimName(raw);
+    return name;
   };
   return { community: read(COMMUNITY_NAME_FLAG, "community_name"), agent: read(AGENT_NAME_FLAG, "agent_name") };
 }

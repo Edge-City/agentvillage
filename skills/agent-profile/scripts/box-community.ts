@@ -21,29 +21,39 @@ export const NAME_MAX = 60;
 export const INSTALL_STATUS_FILE = join("av-events", "install-status.json");
 
 /**
- * The first character a letter or a digit (nameProblem); then letters, marks and digits of any script, the space, and
- * five punctuation marks: hyphen, apostrophe (straight or
- * curly), period, middle dot, ampersand. Nothing else: no markup (`* _ [ ] ( ) < > \` # |`), no path or link
- * (`\ / :`), no quote or template (`" $ { }`), no control character or line break.
+ * The first character a letter or a number of any script (FIRST); then letters, marks and numbers of any script, the
+ * space, and five punctuation marks: hyphen, apostrophe (straight or curly), period, middle dot, ampersand (ALLOWED).
+ * Nothing else: no markup (`* _ [ ] ( ) < > \` # |`), no path or link (`\ / :`), no quote or template (`" $ { }`), no
+ * control character or line break.
+ *
+ * FIRST and ALLOWED, the 60-character bound, the refusal of outer whitespace and of a doubled space must stay
+ * character for character the same as the control plane's installer-names rule (control-plane/src/installer-names.js
+ * FIRST, ALLOWED, validName): a name it boots with and passes as `--community-name=<value>` must install here.
+ * tests/box_names.test.ts holds both sides to one vector list.
  */
-const ALLOWED = /^[\p{L}\p{M}\p{Nd} \-'’.·&]+$/u;
+const FIRST = /^[\p{L}\p{N}]/u;
+const ALLOWED = /^[\p{L}\p{M}\p{N} \-'’.·&]+$/u;
 
-export type NameProblem = "not_text" | "empty" | "too_long" | "first_character" | "character" | "double_space";
+export type NameProblem =
+  "not_text" | "outer_space" | "empty" | "too_long" | "first_character" | "character" | "double_space";
 
 /** The name with its outer spaces (U+0020 only) trimmed. */
 export function trimName(raw: string): string {
   return raw.replace(/^ +| +$/g, "");
 }
 
-/** Why `raw` is not a name a box may be given (checked after trimming its outer spaces), or null when it is. Pure. */
-export function nameProblem(raw: unknown): NameProblem | null {
-  if (typeof raw !== "string") return "not_text";
-  const name = trimName(raw);
+/**
+ * Why `name` is not a name a box may be given, or null when it is: the control plane's validName, exactly (a value
+ * with outer whitespace is refused here; the installer trims outer spaces before it asks, trimName). Pure.
+ */
+export function nameProblem(name: unknown): NameProblem | null {
+  if (typeof name !== "string") return "not_text";
+  if (name !== name.trim()) return "outer_space";
   const length = [...name].length;
   if (length === 0) return "empty";
   if (length > NAME_MAX) return "too_long";
-  // A letter or a digit first (any script): never punctuation, a mark or a space, so no value reads as a switch.
-  if (!/^[\p{L}\p{Nd}]/u.test(name)) return "first_character";
+  // A letter or a number first (any script): never punctuation, a mark or a space, so no value reads as a switch.
+  if (!FIRST.test(name)) return "first_character";
   if (!ALLOWED.test(name)) return "character";
   if (name.includes("  ")) return "double_space";
   return null;
