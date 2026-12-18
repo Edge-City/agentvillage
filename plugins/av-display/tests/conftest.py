@@ -37,6 +37,17 @@ def load_plugin():
     return module
 
 
+@pytest.fixture(autouse=True)
+def todays_box(tmp_path, monkeypatch):
+    """Every test starts on a box as every box is today: Telegram present (a placeholder bot token), community
+    features on (no marker, no EdgeOS key), and `$HERMES_HOME` a fresh temporary directory, never a real one."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "placeholder-token")
+    monkeypatch.delenv("AV_COMMUNITY_FEATURES_OFF", raising=False)
+    monkeypatch.delenv("EDGEOS_API_KEY", raising=False)
+    return tmp_path
+
+
 @pytest.fixture
 def plugin():
     return load_plugin()
