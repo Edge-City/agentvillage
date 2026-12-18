@@ -238,6 +238,24 @@ def env_flag_on(name: str) -> bool:
     return env(name).strip().lower() in TRUTHY
 
 
+#: Hermes's switch for the Telegram platform: the gateway runs Telegram only with a bot token here
+#: (gateway/config_env.py `_Cred(Platform.TELEGRAM, ("TELEGRAM_BOT_TOKEN",), ...)`; the Telegram adapter's
+#: `_is_connected`). The control plane writes it on every box that has Telegram.
+TELEGRAM_TOKEN_ENV = "TELEGRAM_BOT_TOKEN"
+
+
+def telegram_offered() -> bool:
+    """THE read of whether this box offers Telegram: a non-empty `TELEGRAM_BOT_TOKEN` through `env` (the process
+    environment, else `$HERMES_HOME/.env`; blank in the process environment is no token). Only its presence is used:
+    the value is never returned, kept or logged. Any failure: True (a box keeps today's words). Never raises.
+    av-events' approval answers use it directly, av-display loads this module by path and calls it, and village-bridge
+    calls it through Hermes's module name for av-events, so the three never disagree."""
+    try:
+        return bool(env(TELEGRAM_TOKEN_ENV))
+    except Exception:  # noqa: BLE001 - unsure is Telegram: today's words
+        return True
+
+
 # --------------------------------------------------------------------------
 # Declined-text key (DATA-470): shared by the memory signal gate and record_intention
 # --------------------------------------------------------------------------

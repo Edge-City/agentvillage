@@ -9,7 +9,7 @@ import time
 import unicodedata
 from datetime import datetime
 from pathlib import Path
-from ._mini_apps import approval_modules, ORDER_APPROVAL_UNAVAILABLE, ORDER_APPROVE_IN_BOT, ORDER_CARD_CLOSED, ORDER_SUPERSEDED, ORDER_NEWEST_UNREADABLE  # one line: the propose stays at :345 (the class-diff entry names it)
+from ._mini_apps import approval_modules, instruction_for_box, ORDER_APPROVAL_UNAVAILABLE, ORDER_APPROVE_IN_BOT, ORDER_CARD_CLOSED, ORDER_SUPERSEDED, ORDER_NEWEST_UNREADABLE  # one line: the propose stays at :345 (the class-diff entry names it)
 
 MAX_PAYLOAD_BYTES = 60000
 SUMMARY_MAX_BYTES = 4096
@@ -409,7 +409,7 @@ def authorize_order(record, draft_id, on_requested=None, known_task=None, on_pro
         # FK-ON-GRANT: a card still waiting for its tap (wait exit 6) is handed to the on-grant pass
         # (_forkicks_grant.track), which places the order on the resident's grant; it returns the instruction.
         tracked = on_requested(task) if on_requested is not None and granted.exit_code == 6 else None
-        return None, {"error": "approval_required", "instruction": tracked or ORDER_APPROVE_IN_BOT}
+        return None, {"error": "approval_required", "instruction": instruction_for_box(tracked or ORDER_APPROVE_IN_BOT)}
     if guard_start is not None:
         # S1 + security review: the newest-draft check (fail closed, under the drafts lock) right before the start.
         # An already-started draft (the adoption paths above) is an order in flight and keeps its confirm.

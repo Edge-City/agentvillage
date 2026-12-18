@@ -402,7 +402,7 @@ def authorize_send(preview: object, draft_id: str):
         return proof, None
     granted = ap.wait(task)
     if granted.exit_code != 0 or granted.status != "granted":
-        return None, {"error": "approval_required", "instruction": APPROVE_IN_BOT}
+        return None, {"error": "approval_required", "instruction": instruction_for_box(APPROVE_IN_BOT)}
     started = ap.start(task, key, held)
     if not started.ok or started.doc.get("authorization") != "grant":
         return None, {"error": "approval_not_started"}
@@ -417,3 +417,46 @@ ORDER_STARTED_UNREAD = ("This exact order was already started earlier, and I cou
                         "you couldn't check this order just now; never say a card was sent, that it was placed, or that "
                         "nothing was ordered. Call forkicks.order.confirm with this SAME draftId later for its outcome; "
                         "never prepare another order.")
+
+
+# NO-TELEGRAM: a box that offers no Telegram (no TELEGRAM_BOT_TOKEN, Hermes's switch for the platform) has no approvals
+# bot to send its owner to. There the instructions above that name the bot are given in these forms: today's words with
+# the approvals bot and its link left out, nothing added. The constants above keep today's bytes. Every box with
+# Telegram, and any failure to read it, gets today's words. (Kept below authorize_send: the class-diff entries name the
+# Gold Stars propose at :379.)
+NO_TELEGRAM_FORMS = {
+    APPROVE_IN_BOT: ("Ask the owner to approve this exact Gold Star on its card, then retry gold-stars.send with this "
+                     "SAME draftId. Never prepare a new preview to retry. Chat consent alone cannot authorize sending."),
+    ORDER_APPROVE_IN_BOT: ("Ask the owner to approve this exact For Kicks order on its card, then retry "
+                           "forkicks.order.confirm with this SAME draftId. Never prepare another order to retry an "
+                           "uncertain confirm."),
+    ORDER_PLACED_ON_APPROVAL: ("The approval card for this exact For Kicks order was handed to the owner (its delivery "
+                               "is not confirmed). Show the preview, then tell the owner: \"I've sent your approval "
+                               "card; tap Approve and I'll place it. If no card arrives within a minute, tell me and "
+                               "I'll check.\" When they approve, it is placed automatically and they get one message in "
+                               "this chat; do not announce it again. Never ask for a yes in chat, and never say it was "
+                               "placed before a receipt. To check, call forkicks.order.confirm with this SAME draftId (it "
+                               "never sends a second card); never prepare another order."),
+}
+
+
+def telegram_offered() -> bool:
+    """Whether this box offers Telegram: av-events' one read (`_core.telegram_offered`), reached the way this plugin
+    reaches av-events' approval client, by Hermes's module name for it. av-events not loaded, an older av-events, or any
+    failure: True (today's words). Never raises."""
+    try:
+        return importlib.import_module("hermes_plugins.av_events._core").telegram_offered() is not False
+    except Exception:  # noqa: BLE001 - today's words
+        return True
+
+
+def instruction_for_box(instruction, forms=NO_TELEGRAM_FORMS):
+    """`instruction` as this box can follow it: on a box with no Telegram, an instruction that is a key of `forms` is
+    its no-Telegram form. Any other instruction, a box with Telegram, or a failed read: `instruction` unchanged."""
+    try:
+        shorter = forms.get(instruction) if isinstance(instruction, str) else None
+        if shorter is not None and not telegram_offered():
+            return shorter
+    except Exception:  # noqa: BLE001 - today's words
+        pass
+    return instruction

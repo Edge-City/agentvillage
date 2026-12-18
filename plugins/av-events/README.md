@@ -817,7 +817,9 @@ Pending intention approval replies (capture, confirm, and an update refused whil
 is open) end with `Open approvals chat: https://t.me/AgentVillageApprovalsBot`.
 The same static line ends pending digest-share and vote replies, including the open-share cap
 reminder. It opens the shared bot's chat only; it does not approve anything or replace the
-tokenized **Connect approvals** onboarding button.
+tokenized **Connect approvals** onboarding button. A box that offers no Telegram (no
+`TELEGRAM_BOT_TOKEN`, read only by `_core.telegram_offered`) gets the same replies with that line
+left out and nothing added (`_approval.chat_line_for_box`); any failure to read it keeps the line.
 
 **Where the held text lives (R16).** In the map entry's `approval.payload`
 (`$HERMES_HOME/av-events/intentions.json`, 0600, under its flock), from capture until the proposal

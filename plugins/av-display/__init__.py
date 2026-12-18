@@ -93,12 +93,13 @@ plugin extends them once, at ``register()``:
   names ``village`` in ``platforms.telegram.extra.command_menu.priority``
   (install/av_display.ts ``configureVillageMenu``). Residents may run it:
   ``village`` is in install/config.ts ``RESIDENT_SLASH_COMMANDS``. The reply
-  only leaves words out for a box that lacks a feature: no Intents line when the
-  community's features are off (av-events ``_pray.box_credential``, the one
-  Python read of the EdgeOS key and of ``AV_COMMUNITY_FEATURES_OFF``), and no
-  approval bot or its Telegram link when the box has no Telegram (no
-  ``TELEGRAM_BOT_TOKEN``, read through av-events ``_core.env``). A box with
-  both, or any failure to read either, gets ``VILLAGE_TEXT`` as it is.
+  only leaves words out for a box that lacks a feature: no Intents, Ask the
+  village or Calendar line when the community's features are off (av-events
+  ``_pray.box_credential``, the one Python read of the EdgeOS key and of
+  ``AV_COMMUNITY_FEATURES_OFF``), and no approval bot or its Telegram link when
+  the box has no Telegram (no ``TELEGRAM_BOT_TOKEN``, read only by av-events
+  ``_core.telegram_offered``). A box with both, or any failure to read either,
+  gets ``VILLAGE_TEXT`` as it is.
 
 * The first-contact note points at ``/village``, not ``/help`` (rc44). On the
   box's very first message ever (no session yet), Hermes adds a system note to
@@ -392,17 +393,21 @@ APPROVALS_CHAT_URL = "https://t.me/AgentVillageApprovalsBot"
 
 def village_text(community: str, features_off: bool = False, telegram: bool = True) -> str:
     """The reply. Fixed text: no LLM call, no network. Names as the app nav and the skills use them. A box whose
-    community features are off has no Intents line; a box with no Telegram has the Approvals line without the approval
-    bot and its link. Words are only ever left out, never added."""
+    community features are off has no Intents, Ask the village or Calendar line; a box with no Telegram has the
+    Approvals line without the approval bot and its link. Words are only ever left out, never added."""
     lines = [f"{community}, from here:"]
     for line in _VILLAGE_LINES:
-        if line == _INTENTS_LINE and features_off:
+        if line in _FEATURES_OFF_LINES and features_off:
             continue
         lines.append(_APPROVALS_LINE_NO_TELEGRAM if line == _APPROVALS_LINE and not telegram else line)
     return "\n".join(lines)
 
 
 _INTENTS_LINE = "\u2022 Intents: tell me what you want to do or who you want to meet; I find matches and introduce you."
+_ASK_THE_VILLAGE_LINE = "\u2022 Ask the village: ask what people in the group have said about a topic."
+_CALENDAR_LINE = "\u2022 Calendar: what's on, and your RSVPs."
+#: The lines a box whose community features are off leaves out: each answers "Not available in this community." there.
+_FEATURES_OFF_LINES = frozenset({_INTENTS_LINE, _ASK_THE_VILLAGE_LINE, _CALENDAR_LINE})
 _APPROVALS_LINE = (
     "\u2022 Approvals: I check with you in the approval bot before I act for you. Open approvals chat: " + APPROVALS_CHAT_URL
 )
@@ -411,8 +416,8 @@ _APPROVALS_LINE_NO_TELEGRAM = "\u2022 Approvals: I check with you before I act f
 _VILLAGE_LINES = (
     _INTENTS_LINE,
     "\u2022 Rolodex: ask me who someone is, or mark someone as met.",
-    "\u2022 Ask the village: ask what people in the group have said about a topic.",
-    "\u2022 Calendar: what's on, and your RSVPs.",
+    _ASK_THE_VILLAGE_LINE,
+    _CALENDAR_LINE,
     "\u2022 Decisions: vote on the village's questions when a vote is open.",
     "\u2022 Gold Stars: thank someone (you approve each one first).",
     _APPROVALS_LINE,
@@ -425,10 +430,6 @@ VILLAGE_TEXT = village_text(DEFAULT_COMMUNITY_NAME)
 #: imports its siblings relatively, so it cannot be loaded alone as `_box_names.py` is.
 _AV_EVENTS_PACKAGE = "av_display_av_events"
 _AV_EVENTS: Dict[str, Any] = {}
-#: Hermes's switch for the Telegram platform: the gateway runs Telegram only with a bot token here
-#: (gateway/config_env.py `_Cred(Platform.TELEGRAM, ("TELEGRAM_BOT_TOKEN",), ...)`; the Telegram adapter's
-#: `_is_connected`). The control plane writes it on every box that has Telegram.
-TELEGRAM_TOKEN_ENV = "TELEGRAM_BOT_TOKEN"
 
 
 def _av_events_module(name: str) -> Any:
@@ -458,11 +459,11 @@ def community_features_off() -> bool:
 
 
 def telegram_offered() -> bool:
-    """Whether this box has Telegram: a bot token in `TELEGRAM_BOT_TOKEN`, read through av-events' `_core.env` (the
-    process environment, else `$HERMES_HOME/.env`). Only its presence is used. Any failure: True. Never raises."""
+    """Whether this box has Telegram: av-events' one read, `_core.telegram_offered` (a non-empty `TELEGRAM_BOT_TOKEN`
+    in the process environment, else `$HERMES_HOME/.env`). Any failure: True. Never raises."""
     core = _av_events_module("_core")
     try:
-        return core is None or bool(core.env(TELEGRAM_TOKEN_ENV))
+        return core is None or core.telegram_offered() is not False
     except Exception:  # noqa: BLE001
         return True
 
