@@ -47,6 +47,16 @@ def av_events():
         yield importlib.import_module('hermes_plugins.av_events._pray')
 
 
+@contextlib.contextmanager
+def no_av_events():
+    """A process where av-events cannot be imported under Hermes's module name. Made here, not assumed: another plugin's
+    suite earlier in the same run can leave `hermes_plugins.av_events` loaded."""
+    gone = {name: None for name in list(sys.modules) if name == 'hermes_plugins.av_events' or name.startswith('hermes_plugins.av_events.')}
+    gone.update({'hermes_plugins.av_events': None, 'hermes_plugins.av_events._pray': None, 'hermes_plugins.av_events._core': None})
+    with patch.dict(sys.modules, gone):
+        yield
+
+
 def features_off(**extra):
     """The box's marker, as the control plane writes it, and no EdgeOS key."""
     values = {'AV_COMMUNITY_FEATURES_OFF': '1', **extra}
@@ -79,7 +89,8 @@ class VillageToolCommunityOff(unittest.TestCase):
         with av_events():
             self.assertEqual(self.raw(), REFUSAL)
             self.assertEqual(self.raw({'operation': 'rolodex.search', 'query': 'Kai'}), REFUSAL)
-        self.assertEqual(self.raw(), REFUSAL)  # av-events not loaded at all
+        with no_av_events():
+            self.assertEqual(self.raw(), REFUSAL)
         self.transport.assert_not_called()
 
     def test_features_on_the_private_telegram_chat_is_today(self):
@@ -155,7 +166,10 @@ class VillageToolCommunityOff(unittest.TestCase):
     def test_a_failed_read_is_todays_refusal(self):
         self.web_chat()
         with features_off():
-            self.assertEqual(self.raw(), REFUSAL)  # av-events not loaded
+            with no_av_events():
+                self.assertEqual(self.raw(), REFUSAL)
+                with self.assertRaises(ImportError):
+                    importlib.import_module('hermes_plugins.av_events._pray')
             for broken in (
                 Mock(side_effect=RuntimeError('boom')),
                 Mock(return_value=None),
