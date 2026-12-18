@@ -146,7 +146,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 import { agentName, readProfile } from "../../agent-profile/scripts/profile";
-import { DEFAULT_COMMUNITY_NAME, communityFeaturesOff, communityName, defaultAgentName, telegramOffered } from "../../agent-profile/scripts/box-community";
+import { DEFAULT_COMMUNITY_NAME, communityFeaturesOff, communityName, defaultAgentName, stagedWithoutTelegram } from "../../agent-profile/scripts/box-community";
 import {
   type DirectCreate,
   type IndexMcpTarget,
@@ -1116,8 +1116,8 @@ export function welcomeName(home: string): string {
 /**
  * Where the box lives, for the welcome: its community's name (`--community-name` at install, else "Agent Village"),
  * whether its community has no EdgeOS features (`AV_COMMUNITY_FEATURES_OFF=1` with no EdgeOS key: no Skylight
- * line), and whether the box offers no Telegram (no `TELEGRAM_BOT_TOKEN`, box-community.ts telegramOffered: no
- * Telegram voice-note line; absent, today's words). All from box-community.ts; never from this run's arguments or
+ * line), and whether the box was staged without Telegram (`--no-telegram` at install, box-community.ts
+ * stagedWithoutTelegram: no Telegram voice-note line; absent, today's words). All from box-community.ts; never from this run's arguments or
  * environment names of their own.
  */
 export interface Place {
@@ -1132,7 +1132,7 @@ export const TELEGRAM_VOICE_NOTES = "You can also send me Telegram voice notes."
 
 export function welcomePlace(home: string): Place {
   const place: Place = { community: communityName(home), featuresOff: communityFeaturesOff(home) };
-  if (!telegramOffered(home)) place.noTelegram = true;
+  if (stagedWithoutTelegram(home)) place.noTelegram = true;
   return place;
 }
 

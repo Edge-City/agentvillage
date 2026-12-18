@@ -196,9 +196,9 @@ export function recordIndexSkippedStatus(home: string): boolean {
 /**
  * Set `no_telegram: true` in this run's status file, as `recordIndexSkippedStatus` sets its field: written only by an
  * install whose staged files left out the approvals bot's Telegram words (`--no-telegram` with no bot token on the box,
- * box_place.ts noTelegramStaging). Every install writes the file afresh, so one without it leaves the field out. A
- * record of what was staged: nothing reads it at run time (the run-time reads look at the bot token itself). A missing
- * or unreadable file is left alone.
+ * box_place.ts noTelegramStaging). Every install writes the file afresh, so one without it leaves the field out. The
+ * welcome reads it (box-community.ts stagedWithoutTelegram) to leave out its Telegram voice-note line; the plugins'
+ * run-time reads look at the bot token itself. A missing or unreadable file is left alone.
  *
  * @returns Whether the field was written.
  */

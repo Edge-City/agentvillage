@@ -55,10 +55,6 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 
 import { CREATE_CALL, type CreateReply, FAKE_API_KEY, type FakeCall, type ToolHandler, type ToolReply, createdReply, indexMcpFake } from "./index-mcp-fake";
-import { runAsTodaysBox } from "./telegram-box";
-
-// Today's box offers Telegram (a placeholder token): the welcome keeps its Telegram voice-note line.
-runAsTodaysBox();
 
 const SCRIPT = process.env.WELCOME_SCRIPT?.trim() || join(import.meta.dir, "..", "welcome.ts");
 /** The script under test as a module (its `import.meta.main` guard keeps it from running), for its timers only. */
