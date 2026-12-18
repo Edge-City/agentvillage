@@ -59,6 +59,23 @@ export function nameProblem(name: unknown): NameProblem | null {
   return null;
 }
 
+/**
+ * Whether the last install staged this box without Telegram: `no_telegram` exactly `true` in the install status file,
+ * which the installer writes only for `--no-telegram` on a box with no bot token and leaves out on every other install.
+ * A missing or unreadable file, or any other value: false (today's words). Never throws.
+ *
+ * The welcome reads this mark and not the bot token: it runs as a terminal subprocess, whose environment never holds
+ * the token, so a token given to the gateway's own environment alone would read there as none.
+ */
+export function stagedWithoutTelegram(home: string): boolean {
+  try {
+    const parsed = JSON.parse(readFileSync(join(home, INSTALL_STATUS_FILE), "utf8")) as unknown;
+    return !!parsed && typeof parsed === "object" && !Array.isArray(parsed) && (parsed as Record<string, unknown>).no_telegram === true;
+  } catch {
+    return false;
+  }
+}
+
 /** The names the last install recorded, each only when it is a string that passes the check unchanged. Never throws. */
 export function recordedNames(home: string): { community: string | null; agent: string | null } {
   let status: Record<string, unknown> = {};

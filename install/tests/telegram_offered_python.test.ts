@@ -132,7 +132,7 @@ test("the TypeScript read: today's box, no token, a failed read", () => {
   expect(telegramOffered(home, throwing)).toBe(true);
 });
 
-test("the two reads name the same variable, and the TypeScript read is the welcome's and the installer's only one", () => {
+test("the two reads name the same variable; the TypeScript read is the installer's only one, and the welcome reads no token at all", () => {
   expect(TELEGRAM_TOKEN_ENV).toBe(T);
   expect(readFileSync(CORE, "utf8")).toContain(`TELEGRAM_TOKEN_ENV = "${T}"`);
   for (const rel of ["skills/index-network/scripts/welcome.ts", "install/box_place.ts", "install/install.ts"]) {
@@ -140,6 +140,9 @@ test("the two reads name the same variable, and the TypeScript read is the welco
     const text = readFileSync(join(REPO, rel), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
     expect({ rel, names: text.includes(T) }).toEqual({ rel, names: false });
   }
-  expect(readFileSync(join(REPO, "skills/index-network/scripts/welcome.ts"), "utf8")).toContain("telegramOffered(home)");
+  // The welcome runs as a terminal subprocess, which is never given the token: it reads the install's mark instead.
+  const welcome = readFileSync(join(REPO, "skills/index-network/scripts/welcome.ts"), "utf8");
+  expect(welcome).toContain("stagedWithoutTelegram(home)");
+  expect(welcome.includes("telegramOffered")).toBe(false);
   expect(readFileSync(join(REPO, "install/box_place.ts"), "utf8")).toContain("telegramOffered(home, env)");
 });

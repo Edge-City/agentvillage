@@ -33,10 +33,6 @@ import * as Local from "../welcome";
 import { CREATE_CALL, FAKE_API_KEY, createdReply, indexMcpFake } from "./index-mcp-fake";
 import { LINES, NOW, type Record_, SCENARIOS, SCENARIO_VARS, type WelcomeModule, idFor, runScenario } from "./welcome-seed-tag-scenarios";
 import fixture from "./fixtures/welcome-seed-tag-off.json";
-import { runAsTodaysBox } from "./telegram-box";
-
-// Today's box offers Telegram (a placeholder token): the welcome keeps its Telegram voice-note line.
-runAsTodaysBox();
 
 const SCRIPT = process.env.WELCOME_SCRIPT?.trim() || join(import.meta.dir, "..", "welcome.ts");
 /** The welcome.ts under test for the switch-off block (this one unless WELCOME_SCRIPT names another). */

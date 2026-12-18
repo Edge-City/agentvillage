@@ -44,10 +44,6 @@ import {
 import { FAKE_API_KEY, type ToolHandler, indexMcpFake } from "./index-mcp-fake";
 import { failureInputs } from "./index-failure-inputs";
 import golden from "./fixtures/welcome-texts.json";
-import { runAsTodaysBox } from "./telegram-box";
-
-// Today's box offers Telegram (a placeholder token): the welcome keeps its Telegram voice-note line.
-runAsTodaysBox();
 
 const SCRIPT = join(import.meta.dir, "..", "welcome.ts");
 const REPO = join(import.meta.dir, "..", "..", "..", "..");

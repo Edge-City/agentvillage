@@ -1,8 +1,8 @@
 /**
- * The welcome on a box that offers no Telegram (no `TELEGRAM_BOT_TOKEN`: box-community.ts telegramOffered, the twin of
- * av-events' `_core.telegram_offered`): the one sentence that names Telegram, "You can also send me Telegram voice
+ * The welcome on a box staged without Telegram (`no_telegram: true` in the install status file, written by the
+ * installer for `--no-telegram` on a box with no bot token: box-community.ts stagedWithoutTelegram): the one sentence that names Telegram, "You can also send me Telegram voice
  * notes.", is left out whole, in every branch, and nothing else moves (the intent titles are cut exactly as today).
- * Today's box, and a read that fails, get today's welcome byte for byte (the golden texts).
+ * The bot token is never read here: the welcome runs as a terminal subprocess, which is never given it. Today's box, and a read that fails, get today's welcome byte for byte (the golden texts).
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -12,6 +12,7 @@ import { join } from "node:path";
 import {
   type IntentsRead, type Place, TELEGRAM_VOICE_NOTES, TODAYS_PLACE, WELCOME_MAX_CHARS, welcomePlace, welcomeRun, welcomeText,
 } from "../welcome";
+import { stagedWithoutTelegram } from "../../../agent-profile/scripts/box-community";
 import golden from "./fixtures/welcome-texts.json";
 
 const URL_ = "https://agents.edgecity.live/intents-v2";
@@ -123,26 +124,39 @@ const refusing = (async () => {
 const run = async () => (await welcomeRun(["--home", home, "--draft"], { fetch: refusing, budgetMs: 1000, timeoutMs: 500 })).text;
 const todaysSkipIndex = () => welcomeText("Edge", { kind: "unreachable", reason: "no_key" }, URL_, false, true);
 
-test("the run: a token (environment or .env) is today's welcome; none is the welcome less the line", async () => {
-  process.env.TELEGRAM_BOT_TOKEN = "placeholder-token";
-  expect(welcomePlace(home)).toEqual(TODAYS_PLACE);
-  expect(await run()).toBe(todaysSkipIndex());
-  delete process.env.TELEGRAM_BOT_TOKEN;
-  writeFileSync(join(home, ".env"), "TELEGRAM_BOT_TOKEN=placeholder-token\n");
-  expect(await run()).toBe(todaysSkipIndex());
+const status = (fields: Record<string, unknown>) =>
+  writeFileSync(join(home, "av-events", "install-status.json"), JSON.stringify({ version: 1, cron_failed: [], index_skipped: true, ...fields }));
+
+test("the run: the install's mark decides, never the bot token", async () => {
+  // No mark: today's welcome, with a token, with none, and with a blank one (the welcome runs where the token is never seen).
+  for (const token of ["placeholder-token", undefined, " "]) {
+    if (token === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = token;
+    expect(welcomePlace(home)).toEqual(TODAYS_PLACE);
+    expect(await run()).toBe(todaysSkipIndex());
+  }
   writeFileSync(join(home, ".env"), "TELEGRAM_BOT_TOKEN=\n");
+  expect(await run()).toBe(todaysSkipIndex());
+  // The mark (--no-telegram took effect at install): the welcome less the line, whatever this run's environment holds.
+  status({ no_telegram: true });
   expect(welcomePlace(home)).toEqual({ ...TODAYS_PLACE, noTelegram: true });
   expect(await run()).toBe(todaysSkipIndex().replace(LINE, ""));
-  rmSync(join(home, ".env"));
-  expect(await run()).toBe(todaysSkipIndex().replace(LINE, ""));
-  // A blank token in the environment is no token, whatever .env holds.
-  process.env.TELEGRAM_BOT_TOKEN = " ";
-  writeFileSync(join(home, ".env"), "TELEGRAM_BOT_TOKEN=placeholder-token\n");
+  process.env.TELEGRAM_BOT_TOKEN = "placeholder-token";
   expect(await run()).toBe(todaysSkipIndex().replace(LINE, ""));
 });
 
-test("the run: a read that fails is today's welcome", async () => {
-  writeFileSync(join(home, ".env"), Buffer.concat([Buffer.from("TELEGRAM_BOT_TOKEN="), Buffer.from([0xff]), Buffer.from("\n")]));
-  expect(welcomePlace(home)).toEqual(TODAYS_PLACE);
-  expect(await run()).toBe(todaysSkipIndex());
+test("the run: only exactly true is the mark; anything else, or a file that cannot be read, is today's welcome", async () => {
+  for (const value of [false, "true", 1, null, { on: true }]) {
+    status({ no_telegram: value });
+    expect({ value, place: welcomePlace(home) }).toEqual({ value, place: TODAYS_PLACE });
+    expect(await run()).toBe(todaysSkipIndex());
+  }
+  expect(stagedWithoutTelegram(home)).toBe(false);
+  writeFileSync(join(home, "av-events", "install-status.json"), "[true]");
+  expect(stagedWithoutTelegram(home)).toBe(false);
+  writeFileSync(join(home, "av-events", "install-status.json"), "{\"no_telegram\": tr");
+  expect(stagedWithoutTelegram(home)).toBe(false);
+  rmSync(join(home, "av-events", "install-status.json"));
+  expect(stagedWithoutTelegram(home)).toBe(false);
+  expect(welcomePlace(home).noTelegram).toBeUndefined();
 });

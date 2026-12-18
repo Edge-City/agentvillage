@@ -57,8 +57,9 @@ export const boxNameInvalidLine = (e: BoxNameInvalid): string => `agentvillage-i
 
 /**
  * `--no-telegram`: the box offers no Telegram, so the staged files leave out the words that send the resident to the
- * approvals bot on Telegram (NO_TELEGRAM_PHRASES). Decided at install, for staging only: the run-time reads (av-events
- * `_core.telegram_offered`, box-community.ts telegramOffered) do not read it.
+ * approvals bot on Telegram (NO_TELEGRAM_PHRASES). Decided at install and recorded as `no_telegram` in the
+ * status file, which the welcome reads (box-community.ts stagedWithoutTelegram); the plugins' run-time read (av-events
+ * `_core.telegram_offered`) looks at the bot token itself and does not read it.
  */
 export const NO_TELEGRAM_FLAG = "--no-telegram";
 

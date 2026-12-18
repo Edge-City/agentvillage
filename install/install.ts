@@ -563,7 +563,7 @@ function main(): void {
   } catch {
     console.warn("  warning: could not record the box's names in av-events/install-status.json");
   }
-  // --no-telegram that took effect: a mark of what was staged (nothing reads it at run time); a run without it leaves it out.
+  // --no-telegram that took effect: the mark the welcome reads (box-community.ts stagedWithoutTelegram); a run without it leaves it out.
   if (staging.noTelegram === true) {
     try {
       if (!recordNoTelegramStatus(hermesHome())) throw new Error("status");

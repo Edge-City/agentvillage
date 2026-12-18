@@ -13,10 +13,6 @@ import { afterEach, expect, test } from "bun:test";
 import { INSTALL_STATUS_FILE, indexSkipped, main as welcomeMain, welcomeRun, welcomeText } from "../../skills/index-network/scripts/welcome";
 import { installStatusPath, recordIndexSkippedStatus, writeInstallStatus } from "../install_status";
 import { AGENTS_FALLBACK_INTENTS, withoutIndexSkillLine, withoutIndexWelcome } from "../skip_index";
-import { runAsTodaysBox } from "../../skills/index-network/scripts/tests/telegram-box";
-
-// Today's box offers Telegram (a placeholder token): the welcome keeps its Telegram voice-note line.
-runAsTodaysBox();
 
 const REPO = join(import.meta.dir, "..", "..");
 const SHIPPED_AGENTS = join(REPO, "workspace", "AGENTS.md");
