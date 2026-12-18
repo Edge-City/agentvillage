@@ -1,0 +1,177 @@
+# Excerpt of hermes-agent v2026.9.24 (commit f97608f178d1ffeca59860195ab7da295f7c8e5f), tools/registry.py, lines 662-834 (MIT, NousResearch):
+# the gate hardening patch's anchors for box-image/tests/test_gate_harden_patch.py. The build checks the base's whole files.
+class ToolRegistry:
+
+    def register(
+        self, name: str, toolset: str, schema: dict, handler: Callable,
+        check_fn: Callable = None, requires_env: list = None, is_async: bool = False,
+        description: str = "", emoji: str = "", max_result_size_chars: int | float | None = None,
+        dynamic_schema_overrides: Callable = None, override: bool = False,
+        scope: Optional[str] = None):
+        """Register a tool (called at import time by each tool file). ``override=True`` is an
+        explicit opt-in for plugins replacing a built-in implementation (e.g. a headed-Chrome
+        browser backend); without it, cross-toolset shadowing is rejected."""
+        # Reject malformed schemas at registration, not at request time: a non-dict
+        # ``parameters`` (e.g. a list) serializes into every provider request and 400s the
+        # whole turn far from the offending plugin. Failing here names the culprit instead.
+        if not isinstance(schema, dict):
+            raise ValueError(
+                f"Tool {name!r}: schema must be a dict, got {type(schema).__name__}")
+        params = schema.get("parameters")
+        if params is not None and not isinstance(params, dict):
+            raise ValueError(
+                f"Tool {name!r}: schema['parameters'] must be an object (JSON Schema dict), "
+                f"got {type(params).__name__}")
+        handler_owner = self._plugin_owner_of(handler)
+        caller_owner = self._plugin_namespace_of_module(self._caller_module())
+        owner = caller_owner or handler_owner
+        if scope is None and owner is not None:
+            scope = self._plugin_scope_of(owner)
+        with self._lock:
+            target = self._slot(scope, create=True)
+            existing = self._lookup(name, scope)
+            plugin_override_denied = (
+                owner is not None and not self._plugin_override_allowed(scope, owner))
+            shadows_global = (
+                owner is not None and scope is not None
+                and name not in target and name in self._tools)
+            if shadows_global:
+                if not override:
+                    logger.error(
+                        "Tool registration REJECTED: plugin %r attempted to shadow global tool %r "
+                        "without override=True", owner, name)
+                    return
+                if plugin_override_denied:
+                    raise PermissionError(_OVERRIDE_DENIED_MSG.format(owner=owner, name=name))
+            if existing and existing.toolset != toolset:
+                if override:
+                    if plugin_override_denied:
+                        logger.error(
+                            "Tool registration REJECTED: plugin %r attempted to override built-in "
+                            "tool %r (existing toolset %r) without operator opt-in. Set "
+                            "plugins.entries.<plugin_id>.allow_tool_override: true in config.yaml "
+                            "to allow it.",
+                            owner, name, existing.toolset)
+                        raise PermissionError(_OVERRIDE_DENIED_MSG.format(owner=owner, name=name))
+                    # Explicit opt-in (or non-plugin caller): INFO so the override is auditable.
+                    logger.info(
+                        "Tool '%s': toolset '%s' overriding existing toolset '%s' "
+                        "(override=True opt-in)", name, toolset, existing.toolset)
+                else:
+                    # Reject every cross-toolset shadow (incl. MCP-to-MCP); same-toolset
+                    # re-registration (MCP reconnect/refresh) stays allowed.
+                    logger.error(
+                        "Tool registration REJECTED: '%s' (toolset '%s') would shadow existing "
+                        "tool from toolset '%s'. Pass override=True to register() if the "
+                        "replacement is intentional, or deregister the existing tool first.",
+                        name, toolset, existing.toolset)
+                    return
+            target[name] = ToolEntry(
+                name=name, toolset=toolset, schema=schema, handler=handler, check_fn=check_fn,
+                requires_env=requires_env or [], is_async=is_async,
+                description=description or schema.get("description", ""), emoji=emoji,
+                max_result_size_chars=max_result_size_chars,
+                dynamic_schema_overrides=dynamic_schema_overrides)
+            # Availability is derived per-tool (_toolset_has_exposable_tools), so this map no
+            # longer gates a toolset; it still feeds get_toolset_requirements ->
+            # TOOLSET_REQUIREMENTS["check_fn"], which banner.py reads (presence only,
+            # never called) to classify an unavailable toolset as lazy-init vs disabled.
+            if scope is None and check_fn and toolset not in self._toolset_checks:
+                self._toolset_checks[toolset] = check_fn
+            self._generation += 1
+
+    def deregister(self, name: str, *, scope: Optional[str] = None) -> None:
+        """Remove a tool; drops the toolset check/aliases if it was the last in its toolset.
+
+        ``scope`` selects a profile overlay explicitly (multiplexed MCP tools live in the
+        owning profile's overlay); plugin callers may not name another scope, non-plugin
+        callers default to the process-global map. Gated by the same opt-in as
+        ``register(override=True)``, else a plugin could deregister a tool it doesn't own
+        and re-register over the empty slot (the override check only runs when an entry
+        exists). ``mcp-*`` toolsets are exempt — discovery repaves its own tools per refresh."""
+        with self._lock:
+            caller_mod = self._caller_module()
+            caller_owner = self._plugin_namespace_of_module(caller_mod)
+            caller_scope = self._plugin_scope_of(caller_owner) if caller_owner is not None else None
+            if caller_owner is not None and scope is not None and scope != caller_scope:
+                raise PermissionError(
+                    f"Plugin module {caller_mod!r} cannot deregister tools "
+                    "outside its own profile scope.")
+            if scope is None:
+                scope = caller_scope
+            target = self._slot(scope)
+            entry = target.get(name)
+            if entry is None:
+                if scope is not None and caller_owner is not None and name in self._tools:
+                    raise PermissionError(
+                        f"Scoped plugin module {caller_mod!r} cannot deregister process-global "
+                        f"tool {name!r}; register a scoped override instead.")
+                return
+            if not entry.toolset.startswith("mcp-"):
+                owner = self._plugin_owner_of(entry.handler)
+                # Ownership binds to the plugin package root (``hermes_plugins.{name}``), not
+                # the exact module: a submodule's handler is still the package's to remove.
+                # A handler defined in ``hermes_plugins.pkg.handlers`` is still owned by the
+                # ``hermes_plugins.pkg`` package — exact string equality would wrongly block root-module
+                # cleanup code from removing tools registered by a submodule of the same plugin (egilewski
+                # review on #55840).
+                same_plugin = bool(owner and caller_owner == owner)
+                if (
+                    caller_owner is not None
+                    and not same_plugin
+                    and not self._plugin_override_allowed(caller_scope, caller_owner)):
+                    logger.error(
+                        "Tool deregistration REJECTED: plugin %r attempted to "
+                        "remove tool %r (toolset %r) it does not own, without operator opt-in. Set "
+                        "plugins.entries.%s.allow_tool_override: true in config.yaml to allow it.",
+                        caller_mod, name, entry.toolset, caller_mod)
+                    raise PermissionError(
+                        f"Plugin module {caller_mod!r} cannot deregister tool {name!r} (toolset "
+                        f"{entry.toolset!r}) without operator opt-in (allow_tool_override).")
+            del target[name]
+            if scope is not None and not target:
+                self._scoped_tools.pop(scope, None)
+            if not self._toolset_entries(entry.toolset, scope):
+                self._toolset_checks.pop(entry.toolset, None)
+                self._drop_toolset_aliases(entry.toolset)
+            self._generation += 1
+        logger.debug("Deregistered tool: %s", name)
+
+    def restore_registration(
+        self, name: str, current: ToolEntry, previous: Optional[ToolEntry], *,
+        scope: Optional[str] = None) -> bool:
+        """Restore a host-owned registration if it is still current (plugin ownership ledger).
+        The identity check is deliberate: another plugin (or ``PluginManager`` in a
+        multi-profile process) may have registered a newer entry under the same name, and
+        unloading this entry must leave that newer one untouched."""
+        with self._lock:
+            target = self._slot(scope, create=True)
+            if target.get(name) is not current:
+                return False
+            if previous is None:
+                target.pop(name, None)
+            else:
+                target[name] = previous
+            if scope is not None and not target:
+                self._scoped_tools.pop(scope, None)
+
+            # Rebuild affected toolset checks from survivors: a plugin may have replaced an
+            # entry in the same toolset, so its check_fn would otherwise linger after restore.
+            affected_toolsets = {current.toolset}
+            if previous is not None:
+                affected_toolsets.add(previous.toolset)
+            for toolset in affected_toolsets:
+                surviving = self._toolset_entries(toolset, scope)
+                check_fn = next((entry.check_fn for entry in surviving if entry.check_fn), None)
+                if scope is None:
+                    if check_fn is None:
+                        self._toolset_checks.pop(toolset, None)
+                    else:
+                        self._toolset_checks[toolset] = check_fn
+                in_overlays = (e for m in self._scoped_tools.values() for e in m.values())
+                if not surviving and not any(e.toolset == toolset for e in in_overlays):
+                    self._drop_toolset_aliases(toolset)
+            self._generation += 1
+        logger.debug("Restored tool registration: %s", name)
+        return True
+

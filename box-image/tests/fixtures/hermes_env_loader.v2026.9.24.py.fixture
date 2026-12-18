@@ -1,0 +1,226 @@
+# Excerpt of hermes-agent v2026.9.24 (commit f97608f178d1ffeca59860195ab7da295f7c8e5f), hermes_cli/env_loader.py, lines 1-71, 265-317, 391-486 (MIT, NousResearch):
+# the gate hardening patch's anchors for box-image/tests/test_gate_harden_patch.py. The build checks the base's whole files.
+"""Helpers for loading Hermes .env files consistently across entrypoints."""
+
+from __future__ import annotations
+
+import codecs
+import io
+import itertools
+import logging
+import os
+import sys
+import threading
+from pathlib import Path
+
+# Kept at module level on purpose: importing this module must fail when the dotenv install is
+# wiped (#57828) so early recovery provably runs before third-party imports (test_early_recovery).
+# The parser internals are imported lazily below because gateway tests stub ``sys.modules["dotenv"]``.
+import dotenv  # noqa: F401
+from utils import atomic_replace, fast_safe_load, load_yaml_file_readonly
+
+logger = logging.getLogger(__name__)
+
+# The ONLY env vars sanitized on load: credentials must be pure ASCII (they become HTTP header values);
+# arbitrary user env vars are never silently altered.
+_CREDENTIAL_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET", "_KEY")
+
+# Once-per-process guards: load_hermes_dotenv() runs repeatedly (user + project env, gateway hot-reload,
+# lazy imports mid-turn, tests) so warnings/logs fire once per key/path/home.
+_WARNED_KEYS: set[str] = set()          # credential names already given the non-ASCII warning
+_WARNED_UTF32_PATHS: set[str] = set()   # .env paths already given the UTF-32 refuse-to-mangle warning
+_SCOPED_SKIP_LOGGED: set[str] = set()   # routed profile homes whose multiplex dotenv skip was logged
+
+# env-var name → source label ("bitwarden", …) for externally injected credentials; setup / `hermes
+# model` tell users WHERE a key came from when .env lacks it.
+_SECRET_SOURCES: dict[str, str] = {}
+# Immutable per-home snapshots: os.environ is shared across profiles and a later home's apply may overwrite it.
+_SECRET_SOURCE_VALUES_BY_HOME: dict[str, dict[str, str]] = {}
+# Per home: the subset of the snapshot a dotenv reload may re-assert — see ``AppliedVar.authoritative`` (#74265).
+_SECRET_SOURCE_RESTORE_BY_HOME: dict[str, dict[str, str]] = {}
+# HERMES_HOME paths already pulled external secrets for: load_hermes_dotenv() runs at import time from
+# several hot modules, so without this the Bitwarden status line prints 3-5x per startup and the config
+# re-parse + ASCII sweep re-run each time (Bitwarden's own cache only saves the network call).
+_APPLIED_HOMES: set[str] = set()
+_SECRET_SOURCE_CACHE_LOCK = threading.RLock()
+
+# What THIS process has published from dotenv files, per variable: (value before our first publish, or
+# None if absent; last value we published; load pass that published it). Reloads run per gateway turn and
+# per cron fire, and a line like ``PATH=/x:${PATH}`` interpolated against an environ that already holds the
+# previous reload's output grows by ``/x:`` every time until child spawns fail with E2BIG (#109902). A new
+# pass resolves against the baseline instead — but only where the environ still holds exactly what we
+# published, so a value the shell, config bridge, or an external secret source changed since is not frozen.
+# One process-wide record (not per home/project scope): the environ is process-wide, so alternating
+# callers (gateway with a project .env, cron without; home A then B) must peel each other's output too.
+_DOTENV_PUBLISHED: dict[str, tuple[str | None, str, int]] = {}
+_DOTENV_PASSES = itertools.count()
+_DOTENV_LOCK = threading.RLock()
+
+# Per-process credentials a parent mints and injects into the child's environment (the Desktop shell /
+# a link-style launcher spawns `hermes dashboard` with a fresh HERMES_DASHBOARD_SESSION_TOKEN and keeps
+# the same token for its own /api probes). They are never .env configuration, so a persisted value in
+# ~/.hermes/.env must not replace an injected one — the parent would then 401 against its own child
+# (#115955). A value an earlier dotenv pass published is still reloaded normally.
+_SPAWN_CREDENTIAL_KEYS: frozenset[str] = frozenset({"HERMES_DASHBOARD_SESSION_TOKEN"})
+
+# Behavioral routing keys a parent Hermes process injects into child env that silently redirect a profile
+# onto the wrong provider path; these — and ONLY these — are scrubbed at startup when absent from the
+# profile's .env. Credentials are excluded: shell exports are a documented way to supply them, and
+# read-time secret-scope checks (agent/secret_scope.py) own cross-profile credential isolation.
+_PROFILE_MANAGED_ENV_KEYS: frozenset[str] = frozenset({
+    "HERMES_ACP_AUTH_METHOD", "HERMES_ACP_AUTO_APPROVE", "HERMES_COPILOT_ACP_COMMAND",
+    "HERMES_COPILOT_ACP_ARGS", "COPILOT_CLI_PATH", "COPILOT_ACP_BASE_URL",
+})
+
+
+def _load_dotenv_with_fallback(path: Path, *, override: bool, load_pass: int | None = None) -> None:
+    """Load one dotenv file into ``os.environ`` like ``dotenv.load_dotenv`` — same parser, same
+    ``${VAR}`` / ``${VAR:-default}`` / precedence rules — except that ``${VAR}`` resolves against the value
+    VAR had before this process's earlier passes published it (see ``_DOTENV_PUBLISHED``).
+
+    ``load_pass`` groups the layered files of one ``load_hermes_dotenv`` call: within a pass a later layer
+    (project, managed) still sees the earlier layer's output, as it always did; only OTHER passes' output
+    is peeled. A bare call (``hermes send``'s direct reload) is its own pass."""
+    raw = path.read_bytes()
+    try:
+        # utf-8-sig strips a leading BOM (PowerShell 5.1 / Notepad); plain utf-8 would keep U+FEFF on the
+        # first key name and silently drop it from os.environ under its canonical name.
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        if raw.startswith(codecs.BOM_UTF8):  # strip the BOM by hand: utf-8-sig can't once we decode latin-1
+            raw = raw[len(codecs.BOM_UTF8) :]
+        text = raw.decode("latin-1")
+    # Imported here, not at module level: gateway tests stub ``sys.modules["dotenv"]`` with a bare module
+    # exposing only ``load_dotenv``, and ``gateway.run`` imports this module at import time.
+    from dotenv.main import DotEnv
+    from dotenv.variables import parse_variables
+
+    assignments = list(DotEnv(dotenv_path=None, stream=io.StringIO(text), interpolate=False).parse())
+
+    with _DOTENV_LOCK:
+        if load_pass is None:
+            load_pass = next(_DOTENV_PASSES)
+        lookup_env: dict[str, str | None] = dict(os.environ)
+        for name, (baseline, published, published_pass) in _DOTENV_PUBLISHED.items():
+            if published_pass != load_pass and lookup_env.get(name) == published:
+                if baseline is None:
+                    del lookup_env[name]  # absent, so ``${VAR:-default}`` takes the default again
+                else:
+                    lookup_env[name] = baseline
+        resolved: dict[str, str | None] = {}
+        for name, value in assignments:
+            if value is not None:  # mirrors dotenv.main.resolve_variables, minus the live os.environ
+                lookup = {**lookup_env, **resolved} if override else {**resolved, **lookup_env}
+                value = "".join(atom.resolve(lookup) for atom in parse_variables(value))
+            resolved[name] = value
+        for name, value in resolved.items():
+            if value is None or (not override and name in os.environ):
+                continue
+            current = os.environ.get(name)
+            record = _DOTENV_PUBLISHED.get(name)
+            ours = record is not None and current == record[1]
+            if name in _SPAWN_CREDENTIAL_KEYS and current and not ours:
+                continue  # parent-minted per-process credential: .env must not split it from the parent
+            # Ours and untouched since → keep the original baseline; anything else is a newer outside value.
+            baseline = record[0] if ours else current
+            os.environ[name] = value
+            _DOTENV_PUBLISHED[name] = (baseline, value, load_pass)
+    _sanitize_loaded_credentials()  # httpx encodes headers as ASCII
+
+
+def load_hermes_dotenv(
+    *,
+    hermes_home: str | os.PathLike | None = None,
+    project_env: str | os.PathLike | None = None,
+    load_external_secrets: bool = True,
+) -> list[Path]:
+    """Load Hermes env files: ``~/.hermes/.env`` overrides stale shell exports; project ``.env`` is a dev
+    fallback that only fills gaps when the user env exists (and overrides shell vars when it does not)."""
+    # Process home on purpose (never the per-turn override): a startup .env load must not follow a routed
+    # profile — see the multiplex guard below.
+    from hermes_constants import get_process_hermes_home
+    home_path = Path(hermes_home) if hermes_home else get_process_hermes_home()
+
+    # Multiplex gateway: while a routed profile-home override is active, copying that profile's .env
+    # into os.environ would expose its credentials to sibling turns and every spawned child. Unscoped
+    # startup loads keep the normal path; external sources still refresh against the profile mapping.
+    from agent.secret_scope import is_multiplex_active
+    from hermes_constants import get_hermes_home_override
+
+    if is_multiplex_active() and get_hermes_home_override() is not None:
+        home_key = str(home_path.resolve())
+        if home_key not in _SCOPED_SKIP_LOGGED:
+            _SCOPED_SKIP_LOGGED.add(home_key)
+            logger.debug("multiplex: skipping process-global dotenv load for routed "
+                         "profile home %s (credentials resolve via the profile scope)", home_path)
+        if load_external_secrets:
+            from hermes_cli import _early_recovery
+
+            if not _early_recovery._should_skip_external_secret_sources():
+                hydrate_profile_secret_sources(home_path)
+        return []
+
+    loaded: list[Path] = []
+    user_env = home_path / ".env"
+    project_env_path = Path(project_env) if project_env else None
+    load_pass = next(_DOTENV_PASSES)  # one pass: later layers below see the earlier layers' output
+
+    if user_env.exists():  # normalize formatting / strip NULs before parsing
+        _sanitize_env_file_if_needed(user_env)
+    if project_env_path and project_env_path.exists():
+        _sanitize_env_file_if_needed(project_env_path)
+
+    if user_env.exists():
+        _load_dotenv_with_fallback(user_env, override=True, load_pass=load_pass)
+        loaded.append(user_env)
+        _clear_known_keys_missing_from_dotenv(user_env)  # mirrors reload_env(): inherited keys must not leak
+
+    # .op.env AFTER .env so .env wins, but the bootstrap OP_SERVICE_ACCOUNT_TOKEN reaches
+    # apply_onepassword_secrets() even in cron with no shell state; gitignored so the token never enters
+    # the committed .env. override=False lets a systemd `EnvironmentFile=-…/.op.env` token win.
+    op_env = home_path / ".op.env"
+    if op_env.exists() and not os.environ.get("OP_SERVICE_ACCOUNT_TOKEN"):
+        _load_dotenv_with_fallback(op_env, override=False, load_pass=load_pass)
+
+    if project_env_path and project_env_path.exists():
+        _load_dotenv_with_fallback(project_env_path, override=not loaded, load_pass=load_pass)
+        loaded.append(project_env_path)
+
+    # The override=True loads above wrote the raw .env line (``__BITWARDEN_MANAGED__`` placeholder, stale
+    # token) back over a value an external source resolved on an earlier call, and the source pass below is a
+    # once-per-home no-op — so the clobber stuck for the life of the process (#74265). Re-assert only what the
+    # source is authoritative for; managed scope, applied last with override=True, still wins on purpose.
+    if _SECRET_SOURCE_RESTORE_BY_HOME:
+        for name, value in _SECRET_SOURCE_RESTORE_BY_HOME.get(str(home_path.resolve()), {}).items():
+            if os.environ.get(name) != value:
+                os.environ[name] = value
+
+    # External sources are skipped for the updater (dotenv + managed env still load): ``update`` must not
+    # import optional secret-manager libs (Bitwarden → cryptography → _rust.pyd) into the process replacing
+    # that env on Windows, and a fresh retry after a deferred dependency install would otherwise make the
+    # self-lock preflight exit 2 again.
+    from hermes_cli import _early_recovery
+
+    # External secret sources are skipped in two updater situations: 1. ``load_external_secrets=False`` —
+    # the caller is an ``update`` invocation that must not import optional secret-manager libraries
+    # (Bitwarden → cryptography → ``_rust.pyd``) into the process that replaces that same environment on
+    # Windows (#73381, #86735). 2. A fresh ``hermes update`` retry just completed a deferred dependency
+    # install before importing this module. Do not remap native secret-source dependencies in that same
+    # updater process or the self-lock preflight will recreate the marker and exit 2 again. Dotenv and
+    # managed env still load in both cases; only external source resolution is unnecessary for the updater.
+    if load_external_secrets and not _early_recovery._should_skip_external_secret_sources():
+        _apply_external_secret_sources(home_path)
+    _apply_managed_env(load_pass=load_pass)
+
+    # config.yaml owns terminal.*, but the override=True loads above let a stale TERMINAL_ENV=docker in
+    # ~/.hermes/.env win on every reload and flip the backend mid-session in long-lived processes.
+    # Re-apply the explicit terminal keys LAST, after the managed overlay, so the merged config lands.
+    # config.yaml is the documented source of truth for terminal.* settings, but the dotenv loads above run
+    # with override=True — so a stale TERMINAL_ENV=docker left in ~/.hermes/.env (e.g. written by an older
+    # `hermes setup` before the user switched terminal.backend in config.yaml) silently wins again on every
+    # reload. Startup launchers bridge config→env once, but long-lived processes (gateway per-turn reload,
+    # cron standalone runs) call load_hermes_dotenv() repeatedly and used to flip the effective backend back
+    # to the stale .env value mid-session (#29186, #67323).
+    _reapply_terminal_config_bridge(home_path)
+
+    return loaded

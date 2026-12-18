@@ -1,0 +1,50 @@
+# Excerpt of hermes-agent v2026.9.24 (commit f97608f178d1ffeca59860195ab7da295f7c8e5f), hermes_cli/config.py, lines 2590-2616, 2733-2747 (MIT, NousResearch):
+# the gate hardening patch's anchors for box-image/tests/test_gate_harden_patch.py. The build checks the base's whole files.
+import os
+from typing import Optional
+
+
+def _publish_env_value(key: str, value: Optional[str]) -> None:
+    """Publish a just-persisted ``.env`` change to the live process.
+    Under a multiplexed gateway a routed profile's write must not land in the SHARED
+    ``os.environ`` where every profile sees it; the installed scope mapping is updated instead so
+    same-turn reads see the change. All other callers keep the legacy ``os.environ`` publish.
+
+    ``save_env_value`` / ``remove_env_value`` already target the right file (``get_env_path()`` honors the
+    profile-home override), but the in-process mirror historically went straight to ``os.environ``. See
+    #77490, #88441.
+    """
+    try:
+        from agent.secret_scope import current_secret_scope, serves_routed_profile
+
+        scope, routed = current_secret_scope(), serves_routed_profile()
+    except Exception:
+        scope, routed = None, False
+    # The launch profile's own body runs under a scope snapshot even single-profile (the TUI /
+    # dashboard launch scope), so a same-request read after the write must see it there too; a
+    # routed profile's value never reaches the shared process env.
+    targets = [scope] if isinstance(scope, dict) else []
+    if not routed and (scope is None or isinstance(scope, dict)):
+        targets.append(os.environ)
+    for target in targets:
+        if value is None:
+            target.pop(key, None)
+        else:
+            target[key] = value
+
+
+def reload_env() -> int:
+    """Re-read ~/.hermes/.env into os.environ; returns count of vars changed.
+    Removes deleted vars only when known to Hermes (OPTIONAL_ENV_VARS and _EXTRA_ENV_KEYS) so
+    unrelated environment is never clobbered."""
+    env_vars = load_env()
+    count = 0
+    for key, value in env_vars.items():
+        if os.environ.get(key) != value:
+            os.environ[key] = value
+            count += 1
+    for key in (set(OPTIONAL_ENV_VARS) | _EXTRA_ENV_KEYS) - set(env_vars):
+        if key in os.environ:
+            del os.environ[key]
+            count += 1
+    return count

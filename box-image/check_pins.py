@@ -42,6 +42,7 @@ SHAPES = {
     "CP_COMMIT": (r"[0-9a-f]{40}", None),
     "APPROVALD_LAUNCHER_SHA256": (r"[0-9a-f]{64}", None),
     "SHELL_HOOKS_PATCH_SHA256": (r"[0-9a-f]{64}", None),
+    "GATE_HARDEN_PATCH_SHA256": (r"[0-9a-f]{64}", None),
     # The Hermes base: its repository (Docker's reference grammar, lowercase, no tag and no registry port) and the
     # digest of what the release's tag named when it was read. --image must be exactly the two joined by `@`.
     "HERMES_IMAGE_REPO": (r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*", None),
