@@ -66,7 +66,7 @@
  *   5 (rsvp only) a recurring event and no `--occurrence`: nothing was booked; the next sessions are listed
  *     (not 4, which the profile and directory scripts use for a lapsed sign-in, nor 2, "not connected").
  */
-import { EDGEOS_HOSTS, apiBase, setting } from "./events";
+import { EDGEOS_HOSTS, apiBase, edgeosCredential, setting } from "./events";
 
 /** The only base path the verbs are sent under (and the one the av-events plugin labels). */
 export const API_PATH = "/api/v1";
@@ -444,7 +444,10 @@ export async function run(
 ): Promise<Result> {
   const parsed = parseArgs(argv);
   if ("error" in parsed) return { code: 3, out: "", err: `edgeos: ${parsed.error}\n${USAGE}` };
-  const key = setting("EDGEOS_API_KEY", env);
+  // Every verb reads the key here, before its first request: a marked box with no key answers locally.
+  const credential = edgeosCredential(env);
+  if (!credential.ok) return credential.answer;
+  const key = credential.key;
   if (!key) return fail(2, "EDGEOS_API_KEY is not set: EdgeOS is not connected to this agent");
   const shape = request(parsed);
   const popup = shape.popup ? setting("AV_POPUP_ID", env) : "";

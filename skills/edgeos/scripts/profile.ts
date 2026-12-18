@@ -40,7 +40,7 @@
  *     `403 not_connected`) and the direct path did not answer either: ask them to sign in to the app
  *     once (SIGNIN_URL in directory.ts), then try again.
  */
-import { DEFAULT_BASE, setting } from "./events";
+import { DEFAULT_BASE, edgeosCredential, setting } from "./events";
 import {
   type Attempt,
   CP_HOSTS,
@@ -135,10 +135,9 @@ export async function run(argv: string[], env: Env = process.env, fetchImpl: typ
   if ("error" in parsed) return { code: EXIT_USAGE, out: "", err: `profile: ${parsed.error}\n${USAGE}` };
   const timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
 
-  const key = setting("EDGEOS_API_KEY", env);
-  if (!key && setting("AV_COMMUNITY_FEATURES_OFF", env) === "1") {
-    return { code: EXIT_NOT_CONNECTED, out: "", err: "Not available in this community.\n" };
-  }
+  const credential = edgeosCredential(env);
+  if (!credential.ok) return credential.answer;
+  const key = credential.key;
   if (!key) return notConnected("EDGEOS_API_KEY is not set");
 
   const rawBase = setting("CONTROL_PLANE_URL", env);

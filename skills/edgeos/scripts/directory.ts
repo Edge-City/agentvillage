@@ -50,7 +50,7 @@
  * DATA-454b: profile.ts (the resident's own /humans/me) reuses `attempt`, the host pins, the exit
  * codes and the exit 4 line from here.
  */
-import { DEFAULT_BASE, apiBase, setting } from "./events";
+import { DEFAULT_BASE, apiBase, edgeosCredential, setting } from "./events";
 
 export const MAX_Q = 120;
 export const MAX_SKIP = 5000;
@@ -418,10 +418,9 @@ export async function run(argv: string[], env: Env = process.env, fetchImpl: typ
   if ("error" in parsed) return { code: EXIT_USAGE, out: "", err: `directory: ${parsed.error}\n${USAGE}` };
   const timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
 
-  const key = setting("EDGEOS_API_KEY", env);
-  if (!key && setting("AV_COMMUNITY_FEATURES_OFF", env) === "1") {
-    return { code: EXIT_NOT_CONNECTED, out: "", err: "Not available in this community.\n" };
-  }
+  const credential = edgeosCredential(env);
+  if (!credential.ok) return credential.answer;
+  const key = credential.key;
   if (!key) return notConnected("EDGEOS_API_KEY is not set");
   const popupDefault = setting("AV_POPUP_ID", env);
 
