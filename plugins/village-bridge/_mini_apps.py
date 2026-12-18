@@ -450,6 +450,23 @@ def telegram_offered() -> bool:
         return True
 
 
+def community_unavailable():
+    """The answer av-events' tools give on a box whose community has no EdgeOS features, `{"error":
+    "community_unavailable", "message": "Not available in this community."}` (av-events' `_pray.COMMUNITY_UNAVAILABLE_CODE`
+    and `_pray.COMMUNITY_UNAVAILABLE`), when av-events' one read (`_pray.box_credential`, reached as this plugin reaches
+    av-events' approval client) says so. None on every other box, and when av-events is not loaded, is older, or the
+    read fails (today's answer). Never raises."""
+    try:
+        pray = importlib.import_module("hermes_plugins.av_events._pray")
+        if pray.box_credential()[1] == pray.COMMUNITY_UNAVAILABLE_CODE:
+            code, words = pray.COMMUNITY_UNAVAILABLE_CODE, pray.COMMUNITY_UNAVAILABLE
+            if isinstance(code, str) and isinstance(words, str) and code and words:
+                return {"error": code, "message": words}
+    except Exception:  # noqa: BLE001 - today's answer
+        pass
+    return None
+
+
 def instruction_for_box(instruction, forms=NO_TELEGRAM_FORMS):
     """`instruction` as this box can follow it: on a box with no Telegram, an instruction that is a key of `forms` is
     its no-Telegram form. Any other instruction, a box with Telegram, or a failed read: `instruction` unchanged."""

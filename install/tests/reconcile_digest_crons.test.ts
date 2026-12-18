@@ -779,7 +779,7 @@ test("F9: install.ts records the cron failures before the approval gate and the 
   const main = source.slice(source.indexOf("function main(): void {"));
   const recorded = main.indexOf("cronFailures = installIndex();");
   const status = main.indexOf("writeInstallStatus(hermesHome(), cronFailures);");
-  const approval = main.indexOf("runApprovalStep(SOURCE_SKILLS)");
+  const approval = main.indexOf("runApprovalStep(SOURCE_SKILLS, { names: staging })");
   const restart = main.indexOf("restartGateway();");
   const report = main.indexOf("if (cronFailures.length > 0) {");
   expect(recorded).toBeGreaterThan(0);

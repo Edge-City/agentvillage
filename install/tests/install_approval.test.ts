@@ -58,6 +58,7 @@ import {
   tokenSource,
   type ApprovalOptions,
 } from "../install_approval";
+import { NO_TELEGRAM_PHRASES, placePhrases } from "../box_place";
 
 const REPO = join(import.meta.dir, "..", "..");
 const SOURCE_SKILLS = join(REPO, "skills");
@@ -408,7 +409,7 @@ describe("off by default and misconfiguration (A.7)", () => {
 
   test("install.ts runs the step before the restart and exits non-zero when it fails", () => {
     const source = readFileSync(join(REPO, "install", "install.ts"), "utf8");
-    const step = source.indexOf("runApprovalStep(SOURCE_SKILLS)");
+    const step = source.indexOf("runApprovalStep(SOURCE_SKILLS, { names: staging })");
     const restart = source.indexOf("restartGateway();\n  }");
     expect(step).toBeGreaterThan(0);
     expect(restart).toBeGreaterThan(step);
@@ -417,6 +418,27 @@ describe("off by default and misconfiguration (A.7)", () => {
 });
 
 describe("installing the gate", () => {
+  test("the skill is staged as shipped; on a box staged without Telegram its SKILL.md leaves out the approvals bot's Telegram words", () => {
+    const shippedSkill = readFileSync(join(SOURCE_SKILLS, "approval", "SKILL.md"));
+    let home = tenant();
+    fakeHermes();
+    expect(installApproval(SOURCE_SKILLS, opts())).toBe("installed");
+    expect(readFileSync(join(home, "skills", "approval", "SKILL.md")).equals(shippedSkill)).toBe(true);
+    home = tenant();
+    fakeHermes();
+    expect(installApproval(SOURCE_SKILLS, opts({ names: { community: "Harbor Commons", agent: "Kai" } }))).toBe("installed");
+    expect(readFileSync(join(home, "skills", "approval", "SKILL.md")).equals(shippedSkill)).toBe(true);
+    home = tenant();
+    fakeHermes();
+    const noTelegram = { community: null, agent: null, noTelegram: true };
+    expect(installApproval(SOURCE_SKILLS, opts({ names: noTelegram }))).toBe("installed");
+    const staged = readFileSync(join(home, "skills", "approval", "SKILL.md"), "utf8");
+    expect(staged).toBe(placePhrases(shippedSkill.toString("utf8"), NO_TELEGRAM_PHRASES["skills/approval/SKILL.md"]!, noTelegram));
+    expect(staged).not.toContain("t.me");
+    // The rest of the skill as shipped: the shim the gate's integrity check hashes among them.
+    expect(readFileSync(join(home, "skills", "approval", "scripts", "hermes-hook-shim.sh")).equals(readFileSync(SHIM_SOURCE))).toBe(true);
+  });
+
   test("writes the hooks block, consent in both places, the shim, the skill, the plugin and the marker", () => {
     const home = tenant();
     const hermes = fakeHermes();

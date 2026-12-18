@@ -123,6 +123,7 @@ import { upsertEnvVar } from "./env";
 import { hermesBin } from "./hermes_cli";
 import { hermesHome, skillsDir } from "./paths";
 import { copyPluginTree } from "./plugin_copy";
+import { type BoxNames, NO_NAMES } from "./box_place";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_SOURCE_SKILLS = join(SCRIPT_DIR, "..", "skills");
@@ -415,6 +416,11 @@ export interface ApprovalOptions {
   now?: Date;
   /** DATA-379: the pre-warm run after a live fire the facade refused (default `prewarmApproval`). Tests pass a stub. */
   prewarm?: () => PrewarmReport;
+  /**
+   * How the skill is staged for this box (box_place.ts): with `noTelegram`, its SKILL.md without the approvals bot's
+   * Telegram words (NO_TELEGRAM_PHRASES). Default: none, every file as shipped.
+   */
+  names?: BoxNames;
 }
 
 /**
@@ -1482,7 +1488,7 @@ export function installApproval(sourceSkills: string, options: ApprovalOptions =
     const merged = withPluginListed(mergeApprovalHooks(before, approvalShimPath()), true);
     const configChanged = writeIfChanged(before, merged);
     const envChanged = writeEnvLines();
-    copyPluginTree(join(sourceSkills, APPROVAL_SKILL), skillTarget);
+    copyPluginTree(join(sourceSkills, APPROVAL_SKILL), skillTarget, undefined, options.names ?? NO_NAMES);
     const now = options.now ?? new Date();
     writeSurfaceMarker(now, prior, []);
 

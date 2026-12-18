@@ -24,6 +24,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHand
 from urllib.error import HTTPError
 from urllib.parse import unquote, urlsplit
 from ._mini_apps import (installed, authorize_send, gate_verified, READ_OPERATIONS, WRITE_OPERATIONS, APP_SCOPED_OPERATIONS, APPROVE_IN_BOT, instruction_for_box,
+                         community_unavailable,
                          ZZZBOT, ZZZ_OPERATIONS, ZZZ_POST_WRITES, ZZZ_TEAM_WRITE_OPERATIONS, ZZZ_OWNER_WRITE_OPERATIONS, ZZZ_TEAM_BORROWS, DS_OPERATIONS, DS_WRITE_OPERATIONS,
                          KISMET_OPERATIONS, KISMET_WRITE_OPERATIONS, LIBRARY_OPERATIONS, FAVORLOOP_OPERATIONS, FAVORLOOP_WRITE_OPERATIONS,
                          ECV_OPERATIONS, ECV_WRITE_OPERATIONS,
@@ -1162,7 +1163,11 @@ def handle(args, **kwargs):
     except Exception:
         context = managed_context(home, op, kwargs.get("session_id"), kwargs.get("task_id"))
         if context is None:
-            return json.dumps({"error": "private_owner_chat_required"})
+            # A box whose community has no EdgeOS features (av-events' one read, `_pray.box_credential`): a call from
+            # anywhere but the owner's private Telegram chat gets the community's answer, not a pointer to that chat.
+            # A call from that chat goes on as today (a mini-app installed there still works). Every other box, and a
+            # failed read: today's refusal.
+            return json.dumps(community_unavailable() or {"error": "private_owner_chat_required"})
     kismet_settle = None
     try:
         if not isinstance(args, dict):

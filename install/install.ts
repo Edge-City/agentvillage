@@ -12,6 +12,10 @@
  *   - `--skip-index` (a box with no Index server): the Index skill is not listed (`index-network/SKILL.md` not staged,
  *     an earlier copy removed), `index-links` is not in `plugins.enabled` (an earlier entry dropped), and the staged
  *     AGENTS.md has no `index-network` skill line (`skip_index.ts`). Without the flag all three are as shipped
+ *   - `--no-telegram` (a box that offers no Telegram), only while the box holds no bot token: the staged record-intention
+ *     skill, and the approval skill with the gate, leave out the approvals bot's Telegram link and the words naming that
+ *     bot (`box_place.ts` NO_TELEGRAM_PHRASES; `no_telegram: true` in the status file). With a token, one line
+ *     `agentvillage-install: no_telegram_ignored=token_present` and nothing changed. Without the flag every file is as shipped
  *   - every file above and every staged plugin names the app at `AV_APP_URL` (`app_url.ts`: unset, Edge City's
  *     `https://agents.edgecity.live`, byte for byte as shipped); a value that is not a bare https origin stops the run
  *     before any step, `agentvillage-install: app_url_invalid`, exit 1. Set, one check line `agentvillage-install: app_url=<origin>`
@@ -163,8 +167,8 @@ import { recordPostVillageAuditStatus } from "./install_status";
 import { cronFailedLine, recordSlashAccessStatus, slashAccessFailedLine, writeInstallStatus } from "./install_status";
 import { recordRelaySlashAccessStatus, relaySlashAccessFailedLine } from "./install_status";
 import { modelAllowFailedLine, recordModelAllowStatus } from "./install_status";
-import { recordBoxNamesStatus, recordIndexSkippedStatus, recordTelegramConflictPatchStatus } from "./install_status";
-import { type BoxNames, BoxNameInvalid, boxNameInvalidLine, boxNamesFromArgs, NO_NAMES, placeAgentsMd } from "./box_place";
+import { recordBoxNamesStatus, recordIndexSkippedStatus, recordNoTelegramStatus, recordTelegramConflictPatchStatus } from "./install_status";
+import { type BoxNames, BoxNameInvalid, boxNameInvalidLine, boxNamesFromArgs, NO_NAMES, noTelegramStaging, placeAgentsMd } from "./box_place";
 import { communityFeaturesOff } from "../skills/agent-profile/scripts/box-community";
 import {
   patchHermesTelegramConflict,
@@ -469,11 +473,14 @@ function main(): void {
 
   const resident = resolveProfile() === "resident";
   const skipIndex = skipIndexRun();
+  // --no-telegram with no bot token on the box (box_place.ts noTelegramStaging): the staged skills leave out the
+  // approvals bot's Telegram link. Without the flag, or with a token, every staged file is as before.
+  const staging: BoxNames = noTelegramStaging(hermesHome()) ? { ...names, noTelegram: true } : names;
   removeLegacyWorkspaceEdge();
   removeRetiredFiles();
   copySoulFile(names);
   copyWorkspaceFiles(wipeUser, app, skipIndex, names, communityFeaturesOff(hermesHome()));
-  copySkillFiles(skipIndex, names);
+  copySkillFiles(skipIndex, staging);
   copyPluginFiles("before-approval");
   setTerminalCwd();
   // A box the control plane's model step never reached (an image box's own flight): the turn model from .env HERMES_MODEL.
@@ -556,6 +563,14 @@ function main(): void {
   } catch {
     console.warn("  warning: could not record the box's names in av-events/install-status.json");
   }
+  // --no-telegram that took effect: the mark the welcome reads (box-community.ts stagedWithoutTelegram); a run without it leaves it out.
+  if (staging.noTelegram === true) {
+    try {
+      if (!recordNoTelegramStatus(hermesHome())) throw new Error("status");
+    } catch {
+      console.warn("  warning: could not record no_telegram in av-events/install-status.json");
+    }
+  }
   // --skip-index: the welcome gate reads this mark (no Index call, no intents part); a run without the flag leaves it out.
   if (skipIndex) {
     try {
@@ -592,7 +607,7 @@ function main(): void {
   // Opt-in (DATA-43), and the one step that is not fail-open: with
   // AV_APPROVAL_ENABLED on, missing credentials or a failed self-check stop
   // the install with a named reason before the gateway is restarted.
-  if (!runApprovalStep(SOURCE_SKILLS)) {
+  if (!runApprovalStep(SOURCE_SKILLS, { names: staging })) {
     console.error("error: the approval gate was requested (AV_APPROVAL_ENABLED) but not installed; gateway not restarted");
     process.exit(1);
   }
