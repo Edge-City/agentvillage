@@ -86,16 +86,36 @@ import posixpath
 import shlex
 from typing import Any, Iterator, List, Mapping, Optional
 
+from . import _box_names
 from ._edgeos_guard import normalised
 
 logger = logging.getLogger("av-events")
 
 SETTING_NAME = "post-village-policy.json"
 SETTING_DIR = "av-events"
-#: One message for every refusal, true for a refused read too (review-b ov#633 N4).
-REFUSAL = ("Refused by Agent Village: this call touches the operator's post-village setting, a scheduled job it "
-           "keeps off, or the code that enforces it. You cannot change those. If the person wants a scheduled job "
-           "back on, tell them to contact the Agent Village team.")
+
+
+def refusal_for(community: str) -> str:
+    """The refusal, naming the community the agent relays it to (who refuses, and whose team to contact)."""
+    return (f"Refused by {community}: this call touches the operator's post-village setting, a scheduled job it "
+            "keeps off, or the code that enforces it. You cannot change those. If the person wants a scheduled job "
+            f"back on, tell them to contact the {community} team.")
+
+
+#: One message for every refusal, true for a refused read too (review-b ov#633 N4). Today's words; a box installed
+#: with `--community-name` gets its community's (`refusal`).
+REFUSAL = refusal_for(_box_names.DEFAULT_COMMUNITY_NAME)
+
+
+def refusal(environ: Optional[Mapping[str, str]] = None) -> str:
+    """REFUSAL with the community name the installer recorded for the box at `$HERMES_HOME` (`environ`'s, else the
+    process's), else today's words. Never raises."""
+    try:
+        home = (os.environ if environ is None else environ).get("HERMES_HOME") or None
+        return refusal_for(_box_names.community_name(home))
+    except Exception:  # noqa: BLE001 - the refusal must always be given
+        return REFUSAL
+
 
 #: The setting by name: the file, its temp files and its TypeScript reader; the operator command and the
 #: Python reader (`install/post_village_policy.ts`, `plugins/village-bridge/_post_village_policy.py`).
@@ -1230,7 +1250,7 @@ def _size_directive(tool_name: Any, args: Any, environ: Mapping[str, str]) -> An
     if _content_decides(tool_name, reduced, environ):
         return {"action": "block", "message": REFUSAL_TOO_LONG}
     if any(_pieces_hit(body) or _allow_shape(flat(body)) for body in bodies):
-        return {"action": "block", "message": REFUSAL}
+        return {"action": "block", "message": refusal(environ)}
     return reduced, bodies
 
 
@@ -1246,11 +1266,11 @@ def safe_directive(tool_name: Any, args: Any, environ: Optional[Mapping[str, str
         if isinstance(sized, dict):
             return sized
         hit = (matcher or matches)(tool_name, sized[0] if sized else args, environ)
-        return {"action": "block", "message": REFUSAL} if hit else None
+        return {"action": "block", "message": refusal(environ)} if hit else None
     except BaseException:  # noqa: BLE001 - a raise here would block every tool call
         try:
             if _pieces_hit(args):
-                return {"action": "block", "message": REFUSAL}
+                return {"action": "block", "message": refusal(environ)}
         except BaseException:  # noqa: BLE001
             pass
         try:

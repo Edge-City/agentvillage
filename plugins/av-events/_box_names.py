@@ -1,0 +1,119 @@
+"""The box's names for Python: the community's name and the agent's default name, as the installer recorded them.
+
+The one Python reader of `community_name` / `agent_name` in `$HERMES_HOME/av-events/install-status.json`, the same
+file, the same keys and the same check as the TypeScript reader (`skills/agent-profile/scripts/box-community.ts`
+`recordedNames`, `nameProblem`). The installer writes the file afresh on every install and sets each key only when it
+was given `--community-name` / `--agent-name`. A missing or unreadable file, a value that is not a string, or a string
+the check refuses is today's words, "Agent Village" and "Edge". `install/tests/box_names_python.test.ts` feeds both
+readers one vector list.
+
+Every Python plugin that names the community or the agent's default name reads it here: av-events directly, the
+other plugins through `load(...)` below, by path from their own directory (Hermes loads each plugin as its own
+package). Standard library only; nothing here raises.
+
+Letters, marks and numbers are Unicode's general categories L*, M* and N* (`unicodedata`), which is what the
+TypeScript reader's `\p{L}`, `\p{M}` and `\p{N}` test. A character newer than this Python's Unicode table is
+unassigned here, so such a name gives today's words in Python while TypeScript accepts it: stricter, never looser.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import unicodedata
+from typing import Any, Optional, Tuple
+
+DEFAULT_COMMUNITY_NAME = "Agent Village"
+DEFAULT_AGENT_NAME = "Edge"
+#: Characters (code points) a name has at most, after its outer spaces are trimmed (box-community.ts NAME_MAX).
+NAME_MAX = 60
+#: The installer's status file, relative to `$HERMES_HOME` (box-community.ts INSTALL_STATUS_FILE).
+INSTALL_STATUS_FILE = os.path.join("av-events", "install-status.json")
+
+#: The five punctuation marks a name may hold besides letters, marks, numbers and the space (box-community.ts ALLOWED).
+PUNCTUATION = frozenset("-'’.·&")
+
+#: What JavaScript's String.prototype.trim removes (ECMAScript WhiteSpace and LineTerminator), so the outer-space
+#: check below refuses exactly what `name !== name.trim()` refuses.
+_JS_SPACE = frozenset(
+    "\t\n\u000b\u000c\r              "
+    "    　﻿"
+)
+
+
+def hermes_home() -> str:
+    """`$HERMES_HOME`, else `~/.hermes` (as av-events' `_core.hermes_home`)."""
+    return os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes")
+
+
+def _letter_or_number(ch: str) -> bool:
+    return unicodedata.category(ch)[0] in ("L", "N")
+
+
+def _allowed(ch: str) -> bool:
+    return unicodedata.category(ch)[0] in ("L", "M", "N") or ch == " " or ch in PUNCTUATION
+
+
+def trim_name(raw: str) -> str:
+    """`raw` with its outer spaces (U+0020 only) trimmed (box-community.ts trimName)."""
+    return raw.strip(" ")
+
+
+def name_problem(name: Any) -> Optional[str]:
+    """Why `name` is not a name a box may be given, or None when it is (box-community.ts nameProblem, exactly)."""
+    if not isinstance(name, str):
+        return "not_text"
+    if name and (name[0] in _JS_SPACE or name[-1] in _JS_SPACE):
+        return "outer_space"
+    if len(name) == 0:
+        return "empty"
+    if len(name) > NAME_MAX:
+        return "too_long"
+    if not _letter_or_number(name[0]):
+        return "first_character"
+    if not all(_allowed(ch) for ch in name):
+        return "character"
+    if "  " in name:
+        return "double_space"
+    return None
+
+
+def _no_constant(value: str) -> Any:
+    raise ValueError(value)
+
+
+def recorded_names(home: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
+    """(community, agent) the last install recorded, each only when it is a string that passes the check unchanged,
+    else None. Never raises (box-community.ts recordedNames)."""
+    status: dict = {}
+    try:
+        path = os.path.join(home if home is not None else hermes_home(), INSTALL_STATUS_FILE)
+        with open(path, "rb") as handle:
+            raw = handle.read()
+        # JSON as JavaScript reads it: invalid UTF-8 becomes U+FFFD, and NaN or Infinity is no JSON.
+        parsed = json.loads(raw.decode("utf-8", errors="replace"), parse_constant=_no_constant)
+        if isinstance(parsed, dict):
+            status = parsed
+    except Exception:  # noqa: BLE001 - missing or unreadable: today's words
+        status = {}
+
+    def clean(value: Any) -> Optional[str]:
+        return value if isinstance(value, str) and name_problem(value) is None and trim_name(value) == value else None
+
+    return clean(status.get("community_name")), clean(status.get("agent_name"))
+
+
+def community_name(home: Optional[str] = None) -> str:
+    """The community's name for this box: the recorded one, else "Agent Village". Never raises."""
+    return recorded_names(home)[0] or DEFAULT_COMMUNITY_NAME
+
+
+def default_agent_name(home: Optional[str] = None) -> str:
+    """The agent's default name for this box, else "Edge". Never raises."""
+    return recorded_names(home)[1] or DEFAULT_AGENT_NAME
+
+
+__all__ = [
+    "DEFAULT_AGENT_NAME", "DEFAULT_COMMUNITY_NAME", "INSTALL_STATUS_FILE", "NAME_MAX", "community_name",
+    "default_agent_name", "hermes_home", "name_problem", "recorded_names", "trim_name",
+]

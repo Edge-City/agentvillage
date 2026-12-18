@@ -164,7 +164,7 @@ try:  # POSIX
 except ImportError:  # pragma: no cover - Windows
     fcntl = None  # type: ignore[assignment]
 
-from . import _approval
+from . import _approval, _box_names
 from . import _village_question as vq
 from ._core import DIR_MODE, FILE_MODE, derived_uuid7, epoch_from_iso, hermes_home, iso_from_epoch, sanitize, uuid7
 from ._kismet_link import names_kismet_signin_link
@@ -1688,8 +1688,18 @@ STATE_MESSAGES: dict[str, str] = {
 }
 
 
+#: The words of not_available_no_consent that name the app's landing page: `_refuse` puts the community name the
+#: installer recorded there (`_box_names`). "the Agent Village research" names the research programme and stays.
+_LANDING = "on the Agent Village landing page."
+
+
 def _refuse(code: str, **extra: Any) -> dict:
-    return {"success": False, "error": code, "message": REFUSALS[code], **extra}
+    message = REFUSALS[code]
+    if code == "not_available_no_consent":
+        community = _box_names.community_name(hermes_home())
+        if community != _box_names.DEFAULT_COMMUNITY_NAME:
+            message = message.replace(_LANDING, f"on the {community} landing page.")
+    return {"success": False, "error": code, "message": message, **extra}
 
 
 def _state_answer(outcome: Outcome, **fields: Any) -> dict:

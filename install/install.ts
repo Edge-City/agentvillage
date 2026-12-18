@@ -164,7 +164,7 @@ import { cronFailedLine, recordSlashAccessStatus, slashAccessFailedLine, writeIn
 import { recordRelaySlashAccessStatus, relaySlashAccessFailedLine } from "./install_status";
 import { modelAllowFailedLine, recordModelAllowStatus } from "./install_status";
 import { recordBoxNamesStatus, recordIndexSkippedStatus, recordTelegramConflictPatchStatus } from "./install_status";
-import { type BoxNames, BoxNameInvalid, boxNameInvalidLine, boxNamesFromArgs, placeAgentsMd } from "./box_place";
+import { type BoxNames, BoxNameInvalid, boxNameInvalidLine, boxNamesFromArgs, NO_NAMES, placeAgentsMd } from "./box_place";
 import { communityFeaturesOff } from "../skills/agent-profile/scripts/box-community";
 import {
   patchHermesTelegramConflict,
@@ -214,13 +214,15 @@ function removeRetiredFiles(): void {
   }
 }
 
-function copySoulFile(): void {
+function copySoulFile(names: BoxNames): void {
   const profile = resolveProfile();
   const written = installProfileIdentity(
     SOURCE_WORKSPACE,
     hermesHome(),
     profile,
     process.argv.includes("--preserve-context"),
+    undefined,
+    names,
   );
   for (const name of written) console.log(`→ wrote ${name} to ${join(hermesHome(), name)} (profile ${profile})`);
 }
@@ -334,12 +336,13 @@ function copyPluginFiles(phase: "before-approval" | "after-approval"): void {
   if (copied > 0) console.log(`→ staged ${copied} plugin files into ${target}${phase === "after-approval" ? " (av-approval, after the approval step)" : ""}`);
 }
 
-function copySkillFiles(skipIndex = false): void {
+function copySkillFiles(skipIndex = false, names: BoxNames = NO_NAMES): void {
   const targetSkillsRoot = skillsDir();
   removeRetiredSkillDirs(targetSkillsRoot);
   // --skip-index (skip_index.ts): the Index skill's SKILL.md is not staged, and a copy an earlier install left goes.
   if (skipIndex) removeSkillFiles(targetSkillsRoot, INDEX_SKILL_ENTRY_FILES);
-  const copied = copySkillBundles(SOURCE_SKILLS, targetSkillsRoot, undefined, undefined, skipIndex ? INDEX_SKILL_ENTRY_FILES : []);
+  // The box's names in the skill files that name the community or the agent (box_place.ts STAGED_PHRASES).
+  const copied = copySkillBundles(SOURCE_SKILLS, targetSkillsRoot, undefined, undefined, skipIndex ? INDEX_SKILL_ENTRY_FILES : [], names);
   if (copied > 0) {
     console.log(`→ staged ${copied} files into ${targetSkillsRoot}/{${EDGE_SKILL_NAMES.join(",")}}${skipIndex ? ` (--skip-index: not ${INDEX_SKILL_ENTRY_FILES.join(", ")})` : ""}`);
   }
@@ -468,9 +471,9 @@ function main(): void {
   const skipIndex = skipIndexRun();
   removeLegacyWorkspaceEdge();
   removeRetiredFiles();
-  copySoulFile();
+  copySoulFile(names);
   copyWorkspaceFiles(wipeUser, app, skipIndex, names, communityFeaturesOff(hermesHome()));
-  copySkillFiles(skipIndex);
+  copySkillFiles(skipIndex, names);
   copyPluginFiles("before-approval");
   setTerminalCwd();
   // A box the control plane's model step never reached (an image box's own flight): the turn model from .env HERMES_MODEL.

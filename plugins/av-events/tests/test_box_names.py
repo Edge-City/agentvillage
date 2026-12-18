@@ -1,0 +1,186 @@
+"""The box's names in av-events: the one Python reader (`_box_names`) and the words that name the community.
+
+`--community-name` / `--agent-name` at install are recorded in `$HERMES_HOME/av-events/install-status.json`; the
+reader takes them only when they pass the installer's check, else today's words. With a name, the consent tool and
+its answers name the community's landing page, and the setting guard's refusal (which the agent relays) names the
+community; the research programme ("the Agent Village research") and the model-only refusals keep today's words.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+
+import pytest
+
+COMMUNITY = "Harbor Commons"
+LANDING = "the Research participation panel on the Harbor Commons landing page"
+TODAY_LANDING = "the Research participation panel on the Agent Village landing page"
+
+
+def write_status(home, **fields):
+    (home / "av-events").mkdir(exist_ok=True)
+    (home / "av-events" / "install-status.json").write_text(json.dumps({"version": 1, "cron_failed": [], **fields}),
+                                                             encoding="utf-8")
+
+
+@pytest.fixture()
+def names(plugin, av):
+    return sys.modules[f"{av.MODULE_NAME}._box_names"]
+
+
+@pytest.fixture()
+def consent(plugin, av):
+    return sys.modules[f"{av.MODULE_NAME}._consent"]
+
+
+@pytest.fixture()
+def guard(plugin, av):
+    return sys.modules[f"{av.MODULE_NAME}._setting_guard"]
+
+
+@pytest.fixture()
+def share_vote(plugin, av):
+    return sys.modules[f"{av.MODULE_NAME}._share_vote"]
+
+
+# ---- The reader ---------------------------------------------------------------------------------------------------
+
+
+def test_no_file_no_field_or_anything_odd_is_todays_words(home, names):
+    assert names.recorded_names() == (None, None)
+    assert (names.community_name(), names.default_agent_name()) == ("Agent Village", "Edge")
+    write_status(home)
+    assert names.recorded_names() == (None, None)
+    for bad in (" Kai", "Kai ", "a/b", "-x", "", 7, None, ["Kai"], "x" * 61, "a  b", "Harbor\nCommons"):
+        write_status(home, community_name=bad, agent_name=bad)
+        assert names.recorded_names() == (None, None), bad
+    (home / "av-events" / "install-status.json").write_text("{not json", encoding="utf-8")
+    assert names.recorded_names() == (None, None)
+    (home / "av-events" / "install-status.json").write_text('{"community_name": "Harbor Commons", "x": NaN}',
+                                                             encoding="utf-8")
+    assert names.recorded_names() == (None, None)
+
+
+def test_recorded_names_are_read_from_the_status_file_only(home, names, monkeypatch):
+    monkeypatch.setenv("AV_COMMUNITY_NAME", "Other Place")
+    monkeypatch.setenv("AV_AGENT_NAME", "Other")
+    assert names.recorded_names() == (None, None)
+    write_status(home, community_name=COMMUNITY, agent_name="Kai")
+    assert names.recorded_names() == (COMMUNITY, "Kai")
+    assert names.recorded_names(str(home)) == (COMMUNITY, "Kai")
+    write_status(home, community_name="海辺工業大学")
+    assert (names.community_name(), names.default_agent_name()) == ("海辺工業大学", "Edge")
+
+
+def test_the_check_is_the_installers(names):
+    for ok in ("Harbor Commons", "O'Neil & Co.", "海辺工業大学", "ⅣLab", "①班", "Ivy·Hall", "x" * 60):
+        assert names.name_problem(ok) is None, ok
+    assert names.name_problem("A・B") == "character"
+    assert names.name_problem("--wipe-user") == "first_character"
+    assert names.name_problem(" x") == "outer_space"
+    assert names.name_problem("﻿x") == "outer_space"
+    assert names.name_problem("a  b") == "double_space"
+    assert names.name_problem("") == "empty"
+    assert names.name_problem("x" * 61) == "too_long"
+    assert names.name_problem(7) == "not_text"
+
+
+# ---- consent_status -----------------------------------------------------------------------------------------------
+
+
+def test_consent_names_todays_landing_page_without_a_name(home, consent):
+    assert consent.PANEL == TODAY_LANDING
+    assert consent.consent_sentence(None) == consent.SENTENCE_NONE
+    assert TODAY_LANDING in consent.consent_sentence({"state": "declined", "research": False})
+
+
+def test_consent_names_the_communitys_landing_page(home, consent):
+    write_status(home, community_name=COMMUNITY)
+    none = consent.consent_sentence(None)
+    assert none == f"No research choice is on record for this agent. To take part or decline, use {LANDING}."
+    granted = consent.consent_sentence({"state": "granted", "research": True, "training": True,
+                                        "accepted_at": "2026-09-01T00:00:00Z", "brief_version": "abc"})
+    assert granted.endswith(f"To change this, use {LANDING}.")
+    declined = consent.consent_sentence({"state": "declined", "research": False,
+                                         "withdrawal_pending_until": "2026-10-05T00:00:00Z"})
+    assert declined.count(LANDING) == 2 and "Agent Village" not in declined
+    withdrawn = consent.consent_sentence({"state": "withdrawn", "research": False, "withdrawn_at": "2026-09-01T00:00:00Z"})
+    assert withdrawn.endswith(f"To opt back in, use {LANDING}.")
+    assert consent.consent_sentence(None, community="海辺工業大学").endswith(
+        "the Research participation panel on the 海辺工業大学 landing page.")
+
+
+class ToolCtx:
+    def __init__(self):
+        self.tools = {}
+
+    def register_tool(self, name, toolset, schema, handler, description=""):
+        self.tools[name] = {"schema": schema, "description": description}
+
+
+def test_consent_tool_description_names_the_landing_page_and_keeps_the_research(home, consent):
+    ctx = ToolCtx()
+    assert consent.register_consent_tool(ctx)
+    assert ctx.tools["consent_status"]["schema"]["description"] == consent.TOOL_DESCRIPTION
+    assert ctx.tools["consent_status"]["schema"] == consent.TOOL_SCHEMA
+    write_status(home, community_name=COMMUNITY)
+    ctx = ToolCtx()
+    assert consent.register_consent_tool(ctx)
+    description = ctx.tools["consent_status"]["schema"]["description"]
+    assert ctx.tools["consent_status"]["description"] == description
+    assert f"Research participation panel on the {COMMUNITY} landing page, never in chat." in description
+    # The research programme keeps its name.
+    assert "is in the Agent Village research" in description
+    assert consent.TOOL_DESCRIPTION.count("Agent Village") == 2
+
+
+# ---- The setting guard: relayed to the person -----------------------------------------------------------------------
+
+
+def fire(ctx, tool, args):
+    return ctx.fire("pre_tool_call", tool_name=tool, args=args, session_id="s", task_id="t", tool_call_id="c",
+                    turn_id="u")
+
+
+def test_the_relayed_refusal_names_the_community(home, plugin, ctx, guard):
+    plugin.register(ctx)
+    args = {"path": "$HERMES_HOME/av-events/post-village-policy.json", "content": "{}"}
+    assert fire(ctx, "write_file", dict(args)) == [{"action": "block", "message": guard.REFUSAL}]
+    write_status(home, community_name=COMMUNITY)
+    message = fire(ctx, "write_file", dict(args))[0]["message"]
+    assert message.startswith(f"Refused by {COMMUNITY}: this call touches the operator's post-village setting")
+    assert message.endswith(f"tell them to contact the {COMMUNITY} team.")
+    assert "Agent Village" not in message
+    assert message == guard.refusal_for(COMMUNITY)
+    # The model-only refusal for a call too long to check keeps today's words.
+    assert guard.REFUSAL_TOO_LONG.startswith("Refused by Agent Village: this call is too long")
+
+
+def test_the_refusal_falls_back_to_todays_words(home, guard, monkeypatch):
+    write_status(home, community_name="a/b")
+    assert guard.refusal() == guard.REFUSAL
+    write_status(home, community_name=COMMUNITY)
+    assert guard.refusal({"HERMES_HOME": str(home)}) == guard.refusal_for(COMMUNITY)
+    assert guard.refusal({"HERMES_HOME": str(home / "nowhere")}) == guard.REFUSAL
+
+
+# ---- share / vote: not in the research ------------------------------------------------------------------------------
+
+
+def test_not_in_the_research_names_the_landing_page_and_keeps_the_research(home, share_vote):
+    today = share_vote._refuse("not_available_no_consent")["message"]
+    assert today == share_vote.REFUSALS["not_available_no_consent"]
+    write_status(home, community_name=COMMUNITY)
+    named = share_vote._refuse("not_available_no_consent")["message"]
+    assert named.endswith(f"on the {COMMUNITY} landing page.")
+    assert "the resident is not in the Agent Village research" in named
+    assert named.count("Agent Village") == 1
+    # Every other refusal is as it was.
+    assert share_vote._refuse("digest_unknown")["message"] == share_vote.REFUSALS["digest_unknown"]
+
+
+def test_the_edgeos_curl_refusal_keeps_todays_words(home, plugin, av):
+    write_status(home, community_name=COMMUNITY)
+    edgeos_guard = sys.modules[f"{av.MODULE_NAME}._edgeos_guard"]
+    assert edgeos_guard.REFUSAL.startswith("Refused by Agent Village (EDGEOS-CURL-GUARD):")
