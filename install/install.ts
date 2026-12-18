@@ -147,7 +147,7 @@ import { configureAvGodconst } from "./av_godconst";
 import { configureAvVote } from "./av_vote";
 import { configureAvRate } from "./av_rate";
 import { copySkillBundles, removeRetiredSkillDirs, removeSkillFiles } from "./skill_copy";
-import { INDEX_SKILL_ENTRY_FILES, skipIndexRun, withoutIndexSkillLine } from "./skip_index";
+import { INDEX_SKILL_ENTRY_FILES, skipIndexRun, withoutIndexSkillLine, withoutIndexWelcome } from "./skip_index";
 import { hermesBin, hermesExecEnv, hermesRunner } from "./hermes_cli";
 import {
   EDGE_SKILL_NAMES,
@@ -163,7 +163,7 @@ import { recordPostVillageAuditStatus } from "./install_status";
 import { cronFailedLine, recordSlashAccessStatus, slashAccessFailedLine, writeInstallStatus } from "./install_status";
 import { recordRelaySlashAccessStatus, relaySlashAccessFailedLine } from "./install_status";
 import { modelAllowFailedLine, recordModelAllowStatus } from "./install_status";
-import { recordTelegramConflictPatchStatus } from "./install_status";
+import { recordIndexSkippedStatus, recordTelegramConflictPatchStatus } from "./install_status";
 import {
   patchHermesTelegramConflict,
   TELEGRAM_CONFLICT_PATCH_OK,
@@ -252,7 +252,7 @@ function copyWorkspaceFiles(wipeUser: boolean, app: AppUrl | null = appUrlSettin
     }
     if (skipIndex && entry === "AGENTS.md") {
       // --skip-index (skip_index.ts): the skill list without the Index skill, which this box does not list.
-      writeFileSync(targetPath, renderAppUrlText(withoutIndexSkillLine(readFileSync(sourcePath, "utf8")), app));
+      writeFileSync(targetPath, renderAppUrlText(withoutIndexWelcome(withoutIndexSkillLine(readFileSync(sourcePath, "utf8"))), app));
       chmodSync(targetPath, stat.mode & 0o7777);
       copied++;
       continue;
@@ -524,6 +524,14 @@ function main(): void {
     writeInstallStatus(hermesHome(), cronFailures);
   } catch {
     console.warn("  warning: could not write av-events/install-status.json");
+  }
+  // --skip-index: the welcome gate reads this mark (no Index call, no intents part); a run without the flag leaves it out.
+  if (skipIndex) {
+    try {
+      if (!recordIndexSkippedStatus(hermesHome())) throw new Error("status");
+    } catch {
+      console.warn("  warning: could not record index_skipped in av-events/install-status.json");
+    }
   }
   try {
     recordSlashAccessStatus(hermesHome(), slashAccessFailed);

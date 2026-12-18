@@ -165,6 +165,27 @@ import { DEFAULT_CONNECTIONS_URL, cleanTitle, connectionsUrl, cronScanHit, cutAt
 import { type GuardHit, QUESTION_MAX, questionGuardHit } from "./question-guard";
 import { type HeldLock, acquireStateLock, tryAcquireLock } from "./state-lock";
 
+/**
+ * The installer's status file, relative to `$HERMES_HOME` (install/install_status.ts installStatusPath). An install
+ * with `--skip-index` (a box with no Index server) records `index_skipped: true` in it; every install writes the file
+ * afresh, so one without the flag leaves the field out.
+ */
+export const INSTALL_STATUS_FILE = join("av-events", "install-status.json");
+
+/**
+ * True when the last install was run with `--skip-index` (INSTALL_STATUS_FILE's `index_skipped` is exactly true): the
+ * welcome then makes no Index call and has no intents part. A missing or unreadable file, or any other value, is a
+ * box with Index, as before. Never throws.
+ */
+export function indexSkipped(home: string): boolean {
+  try {
+    const parsed = JSON.parse(readFileSync(join(home, INSTALL_STATUS_FILE), "utf8")) as unknown;
+    return !!parsed && typeof parsed === "object" && !Array.isArray(parsed) && (parsed as { index_skipped?: unknown }).index_skipped === true;
+  } catch {
+    return false;
+  }
+}
+
 /** The marker, relative to `$HERMES_HOME` (install/welcome_state.ts WELCOME_STATE_RELATIVE_PATH). */
 export const WELCOME_STATE_FILE = join("memory", "welcome-state.json");
 /** What the script prints instead of a welcome when one was already sent. */
@@ -1117,15 +1138,19 @@ export function fitTitles(titles: string[], budget: number): string[] {
  * the resident told the app something at signup (hasSetupContext), so with
  * no active intent the welcome is CONTEXT_COPY, not the three questions.
  */
-export function welcomeText(name: string, read: IntentsRead, intentsUrl: string, context = false): string {
+export function welcomeText(name: string, read: IntentsRead, intentsUrl: string, context = false, withoutIndex = false): string {
+  if (withoutIndex) return composeWelcome(name, read, intentsUrl, [], false, true);
   if (read.kind === "unreachable" || read.titles.length === 0) return composeWelcome(name, read, intentsUrl, [], context);
   const titles = read.titles.slice(0, MAX_LISTED);
   const rest = composeWelcome(name, read, intentsUrl, titles.map(() => "")).length;
   return composeWelcome(name, read, intentsUrl, fitTitles(titles, Math.max(0, WELCOME_MAX_CHARS - rest)));
 }
 
-/** The welcome's text with `listed` as the intent lines (the listed branch only); `context` as welcomeText's. */
-function composeWelcome(name: string, read: IntentsRead, intentsUrl: string, listed: string[], context = false): string {
+/**
+ * The welcome's text with `listed` as the intent lines (the listed branch only); `context` as welcomeText's.
+ * `withoutIndex` (indexSkipped): the same text with no intents part at all.
+ */
+function composeWelcome(name: string, read: IntentsRead, intentsUrl: string, listed: string[], context = false, withoutIndex = false): string {
   const intro = `I'm ${name}, your personal agent in Agent Village. It's a pleasure to meet you.`;
   const questions = [
     "What can you ask me?",
@@ -1143,7 +1168,9 @@ function composeWelcome(name: string, read: IntentsRead, intentsUrl: string, lis
     "3) Skylight: make an avatar for me in the virtual village.",
   ].join("\n");
   const parts = ["Welcome to Agent Village ☀️", intro, questions, onboarding];
-  if (read.kind === "unreachable") {
+  if (withoutIndex) {
+    // A box with no Index server (`--skip-index`): no intents part.
+  } else if (read.kind === "unreachable") {
     parts.push(
       "Your intents\nI can't load your intents right now. Tell me what you're looking for, and I'll still help you find relevant people and events.",
     );
@@ -1632,15 +1659,11 @@ type WelcomeOptions = {
  * REFUSED_SEEDS line after it when there is one: SEED-REVISION). Seeds first
  * when it should (seedWelcome), in both modes. Never throws.
  */
-export async function welcomeRun(argv: string[], options: WelcomeOptions = {}): Promise<{ text: string; branch: WelcomeBranch | null }> {
-  const home = homeFrom(argv);
-  // `--dry-run` alone is `--reseed --dry-run` (gap G2): never a real welcome.
-  if (argv.includes(RESEED_FLAG) || argv.includes(DRY_RUN_FLAG)) {
-    return { text: "", branch: await reseedRun(home, options, { dryRun: argv.includes(DRY_RUN_FLAG), again: argv.includes(AGAIN_FLAG) }) };
-  }
-  const draft = argv.includes("--draft");
-  const welcomed = welcomeAlreadySent(home);
-  if (!draft && welcomed) return { text: await alreadySentText(home, options.now ?? new Date()), branch: null };
+/** A box with no Index server reads no intents: the trailer's `unreachable` branch, reason `no_key` (it holds none for Index). */
+const WITHOUT_INDEX: IntentsRead = { kind: "unreachable", reason: "no_key" };
+
+/** The welcome's Index read: the resident's intents, and the first welcome's seed (one list call, as before). */
+async function indexRead(home: string, options: WelcomeOptions, welcomed: boolean): Promise<{ read: IntentsRead; seed: SeedCounts }> {
   const clock: Clock = {
     deadline: Date.now() + (options.budgetMs ?? WELCOME_BUDGET_MS),
     cap: options.timeoutMs,
@@ -1650,11 +1673,28 @@ export async function welcomeRun(argv: string[], options: WelcomeOptions = {}): 
   };
   const target: IndexMcpTarget = { apiKey: envOrDotenv("INDEX_API_KEY", home), mcpUrl: indexMcpUrl(), fetch: options.fetch };
   const first = await listIntents({ ...target, timeoutMs: options.timeoutMs ?? WELCOME_INDEX_TIMEOUT_MS });
-  const { read, seed } = first.rows
+  return first.rows
     ? await seedWelcome(home, target, { read: first.read, rows: first.rows }, clock, options.now ?? new Date(), welcomed)
     : { read: first.read, seed: NO_SEED };
+}
+
+export async function welcomeRun(argv: string[], options: WelcomeOptions = {}): Promise<{ text: string; branch: WelcomeBranch | null }> {
+  const home = homeFrom(argv);
+  // `--dry-run` alone is `--reseed --dry-run` (gap G2): never a real welcome.
+  if (argv.includes(RESEED_FLAG) || argv.includes(DRY_RUN_FLAG)) {
+    return { text: "", branch: await reseedRun(home, options, { dryRun: argv.includes(DRY_RUN_FLAG), again: argv.includes(AGAIN_FLAG) }) };
+  }
+  const draft = argv.includes("--draft");
+  const welcomed = welcomeAlreadySent(home);
+  if (!draft && welcomed) return { text: await alreadySentText(home, options.now ?? new Date()), branch: null };
+  // A box installed with `--skip-index` has no Index server: no Index call at all, and no intents part.
+  const withoutIndex = indexSkipped(home);
+  const { read, seed } = withoutIndex ? { read: WITHOUT_INDEX, seed: NO_SEED } : await indexRead(home, options, welcomed);
   const context = read.kind === "listed" && read.titles.length === 0 && hasSetupContext(home);
-  const out = { text: welcomeText(welcomeName(home), read, intentsPageUrl(home), context), branch: welcomeBranch(read, seed, context) };
+  const out = {
+    text: welcomeText(welcomeName(home), read, intentsPageUrl(home), context, withoutIndex),
+    branch: welcomeBranch(read, seed, context),
+  };
   if (draft) return out;
   try {
     if (!claimWelcome(home, options.now)) return { text: await alreadySentText(home, options.now ?? new Date()), branch: null };
@@ -1684,7 +1724,8 @@ export async function main(
   try {
     out = await run(argv);
   } catch {
-    out = { text: welcomeText(DEFAULT_NAME, UNREACHABLE, intentsPageUrl(homeFrom(argv))), branch: welcomeBranch(UNREACHABLE) };
+    const home = homeFrom(argv);
+    out = { text: welcomeText(DEFAULT_NAME, UNREACHABLE, intentsPageUrl(home), false, indexSkipped(home)), branch: welcomeBranch(UNREACHABLE) };
   }
   // `--reseed` (SEED-REJECT 3b) prints nothing for the resident, and its trailer, both extra keys included, for the operator.
   const reseed = argv.includes(RESEED_FLAG) || argv.includes(DRY_RUN_FLAG);
