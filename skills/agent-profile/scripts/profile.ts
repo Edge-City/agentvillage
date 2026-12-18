@@ -30,8 +30,10 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-/** The agent's name when the resident has not given it one (workspace/AGENTS.md). */
-export const DEFAULT_NAME = "Edge";
+import { DEFAULT_AGENT_NAME, defaultAgentName } from "./box-community";
+
+/** The agent's name when the resident gave it none and the box was installed with no `--agent-name` (box-community.ts). */
+export const DEFAULT_NAME = DEFAULT_AGENT_NAME;
 export const PROFILE_FILE = "av-profile.json";
 /** A file larger than any profile the control plane accepts is not one. */
 const MAX_BYTES = 16 * 1024;
@@ -258,11 +260,13 @@ function homeFrom(argv: string[]): string {
 
 if (import.meta.main) {
   try {
-    process.stdout.write(promptText(readProfile(homeFrom(process.argv.slice(2)))));
+    // The box's default name (`--agent-name` at install, box-community.ts), else Edge; the resident's nickname wins.
+    const home = homeFrom(process.argv.slice(2));
+    process.stdout.write(promptText(readProfile(home), defaultAgentName(home)));
   } catch {
     // Never a crash and never a stack trace with the file's text: the usual name.
     console.error("av_profile.ignored reason=error");
-    process.stdout.write(promptText({ status: "missing", profile: null, dropped: [] }));
+    process.stdout.write(promptText({ status: "missing", profile: null, dropped: [] }, defaultAgentName(homeFrom(process.argv.slice(2)))));
   }
   process.exit(0);
 }
