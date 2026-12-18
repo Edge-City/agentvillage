@@ -68,6 +68,9 @@ process), the backstop also reads what Hermes holds:
   `middleware-added`. The start set is what the patched runtime held when
   the gateway's start registration ended, else what this process's first look
   found.
+- on every gated call, that this copy of the plugin was registered by the
+  plugin manager the patched runtime held at its start, else
+  `other-manager`.
 
 It reads the first two at its first gated call after every `register` (a
 forced pass imports it again), at its once-a-minute recheck, and whenever its

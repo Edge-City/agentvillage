@@ -292,7 +292,25 @@ def test_an_unreadable_runtime_is_a_failure_when_hardened(gate, monkeypatch):
     assert blocked(plugin) == "av-approval: gate unverified (check-error)"
 
 
+@pytest.mark.parametrize("registered_by", ["held", "other", "none-named"])
+def test_a_copy_registered_by_a_manager_the_runtime_does_not_hold_blocks(gate, hermes, registered_by):
+    """The patched runtime names the manager it held at its start. A copy of this plugin registered by any other
+    manager blocks every gated call; a runtime that names none has nothing to compare."""
+    monkeypatch, home, plugin = gate
+    monkeypatch.setenv("AV_GATE_HARDEN", "1")
+    if registered_by != "none-named":
+        sys.modules["hermes_cli.plugins"]._AV_GATE_ONE = hermes
+    ctx = types.SimpleNamespace(register_hook=lambda *a: None, _manager=Manager() if registered_by == "other" else hermes)
+    plugin.register(ctx)
+    install(hermes, home, plugin)
+    started(hermes)
+    want = "av-approval: gate unverified (other-manager)" if registered_by == "other" else None
+    assert blocked(plugin) == want
+    assert blocked(plugin, "todo") is None
+
+
 def test_the_new_codes_travel_as_other_on_the_bus(gate):
     _, _, plugin = gate
-    assert plugin.code_names(("backstop-unloaded", "hook-unregistered:terminal", "hook-added", "middleware-added", "url-missing")) == [
+    assert plugin.code_names(("backstop-unloaded", "hook-unregistered:terminal", "hook-added", "middleware-added",
+                              "other-manager", "url-missing")) == [
         "other", "url-missing"]

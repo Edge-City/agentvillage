@@ -124,7 +124,9 @@ shim, `fail_closed` and the installer's timeout, for every gated matcher
 compares Hermes's pre-call callbacks and tool execution middleware with the
 start set: what the patched runtime held when its start registration ended
 (box-image/patch_gate_harden.py), else what this process's first look found.
-Anything outside it is `hook-added` or `middleware-added`. After a reload
+Anything outside it is `hook-added` or `middleware-added`. A copy of this
+plugin registered by any plugin manager but the one the patched runtime held
+at its start is `other-manager`. After a reload
 anything missing or added blocks every gated call for the life of the
 process, as a failed start check does. A copy whose
 callback stays registered through a pass that did not import it again reads
@@ -597,7 +599,7 @@ def current_codes(now: Optional[float] = None) -> tuple[str, ...]:
         before = _state["codes"]
         codes = _join(_state["slow"], _shim_check())
         if _state["hardened"]:
-            registry = [*_registry_step(due), *_added_codes()]
+            registry = [*_registry_step(due), *_added_codes(), *_manager_codes()]
             codes = tuple(dict.fromkeys([*codes, *registry]))
             if registry and _state["reload"]:
                 # After a reload, what Hermes holds is missing: sticky, as a failed start check.
@@ -659,6 +661,21 @@ def _added_codes() -> list[str]:
         if any(not any(callback is h for h in held) for callback in now[key]):
             codes.append(code)
     return codes
+
+
+def _manager_codes() -> list[str]:
+    """Hardened, on every gated call: a code when the patched runtime names the plugin manager it held at its start
+    and this copy of the plugin was registered by another one, which would mean a manager the runtime does not hold
+    is delivering this call. A runtime that names none has nothing to compare."""
+    try:
+        from hermes_cli import plugins as runtime
+
+        held = getattr(runtime, "_AV_GATE_ONE", None)
+    except Exception:  # noqa: BLE001 - a runtime that cannot be read verifies nothing
+        return ["check-error"]
+    if held is None:
+        return []
+    return [] if getattr(_state.get("ctx"), "_manager", None) is held else ["other-manager"]
 
 
 def _pre_tool_call(tool_name: Any = None, **_kwargs: Any) -> None:
