@@ -1,19 +1,23 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-import { type AppUrl, appUrlSetting, copyRendered } from "./app_url";
+import { type AppUrl, appUrlSetting } from "./app_url";
+import { type BoxNames, copyPlaced, NO_NAMES } from "./box_place";
 import { EDGE_SKILL_NAMES, REPLACED_SKILL_DIRS, RETIRED_SKILL_DIRS } from "./paths";
 
 /**
  * Recursive copy that overwrites files and keeps anything already at the target. Returns files copied.
  * Each file goes through the app address render (`app_url.ts`): with `AV_APP_URL` unset, a plain byte copy.
  * A source file whose path is in `skip` is not copied (none by default).
+ * With the box's names (`--community-name`, `--agent-name`), a file in box_place.ts STAGED_PHRASES gets them
+ * (`copyPlaced`); with none, every file is copied as before.
  */
 export function copyTree(
   sourceDir: string,
   targetDir: string,
   app: AppUrl | null = appUrlSetting(),
   skip: ReadonlySet<string> = new Set(),
+  names: BoxNames = NO_NAMES,
 ): number {
   if (!existsSync(targetDir)) mkdirSync(targetDir, { recursive: true });
 
@@ -24,11 +28,11 @@ export function copyTree(
     const stat = statSync(sourcePath);
 
     if (stat.isDirectory()) {
-      copied += copyTree(sourcePath, targetPath, app, skip);
+      copied += copyTree(sourcePath, targetPath, app, skip, names);
     } else if (skip.has(sourcePath)) {
       continue;
     } else {
-      copyRendered(sourcePath, targetPath, app);
+      copyPlaced(sourcePath, targetPath, app, names);
       copied++;
     }
   }
@@ -46,7 +50,7 @@ export function copyTree(
  *
  * `leaveOut`: files, as `<skill>/<path>` under the skills root, that are not
  * staged (`--skip-index` passes the Index skill's SKILL.md, `skip_index.ts`);
- * none by default.
+ * none by default. `boxNames`: the box's names for the files in box_place.ts STAGED_PHRASES (none by default).
  */
 export function copySkillBundles(
   sourceSkillsRoot: string,
@@ -54,6 +58,7 @@ export function copySkillBundles(
   names: readonly string[] = EDGE_SKILL_NAMES,
   app: AppUrl | null = appUrlSetting(),
   leaveOut: readonly string[] = [],
+  boxNames: BoxNames = NO_NAMES,
 ): number {
   if (!existsSync(targetSkillsRoot)) mkdirSync(targetSkillsRoot, { recursive: true });
 
@@ -67,7 +72,7 @@ export function copySkillBundles(
       if (!existsSync(join(sourceSkillsRoot, replaced))) continue;
       rmSync(join(targetSkillsRoot, replaced), { recursive: true, force: true });
     }
-    copied += copyTree(sourcePath, join(targetSkillsRoot, name), app, skip);
+    copied += copyTree(sourcePath, join(targetSkillsRoot, name), app, skip, boxNames);
   }
   return copied;
 }

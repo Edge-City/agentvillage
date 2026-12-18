@@ -144,8 +144,10 @@ module never raises. Idempotent.
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import inspect
 import logging
+from pathlib import Path
 from typing import Any, Dict, FrozenSet
 
 logger = logging.getLogger(__name__)
@@ -335,14 +337,57 @@ def apply_hygiene_notices(run_turn_module: Any) -> bool:
 
 #: The command, as residents type it (Telegram menu name too: lowercase letters only).
 VILLAGE_COMMAND = "village"
-#: Its line in Telegram's command menu and in /help.
-VILLAGE_DESCRIPTION = "What Agent Village can do"
+#: The community's name when the installer recorded none (av-events `_box_names.DEFAULT_COMMUNITY_NAME`).
+DEFAULT_COMMUNITY_NAME = "Agent Village"
+
+
+_BOX_NAMES: Any = None
+
+
+def _box_names_reader() -> Any:
+    """av-events' box-names reader (`plugins/av-events/_box_names.py`, beside this plugin's directory), the one Python
+    reader of the names the installer recorded; None when it cannot be loaded. Loaded by path, once."""
+    global _BOX_NAMES
+    if _BOX_NAMES is None:
+        try:
+            path = Path(__file__).resolve().parent.parent / "av-events" / "_box_names.py"
+            spec = importlib.util.spec_from_file_location("av_display_box_names", path)
+            module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+            spec.loader.exec_module(module)  # type: ignore[union-attr]
+            _BOX_NAMES = module
+        except Exception:  # noqa: BLE001 - no reader: today's words
+            _BOX_NAMES = False
+    return _BOX_NAMES or None
+
+
+def community_name() -> str:
+    """The community's name for this box: the one the installer recorded (`--community-name`), else "Agent Village".
+    Read per call; never raises."""
+    reader = _box_names_reader()
+    try:
+        return reader.community_name() if reader is not None else DEFAULT_COMMUNITY_NAME
+    except Exception:  # noqa: BLE001
+        return DEFAULT_COMMUNITY_NAME
+
+
+def village_description(community: str) -> str:
+    """The command's line in Telegram's command menu and in /help."""
+    return f"What {community} can do"
+
+
+#: Its line in Telegram's command menu and in /help (today's words; `register_village_command` names the box's).
+VILLAGE_DESCRIPTION = village_description(DEFAULT_COMMUNITY_NAME)
 #: The approvals bot's chat (APPROVALS-CHAT-LINK, jmill 26 Oct): the one shared bot every resident pairs, the prod
 #: relay's Telegram getMe username. The same link as village-bridge's `_mini_apps.APPROVALS_CHAT_URL`.
 APPROVALS_CHAT_URL = "https://t.me/AgentVillageApprovalsBot"
-#: The reply. Fixed text: no LLM call, no network. Names as the app nav and the skills use them.
-VILLAGE_TEXT = "\n".join((
-    "Agent Village, from here:",
+
+
+def village_text(community: str) -> str:
+    """The reply. Fixed text: no LLM call, no network. Names as the app nav and the skills use them."""
+    return "\n".join((f"{community}, from here:",) + _VILLAGE_LINES)
+
+
+_VILLAGE_LINES = (
     "\u2022 Intents: tell me what you want to do or who you want to meet; I find matches and introduce you.",
     "\u2022 Rolodex: ask me who someone is, or mark someone as met.",
     "\u2022 Ask the village: ask what people in the group have said about a topic.",
@@ -351,12 +396,14 @@ VILLAGE_TEXT = "\n".join((
     "\u2022 Gold Stars: thank someone (you approve each one first).",
     "\u2022 Approvals: I check with you in the approval bot before I act for you. Open approvals chat: " + APPROVALS_CHAT_URL,
     "More in the web app: https://agents.edgecity.live",
-))
+)
+#: The reply with today's words (`village_command` names the box's community).
+VILLAGE_TEXT = village_text(DEFAULT_COMMUNITY_NAME)
 
 
 def village_command(raw_args: str = "") -> str:
-    """The ``/village`` handler: the same fixed text whatever follows the command."""
-    return VILLAGE_TEXT
+    """The ``/village`` handler: the same fixed text whatever follows the command, naming the box's community."""
+    return village_text(community_name())
 
 
 def register_village_command(ctx: Any) -> bool:
@@ -365,25 +412,31 @@ def register_village_command(ctx: Any) -> bool:
     if not callable(register_command):
         logger.info("av-display: no register_command on the plugin context; /%s not registered", VILLAGE_COMMAND)
         return False
-    register_command(VILLAGE_COMMAND, village_command, description=VILLAGE_DESCRIPTION)
+    register_command(VILLAGE_COMMAND, village_command, description=village_description(community_name()))
     logger.info("av-display: registered /%s", VILLAGE_COMMAND)
     return True
 
 
-#: Exact phrases of Hermes v2026.9.24's first-contact notes, and what each becomes.
-FIRST_CONTACT_REWRITES: Dict[str, str] = {
-    # gateway/run_turn.py:1420, the plain intro note.
-    "mention that /help shows available commands": "mention that /village shows what Agent Village can do",
-    # agent/onboarding.py:131, the profile-build directive (onboarding.profile_build: ask, the default).
-    "(mention /help shows commands)": "(mention /village shows what Agent Village can do)",
-}
+def first_contact_rewrites(community: str) -> Dict[str, str]:
+    """Exact phrases of Hermes v2026.9.24's first-contact notes, and what each becomes."""
+    return {
+        # gateway/run_turn.py:1420, the plain intro note.
+        "mention that /help shows available commands": f"mention that /village shows what {community} can do",
+        # agent/onboarding.py:131, the profile-build directive (onboarding.profile_build: ask, the default).
+        "(mention /help shows commands)": f"(mention /village shows what {community} can do)",
+    }
+
+
+#: The rewrites with today's words (`point_at_village` names the box's community).
+FIRST_CONTACT_REWRITES: Dict[str, str] = first_contact_rewrites(DEFAULT_COMMUNITY_NAME)
 
 
 def point_at_village(note: Any) -> Any:
-    """``note`` with each phrase of ``FIRST_CONTACT_REWRITES`` replaced; anything else as given."""
+    """``note`` with each phrase of the first-contact rewrites replaced, naming the box's community; anything else as
+    given."""
     if not isinstance(note, str):
         return note
-    for phrase, replacement in FIRST_CONTACT_REWRITES.items():
+    for phrase, replacement in first_contact_rewrites(community_name()).items():
         note = note.replace(phrase, replacement)
     return note
 

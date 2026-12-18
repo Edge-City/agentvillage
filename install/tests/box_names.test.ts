@@ -16,7 +16,7 @@ import {
 } from "../../skills/agent-profile/scripts/box-community";
 import { promptText } from "../../skills/agent-profile/scripts/profile";
 import { INSTALL_STATUS_FILE as WELCOME_STATUS_FILE, TODAYS_PLACE, welcomeRun, welcomeText } from "../../skills/index-network/scripts/welcome";
-import { AGENTS_MOSAIC_LINE, AGENTS_PHRASES, placeAgentsMd } from "../box_place";
+import { AGENTS_APP_PHRASES, AGENTS_MOSAIC_LINE, AGENTS_PHRASES, placeAgentsMd } from "../box_place";
 import { withoutIndexSkillLine, withoutIndexWelcome } from "../skip_index";
 import { installStatusPath, recordBoxNamesStatus, writeInstallStatus } from "../install_status";
 
@@ -222,6 +222,19 @@ test("each phrase the installer places stands exactly once in the shipped AGENTS
   expect(placed).toContain("`Edge — knowledge sync`");
   expect(placed).toContain("Edge City India");
   expect(placed.split("Agent Village").length - 1).toBe(1);
+});
+
+test("the app the resident uses: the community's own when its name was given, the shipped words otherwise", () => {
+  const text = shipped();
+  for (const phrase of AGENTS_APP_PHRASES) expect({ today: phrase.today, count: text.split(phrase.today).length - 1 }).toEqual({ today: phrase.today, count: 1 });
+  const named = placeAgentsMd(text, { community: COMMUNITY, agent: null }, false);
+  expect(named).toContain(`their about-me lines from the ${COMMUNITY} app, read by the name gate above.`);
+  expect(named).not.toContain("their about-me lines from the Edge City app");
+  // The name gate's quoted example of a product name is not the resident's app: it stays.
+  expect(named).toContain('never in a place or product name ("Edge City India", "the Edge City app")');
+  // Only the agent's name given, or no name at all: the shipped words.
+  expect(placeAgentsMd(text, { community: null, agent: AGENT }, false)).toContain("their about-me lines from the Edge City app, read by the name gate above.");
+  expect(placeAgentsMd(text, { community: null, agent: null }, false)).toBe(text);
 });
 
 // ---- Names ----------------------------------------------------------------------------------------------------------
