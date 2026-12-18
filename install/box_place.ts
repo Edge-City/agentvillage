@@ -252,9 +252,8 @@ const APPROVALS_LINK = "`Open approvals chat: https://t.me/AgentVillageApprovals
  * resident approves, left out: one exact phrase on its line of the shipped file, `placed` being `today` with words
  * removed and none added (box_names_no_telegram.test.ts holds both). Not here, on purpose: gold-stars/SKILL.md, whose
  * bytes the mini-app manifest pins (mini-apps/gold-stars/manifest.json sha256) and the mini-app install checks; the
- * byte-pinned Index job prompts and the Index skill's tools (unlisted on a `--skip-index` box); mini-app skills the
- * box never stages from here (forkicks); and the approval skill's "these go through the same approval bot", which no
- * deletion leaves true.
+ * byte-pinned Index job prompts and the Index skill's tools (unlisted on a `--skip-index` box); and mini-app skills the
+ * box never stages from here (forkicks).
  */
 export const NO_TELEGRAM_PHRASES: Readonly<Record<string, ReadonlyArray<StagedPhrase & { uses: "no-telegram" }>>> = {
   "skills/record-intention/SKILL.md": [
@@ -276,6 +275,8 @@ export const NO_TELEGRAM_PHRASES: Readonly<Record<string, ReadonlyArray<StagedPh
       line: 84, uses: "no-telegram", placed: () => "arrive by themselves.",
       today: `arrive in their approval bot by themselves. The static bot chat link is\n  allowed: ${APPROVALS_LINK}`,
     },
+    // "The same approval" is the wait for the resident's tap the sections above describe.
+    { line: 90, uses: "no-telegram", today: "these go through the same\napproval bot;", placed: () => "these go through the same\napproval;" },
     {
       line: 94, uses: "no-telegram", placed: () => "The tool asks them; it is shared only when they approve it.",
       today: "The tool asks them in\n  their approval bot; it is shared only when they approve it there.",

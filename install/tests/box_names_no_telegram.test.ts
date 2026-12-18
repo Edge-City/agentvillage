@@ -64,7 +64,7 @@ test("each phrase occurs exactly once in its shipped file, starts on its line, a
       expect(placed).toBe(p.placed("Agent Village", "Edge"));
     }
   }
-  expect(phrases).toBe(8);
+  expect(phrases).toBe(9);
   // Not in either table: Gold Stars (its bytes are the mini-app manifest's pin, which the mini-app install checks).
   expect(Object.keys(STAGED_PHRASES)).not.toContain("skills/gold-stars/SKILL.md");
   expect(Object.keys(NO_TELEGRAM_PHRASES)).not.toContain("skills/gold-stars/SKILL.md");
@@ -123,9 +123,9 @@ test("the approval skill without Telegram: the changed paragraphs, exactly", () 
     "  village services. Show them the exact words first. The tool asks them; it is shared only when they approve it. When they\n  ask you to stop sharing it, call it with `action=revoke`.\n",
     "  the answer you believe the resident would give with `action=vote`. It is\n  cast only when they approve it. A question takes one answer.\n\nA yes you read in chat is not an approval.",
   ]) expect({ paragraph, there: after.includes(paragraph) }).toEqual({ paragraph, there: true });
-  // Kept: "these go through the same approval bot" (no deletion leaves it true; it needs new words).
-  expect(count(after, "approval bot")).toBe(1);
-  expect(after).toContain("with `tool_search` and called through `tool_call`), these go through the same\napproval bot; otherwise ignore this section.");
+  // No approval bot is named anywhere in the file: the sharing section's opening says "the same approval".
+  expect(count(after, "approval bot")).toBe(0);
+  expect(after).toContain("with `tool_search` and called through `tool_call`), these go through the same\napproval; otherwise ignore this section.");
 });
 
 // ---- Copying --------------------------------------------------------------------------------------------------------
