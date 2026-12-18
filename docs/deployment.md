@@ -885,7 +885,10 @@ not promised to propagate immediately. Existing pre-cutover sessions require log
 
 For the workspace's real local agent, the installer supports
 `--no-restart --skip-crons --skip-index`. This stages the normal skills/plugins
-without inventing an Index credential or provisioning an external account.
+without inventing an Index credential or provisioning an external account; as
+on every `--skip-index` install, the Index skill is not listed (no
+`skills/index-network/SKILL.md`), `index-links` is not enabled and the staged
+`AGENTS.md` has no `index-network` skill line.
 The root launcher isolates `HERMES_HOME`, forces the existing authentication gate
 on loopback and keeps local tool approvals enabled. This is not an OS sandbox
 or proof of Railway deployment behavior.

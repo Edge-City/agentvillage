@@ -201,8 +201,10 @@ function runInstall(home: string, env: Record<string, string> = {}, dotenv?: str
   const base: Record<string, string | undefined> = { ...process.env, HOME: home, HERMES_HOME: home, HERMES_BIN: fakeHermes, ...env };
   if (!(APP_URL_ENV in env)) delete base[APP_URL_ENV];
   for (const key of ["AV_APPROVAL_ENABLED", "AV_RECALL_ENABLED", "AV_PROFILE"]) delete base[key];
+  // Keyed, so every shipped file is staged (a --skip-index run leaves the Index skill's SKILL.md out and the AGENTS.md
+  // line that lists it, install/skip_index.ts); --skip-crons: no Hermes call.
   const run = Bun.spawnSync({
-    cmd: ["bun", join(REPO, "install", "install.ts"), "--no-restart", "--skip-crons", "--skip-index"],
+    cmd: ["bun", join(REPO, "install", "install.ts"), "--no-restart", "--skip-crons", "--index-api-key", "ix_app_url_test"],
     cwd: REPO,
     env: base,
     stdout: "pipe",

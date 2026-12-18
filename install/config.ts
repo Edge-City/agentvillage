@@ -1780,10 +1780,20 @@ export function configureVillageBridge(): void {
   writeConfig(doc);
 }
 
-const INDEX_LINKS_PLUGIN = "index-links";
+/** The plugin that rewrites Index tool results (`plugins/index-links`). */
+export const INDEX_LINKS_PLUGIN = "index-links";
 
-/** List `index-links` so Hermes loads the tool-result link rewrite. Idempotent. */
-export function configureIndexLinks(): void {
+/**
+ * List `index-links` so Hermes loads the tool-result link rewrite. Idempotent.
+ * `--skip-index` (`skip_index.ts`; read here from argv, as `install_index_plugin.ts` reads it, so this module's
+ * imports stay as they are): the box has no Index tools for it to rewrite, so it is not listed, and an entry an
+ * earlier install wrote is dropped (one line when one was).
+ */
+export function configureIndexLinks(skipIndex: boolean = process.argv.includes("--skip-index")): void {
+  if (skipIndex) {
+    for (const name of unlistPlugins([INDEX_LINKS_PLUGIN])) console.log(`→ removed plugin ${name} from plugins.enabled (--skip-index)`);
+    return;
+  }
   const doc = readConfig();
   const plugins = { ...((doc.plugins as Record<string, unknown>) ?? {}) };
   const enabled = Array.isArray(plugins.enabled)

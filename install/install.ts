@@ -9,6 +9,9 @@
  *   - `AV_PROFILE=odin` installs `workspace/odin/{SOUL,AGENTS}.md` instead (`profile.ts`, docs/odin-profile.md)
  *   - Edge skill bundles → `$HERMES_HOME/skills/{index-network,edgeos,edge-india,…}/`
  *     (`skill_copy.ts`; `edge-india/references` is replaced, not merged, so upstream deletions land)
+ *   - `--skip-index` (a box with no Index server): the Index skill is not listed (`index-network/SKILL.md` not staged,
+ *     an earlier copy removed), `index-links` is not in `plugins.enabled` (an earlier entry dropped), and the staged
+ *     AGENTS.md has no `index-network` skill line (`skip_index.ts`). Without the flag all three are as shipped
  *   - every file above and every staged plugin names the app at `AV_APP_URL` (`app_url.ts`: unset, Edge City's
  *     `https://agents.edgecity.live`, byte for byte as shipped); a value that is not a bare https origin stops the run
  *     before any step, `agentvillage-install: app_url_invalid`, exit 1. Set, one check line `agentvillage-install: app_url=<origin>`
@@ -85,17 +88,20 @@
  */
 
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execSync, spawnSync } from "node:child_process";
 
-import { APP_URL_INVALID_LINE, type AppUrl, AppUrlInvalid, appUrlLine, appUrlSetting, copyRendered } from "./app_url";
+import { APP_URL_INVALID_LINE, type AppUrl, AppUrlInvalid, appUrlLine, appUrlSetting, copyRendered, renderAppUrlText } from "./app_url";
 
 import { installProfileIdentity, resolveProfile, RESIDENT_ONLY_PLUGINS } from "./profile";
 import { installIndex } from "./install_index";
@@ -140,7 +146,8 @@ import { configureAvDisplay, configureVillageMenu } from "./av_display";
 import { configureAvGodconst } from "./av_godconst";
 import { configureAvVote } from "./av_vote";
 import { configureAvRate } from "./av_rate";
-import { copySkillBundles, removeRetiredSkillDirs } from "./skill_copy";
+import { copySkillBundles, removeRetiredSkillDirs, removeSkillFiles } from "./skill_copy";
+import { INDEX_SKILL_ENTRY_FILES, skipIndexRun, withoutIndexSkillLine } from "./skip_index";
 import { hermesBin, hermesExecEnv, hermesRunner } from "./hermes_cli";
 import {
   EDGE_SKILL_NAMES,
@@ -216,7 +223,7 @@ function copySoulFile(): void {
   for (const name of written) console.log(`→ wrote ${name} to ${join(hermesHome(), name)} (profile ${profile})`);
 }
 
-function copyWorkspaceFiles(wipeUser: boolean, app: AppUrl | null = appUrlSetting()): void {
+function copyWorkspaceFiles(wipeUser: boolean, app: AppUrl | null = appUrlSetting(), skipIndex = false): void {
   if (!existsSync(SOURCE_WORKSPACE)) {
     console.error(`error: bundled workspace missing at ${SOURCE_WORKSPACE}`);
     process.exit(1);
@@ -241,6 +248,13 @@ function copyWorkspaceFiles(wipeUser: boolean, app: AppUrl | null = appUrlSettin
 
     if (entry === "USER.md" && !wipeUser && existsSync(targetPath)) {
       preservedUserNotes = true;
+      continue;
+    }
+    if (skipIndex && entry === "AGENTS.md") {
+      // --skip-index (skip_index.ts): the skill list without the Index skill, which this box does not list.
+      writeFileSync(targetPath, renderAppUrlText(withoutIndexSkillLine(readFileSync(sourcePath, "utf8")), app));
+      chmodSync(targetPath, stat.mode & 0o7777);
+      copied++;
       continue;
     }
     copyRendered(sourcePath, targetPath, app);
@@ -311,12 +325,14 @@ function copyPluginFiles(phase: "before-approval" | "after-approval"): void {
   if (copied > 0) console.log(`→ staged ${copied} plugin files into ${target}${phase === "after-approval" ? " (av-approval, after the approval step)" : ""}`);
 }
 
-function copySkillFiles(): void {
+function copySkillFiles(skipIndex = false): void {
   const targetSkillsRoot = skillsDir();
   removeRetiredSkillDirs(targetSkillsRoot);
-  const copied = copySkillBundles(SOURCE_SKILLS, targetSkillsRoot);
+  // --skip-index (skip_index.ts): the Index skill's SKILL.md is not staged, and a copy an earlier install left goes.
+  if (skipIndex) removeSkillFiles(targetSkillsRoot, INDEX_SKILL_ENTRY_FILES);
+  const copied = copySkillBundles(SOURCE_SKILLS, targetSkillsRoot, undefined, undefined, skipIndex ? INDEX_SKILL_ENTRY_FILES : []);
   if (copied > 0) {
-    console.log(`→ staged ${copied} files into ${targetSkillsRoot}/{${EDGE_SKILL_NAMES.join(",")}}`);
+    console.log(`→ staged ${copied} files into ${targetSkillsRoot}/{${EDGE_SKILL_NAMES.join(",")}}${skipIndex ? ` (--skip-index: not ${INDEX_SKILL_ENTRY_FILES.join(", ")})` : ""}`);
   }
 }
 
@@ -427,11 +443,12 @@ function main(): void {
   if (app) console.log(appUrlLine(app));
 
   const resident = resolveProfile() === "resident";
+  const skipIndex = skipIndexRun();
   removeLegacyWorkspaceEdge();
   removeRetiredFiles();
   copySoulFile();
-  copyWorkspaceFiles(wipeUser, app);
-  copySkillFiles();
+  copyWorkspaceFiles(wipeUser, app, skipIndex);
+  copySkillFiles(skipIndex);
   copyPluginFiles("before-approval");
   setTerminalCwd();
   // A box the control plane's model step never reached (an image box's own flight): the turn model from .env HERMES_MODEL.
@@ -498,8 +515,8 @@ function main(): void {
   let cronFailures: string[] = [];
   if (!resident) {
     console.log("→ index network: not installed (profile odin)");
-  } else if (process.argv.includes("--skip-index")) {
-    console.log("→ index network: unconfigured (--skip-index); bundled skills remain installed");
+  } else if (skipIndex) {
+    console.log("→ index network: unconfigured (--skip-index); the Index skill is not listed and index-links is not enabled");
   } else {
     cronFailures = installIndex();
   }

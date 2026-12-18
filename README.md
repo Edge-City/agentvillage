@@ -352,6 +352,17 @@ and `SOUL.md`, while copying missing context files and refreshing the installed
 skills/plugins. Normal content-update installs omit this flag so canonical
 instruction changes propagate. It is not a user-state reset option.
 
+A box with no Index server (a community without Index, an ODIN box, a local
+agent) is installed with `--skip-index`: no Index key, no Index MCP entry and no
+Index cron jobs, and the agent is not shown the Index skill. The
+`index-network` bundle is staged without its `SKILL.md` (the file Hermes lists a
+skill by; a copy an earlier install left is removed), `index-links` is not
+listed in `plugins.enabled` (an earlier entry is dropped; its files stay staged,
+unused), and the staged `AGENTS.md` has no `index-network` line in its skill
+list. The bundle's other files stay, because `AGENTS.md` runs its welcome script
+and points every box at its `tools.md` rules. An install without the flag puts
+all three back as shipped.
+
 Send any message in your chat to bring AgentVillage online. The profile and first signal are filled outside chat.
 
 - **AgentVillage welcome** — runs on private-DM first message before any other reply/tool work, is owned by `workspace/AGENTS.md` "First-message gates", and is gated by the local durable marker `memory/welcome-state.json`. Hermes sessions can reset daily or after idle time, so the welcome must not key off session freshness. If the marker says `welcomeSent: true`, the agent skips the welcome and answers normally. Normal installer/update runs snapshot this marker, restore it if it is deleted, and repair clobbered content when the previous marker suppressed the welcome; only `--wipe-user` intentionally removes it. The text comes from `skills/index-network/scripts/welcome.ts` (DATA-357): up to three of the resident's active Index intents by title, else, when the resident told the app something at signup (`USER.md`'s setup sections), a line saying it read that and asking what to look for first (never the three questions again), else the app's three Context questions, else (no key or Index unreachable) a promise to catch up in the morning brief. It reads intents and, on the first welcome only, seeds up to three from the selections the resident made at signup (DATA-416), once per box; the script checks and claims the marker itself and prints `WELCOME_ALREADY_SENT` once a welcome went out. On the Telegram setup path the control plane sends the first greeting and writes the same marker.

@@ -25,7 +25,7 @@ test("invalid, linked and malformed stores are unverified rather than absent", (
 test("ordinary unrelated jobs do not broaden the covered list", () => { const h = home(); store(h, [{ ...job, name: "Owner unrelated reminder" }]); expect(auditPostVillageJobs(h).status).toBe("verified"); });
 test("root audit precedes restart and success and remains outside all skip branches", () => {
   const source = readFileSync(join(import.meta.dir, "../install.ts"), "utf8"); const audit = source.indexOf("const postVillageAudit = auditPostVillageJobs"); const restart = source.indexOf("    restartGateway();", audit); const banner = source.indexOf('console.log("✓ installed")', audit);
-  expect(audit).toBeGreaterThan(source.indexOf('process.argv.includes("--skip-index")')); expect(restart).toBeGreaterThan(audit); expect(banner).toBeGreaterThan(restart);
+  expect(source.indexOf("} else if (skipIndex) {")).toBeGreaterThan(0); expect(audit).toBeGreaterThan(source.indexOf("} else if (skipIndex) {")); expect(restart).toBeGreaterThan(audit); expect(banner).toBeGreaterThan(restart);
   const block = source.slice(audit, restart); expect(block).toContain('postVillageAudit.status === "unverified"'); expect(block).toContain("process.exitCode = 1;"); expect(block).toContain("return;");
 });
 
