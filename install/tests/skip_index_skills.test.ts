@@ -15,7 +15,7 @@ import YAML from "yaml";
 import { EDGE_SKILL_NAMES } from "../paths";
 import { copySkillBundles, removeSkillFiles } from "../skill_copy";
 import { INDEX_LINKS_PLUGIN } from "../config";
-import { AGENTS_INDEX_SKILL_LINE, INDEX_SKILL_ENTRY_FILES, withoutIndexSkillLine } from "../skip_index";
+import { AGENTS_INDEX_SKILL_LINE, INDEX_SKILL_ENTRY_FILES, withoutIndexSkillLine, withoutIndexWelcome } from "../skip_index";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SKILLS = join(REPO, "skills");
@@ -174,9 +174,10 @@ test("--skip-index: the Index skill is not listed, index-links is not enabled, A
   expect(existsSync(join(home, "plugins", INDEX_LINKS_PLUGIN, "__init__.py"))).toBe(true);
   expect(enabledPlugins(home)).toContain("av-events");
 
-  // Not listed in the agent's own instructions: the shipped AGENTS.md less that one line, nothing else.
+  // Not listed in the agent's own instructions: the shipped AGENTS.md less that one line and the fallback welcome's
+  // intents part (skip_index_welcome.test.ts), nothing else.
   const shipped = readFileSync(SHIPPED_AGENTS, "utf8");
-  expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toBe(withoutIndexSkillLine(shipped));
+  expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toBe(withoutIndexWelcome(withoutIndexSkillLine(shipped)));
   expect(readFileSync(join(home, "AGENTS.md"), "utf8")).not.toBe(shipped);
   expect(statSync(join(home, "AGENTS.md")).mode & 0o777).toBe(statSync(SHIPPED_AGENTS).mode & 0o777);
   expect(readFileSync(join(home, "SOUL.md"))).toEqual(readFileSync(join(REPO, "workspace", "SOUL.md")));
@@ -214,7 +215,7 @@ test("a re-install moves a box both ways: keyed, then --skip-index (Index skill 
   expect(existsSync(join(home, "skills", "index-network", "SKILL.md"))).toBe(false);
   expect(listedSkills(home)).not.toContain("index-network");
   expect(enabledPlugins(home)).not.toContain(INDEX_LINKS_PLUGIN);
-  expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toBe(withoutIndexSkillLine(readFileSync(SHIPPED_AGENTS, "utf8")));
+  expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toBe(withoutIndexWelcome(withoutIndexSkillLine(readFileSync(SHIPPED_AGENTS, "utf8"))));
   expect(skipped.stdout).toContain(`→ removed index-network/SKILL.md from ${join(home, "skills")}`);
   expect(skipped.stdout).toContain(`→ removed plugin ${INDEX_LINKS_PLUGIN} from plugins.enabled (--skip-index)`);
   // Another plugin and a skill the resident added stay.

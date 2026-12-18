@@ -165,3 +165,30 @@ export function recordTelegramConflictPatchStatus(home: string, status: string):
   renameSync(tmp, path);
   return true;
 }
+
+/**
+ * Set `index_skipped: true` in this run's status file, as `recordTelegramConflictPatchStatus` sets its field.
+ * Written only by an install with `--skip-index` (a box with no Index server); every install writes the file afresh,
+ * so one without the flag leaves the field out and the box is back to the welcome with Index. The welcome gate's
+ * script reads it (skills/index-network/scripts/welcome.ts indexSkipped): no Index call, no intents part. A missing
+ * or unreadable file is left alone.
+ *
+ * @returns Whether the field was written.
+ */
+export function recordIndexSkippedStatus(home: string): boolean {
+  const path = installStatusPath(home);
+  let current: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    current = parsed as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  current.index_skipped = true;
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(current)}\n`, { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, path);
+  return true;
+}
