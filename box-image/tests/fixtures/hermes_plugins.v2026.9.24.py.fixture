@@ -1,53 +1,7 @@
-# Excerpt of hermes-agent v2026.9.24 (commit f97608f178d1ffeca59860195ab7da295f7c8e5f), hermes_cli/plugins.py, lines 456-498, 1259-1306, 1591-1607 (MIT, NousResearch):
+# Excerpt of hermes-agent v2026.9.24 (commit f97608f178d1ffeca59860195ab7da295f7c8e5f), hermes_cli/plugins.py, lines 1259-1306, 1591-1607, 1747-1758, 1853-1906 (MIT, NousResearch):
 # the gate hardening patch's anchors for box-image/tests/test_gate_harden_patch.py. The build checks the base's whole files.
-class PluginContext:
-
-    def register_tool(
-        self, name: str, toolset: str, schema: dict, handler: Callable,
-        check_fn: Callable | None = None, requires_env: list | None = None, is_async: bool = False,
-        description: str = "", emoji: str = "", override: bool = False,
-    ) -> Optional[PluginRegistration]:
-        """Register a tool in the global registry and track it as plugin-provided. ``override=True``
-        replaces a same-named built-in (without it a name claimed by another toolset is rejected) and
-        needs operator opt-in via ``plugins.entries.<plugin_id>.allow_tool_override: true`` — otherwise
-        any enabled plugin could silently replace a privileged built-in like ``write_file``.
-
-        ``override=True`` against a built-in tool requires the operator to opt in via
-        ``plugins.entries.<plugin_id>.allow_tool_override: true`` in config.yaml — mirrors the trust gate
-        pattern used for ``ctx.llm`` provider/model overrides (#23194).
-        """
-        if override and not self._tool_override_allowed(name):
-            raise PluginToolOverrideError(
-                f"Plugin {self.manifest.name!r} cannot override built-in tool {name!r}. Set "
-                f"plugins.entries.{self.plugin_id}.allow_tool_override: true "
-                f"in config.yaml to allow this plugin to replace built-in tools."
-            )
-        from tools.registry import registry
-        scope = self._manager.scope_key
-        previous = registry.snapshot_registration(name, scope=scope)
-        if previous is None and not override and registry.get_entry(name, scope=scope) is not None:
-            logger.warning("Plugin %s tried to shadow global tool %s without override=True",
-                           self.manifest.name, name)
-            return None
-        registry.register(
-            name=name, toolset=toolset, schema=schema, handler=handler, check_fn=check_fn,
-            requires_env=requires_env, is_async=is_async, description=description, emoji=emoji,
-            override=override, scope=scope,
-        )
-        registered = registry.snapshot_registration(name, scope=scope)
-        handle = None
-        if registered is not None and registered is not previous and registered.handler is handler:
-            self._manager._plugin_tool_names.add(name)
-            handle = self._manager._track_scoped_registration(
-                self.manifest, "tool", name, registry, registered, previous,
-                finalize=lambda: self._manager._remove_tool_name_if_unowned(name),
-            )
-        logger.debug("Plugin %s registered tool: %s%s", self.manifest.name, name,
-                     " (override)" if override else "")
-        return handle
-
-
 class PluginManager:
+
 
 
     def discover_and_load(self, force: bool = False) -> None:
@@ -116,3 +70,73 @@ def get_plugin_manager() -> PluginManager:
             _plugin_managers_by_home[current_home] = manager
         _plugin_manager = manager
         return manager
+
+
+def invoke_hook(hook_name: str, **kwargs: Any) -> List[Any]:
+    """Invoke a lifecycle hook (lazy-discovers first); return non-``None`` callback results.
+
+    Hot-path / observer hooks in ``_HOOK_TIMEOUT_BOUNDED_HOOKS`` and the policy hook ``pre_tool_call`` are
+    bounded by ``plugins.hook_callback_timeout`` (default 30s). On timeout the worker is abandoned (not
+    joined) so we do not reintroduce the #6622 hang. Timed-out or still-running ``pre_tool_call`` callbacks
+    fail closed with a block directive; other bounded hooks fail open (skip).
+    Ensures plugins are discovered on first invocation so callers in processes that never explicitly call
+    ``discover_plugins()`` (gateway platform events, TUI slash workers, query mode, cron) still fire
+    callbacks registered by user plugins (tracking #64178).
+    """
+    return _delivery_manager().invoke_hook(hook_name, **kwargs)
+
+
+
+def _get_pre_tool_call_directive_details(
+    tool_name: str, args: Optional[Dict[str, Any]], task_id: str = "", session_id: str = "",
+    tool_call_id: str = "", turn_id: str = "", api_request_id: str = "",
+    middleware_trace: Optional[List[Dict[str, Any]]] = None,
+) -> _PreToolCallDirective:
+    """Check ``pre_tool_call`` hooks for ``{"action": "block", "message"}`` (veto; message becomes
+    the tool result) or ``{"action": "approve", "message", "rule_key"?}`` (escalate ANY tool to the
+    human-approval gate; ``rule_key`` picks the ``[a]lways`` allowlist grain). Precedence is
+    ``block`` > ``approve`` > none, not registration order: any plugin's valid veto wins over an
+    earlier plugin's request for human confirmation (#87420); among approves the first valid one
+    wins. Irrelevant returns are ignored."""
+    allowed = getattr(_thread_tool_whitelist, "allowed", None)
+    if allowed is not None and tool_name not in allowed:
+        fmt = getattr(_thread_tool_whitelist, "fmt", "Tool '{tool_name}' denied")
+        return _PreToolCallDirective(action="block", message=fmt.format(tool_name=tool_name))
+    from hermes_cli.lifecycle import invoke_hook as invoke_lifecycle_hook
+    hook_results = invoke_lifecycle_hook(
+        "pre_tool_call", tool_name=tool_name, args=args if isinstance(args, dict) else {},
+        task_id=task_id, session_id=session_id, tool_call_id=tool_call_id, turn_id=turn_id,
+        api_request_id=api_request_id, middleware_trace=list(middleware_trace or []),
+    )
+    modified_args: Optional[Dict[str, Any]] = None
+    first_approve: Optional[Tuple[Optional[str], Optional[str]]] = None  # (message, rule_key)
+    for result in hook_results:
+        if not isinstance(result, dict):
+            continue
+        action = result.get("action")
+        # "modify" — transform tool_input before dispatch. Processed before the block/approve gate
+        # so modify directives are visible even when a later hook blocks. Each modify directive
+        # shallow-merges its keys into one accumulated dict built from the original args.
+        if action == "modify":
+            partial = result.get("args")
+            if isinstance(partial, dict) and partial:
+                modified_args = {**(modified_args if modified_args is not None else
+                                    (args if isinstance(args, dict) else {})), **partial}
+            continue
+        if action not in ("block", "approve"):
+            continue
+        message = result.get("message")
+        message = message if isinstance(message, str) and message else None
+        # A block directive requires a message (it becomes the tool result); approve's is optional.
+        if action == "block" and not message:
+            continue
+        if action == "block":
+            return _PreToolCallDirective(action="block", message=message, modified_args=modified_args)
+        # approve is held back until the whole list has been scanned for a veto.
+        if first_approve is None:
+            rule_key = result.get("rule_key")
+            first_approve = (message, (rule_key.strip() or None) if isinstance(rule_key, str) else None)
+    if first_approve is not None:
+        return _PreToolCallDirective(action="approve", message=first_approve[0], rule_key=first_approve[1],
+                                     modified_args=modified_args)
+    return _PreToolCallDirective(modified_args=modified_args)

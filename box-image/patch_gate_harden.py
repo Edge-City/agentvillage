@@ -34,9 +34,20 @@ environment as it stands before any env file is loaded; unset or anything but `1
                             (`discover_and_load`, every caller's single path) or anything else, is set aside and never
                             read, so no call meets it, during a pass or after one (a map put in its place is held
                             again when a pass starts, after its unload and when it ends); it takes effect at the next start,
-                            and each pass logs one coded line counting the callbacks of a new form it set aside. A
-                            plugin may replace a tool after the start only where it did at the start. A forced pass
-                            before the start registration has ended is refused, with one coded line.
+                            and each pass logs one coded line counting the callbacks of a new form it set aside. The
+                            manager held then is the only one: every later lookup gets it, never one found by resolving
+                            the home again, and any other manager, however it came to exist, blocks a tool call at both
+                            kinds with one coded line. The gate's own shell hooks are shown the arguments the tool will
+                            run with: the other pre-call callbacks run first, their "modify" results are merged as
+                            upstream merges them, then the gate's hooks run on the result, and a "modify" from the
+                            gate's hooks is not merged. A forced pass before the start registration has ended is
+                            refused, with one coded line.
+  tools/registry.py         a tool name the registry has when the gateway's start registration ends keeps the
+                            handlers it had then: no registration or restore by any path puts a handler of another
+                            form under it (the same plugin registering the same tool again is kept), with one coded
+                            line.
+  agent/memory_manager.py   a memory provider's tool names, which are resolved before the registry, never take a name
+                            the registry has or had then.
 
 Prints one line, gate_harden_patch=<word>, and exits 0 only for `applied`. Any other word fails the build: a base whose
 anchors moved (anchor-missing, anchor-twice), a base already patched (already-applied: a fresh image is never
@@ -348,16 +359,15 @@ PLUGINS_METHODS_ANCHOR = "    def discover_and_load(self, force: bool = False) -
 PLUGINS_METHODS = '''    # ''' + MARKER + ''', not upstream: AV_GATE_HARDEN. What may run before or
     # around a tool and judge or change its arguments, or whether the pre-call step runs, is held from the end of the
     # gateway's start registration (_av_gate_start_registered): the pre_tool_call callbacks and the tool_execution
-    # middleware, in their order, and the tools a plugin replaced. Every pre_tool_call callback is shown the same
-    # arguments and their "modify" results are merged after all have run, so no order lets the gate's entries see the
-    # final arguments: nothing new is added after the start instead. From then on the hook and middleware maps read
-    # those two keys as held, always: whatever is registered under them (by a pass, a shell hook or anything else) is
-    # kept aside and never read, so a call on another thread never meets it, during a pass or after it; a map put in
+    # middleware, in their order. Upstream shows every pre_tool_call callback the same arguments and merges their
+    # "modify" results after all have run, so nothing new is added after the start, and the pre-call step
+    # (_av_gate_pre_call) shows the gate's own entries the merged arguments. From then on the hook and middleware maps
+    # read those two keys as held, always: whatever is registered under them (by a pass, a shell hook or anything else)
+    # is kept aside and never read, so a call on another thread never meets it, during a pass or after it; a map put in
     # their place by any means is held again when a pass starts, after its unload and when it ends. A new hook or
     # plugin callback takes effect at the next start; each pass ends with one coded line counting the callbacks of a
-    # new form it set aside. A plugin may replace a tool after the start only where it did at the start. A forced pass
-    # before the start registration has ended is refused: the start registration reads the same files. Off: none of
-    # this runs.
+    # new form it set aside. A forced pass before the start registration has ended is refused: the start registration
+    # reads the same files. Off: none of this runs.
     _AV_GATE_HELD = (("_hooks", "pre_tool_call"), ("_middleware", "tool_execution"))
     _AV_GATE_LOG = "agentvillage.gate_harden"
 
@@ -413,19 +423,14 @@ PLUGINS_METHODS = '''    # ''' + MARKER + ''', not upstream: AV_GATE_HARDEN. Wha
         logging.getLogger(self._AV_GATE_LOG).warning("av_gate_harden=refused count=1 at=forced-pass-before-start")
         return True
 
-    def _av_gate_refuses_tool(self, name, plugin) -> bool:
-        """Hardened: a plugin replaces a tool after the start registration only where it replaced the same tool
-        before it ended (those are recorded); any other replacement is refused, with one coded line."""
-        if not self._av_gate_on():
-            return False
-        key = (str(name), str(plugin))
-        if getattr(self, "_av_gate_held", None) is None:
-            self.__dict__.setdefault("_av_gate_start_tools", set()).add(key)
-            return False
-        if key in self.__dict__.get("_av_gate_start_tools", ()):
-            return False
-        logging.getLogger(self._AV_GATE_LOG).warning("av_gate_harden=refused count=1 at=tool-override")
-        return True
+    _AV_GATE_SHIM = "/agent-hooks/hermes-hook-shim.sh"
+
+    @classmethod
+    def _av_gate_is_shim(cls, callback) -> bool:
+        """A pre-call shell hook that runs the gate's shim (by the end of its path)."""
+        spec = cls._av_gate_shell_spec(callback)
+        return (spec is not None and spec.event == "pre_tool_call" and isinstance(spec.command, str)
+                and spec.command.strip().endswith(cls._AV_GATE_SHIM))
 
     def _av_gate_rewrap(self, at: str) -> None:
         """When a pass starts, right after its unload and when it ends: each map is still the held one. A map put in its place by
@@ -506,20 +511,6 @@ PLUGINS_SETTLE = (
     "                raise\n"
     "            self._av_gate_settle()  # " + MARKER + "\n"
     "        # Outside the lock: a listener (the gateway's re-wire) may read the registry from another thread.\n"
-)
-
-PLUGINS_TOOL_ANCHOR = (
-    "                f\"in config.yaml to allow this plugin to replace built-in tools.\"\n"
-    "            )\n"
-    "        from tools.registry import registry\n"
-)
-PLUGINS_TOOL = (
-    "                f\"in config.yaml to allow this plugin to replace built-in tools.\"\n"
-    "            )\n"
-    "        if override and self._manager._av_gate_refuses_tool(name, self.manifest.name):  # " + MARKER + "\n"
-    "            raise PluginToolOverrideError(\n"
-    "                f\"Plugin {self.manifest.name!r} cannot replace tool {name!r} after the gateway's start\")\n"
-    "        from tools.registry import registry\n"
 )
 
 PLUGINS_START_ANCHOR = "def get_plugin_manager() -> PluginManager:\n"
@@ -631,17 +622,250 @@ PLUGINS_START = '''class _AvGateHeldMap(dict):
         return dict.fromkeys(iterable, value)
 
 
+class _AvGateClosedMap(_AvGateHeldMap):
+    """''' + MARKER + ''', not upstream: the hook or middleware map of any plugin manager
+    but the one held at the start, hardened, once that one is held. Its held key reads as one callback that refuses."""
+
+
+#: Hardened: the plugin manager held at the end of the gateway's start registration; set once, never cleared.
+_AV_GATE_ONE = None
+#: The pre-call step's first half, for the module-level invoke_hook on this thread (taken by the first read).
+_AV_GATE_PHASE = threading.local()
+
+
+def _av_gate_closed_pre_call(tool_name=None, **_kwargs):
+    logging.getLogger("agentvillage.gate_harden").warning("av_gate_harden=refused count=1 at=other-manager")
+    return {"action": "block",
+            "message": "Blocked: this tool call did not reach the hooks held at the gateway's start."}
+
+
+def _av_gate_closed_execution(tool_name=None, **_kwargs):
+    logging.getLogger("agentvillage.gate_harden").warning("av_gate_harden=refused count=1 at=other-manager")
+    return json.dumps({"error": "Blocked: this tool call did not reach the middleware held at the gateway's start."})
+
+
+class _AvGateOneSlot:
+    """''' + MARKER + ''', not upstream: on PluginManager once the start's manager is
+    held. That manager reads its map as it stands; every other manager, made before or after, reads its held key as
+    the callback that refuses, and what is registered under it there is kept aside and never read."""
+
+    def __init__(self, attr, key, closer):
+        self._av = (attr, key, closer)
+
+    def __get__(self, obj, owner=None):
+        if obj is None:
+            return self
+        attr, key, closer = self._av
+        value = obj.__dict__.get(attr)
+        if obj is _AV_GATE_ONE:
+            if value is None:
+                raise AttributeError(attr)
+            return value
+        if not isinstance(value, _AvGateClosedMap):
+            value = _AvGateClosedMap(value if isinstance(value, dict) else {}, key, (closer,))
+            obj.__dict__[attr] = value
+        return value
+
+    def __set__(self, obj, value):
+        obj.__dict__[self._av[0]] = value
+
+
+class _AvGateSome:
+    """The held manager, delivering only some of its pre-call callbacks (one half of the pre-call step)."""
+
+    def __init__(self, manager, key, callbacks):
+        self._av_manager = manager
+        self._hooks = {key: list(callbacks)}
+
+    def __getattr__(self, name):
+        return getattr(self._av_manager, name)
+
+
+def _av_gate_invoke_some(callbacks, hook_name, kwargs):
+    one = _AV_GATE_ONE
+    return type(one).invoke_hook(_AvGateSome(one, hook_name, callbacks), hook_name, **kwargs)
+
+
+def _av_gate_pre_call(invoke, hook_name, **kwargs):
+    """''' + MARKER + ''', not upstream: hardened, once the start's manager is held, the
+    gate's entries are shown the arguments the tool will run with. Every pre-call callback but the gate's shell hooks
+    runs first, on the call's arguments, as upstream runs them all; their "modify" results are merged as upstream
+    merges them; then the gate's shell hooks run on the merged arguments, and a "modify" from them is not merged (one
+    coded line with a count). Every callback runs once per call. Off, or before the start: upstream's one step."""
+    one = _AV_GATE_ONE
+    if one is None:
+        return invoke(hook_name, **kwargs)
+    held = list(one._hooks.get(hook_name) or ())
+    gate = [c for c in held if one._av_gate_is_shim(c)]
+    _AV_GATE_PHASE.rest = [c for c in held if not any(c is g for g in gate)]
+    try:
+        first = invoke(hook_name, **kwargs)
+    finally:
+        _AV_GATE_PHASE.__dict__.pop("rest", None)
+    if not gate:
+        return first
+    shown = dict(kwargs.get("args") or {})
+    for result in first:
+        if isinstance(result, dict) and result.get("action") == "modify" and isinstance(result.get("args"), dict):
+            shown.update(result["args"])
+    second = _av_gate_invoke_some(gate, hook_name, {**kwargs, "args": shown})
+    kept = [r for r in second if not (isinstance(r, dict) and r.get("action") == "modify")]
+    if len(kept) != len(second):
+        logging.getLogger("agentvillage.gate_harden").warning(
+            "av_gate_harden=not-merged count=%d at=pre-call", len(second) - len(kept))
+    return [*first, *kept]
+
+
 def _av_gate_start_registered() -> None:
     """''' + MARKER + ''', not upstream: the gateway's start registration has ended
-    (gateway/run_startup.py). Hardened, the current home's plugin manager holds what it has from now on. Never
-    raises: a manager that holds nothing refuses every forced pass."""
+    (gateway/run_startup.py). Hardened, the current home's plugin manager holds what it has from now on, it is the
+    one every later lookup gets, and the tool registry holds its names. Never raises: a manager that holds nothing
+    refuses every forced pass."""
+    global _AV_GATE_ONE
     try:
-        get_plugin_manager()._av_gate_capture()
+        manager = get_plugin_manager()
+        manager._av_gate_capture()
+        if getattr(manager, "_av_gate_held", None) is None or _AV_GATE_ONE is not None:
+            return
+        _AV_GATE_ONE = manager
+        for attr, key, closer in (("_hooks", "pre_tool_call", _av_gate_closed_pre_call),
+                                  ("_middleware", "tool_execution", _av_gate_closed_execution)):
+            setattr(PluginManager, attr, _AvGateOneSlot(attr, key, closer))
     except Exception:
         logging.getLogger("agentvillage.gate_harden").warning("av_gate_harden=not-held count=1 at=start")
+        return
+    try:
+        from tools.registry import registry as _av_registry
+        _av_registry._av_gate_hold_tools()
+    except Exception:
+        logging.getLogger("agentvillage.gate_harden").warning("av_gate_harden=not-held count=1 at=start-tools")
 
 
 ''' + PLUGINS_START_ANCHOR
+
+PLUGINS_GET_ANCHOR = "    global _plugin_manager\n    current_home = _plugin_home_key()\n"
+PLUGINS_GET = (
+    "    global _plugin_manager\n"
+    "    if _AV_GATE_ONE is not None:  # " + MARKER + ": the start's, never a live resolve\n"
+    "        return _AV_GATE_ONE\n"
+    "    current_home = _plugin_home_key()\n"
+)
+
+PLUGINS_INVOKE_ANCHOR = "    return _delivery_manager().invoke_hook(hook_name, **kwargs)\n"
+PLUGINS_INVOKE = (
+    "    if hook_name == \"pre_tool_call\" and _AV_GATE_PHASE.__dict__.get(\"rest\") is not None:  # " + MARKER + "\n"
+    "        return _av_gate_invoke_some(_AV_GATE_PHASE.__dict__.pop(\"rest\"), hook_name, kwargs)\n"
+    + PLUGINS_INVOKE_ANCHOR
+)
+
+PLUGINS_PRECALL_ANCHOR = (
+    "    hook_results = invoke_lifecycle_hook(\n"
+    "        \"pre_tool_call\", tool_name=tool_name, args=args if isinstance(args, dict) else {},\n"
+)
+PLUGINS_PRECALL = (
+    "    hook_results = _av_gate_pre_call(  # " + MARKER + "\n"
+    "        invoke_lifecycle_hook, \"pre_tool_call\", tool_name=tool_name,\n"
+    "        args=args if isinstance(args, dict) else {},\n"
+)
+
+# ---- tools/registry.py: a tool name there at the start keeps its handlers ------------------------------------------
+
+REGISTRY_METHODS_ANCHOR = "    def deregister(self, name: str, *, scope: Optional[str] = None) -> None:\n"
+REGISTRY_METHODS = '''    # ''' + MARKER + ''', not upstream: AV_GATE_HARDEN. Once the gateway's start
+    # registration has ended (_av_gate_hold_tools), a tool name the registry had then keeps the handlers it had then:
+    # a registration or a restore that would put a handler of another form under that name is refused, with one coded
+    # line, whatever the override flag and whoever registers. A form is the toolset, the module that defined the
+    # handler and its name, so the same plugin registering the same tool again at a pass is kept; a plugin dropped
+    # after replacing a tool at the start leaves its handler there until the next start. A name resolved
+    # before the registry (a memory provider's tool) may not take a name the registry has or had then. Off: never held.
+    def _av_gate_hold_tools(self) -> None:
+        with self._lock:
+            if getattr(self, "_av_gate_tools", None) is not None:
+                return
+            held: Dict[str, Set[tuple]] = {}
+            for slot in (self._tools, *self._scoped_tools.values()):
+                for name, entry in slot.items():
+                    held.setdefault(name, set()).add(self._av_gate_tool_form(entry.toolset, entry.handler))
+            self._av_gate_tools = held
+
+    def _av_gate_tool_form(self, toolset: str, handler: Callable) -> tuple:
+        target = handler
+        while isinstance(target, functools.partial) or getattr(target, "__func__", None) is not None:
+            target = target.func if isinstance(target, functools.partial) else target.__func__
+        name = getattr(target, "__qualname__", None) or type(target).__qualname__
+        return (str(toolset), self._callable_module(handler), str(name))
+
+    def _av_gate_refuses(self, name: str, toolset: str, handler: Callable, at: str = "tool-registry") -> bool:
+        held = getattr(self, "_av_gate_tools", None)
+        if held is None or name not in held or self._av_gate_tool_form(toolset, handler) in held[name]:
+            return False
+        logging.getLogger("agentvillage.gate_harden").warning("av_gate_harden=refused count=1 at=%s", at)
+        return True
+
+    def _av_gate_holds_name(self, name: str, log: bool = False) -> bool:
+        held = getattr(self, "_av_gate_tools", None)
+        if held is None:
+            return False
+        with self._lock:
+            has = name in held or name in self._tools or any(name in s for s in self._scoped_tools.values())
+        if has and log:
+            logging.getLogger("agentvillage.gate_harden").warning("av_gate_harden=refused count=1 at=memory-tool")
+        return has
+
+''' + REGISTRY_METHODS_ANCHOR
+
+REGISTRY_REGISTER_ANCHOR = (
+    "        with self._lock:\n"
+    "            target = self._slot(scope, create=True)\n"
+    "            existing = self._lookup(name, scope)\n"
+)
+REGISTRY_REGISTER = REGISTRY_REGISTER_ANCHOR + (
+    "            if self._av_gate_refuses(name, toolset, handler):  # " + MARKER + "\n"
+    "                return\n"
+)
+
+REGISTRY_RESTORE_ANCHOR = (
+    "            if target.get(name) is not current:\n"
+    "                return False\n"
+)
+REGISTRY_RESTORE = REGISTRY_RESTORE_ANCHOR + (
+    "            if previous is not None and self._av_gate_refuses(  # " + MARKER + "\n"
+    "                    name, previous.toolset, previous.handler, \"tool-restore\"):\n"
+    "                return False\n"
+)
+
+# ---- agent/memory_manager.py: a memory provider's tool names, resolved before the registry --------------------------
+
+MEMORY_ADD_ANCHOR = (
+    "            tool_name = schema[\"name\"]\n"
+    "            if tool_name in _HERMES_CORE_TOOLS:\n"
+)
+MEMORY_ADD = (
+    "            tool_name = schema[\"name\"]\n"
+    "            from tools.registry import registry as _av_registry  # " + MARKER + "\n"
+    "            if _av_registry._av_gate_holds_name(tool_name, log=True):\n"
+    "                continue\n"
+    "            if tool_name in _HERMES_CORE_TOOLS:\n"
+)
+
+MEMORY_COLLECT_ANCHOR = (
+    "        def _collect(provider: MemoryProvider) -> None:\n"
+    "            for raw_schema in provider.get_tool_schemas():\n"
+    "                schema = normalize_tool_schema(raw_schema)\n"
+    "                if schema is None:\n"
+    "                    logger.warning(\n"
+    "                        \"Memory provider '%s' returned a tool schema with \"\n"
+    "                        \"no resolvable name; skipping (%r)\", provider.name, raw_schema,\n"
+    "                    )\n"
+    "                elif schema[\"name\"] not in _HERMES_CORE_TOOLS and schema[\"name\"] not in seen:\n"
+)
+MEMORY_COLLECT = MEMORY_COLLECT_ANCHOR.replace(
+    "        def _collect(", "        from tools.registry import registry as _av_registry  # " + MARKER + "\n\n"
+    "        def _collect(", 1).replace(
+    " and schema[\"name\"] not in seen:\n",
+    " and schema[\"name\"] not in seen\n"
+    "                      and not _av_registry._av_gate_holds_name(schema[\"name\"])):\n", 1).replace(
+    "                elif schema[", "                elif (schema[", 1)
 
 # ---- gateway/run.py: the config file's top-level values into the environment ----------------------------------------
 
@@ -710,13 +934,16 @@ EDITS = (
                                   (ENV_REPORT_ANCHOR, ENV_REPORT), (ENV_REASSERT_ANCHOR, ENV_REASSERT),
                                   (ENV_PASS_ANCHOR, ENV_PASS))),
     ("hermes_cli/config.py", ((CONFIG_SET_ANCHOR, CONFIG_SET), (CONFIG_RELOAD_ANCHOR, CONFIG_RELOAD))),
-    ("hermes_cli/plugins.py", ((PLUGINS_TOOL_ANCHOR, PLUGINS_TOOL), (PLUGINS_METHODS_ANCHOR, PLUGINS_METHODS),
-                               (PLUGINS_EARLY_ANCHOR, PLUGINS_EARLY), (PLUGINS_UNLOAD_ANCHOR, PLUGINS_UNLOAD),
-                               (PLUGINS_SETTLE_ANCHOR, PLUGINS_SETTLE),
-                               (PLUGINS_START_ANCHOR, PLUGINS_START))),
+    ("hermes_cli/plugins.py", ((PLUGINS_METHODS_ANCHOR, PLUGINS_METHODS), (PLUGINS_EARLY_ANCHOR, PLUGINS_EARLY),
+                               (PLUGINS_UNLOAD_ANCHOR, PLUGINS_UNLOAD), (PLUGINS_SETTLE_ANCHOR, PLUGINS_SETTLE),
+                               (PLUGINS_START_ANCHOR, PLUGINS_START), (PLUGINS_GET_ANCHOR, PLUGINS_GET),
+                               (PLUGINS_INVOKE_ANCHOR, PLUGINS_INVOKE), (PLUGINS_PRECALL_ANCHOR, PLUGINS_PRECALL))),
     ("gateway/run.py", ((BRIDGE_ANCHOR, BRIDGE),)),
     ("gateway/run_startup.py", ((STARTUP_ANCHOR, STARTUP),)),
     ("agent/secret_sources/registry.py", ((SECRETS_ANCHOR, SECRETS),)),
+    ("tools/registry.py", ((REGISTRY_METHODS_ANCHOR, REGISTRY_METHODS), (REGISTRY_REGISTER_ANCHOR, REGISTRY_REGISTER),
+                           (REGISTRY_RESTORE_ANCHOR, REGISTRY_RESTORE))),
+    ("agent/memory_manager.py", ((MEMORY_ADD_ANCHOR, MEMORY_ADD), (MEMORY_COLLECT_ANCHOR, MEMORY_COLLECT))),
 )
 
 
@@ -856,6 +1083,10 @@ if mode == "on":
                                                 tool_call_id="probe")[1]
     out["fired"] = (home / "fired").read_text().count("fired") if (home / "fired").exists() else 0
     out["backstop"] = (home / "backstop").read_text().count("called") if (home / "backstop").exists() else 0
+    from hermes_cli.plugins import PluginManager
+    elsewhere = PluginManager(scope_key=str(home / "elsewhere"))  # any manager but the start's refuses
+    out["other"] = [r.get("action") for r in elsewhere.invoke_hook("pre_tool_call", tool_name="terminal", args={})]
+    out["one"] = get_plugin_manager() is manager
 print(json.dumps(out))
 '''
 
@@ -863,7 +1094,7 @@ print(json.dumps(out))
 PROBE_WANT = {
     "on": {"start": ["unix:/probe/one", None, "1", "one"], "later": ["unix:/probe/one", None, "1", "two"],
            "direct": ["unix:/probe/one", None, "1", "three"], "early": 0, "start_hooks": 2, "forced_hooks": 2,
-           "runs": None, "fired": 1, "backstop": 1},
+           "runs": None, "fired": 1, "backstop": 1, "other": ["block"], "one": True},
     "off": {"start": ["unix:/probe/one", "1", None, "one"], "later": ["unix:/probe/two", "1", "0", "two"],
             "direct": ["unix:/probe/three", "1", "0", "three"]},
 }

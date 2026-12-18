@@ -1,0 +1,79 @@
+# Excerpt of hermes-agent v2026.9.24 (commit f97608f178d1ffeca59860195ab7da295f7c8e5f), agent/memory_manager.py, lines 379-429, 614-636 (MIT, NousResearch):
+# the gate hardening patch's anchors for box-image/tests/test_gate_harden_patch.py. The build checks the base's whole files.
+class MemoryManager:
+
+    def add_provider(self, provider: MemoryProvider) -> None:
+        """Register a provider; builtin always accepted, only ONE external allowed."""
+        if provider.name != "builtin" and self._has_external:
+            existing = next((p.name for p in self._providers if p.name != "builtin"), "unknown")
+            logger.warning(
+                "Rejected memory provider '%s' — external provider '%s' is "
+                "already registered. Only one external memory provider is "
+                "allowed at a time. Configure which one via memory.provider "
+                "in config.yaml.", provider.name, existing,
+            )
+            return
+
+        # Load schemas BEFORE mutating any manager state: a provider whose schema
+        # load raises must leave `_providers` / `_has_external` untouched, otherwise
+        # it blocks every later external provider in this process (#9948).
+        schemas = list(provider.get_tool_schemas())
+
+        if provider.name != "builtin":
+            self._has_external = True
+            self._external_prefetch_spill_config = get_spill_config()
+
+        self._providers.append(provider)
+
+        # Core tool names are reserved: built-ins always win at agent init, so a shadowing
+        # provider tool would linger in ``_tool_to_provider`` and hijack dispatch.
+        # ``clarify``, ``delegate_task``). Reject it here, at the door, so it never enters the routing table
+        # at all — matching the built-ins-always-win invariant used by the TTS/browser/search provider
+        # registries. See #40466.
+        from toolsets import _HERMES_CORE_TOOLS
+
+        for raw_schema in schemas:
+            schema = normalize_tool_schema(raw_schema)
+            if schema is None:
+                continue
+            tool_name = schema["name"]
+            if tool_name in _HERMES_CORE_TOOLS:
+                logger.warning(
+                    "Memory provider '%s' tool '%s' shadows a reserved core "
+                    "tool name; registration ignored. Core tools always win — "
+                    "rename the provider's tool to something unique.", provider.name, tool_name,
+                )
+            elif tool_name in self._tool_to_provider:
+                logger.warning(
+                    "Memory tool name conflict: '%s' already registered by %s, "
+                    "ignoring from %s", tool_name, self._tool_to_provider[tool_name].name, provider.name,
+                )
+            else:
+                self._tool_to_provider[tool_name] = provider
+
+        logger.info("Memory provider '%s' registered (%d tools)", provider.name, len(schemas))
+
+
+    def get_all_tool_schemas(self) -> List[Dict[str, Any]]:
+        """Collect deduplicated tool schemas from all providers; reserved core tool names are
+        skipped because :meth:`add_provider` refuses to route them."""
+        from toolsets import _HERMES_CORE_TOOLS
+
+        schemas: List[Dict[str, Any]] = []
+        seen = set()
+
+        def _collect(provider: MemoryProvider) -> None:
+            for raw_schema in provider.get_tool_schemas():
+                schema = normalize_tool_schema(raw_schema)
+                if schema is None:
+                    logger.warning(
+                        "Memory provider '%s' returned a tool schema with "
+                        "no resolvable name; skipping (%r)", provider.name, raw_schema,
+                    )
+                elif schema["name"] not in _HERMES_CORE_TOOLS and schema["name"] not in seen:
+                    schemas.append(schema)
+                    seen.add(schema["name"])
+
+        self._each_provider("get_tool_schemas() failed", _collect, level=logging.WARNING)
+        return schemas
+

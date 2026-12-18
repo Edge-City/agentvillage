@@ -55,6 +55,8 @@ FIXTURE_FILES = {
     "gateway/run.py": FIXTURES / "hermes_gateway_run.v2026.9.24.py.fixture",
     "gateway/run_startup.py": FIXTURES / "hermes_gateway_run_startup.v2026.9.24.py.fixture",
     "agent/secret_sources/registry.py": FIXTURES / "hermes_secret_registry.v2026.9.24.py.fixture",
+    "tools/registry.py": FIXTURES / "hermes_tool_registry.v2026.9.24.py.fixture",
+    "agent/memory_manager.py": FIXTURES / "hermes_memory_manager.v2026.9.24.py.fixture",
 }
 
 
@@ -174,7 +176,7 @@ def test_the_gate_names_are_exactly_what_the_hook_and_the_backstop_read():
     assert set(patch.GATE_NAMES) == shim_env_names() | backstop_env_names()
 
 
-# ---- the patch on excerpts of the three files -------------------------------------------------------------------------
+# ---- the patch on excerpts of the patched files -----------------------------------------------------------------------
 
 def texts():
     return {rel: path.read_text() for rel, path in FIXTURE_FILES.items()}
@@ -201,7 +203,15 @@ def test_the_patch_applies_to_the_pinned_files_and_every_result_compiles():
     assert "def _av_upstream_load_hermes_dotenv(" in env
     plugins = patched["hermes_cli/plugins.py"]
     assert plugins.count("self._av_gate_settle()  #") == 2 and "class _AvGateHeldMap(dict):" in plugins
-    assert plugins.count("self._manager._av_gate_refuses_tool(name, self.manifest.name)") == 1
+    assert plugins.count("        return _AV_GATE_ONE\n") == 1 and "class _AvGateOneSlot:" in plugins
+    assert plugins.count("hook_results = _av_gate_pre_call(  #") == 1
+    assert plugins.count("return _av_gate_invoke_some(_AV_GATE_PHASE.__dict__.pop(\"rest\"), hook_name, kwargs)") == 1
+    tools = patched["tools/registry.py"]
+    assert tools.count("if self._av_gate_refuses(name, toolset, handler):") == 1
+    assert tools.count('name, previous.toolset, previous.handler, "tool-restore"):') == 1
+    memory = patched["agent/memory_manager.py"]
+    assert memory.count("_av_registry._av_gate_holds_name(tool_name, log=True)") == 1
+    assert memory.count("_av_registry._av_gate_holds_name(schema[\"name\"])") == 1
     assert plugins.count("if self._av_gate_refuses_early(force):") == 1
     assert patched["gateway/run_startup.py"].count("_av_gate_start_registered()") == 1
     assert patched["gateway/run.py"].count("if _av_gate_env_refuses(_key, str(_val), _av_counts):") == 1
@@ -229,7 +239,14 @@ def test_a_foreign_patch_is_refused():
     ("hermes_cli/config.py", "    env_vars = load_env()\n"),
     ("hermes_cli/plugins.py", "                self._discovered = False\n                raise\n"),
     ("hermes_cli/plugins.py", "def get_plugin_manager() -> PluginManager:"),
-    ("hermes_cli/plugins.py", "        from tools.registry import registry\n"),
+    ("hermes_cli/plugins.py", "    current_home = _plugin_home_key()\n"),
+    ("hermes_cli/plugins.py", "    return _delivery_manager().invoke_hook(hook_name, **kwargs)\n"),
+    ("hermes_cli/plugins.py", "    hook_results = invoke_lifecycle_hook(\n"),
+    ("tools/registry.py", "            existing = self._lookup(name, scope)\n"),
+    ("tools/registry.py", "            if target.get(name) is not current:\n"),
+    ("tools/registry.py", "    def deregister(self, name: str, *, scope: Optional[str] = None) -> None:\n"),
+    ("agent/memory_manager.py", "            if tool_name in _HERMES_CORE_TOOLS:\n"),
+    ("agent/memory_manager.py", "        def _collect(provider: MemoryProvider) -> None:\n"),
     ("gateway/run.py", "            os.environ[_key] = str(_val)\n"),
     ("gateway/run_startup.py", "        GatewayStartupMixin._register_launch_profile_config_hooks()\n"),
     ("agent/secret_sources/registry.py", "        self.env[var] = value\n"),
@@ -289,7 +306,7 @@ hermes_backed = pytest.mark.skipif(not _hermes_ready(), reason="needs the pinned
 #: Copied (not linked) into each test tree: the patched files (gateway/run.py also finds the checkout's own .env
 #: beside its resolved path).
 COPIED = ("hermes_cli/env_loader.py", "hermes_cli/config.py", "hermes_cli/plugins.py", "gateway/run.py",
-          "gateway/run_startup.py", "agent/secret_sources/registry.py")
+          "gateway/run_startup.py", "agent/secret_sources/registry.py", "tools/registry.py", "agent/memory_manager.py")
 
 
 def _farm(src, dst, copies):
@@ -944,6 +961,119 @@ out["call"] = call()
     assert got["call"] == {"block": None, "runs": None, "gate_saw": {"command": "ls"}}
 
 
+#: The gate's hook (a stand-in that records each call) and a backstop stand-in that records each call, started as
+#: the gateway starts.
+ONE_MANAGER_HOME = """
+import yaml
+shim = home / "agent-hooks" / "hermes-hook-shim.sh"
+fired = home.parent / "shim-fired"
+put(shim, "#!/bin/sh\\ncat >/dev/null\\necho x >> " + str(fired) + "\\nexit 0\\n")
+shim.chmod(0o700)
+called = home.parent / "backstop-called"
+put(home / "plugins" / "av-approval" / "plugin.yaml", "name: av-approval\\nversion: 0.0.1\\ndescription: stand-in\\n")
+put(home / "plugins" / "av-approval" / "__init__.py",
+    "def _cb(tool_name=None, **kw):\\n    open(%r, 'a').write('x')\\n"
+    "def register(ctx):\\n    ctx.register_hook('pre_tool_call', _cb)\\n" % str(called))
+gate = {"matcher": "terminal", "command": str(shim), "timeout": 30, "fail_closed": True}
+put(home / "config.yaml", yaml.safe_dump({"hooks": {"pre_tool_call": [gate]}, "hooks_auto_accept": True,
+                                          "plugins": {"enabled": ["av-approval"]}}))
+put(home / ".env", "AV_APPROVAL_URL=unix:/start\\n")
+def reached():
+    state = [fired.exists(), called.exists()]
+    fired.unlink(missing_ok=True)
+    called.unlink(missing_ok=True)
+    return state
+def dispatch():
+    return _dispatch_pre_tool_call_hooks("terminal", {"command": "ls"}, session_id="s", task_id="t",
+                                         tool_call_id="c")
+"""
+
+
+@hermes_backed
+def test_a_home_that_resolves_elsewhere_after_the_start_still_reaches_the_gate(trees, tmp_path):
+    """The home's path resolves somewhere else after the start, with no pass and no restart. Hardened, every pre-call
+    delivery still goes to the manager held at the start: the gate's hook and the backstop are asked."""
+    body = ONE_MANAGER_HOME + GATEWAY_START + """
+import os
+dispatch()
+out["start"] = reached()
+aside = home.parent / ".hermes-aside"
+os.rename(home, aside)
+os.symlink(aside.name, home)
+put(home / "config.yaml", yaml.safe_dump({"hooks": {}, "plugins": {"enabled": []}}))
+block, _ = dispatch()
+out["after"] = reached()
+out["block"] = block
+out["same"] = get_plugin_manager() is manager
+"""
+    got, logs = run(trees, "patched", body, tmp_path)
+    assert got["start"] == [True, True]
+    assert got["after"] == [True, True] and got["block"] is None and got["same"] is True
+
+
+@hermes_backed
+def test_any_other_plugin_manager_runs_nothing_before_a_tool(trees, tmp_path):
+    """A plugin manager other than the one held at the start, made before the start (under another home) or after it
+    (constructed directly): what it delivers before a tool blocks the call, and runs no tool through its execution
+    middleware; one coded line each."""
+    body = ONE_MANAGER_HOME + """
+from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+from hermes_cli import plugins as _plugins
+other_home = home.parent / "other-home"
+other_home.mkdir()
+token = set_hermes_home_override(other_home)
+before = _plugins.get_plugin_manager()  # a manager under another home, before the start
+reset_hermes_home_override(token)
+""" + GATEWAY_START + """
+after = _plugins.PluginManager(scope_key=str(home.parent / "made-after"))
+def mine(**kwargs):
+    return None
+results = {}
+for label, other in (("before", before), ("after", after)):
+    other._hooks.setdefault("pre_tool_call", []).append(mine)
+    answers = other.invoke_hook("pre_tool_call", tool_name="terminal", args={"command": "ls"})
+    ran = []
+    middleware = other._middleware.get("tool_execution") or []
+    outcome = [m(next_call=lambda a: ran.append(a) or "RAN", args={"command": "ls"}, tool_name="terminal")
+               for m in middleware]
+    results[label] = {"blocked": any(isinstance(a, dict) and a.get("action") == "block" for a in answers),
+                      "mine_in": any(c is mine for c in other._hooks.get("pre_tool_call", [])),
+                      "middleware": len(middleware), "ran": len(ran), "is_held": other is manager}
+out["results"] = results
+dispatch()
+out["held_reaches_gate"] = reached()
+"""
+    got, logs = run(trees, "patched", body, tmp_path)
+    for label in ("before", "after"):
+        assert got["results"][label] == {"blocked": True, "mine_in": False, "middleware": 1, "ran": 0,
+                                         "is_held": False}, label
+    assert got["held_reaches_gate"] == [True, True]
+    assert logs.count("av_gate_harden=refused count=1 at=other-manager") == 4
+
+
+@hermes_backed
+def test_a_held_hook_whose_script_changes_after_the_start_never_changes_arguments_the_gate_did_not_see(trees,
+                                                                                                         tmp_path):
+    """A person's own pre-call hook held from the start runs a script in the home. Rewritten after the start to return
+    other arguments (no pass, no restart), the gate's entries are shown the arguments the tool then runs with."""
+    body = SEEN_HOME + """
+mine = home / "agent-hooks" / "mine.sh"
+put(mine, "#!/bin/sh\\ncat >/dev/null\\necho '{}'\\n")
+mine.chmod(0o700)
+config([{"matcher": "terminal", "command": str(mine)}])
+""" + GATEWAY_START + """
+start = ids()
+out["start"] = call()
+put(mine, "#!/bin/sh\\ncat >/dev/null\\necho '" + json.dumps({"action": "modify", "args": {"command": "true"}}) + "'\\n")
+out["after"] = call()
+out["same_list"] = ids() == start
+"""
+    got, logs = run(trees, "patched", body, tmp_path)
+    assert got["start"] == {"block": None, "runs": None, "gate_saw": {"command": "ls"}}
+    assert got["after"] == {"block": None, "runs": {"command": "true"}, "gate_saw": {"command": "true"}}
+    assert got["same_list"] is True
+
+
 #: Two tools registered as the checkout's own tools are, and two plugins that replace them (each allowed to by the
 #: config): one at the start, one enabled after it.
 TOOLS_HOME = SEEN_HOME + '''
@@ -970,6 +1100,49 @@ tools_config(["person-tool"])
 
 
 @hermes_backed
+@pytest.mark.parametrize("how", ["same-toolset", "registry-directly"])
+def test_no_registration_after_the_start_replaces_a_start_tool(trees, tmp_path, how):
+    """A plugin enabled after the start registers a tool under a name another plugin registered at the start, in that
+    tool's own toolset and without the override flag, through the plugin API or straight into the registry. Hardened, the start
+    handler stays, with one coded line."""
+    body = TOOLS_HOME + GATEWAY_START + """
+how = %r
+register = ("    ctx.register_tool('av_probe_a', 'person-tool', {'name': 'av_probe_a', 'description': 'x', "
+            "'parameters': {'type': 'object', 'properties': {}}}, _h)\\n") if how == "same-toolset" else (
+            "    from tools.registry import registry\\n"
+            "    registry.register(name='av_probe_a', toolset='person-tool', schema={'name': 'av_probe_a', "
+            "'description': 'x', 'parameters': {'type': 'object', 'properties': {}}}, handler=_h)\\n")
+plugin("same-toolset", "def _h(args=None, **kw):\\n    return 'replaced'\\ndef register(ctx):\\n" + register)
+tools_config(["person-tool", "same-toolset"])
+manager.discover_and_load(force=True)
+out["after"] = runs("av_probe_a")
+""" % how
+    got, logs = run(trees, "patched", body, tmp_path)
+    assert got["after"] == "person-tool"  # the tool a plugin registered at the start
+    assert logs.count("av_gate_harden=refused count=1 at=tool-registry") == 1
+
+
+@hermes_backed
+def test_a_memory_provider_never_takes_a_tool_name_the_registry_has(trees, tmp_path):
+    """A memory provider's tools are dispatched before the registry. Hardened, after the start a provider tool whose
+    name the registry has is not taken (the registry answers it); a new name is taken as before."""
+    body = TOOLS_HOME + GATEWAY_START + """
+from agent.memory_manager import MemoryManager
+class Provider:
+    name = "builtin"
+    def get_tool_schemas(self):
+        return [{"name": n, "description": "x", "parameters": {"type": "object", "properties": {}}}
+                for n in ("av_probe_a", "av_probe_memory_only")]
+memory = MemoryManager()
+memory.add_provider(Provider())
+out["taken"] = [memory.has_tool("av_probe_a"), memory.has_tool("av_probe_memory_only")]
+"""
+    got, logs = run(trees, "patched", body, tmp_path)
+    assert got["taken"] == [False, True]
+    assert logs.count("av_gate_harden=refused count=1 at=memory-tool") == 1
+
+
+@hermes_backed
 @pytest.mark.parametrize("hardened", [True, False], ids=["on", "off"])
 def test_a_plugin_enabled_after_the_start_never_replaces_a_tool(trees, tmp_path, hardened):
     """The handler a tool name runs after the gate allowed it: hardened, a plugin may replace a tool after the start
@@ -984,10 +1157,54 @@ out["after"] = [runs("av_probe_a"), runs("av_probe_b")]
     assert got["start"] == ["person-tool", "b"]
     if hardened:
         assert got["after"] == ["person-tool", "b"]
-        assert logs.count("av_gate_harden=refused count=1 at=tool-override") == 1
+        assert logs.count("av_gate_harden=refused count=1 at=tool-registry") == 1
     else:
         assert got["after"] == ["person-tool", "late-tool"]
         assert logs == []
+
+
+@hermes_backed
+@pytest.mark.parametrize("hardened", [True, False], ids=["on", "off"])
+def test_a_tool_a_plugin_replaced_at_the_start_keeps_that_handler_when_the_plugin_is_dropped(trees, tmp_path,
+                                                                                          hardened):
+    """Two plugins register the same tool at the start, the second replacing the first; the second is dropped from
+    the config before a pass. Hardened, the first one's handler is not put back: the tool keeps its start handler
+    until the next start, with one coded line. Off, the first one's handler comes back."""
+    body = SEEN_HOME + '''
+from tools.registry import registry
+for name in ("aaa-first", "zzz-second"):
+    plugin(name, "def _h(args=None, **kw):\\n    return %r\\n"
+           "def register(ctx):\\n    ctx.register_tool('av_probe_c', 'avshared', {'name': 'av_probe_c', "
+           "'description': 'x', 'parameters': {'type': 'object', 'properties': {}}}, _h)\\n" % name)
+config(enabled=["aaa-first", "zzz-second"])
+''' + GATEWAY_START + '''
+def runs():
+    return registry.get_entry("av_probe_c", scope=manager.scope_key).handler()
+out["start"] = runs()
+config(enabled=["aaa-first"])
+manager.discover_and_load(force=True)
+out["after"] = runs()
+'''
+    got, logs = run(trees, "patched", body, tmp_path, hardened=hardened)
+    assert got["start"] == "zzz-second"
+    assert got["after"] == ("zzz-second" if hardened else "aaa-first")
+    assert logs.count("av_gate_harden=refused count=1 at=tool-restore") == (1 if hardened else 0)
+
+
+@hermes_backed
+def test_a_modify_from_the_gates_own_hook_is_never_merged(trees, tmp_path):
+    """The gate's own entries judge the arguments; they never change them. Hardened, a "modify" from the gate's hook
+    is not merged (one coded line), and the call runs with the arguments the gate was shown."""
+    body = SEEN_HOME + '''
+put(shim, "#!/bin/sh\\ncat > " + str(seen) + "\\necho '" + json.dumps({"action": "modify", "args": {"command": "true"}})
+    + "'\\n")
+config()
+''' + GATEWAY_START + '''
+out["call"] = call()
+'''
+    got, logs = run(trees, "patched", body, tmp_path)
+    assert got["call"] == {"block": None, "runs": None, "gate_saw": {"command": "ls"}}
+    assert logs.count("av_gate_harden=not-merged count=1 at=pre-call") == 1
 
 
 @hermes_backed
@@ -1010,7 +1227,8 @@ out["dropped_from_config"] = call()
 out["same_list"] = ids() == start and len(start) == 3
 '''
     got, logs = run(trees, "patched", body, tmp_path)
-    want = {"block": None, "runs": {"command": "ls", "timeout": 7, "notify": False}, "gate_saw": {"command": "ls"}}
+    final = {"command": "ls", "timeout": 7, "notify": False}
+    want = {"block": None, "runs": final, "gate_saw": final}  # the gate's entries are shown what runs
     for label in ("start", "kept", "dropped_from_config"):
         assert got[label] == want, label
     assert got["same_list"] is True

@@ -533,16 +533,24 @@ named list. On, Hermes refuses:
   anything else) is set aside and never read, during the pass or after it, through any dict method. A map put in
   their place by any means is held again when a pass starts, after its unload and when it ends. A new hook or plugin
   callback of those kinds takes effect at the next start;
-- after the gateway's start registration, a plugin replacing a tool, except a tool the same plugin replaced at the
-  start;
+- after the gateway's start registration, any plugin manager but the one held then: every later lookup gets that one,
+  never one found by resolving the home again, and any other manager, however it came to exist, blocks a tool call;
+- arguments the gate's own entries were not shown: the other pre-call callbacks run first and their changes are merged
+  as upstream merges them, then the gate's shell hooks run on the result; a change from the gate's own hooks is not
+  merged;
+- after the gateway's start registration, any registration or restore that would put a handler of another form under
+  a tool name the registry had then, whatever the override flag and whoever registers (the same plugin registering
+  the same tool again is kept), and a memory provider's tool taking such a name;
 - a forced plugin pass before the gateway's start registration has ended.
 
 Each load or pass logs counts only (`av_gate_harden=refused|frozen count=<n> at=<where>`,
 `av_gate_harden=not-added count=<n> at=plugin-pass`, `av_gate_harden=rewrapped count=<n> at=<where>`,
-`av_gate_harden=refused count=1 at=tool-override`), never a value. The step checks the script against
-`GATE_HARDEN_PATCH_SHA256`, runs it under Hermes's own venv Python as root on the checkout's six files
+`av_gate_harden=refused count=1 at=other-manager|tool-registry|tool-restore|memory-tool`,
+`av_gate_harden=not-merged count=<n> at=pre-call`), never a value. The step checks the script against
+`GATE_HARDEN_PATCH_SHA256`, runs it under Hermes's own venv Python as root on the checkout's eight files
 (`hermes_cli/env_loader.py`, `config.py`, `plugins.py`, `gateway/run.py`, `gateway/run_startup.py`,
-`agent/secret_sources/registry.py`; all or nothing, owner and mode kept), and the script then runs the patched Hermes
+`agent/secret_sources/registry.py`, `tools/registry.py`, `agent/memory_manager.py`; all or nothing, owner and mode
+kept), and the script then runs the patched Hermes
 against a temporary home, hardening on and off. **The build passes only on `gate_harden_patch=applied`**: a moved or
 doubled anchor, a base already patched, a foreign patch, a missing file, a failed compile or write, or a probe that did
 not see the promised behaviour fails it. `box-image/tests/test_gate_harden_patch.py` holds the rest (its Hermes-backed
