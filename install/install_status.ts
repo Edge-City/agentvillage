@@ -194,6 +194,33 @@ export function recordIndexSkippedStatus(home: string): boolean {
 }
 
 /**
+ * Set `no_telegram: true` in this run's status file, as `recordIndexSkippedStatus` sets its field: written only by an
+ * install whose staged files left out the approvals bot's Telegram words (`--no-telegram` with no bot token on the box,
+ * box_place.ts noTelegramStaging). Every install writes the file afresh, so one without it leaves the field out. A
+ * record of what was staged: nothing reads it at run time (the run-time reads look at the bot token itself). A missing
+ * or unreadable file is left alone.
+ *
+ * @returns Whether the field was written.
+ */
+export function recordNoTelegramStatus(home: string): boolean {
+  const path = installStatusPath(home);
+  let current: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    current = parsed as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  current.no_telegram = true;
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(current)}\n`, { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, path);
+  return true;
+}
+
+/**
  * Set `community_name` and `agent_name` in this run's status file, each only when this install was given it
  * (`--community-name`, `--agent-name`, checked by box_place.ts before anything was staged), as
  * `recordIndexSkippedStatus` sets its field; every install writes the file afresh, so one without a flag leaves the

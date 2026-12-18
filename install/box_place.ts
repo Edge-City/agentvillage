@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { type AppUrl, copyRendered, renderAppUrlText } from "./app_url";
 import { readFlag } from "./args";
-import { DEFAULT_AGENT_NAME, DEFAULT_COMMUNITY_NAME, type NameProblem, nameProblem, trimName } from "../skills/agent-profile/scripts/box-community";
+import { DEFAULT_AGENT_NAME, DEFAULT_COMMUNITY_NAME, type NameProblem, nameProblem, telegramOffered, trimName } from "../skills/agent-profile/scripts/box-community";
 
 export const COMMUNITY_NAME_FLAG = "--community-name";
 export const AGENT_NAME_FLAG = "--agent-name";
@@ -26,6 +26,11 @@ export interface BoxNames {
   community: string | null;
   /** The agent's default name when the flag was given, else null (today's "Edge"). */
   agent: string | null;
+  /**
+   * Staging only: true when the install was told the box offers no Telegram (NO_TELEGRAM_FLAG) and the box holds no
+   * bot token (noTelegramStaging). Absent or false: today's words.
+   */
+  noTelegram?: boolean;
 }
 
 export class BoxNameInvalid extends Error {
@@ -49,6 +54,35 @@ export function boxNamesFromArgs(): BoxNames {
 }
 
 export const boxNameInvalidLine = (e: BoxNameInvalid): string => `agentvillage-install: ${e.field}_invalid=${e.problem}`;
+
+/**
+ * `--no-telegram`: the box offers no Telegram, so the staged files leave out the words that send the resident to the
+ * approvals bot on Telegram (NO_TELEGRAM_PHRASES). Decided at install, for staging only: the run-time reads (av-events
+ * `_core.telegram_offered`, box-community.ts telegramOffered) do not read it.
+ */
+export const NO_TELEGRAM_FLAG = "--no-telegram";
+
+/** Why `--no-telegram` did not take effect: the box holds a bot token, so it offers Telegram after all. */
+export const NO_TELEGRAM_IGNORED_LINE = "agentvillage-install: no_telegram_ignored=token_present";
+
+/**
+ * Whether this install stages the no-Telegram words: only when BOTH say the box has no Telegram, the flag
+ * (NO_TELEGRAM_FLAG, which the operator gives) and the box itself (no `TELEGRAM_BOT_TOKEN`, through the run-time
+ * reads' TypeScript twin, box-community.ts telegramOffered, at this moment). Without the flag: false, nothing read.
+ * With the flag and a token: false, with one line (NO_TELEGRAM_IGNORED_LINE; the value is never read out or printed).
+ * Any doubt is today's words.
+ */
+export function noTelegramStaging(
+  home: string, argv: readonly string[] = process.argv, env: Record<string, string | undefined> = process.env,
+  log: (line: string) => void = console.log,
+): boolean {
+  if (!argv.includes(NO_TELEGRAM_FLAG)) return false;
+  if (telegramOffered(home, env)) {
+    log(NO_TELEGRAM_IGNORED_LINE);
+    return false;
+  }
+  return true;
+}
 
 /**
  * Each place the staged AGENTS.md names the community or gives the agent's default name, as one exact phrase of the
@@ -109,21 +143,32 @@ export interface StagedPhrase extends Phrase {
   /**
    * `placed` is a rephrase that does not give `today` back for today's names (an article or a possessive that would
    * not fit an arbitrary name, or a line break that moves): the phrase is replaced only when the install was given the
-   * name it uses.
+   * name it uses. "no-telegram": `placed` is `today` with words left out, none added, replaced only on a box staged
+   * without Telegram (BoxNames.noTelegram).
    */
-  uses?: "community" | "agent";
+  uses?: PhraseUse;
 }
+
+/** When a phrase is replaced (StagedPhrase.uses). */
+export type PhraseUse = "community" | "agent" | "no-telegram";
+
+/** Nothing to place: no names given and Telegram not staged out. Every file is then copied as before. */
+const nothingToPlace = (names: BoxNames): boolean => names.community === null && names.agent === null && names.noTelegram !== true;
 
 /**
  * `text` with each phrase's `today` replaced by `placed` for the box's names, in one pass, so a name written in is never
  * read again as another phrase. A name the install was not given is today's ("Agent Village", "Edge"); a rephrased
- * phrase (`uses`) is left as shipped unless its name was given. With no names: `text` unchanged.
+ * phrase (`uses`) is left as shipped unless its name was given; a "no-telegram" phrase only on a box staged without
+ * Telegram. With no names and Telegram not staged out: `text` unchanged.
  */
-export function placePhrases(text: string, phrases: ReadonlyArray<Phrase & { uses?: "community" | "agent" }>, names: BoxNames): string {
-  if (names.community === null && names.agent === null) return text;
+export function placePhrases(text: string, phrases: ReadonlyArray<Phrase & { uses?: PhraseUse }>, names: BoxNames): string {
+  if (nothingToPlace(names)) return text;
+  const named = names.community !== null || names.agent !== null;
   const community = names.community ?? DEFAULT_COMMUNITY_NAME;
   const agent = names.agent ?? DEFAULT_AGENT_NAME;
-  const live = phrases.filter((p) => p.uses === undefined || names[p.uses] !== null);
+  const live = phrases.filter((p) => p.uses === "no-telegram"
+    ? names.noTelegram === true
+    : named && (p.uses === undefined || names[p.uses] !== null));
   if (live.length === 0) return text;
   const today = live.map((p) => p.today);
   const any = new RegExp(today.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
@@ -197,21 +242,71 @@ export const STAGED_PHRASES: Readonly<Record<string, ReadonlyArray<StagedPhrase>
   ],
 };
 
-/** This checkout's root: STAGED_PHRASES keys are paths under it. */
+/** The approvals bot's link as the staged skills give it (the av-events and av-display constants hold the same URL). */
+const APPROVALS_LINK = "`Open approvals chat: https://t.me/AgentVillageApprovalsBot`";
+
+/**
+ * On a box staged without Telegram (BoxNames.noTelegram: `--no-telegram` and no bot token), each place a staged file
+ * tells the agent to give the approvals bot's Telegram link, or names the approval bot on Telegram as where the
+ * resident approves, left out: one exact phrase on its line of the shipped file, `placed` being `today` with words
+ * removed and none added (box_names_no_telegram.test.ts holds both). Not here, on purpose: gold-stars/SKILL.md, whose
+ * bytes the mini-app manifest pins (mini-apps/gold-stars/manifest.json sha256) and the mini-app install checks; the
+ * byte-pinned Index job prompts and the Index skill's tools (unlisted on a `--skip-index` box); mini-app skills the
+ * box never stages from here (forkicks); and the approval skill's "these go through the same approval bot", which no
+ * deletion leaves true.
+ */
+export const NO_TELEGRAM_PHRASES: Readonly<Record<string, ReadonlyArray<StagedPhrase & { uses: "no-telegram" }>>> = {
+  "skills/record-intention/SKILL.md": [
+    {
+      line: 127, uses: "no-telegram", placed: () => "",
+      today: "## Approval chat navigation\n\nWhenever your reply says an intention is waiting on the resident's approval\n"
+        + `card (including a still-pending confirm), append a separate line:\n${APPROVALS_LINK}\n\n`,
+    },
+  ],
+  // Staged only with the approval gate (install_approval.ts, AV_APPROVAL_ENABLED=1).
+  "skills/approval/SKILL.md": [
+    { line: 21, uses: "no-telegram", today: "tap in their\napproval bot on Telegram.", placed: () => "tap." },
+    {
+      line: 51, uses: "no-telegram", placed: () => "",
+      today: `Whenever you tell the resident a call is waiting for their tap, include:\n${APPROVALS_LINK}\n\n`,
+    },
+    { line: 66, uses: "no-telegram", today: `  Include: ${APPROVALS_LINK}\n`, placed: () => "" },
+    {
+      line: 84, uses: "no-telegram", placed: () => "arrive by themselves.",
+      today: `arrive in their approval bot by themselves. The static bot chat link is\n  allowed: ${APPROVALS_LINK}`,
+    },
+    {
+      line: 94, uses: "no-telegram", placed: () => "The tool asks them; it is shared only when they approve it.",
+      today: "The tool asks them in\n  their approval bot; it is shared only when they approve it there.",
+    },
+    { line: 99, uses: "no-telegram", today: "cast only when they approve it there.", placed: () => "cast only when they approve it." },
+    {
+      line: 101, uses: "no-telegram", placed: () => "",
+      today: `When telling the resident either action awaits their approval, include:\n${APPROVALS_LINK}\n\n`,
+    },
+  ],
+};
+
+/** This checkout's root: STAGED_PHRASES and NO_TELEGRAM_PHRASES keys are paths under it. */
 const CHECKOUT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** The phrases of the file at `source` (an absolute path in this checkout), or undefined when it has none. */
 export function stagedPhrasesFor(source: string): ReadonlyArray<StagedPhrase> | undefined {
-  return STAGED_PHRASES[relative(CHECKOUT, source)];
+  const key = relative(CHECKOUT, source);
+  const named = STAGED_PHRASES[key];
+  const cut = NO_TELEGRAM_PHRASES[key];
+  if (cut === undefined) return named;
+  return named === undefined ? cut : [...named, ...cut];
 }
 
 /**
- * Stage `source` at `target`: the app address render (`copyRendered`), then, when the install was given a name and the
- * file is in STAGED_PHRASES, its phrases with the box's names (after the render, as AGENTS.md, so a name is staged
- * exactly as given). No names, or a file with none of its phrases: `copyRendered` exactly as before.
+ * Stage `source` at `target`: the app address render (`copyRendered`), then, when the install was given a name (or
+ * stages a box without Telegram) and the file is in STAGED_PHRASES, its phrases with the box's names (after the
+ * render, as AGENTS.md, so a name is staged exactly as given). No names and Telegram not staged out, or a file with
+ * none of its live phrases: `copyRendered` exactly as before.
  */
 export function copyPlaced(source: string, target: string, app: AppUrl | null, names: BoxNames): void {
-  const phrases = names.community === null && names.agent === null ? undefined : stagedPhrasesFor(source);
+  const phrases = nothingToPlace(names) ? undefined : stagedPhrasesFor(source);
   if (phrases === undefined) {
     copyRendered(source, target, app);
     return;

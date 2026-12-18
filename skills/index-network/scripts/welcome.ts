@@ -146,7 +146,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 import { agentName, readProfile } from "../../agent-profile/scripts/profile";
-import { DEFAULT_COMMUNITY_NAME, communityFeaturesOff, communityName, defaultAgentName } from "../../agent-profile/scripts/box-community";
+import { DEFAULT_COMMUNITY_NAME, communityFeaturesOff, communityName, defaultAgentName, telegramOffered } from "../../agent-profile/scripts/box-community";
 import {
   type DirectCreate,
   type IndexMcpTarget,
@@ -1114,18 +1114,26 @@ export function welcomeName(home: string): string {
 }
 
 /**
- * Where the box lives, for the welcome: its community's name (`--community-name` at install, else "Agent Village")
- * and whether its community has no EdgeOS features (`AV_COMMUNITY_FEATURES_OFF=1` with no EdgeOS key: no Skylight
- * line). Both from box-community.ts; never from this run's arguments or environment names of their own.
+ * Where the box lives, for the welcome: its community's name (`--community-name` at install, else "Agent Village"),
+ * whether its community has no EdgeOS features (`AV_COMMUNITY_FEATURES_OFF=1` with no EdgeOS key: no Skylight
+ * line), and whether the box offers no Telegram (no `TELEGRAM_BOT_TOKEN`, box-community.ts telegramOffered: no
+ * Telegram voice-note line; absent, today's words). All from box-community.ts; never from this run's arguments or
+ * environment names of their own.
  */
 export interface Place {
   community: string;
   featuresOff: boolean;
+  noTelegram?: boolean;
 }
 export const TODAYS_PLACE: Place = { community: DEFAULT_COMMUNITY_NAME, featuresOff: false };
 
+/** The welcome's one sentence that names Telegram, left out whole on a box that offers no Telegram. */
+export const TELEGRAM_VOICE_NOTES = "You can also send me Telegram voice notes.";
+
 export function welcomePlace(home: string): Place {
-  return { community: communityName(home), featuresOff: communityFeaturesOff(home) };
+  const place: Place = { community: communityName(home), featuresOff: communityFeaturesOff(home) };
+  if (!telegramOffered(home)) place.noTelegram = true;
+  return place;
 }
 
 /**
@@ -1164,14 +1172,17 @@ export function welcomeText(
   if (withoutIndex) return composeWelcome(name, read, intentsUrl, [], false, true, place);
   if (read.kind === "unreachable" || read.titles.length === 0) return composeWelcome(name, read, intentsUrl, [], context, false, place);
   const titles = read.titles.slice(0, MAX_LISTED);
-  const rest = composeWelcome(name, read, intentsUrl, titles.map(() => ""), false, false, place).length;
+  // The titles' room is measured with the Telegram voice-note line in, so a box with no Telegram gets today's titles,
+  // cut exactly as today, and only that line left out.
+  const rest = composeWelcome(name, read, intentsUrl, titles.map(() => ""), false, false, { ...place, noTelegram: false }).length;
   return composeWelcome(name, read, intentsUrl, fitTitles(titles, Math.max(0, WELCOME_MAX_CHARS - rest)), false, false, place);
 }
 
 /**
  * The welcome's text with `listed` as the intent lines (the listed branch only); `context` as welcomeText's.
  * `withoutIndex` (indexSkipped): the same text with no intents part at all. `place` (welcomePlace): the community's
- * name where the text names it, and no Skylight line when the community has no EdgeOS features.
+ * name where the text names it, no Skylight line when the community has no EdgeOS features, and no Telegram
+ * voice-note line when the box offers no Telegram.
  */
 function composeWelcome(
   name: string, read: IntentsRead, intentsUrl: string, listed: string[], context = false, withoutIndex = false,
@@ -1182,7 +1193,8 @@ function composeWelcome(
     "What can you ask me?",
     "• Help me follow up with someone I met.",
     "• Help me find people for what I want to do now.",
-    "You can also send me Telegram voice notes.",
+    // A box that offers no Telegram: no voice-note line (the last of the block, so nothing else moves).
+    ...(place.noTelegram === true ? [] : [TELEGRAM_VOICE_NOTES]),
   ].join("\n");
   const appHomeUrl = new URL("/", intentsUrl).href;
   const onboarding = [

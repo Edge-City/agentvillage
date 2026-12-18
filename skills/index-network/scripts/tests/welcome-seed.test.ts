@@ -54,6 +54,10 @@ import {
 import { questionDenylistHit } from "../question-guard";
 import { CREATE_CALL, type CreateReply, FAKE_API_KEY, type FakeCall, type ToolHandler, type ToolReply, createdReply, indexMcpFake } from "./index-mcp-fake";
 import golden from "./fixtures/welcome-texts.json";
+import { runAsTodaysBox } from "./telegram-box";
+
+// Today's box offers Telegram (a placeholder token): the welcome keeps its Telegram voice-note line.
+runAsTodaysBox();
 
 const FIXTURE_PATH = join(import.meta.dir, "fixtures", "welcome-texts.json");
 const INTENTS_URL = "https://agents.edgecity.live/intents-v2";

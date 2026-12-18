@@ -31,6 +31,10 @@ import createFixture from "./fixtures/index-create-direct.json";
 import golden from "./fixtures/welcome-texts.json";
 import originFixture from "./fixtures/index-origin-plugin.json";
 import { CREATE_CALL, type CreateReply, FAKE_API_KEY, FAKE_MCP_URL, type ToolReply, createdReply, indexMcpFake } from "./index-mcp-fake";
+import { runAsTodaysBox } from "./telegram-box";
+
+// Today's box offers Telegram (a placeholder token): the welcome keeps its Telegram voice-note line.
+runAsTodaysBox();
 
 const CREATE_URL = "https://index-mcp.fake.test/api/intents";
 const PREPARE_URL = "https://index-mcp.fake.test/api/intents/prepare";

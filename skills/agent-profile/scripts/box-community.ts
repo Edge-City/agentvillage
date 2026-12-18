@@ -95,3 +95,54 @@ export function communityFeaturesOff(home: string, env: Record<string, string | 
     return false;
   }
 }
+
+/**
+ * Hermes's switch for the Telegram platform: the gateway runs Telegram only with a bot token here. The same name as
+ * plugins/av-events/_core.py TELEGRAM_TOKEN_ENV.
+ */
+export const TELEGRAM_TOKEN_ENV = "TELEGRAM_BOT_TOKEN";
+
+/** Python's `str.strip()` with no argument: the characters `str.isspace()` is true for, at either end. */
+const PY_OUTER_SPACE = /^[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
+const pyStrip = (text: string): string => text.replace(PY_OUTER_SPACE, "");
+
+/**
+ * The value of `name` in `$HERMES_HOME/.env` as av-events reads it (plugins/av-events/_core.py `_read_dotenv`): UTF-8
+ * with an optional byte order mark, lines split at `\n`, `\r\n` or `\r`, each stripped; a blank line, a `#` line or a
+ * line with no `=` skipped; the name before the first `=` stripped, the value after it stripped and then cleared of
+ * `'` and `"` at both ends; the last line naming it wins; then stripped once more (`env`). A file that cannot be opened
+ * or read: "". Bytes that are not UTF-8 throw (av-events' read raises there too).
+ */
+function dotenvValueAsAvEvents(home: string, name: string): string {
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(join(home, ".env"));
+  } catch {
+    return "";
+  }
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  let value = "";
+  for (const raw of text.split(/\r\n|\r|\n/)) {
+    const line = pyStrip(raw);
+    if (!line || line.startsWith("#") || !line.includes("=")) continue;
+    const at = line.indexOf("=");
+    if (pyStrip(line.slice(0, at)) === name) value = pyStrip(line.slice(at + 1)).replace(/^['"]+|['"]+$/g, "");
+  }
+  return pyStrip(value);
+}
+
+/**
+ * True when this box offers Telegram: the TypeScript twin of av-events' one read (plugins/av-events/_core.py
+ * `telegram_offered`), the same variable read the same way. A non-empty `TELEGRAM_BOT_TOKEN`: the process environment
+ * when the name is there at all (blank there is no token and is not looked past), else `$HERMES_HOME/.env`. Only its
+ * presence is used: the value is never returned, kept or logged. Any failure: true (a box keeps today's words). Never
+ * throws. install/tests/telegram_offered_python.test.ts holds the two reads to one vector list.
+ */
+export function telegramOffered(home: string, env: Record<string, string | undefined> = process.env): boolean {
+  try {
+    const raw = env[TELEGRAM_TOKEN_ENV];
+    return (raw !== undefined ? pyStrip(raw) : dotenvValueAsAvEvents(home, TELEGRAM_TOKEN_ENV)) !== "";
+  } catch {
+    return true;
+  }
+}

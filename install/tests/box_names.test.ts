@@ -19,6 +19,10 @@ import { INSTALL_STATUS_FILE as WELCOME_STATUS_FILE, TODAYS_PLACE, welcomeRun, w
 import { AGENTS_APP_PHRASES, AGENTS_MOSAIC_LINE, AGENTS_PHRASES, placeAgentsMd } from "../box_place";
 import { withoutIndexSkillLine, withoutIndexWelcome } from "../skip_index";
 import { installStatusPath, recordBoxNamesStatus, writeInstallStatus } from "../install_status";
+import { runAsTodaysBox } from "../../skills/index-network/scripts/tests/telegram-box";
+
+// Today's box offers Telegram (a placeholder token): the welcome keeps its Telegram voice-note line.
+runAsTodaysBox();
 
 const REPO = join(import.meta.dir, "..", "..");
 const SHIPPED_AGENTS = join(REPO, "workspace", "AGENTS.md");
