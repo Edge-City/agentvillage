@@ -145,7 +145,8 @@ import { existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSyn
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
-import { DEFAULT_NAME, agentName, readProfile } from "../../agent-profile/scripts/profile";
+import { agentName, readProfile } from "../../agent-profile/scripts/profile";
+import { DEFAULT_COMMUNITY_NAME, communityFeaturesOff, communityName, defaultAgentName } from "../../agent-profile/scripts/box-community";
 import {
   type DirectCreate,
   type IndexMcpTarget,
@@ -1098,14 +1099,33 @@ export function intentsPageUrl(home: string): string {
   return href.length <= INTENTS_URL_MAX ? href : new URL("/intents-v2", DEFAULT_CONNECTIONS_URL).href;
 }
 
-/** The agent's name: the resident's nickname for it, else Edge. Never throws, never logs. */
+/**
+ * The agent's name: the resident's nickname for it, else the box's default name (`--agent-name` at install,
+ * box-community.ts), else Edge. Never throws, never logs.
+ */
 export function welcomeName(home: string): string {
+  const fallback = defaultAgentName(home);
   try {
-    const name = agentName(readProfile(home, () => {}));
-    return cronScanHit(name) ? DEFAULT_NAME : name;
+    const name = agentName(readProfile(home, () => {}), fallback);
+    return cronScanHit(name) ? fallback : name;
   } catch {
-    return DEFAULT_NAME;
+    return fallback;
   }
+}
+
+/**
+ * Where the box lives, for the welcome: its community's name (`--community-name` at install, else "Agent Village")
+ * and whether its community has no EdgeOS features (`AV_COMMUNITY_FEATURES_OFF=1` with no EdgeOS key: no Skylight
+ * line). Both from box-community.ts; never from this run's arguments or environment names of their own.
+ */
+export interface Place {
+  community: string;
+  featuresOff: boolean;
+}
+export const TODAYS_PLACE: Place = { community: DEFAULT_COMMUNITY_NAME, featuresOff: false };
+
+export function welcomePlace(home: string): Place {
+  return { community: communityName(home), featuresOff: communityFeaturesOff(home) };
 }
 
 /**
@@ -1138,20 +1158,26 @@ export function fitTitles(titles: string[], budget: number): string[] {
  * the resident told the app something at signup (hasSetupContext), so with
  * no active intent the welcome is CONTEXT_COPY, not the three questions.
  */
-export function welcomeText(name: string, read: IntentsRead, intentsUrl: string, context = false, withoutIndex = false): string {
-  if (withoutIndex) return composeWelcome(name, read, intentsUrl, [], false, true);
-  if (read.kind === "unreachable" || read.titles.length === 0) return composeWelcome(name, read, intentsUrl, [], context);
+export function welcomeText(
+  name: string, read: IntentsRead, intentsUrl: string, context = false, withoutIndex = false, place: Place = TODAYS_PLACE,
+): string {
+  if (withoutIndex) return composeWelcome(name, read, intentsUrl, [], false, true, place);
+  if (read.kind === "unreachable" || read.titles.length === 0) return composeWelcome(name, read, intentsUrl, [], context, false, place);
   const titles = read.titles.slice(0, MAX_LISTED);
-  const rest = composeWelcome(name, read, intentsUrl, titles.map(() => "")).length;
-  return composeWelcome(name, read, intentsUrl, fitTitles(titles, Math.max(0, WELCOME_MAX_CHARS - rest)));
+  const rest = composeWelcome(name, read, intentsUrl, titles.map(() => ""), false, false, place).length;
+  return composeWelcome(name, read, intentsUrl, fitTitles(titles, Math.max(0, WELCOME_MAX_CHARS - rest)), false, false, place);
 }
 
 /**
  * The welcome's text with `listed` as the intent lines (the listed branch only); `context` as welcomeText's.
- * `withoutIndex` (indexSkipped): the same text with no intents part at all.
+ * `withoutIndex` (indexSkipped): the same text with no intents part at all. `place` (welcomePlace): the community's
+ * name where the text names it, and no Skylight line when the community has no EdgeOS features.
  */
-function composeWelcome(name: string, read: IntentsRead, intentsUrl: string, listed: string[], context = false, withoutIndex = false): string {
-  const intro = `I'm ${name}, your personal agent in Agent Village. It's a pleasure to meet you.`;
+function composeWelcome(
+  name: string, read: IntentsRead, intentsUrl: string, listed: string[], context = false, withoutIndex = false,
+  place: Place = TODAYS_PLACE,
+): string {
+  const intro = `I'm ${name}, your personal agent in ${place.community}. It's a pleasure to meet you.`;
   const questions = [
     "What can you ask me?",
     "• Help me follow up with someone I met.",
@@ -1161,13 +1187,14 @@ function composeWelcome(name: string, read: IntentsRead, intentsUrl: string, lis
   const appHomeUrl = new URL("/", intentsUrl).href;
   const onboarding = [
     "To complete your onboarding",
-    `Explore the Agent Village app: ${appHomeUrl}`,
+    `Explore the ${place.community} app: ${appHomeUrl}`,
     "",
     "1) Rolodex: browse people and track who you've met.",
     "2) Send someone a gold star to show gratitude (three per day).",
-    "3) Skylight: make an avatar for me in the virtual village.",
+    // A community with no EdgeOS features: no Skylight line (the last item, so the numbering stands).
+    ...(place.featuresOff ? [] : ["3) Skylight: make an avatar for me in the virtual village."]),
   ].join("\n");
-  const parts = ["Welcome to Agent Village ☀️", intro, questions, onboarding];
+  const parts = [`Welcome to ${place.community} ☀️`, intro, questions, onboarding];
   if (withoutIndex) {
     // A box with no Index server (`--skip-index`): no intents part.
   } else if (read.kind === "unreachable") {
@@ -1692,7 +1719,7 @@ export async function welcomeRun(argv: string[], options: WelcomeOptions = {}): 
   const { read, seed } = withoutIndex ? { read: WITHOUT_INDEX, seed: NO_SEED } : await indexRead(home, options, welcomed);
   const context = read.kind === "listed" && read.titles.length === 0 && hasSetupContext(home);
   const out = {
-    text: welcomeText(welcomeName(home), read, intentsPageUrl(home), context, withoutIndex),
+    text: welcomeText(welcomeName(home), read, intentsPageUrl(home), context, withoutIndex, welcomePlace(home)),
     branch: welcomeBranch(read, seed, context),
   };
   if (draft) return out;
@@ -1725,7 +1752,10 @@ export async function main(
     out = await run(argv);
   } catch {
     const home = homeFrom(argv);
-    out = { text: welcomeText(DEFAULT_NAME, UNREACHABLE, intentsPageUrl(home), false, indexSkipped(home)), branch: welcomeBranch(UNREACHABLE) };
+    out = {
+      text: welcomeText(defaultAgentName(home), UNREACHABLE, intentsPageUrl(home), false, indexSkipped(home), welcomePlace(home)),
+      branch: welcomeBranch(UNREACHABLE),
+    };
   }
   // `--reseed` (SEED-REJECT 3b) prints nothing for the resident, and its trailer, both extra keys included, for the operator.
   const reseed = argv.includes(RESEED_FLAG) || argv.includes(DRY_RUN_FLAG);

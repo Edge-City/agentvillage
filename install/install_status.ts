@@ -192,3 +192,32 @@ export function recordIndexSkippedStatus(home: string): boolean {
   renameSync(tmp, path);
   return true;
 }
+
+/**
+ * Set `community_name` and `agent_name` in this run's status file, each only when this install was given it
+ * (`--community-name`, `--agent-name`, checked by box_place.ts before anything was staged), as
+ * `recordIndexSkippedStatus` sets its field; every install writes the file afresh, so one without a flag leaves the
+ * field out. The welcome gate's script and the name gate read them (skills/agent-profile/scripts/box-community.ts).
+ * Nothing to record: nothing written. A missing or unreadable file is left alone.
+ *
+ * @returns Whether the fields were written (true when there was nothing to write).
+ */
+export function recordBoxNamesStatus(home: string, names: { community: string | null; agent: string | null }): boolean {
+  if (names.community === null && names.agent === null) return true;
+  const path = installStatusPath(home);
+  let current: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    current = parsed as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  if (names.community !== null) current.community_name = names.community;
+  if (names.agent !== null) current.agent_name = names.agent;
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(current)}\n`, { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, path);
+  return true;
+}

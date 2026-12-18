@@ -163,7 +163,9 @@ import { recordPostVillageAuditStatus } from "./install_status";
 import { cronFailedLine, recordSlashAccessStatus, slashAccessFailedLine, writeInstallStatus } from "./install_status";
 import { recordRelaySlashAccessStatus, relaySlashAccessFailedLine } from "./install_status";
 import { modelAllowFailedLine, recordModelAllowStatus } from "./install_status";
-import { recordIndexSkippedStatus, recordTelegramConflictPatchStatus } from "./install_status";
+import { recordBoxNamesStatus, recordIndexSkippedStatus, recordTelegramConflictPatchStatus } from "./install_status";
+import { type BoxNames, BoxNameInvalid, boxNameInvalidLine, boxNamesFromArgs, placeAgentsMd } from "./box_place";
+import { communityFeaturesOff } from "../skills/agent-profile/scripts/box-community";
 import {
   patchHermesTelegramConflict,
   TELEGRAM_CONFLICT_PATCH_OK,
@@ -223,7 +225,10 @@ function copySoulFile(): void {
   for (const name of written) console.log(`→ wrote ${name} to ${join(hermesHome(), name)} (profile ${profile})`);
 }
 
-function copyWorkspaceFiles(wipeUser: boolean, app: AppUrl | null = appUrlSetting(), skipIndex = false): void {
+function copyWorkspaceFiles(
+  wipeUser: boolean, app: AppUrl | null = appUrlSetting(), skipIndex = false,
+  names: BoxNames = { community: null, agent: null }, featuresOff = false,
+): void {
   if (!existsSync(SOURCE_WORKSPACE)) {
     console.error(`error: bundled workspace missing at ${SOURCE_WORKSPACE}`);
     process.exit(1);
@@ -250,9 +255,13 @@ function copyWorkspaceFiles(wipeUser: boolean, app: AppUrl | null = appUrlSettin
       preservedUserNotes = true;
       continue;
     }
-    if (skipIndex && entry === "AGENTS.md") {
-      // --skip-index (skip_index.ts): the skill list without the Index skill, which this box does not list.
-      writeFileSync(targetPath, renderAppUrlText(withoutIndexWelcome(withoutIndexSkillLine(readFileSync(sourcePath, "utf8"))), app));
+    if (entry === "AGENTS.md" && (skipIndex || names.community !== null || names.agent !== null || featuresOff)) {
+      // --skip-index (skip_index.ts): the skill list without the Index skill, which this box does not list. The box's
+      // names and a community with no EdgeOS features (box_place.ts), placed after the address render so a name is
+      // staged exactly as given.
+      const shipped = readFileSync(sourcePath, "utf8");
+      const indexed = skipIndex ? withoutIndexWelcome(withoutIndexSkillLine(shipped)) : shipped;
+      writeFileSync(targetPath, placeAgentsMd(renderAppUrlText(indexed, app), names, featuresOff));
       chmodSync(targetPath, stat.mode & 0o7777);
       copied++;
       continue;
@@ -400,6 +409,19 @@ function installArchiveRedaction(): string {
 function main(): void {
   ensureHermesAvailable();
 
+  // The box's names (--community-name, --agent-name; box_place.ts): a value the check refuses stops here, before any
+  // step, as a bad address does. The value is never printed.
+  let names: BoxNames;
+  try {
+    names = boxNamesFromArgs();
+  } catch (error) {
+    if (!(error instanceof BoxNameInvalid)) throw error;
+    console.log(boxNameInvalidLine(error));
+    console.error(`error: ${error.message}; nothing installed`);
+    process.exitCode = 1;
+    return;
+  }
+
   // SEC-6 fix round 2: a config.yaml the installer cannot parse (a duplicate key: PyYAML keeps the
   // last value, which could ungate) would crash the first config step before the slash gate is
   // written. Record it and stop here, fail closed.
@@ -447,7 +469,7 @@ function main(): void {
   removeLegacyWorkspaceEdge();
   removeRetiredFiles();
   copySoulFile();
-  copyWorkspaceFiles(wipeUser, app, skipIndex);
+  copyWorkspaceFiles(wipeUser, app, skipIndex, names, communityFeaturesOff(hermesHome()));
   copySkillFiles(skipIndex);
   copyPluginFiles("before-approval");
   setTerminalCwd();
@@ -524,6 +546,12 @@ function main(): void {
     writeInstallStatus(hermesHome(), cronFailures);
   } catch {
     console.warn("  warning: could not write av-events/install-status.json");
+  }
+  // The box's names for the welcome gate and the name gate (box-community.ts); a run without a flag leaves its field out.
+  try {
+    if (!recordBoxNamesStatus(hermesHome(), names)) throw new Error("status");
+  } catch {
+    console.warn("  warning: could not record the box's names in av-events/install-status.json");
   }
   // --skip-index: the welcome gate reads this mark (no Index call, no intents part); a run without the flag leaves it out.
   if (skipIndex) {

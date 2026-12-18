@@ -1,0 +1,84 @@
+/**
+ * Where a box lives: its community's name and the agent's default name, as the installer was told them
+ * (`--community-name`, `--agent-name`), and whether its community has the EdgeOS features.
+ *
+ * The installer checks each name (`nameProblem`) and records it in `$HERMES_HOME/av-events/install-status.json` as
+ * `community_name` / `agent_name`, written afresh on every install, so an install without the flag leaves the field
+ * out. Every reader here goes through the same check again: a missing, unreadable or invalid value is today's
+ * words, "Agent Village" and "Edge". The name ends up in the agent's instructions and in a message to the resident,
+ * so it is treated as hostile text even though an operator sets it: no markup, no link, no line break.
+ */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { setting } from "../../edgeos/scripts/events";
+
+export const DEFAULT_COMMUNITY_NAME = "Agent Village";
+export const DEFAULT_AGENT_NAME = "Edge";
+/** Characters (code points) a name has at most, after its outer spaces are trimmed. */
+export const NAME_MAX = 60;
+/** The installer's status file, relative to `$HERMES_HOME` (install/install_status.ts installStatusPath). */
+export const INSTALL_STATUS_FILE = join("av-events", "install-status.json");
+
+/**
+ * Letters, marks and digits of any script, the space, and five punctuation marks: hyphen, apostrophe (straight or
+ * curly), period, middle dot, ampersand. Nothing else: no markup (`* _ [ ] ( ) < > \` # |`), no path or link
+ * (`\ / :`), no quote or template (`" $ { }`), no control character or line break.
+ */
+const ALLOWED = /^[\p{L}\p{M}\p{Nd} \-'’.·&]+$/u;
+
+export type NameProblem = "not_text" | "empty" | "too_long" | "character" | "double_space";
+
+/** The name with its outer spaces (U+0020 only) trimmed. */
+export function trimName(raw: string): string {
+  return raw.replace(/^ +| +$/g, "");
+}
+
+/** Why `raw` is not a name a box may be given (checked after trimming its outer spaces), or null when it is. Pure. */
+export function nameProblem(raw: unknown): NameProblem | null {
+  if (typeof raw !== "string") return "not_text";
+  const name = trimName(raw);
+  const length = [...name].length;
+  if (length === 0) return "empty";
+  if (length > NAME_MAX) return "too_long";
+  if (!ALLOWED.test(name)) return "character";
+  if (name.includes("  ")) return "double_space";
+  return null;
+}
+
+/** The names the last install recorded, each only when it is a string that passes the check unchanged. Never throws. */
+export function recordedNames(home: string): { community: string | null; agent: string | null } {
+  let status: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(readFileSync(join(home, INSTALL_STATUS_FILE), "utf8")) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) status = parsed as Record<string, unknown>;
+  } catch {
+    // missing or unreadable: today's words
+  }
+  const clean = (v: unknown): string | null => (typeof v === "string" && nameProblem(v) === null && trimName(v) === v ? v : null);
+  return { community: clean(status.community_name), agent: clean(status.agent_name) };
+}
+
+/** The community's name for this box: the recorded one, else "Agent Village". Never throws. */
+export function communityName(home: string): string {
+  return recordedNames(home).community ?? DEFAULT_COMMUNITY_NAME;
+}
+
+/** The agent's default name for this box (the resident's nickname for it still wins): the recorded one, else "Edge". */
+export function defaultAgentName(home: string): string {
+  return recordedNames(home).agent ?? DEFAULT_AGENT_NAME;
+}
+
+/**
+ * True when the box's community has no EdgeOS features: `AV_COMMUNITY_FEATURES_OFF` is exactly "1" and the box holds
+ * no EdgeOS key, each read as the EdgeOS skill reads its settings (`setting`: the environment when set and not
+ * blank, else `$HERMES_HOME/.env`). A configured key wins. Never throws.
+ */
+export function communityFeaturesOff(home: string, env: Record<string, string | undefined> = process.env): boolean {
+  try {
+    const at = { ...env, HERMES_HOME: home };
+    return !setting("EDGEOS_API_KEY", at) && setting("AV_COMMUNITY_FEATURES_OFF", at) === "1";
+  } catch {
+    return false;
+  }
+}
