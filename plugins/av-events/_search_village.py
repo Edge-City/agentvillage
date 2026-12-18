@@ -163,6 +163,7 @@ TOOL_SCHEMA: dict[str, Any] = {
 
 _LATER = "Tell your resident you could not search the group right now; try again later."
 MESSAGES: dict[str, str] = {
+    _pray.COMMUNITY_UNAVAILABLE_CODE: _pray.COMMUNITY_UNAVAILABLE,
     "disabled": "Searching the village group is switched off. Nothing was sent.",
     "group_session": (
         "Not sent: you can search the village group only in your private chat with your resident or in "
@@ -267,8 +268,10 @@ cp_origin = _pray.cp_origin
 
 
 def endpoint() -> tuple[Optional[str], Optional[str], Optional[str]]:
+    key, unavailable = _pray.box_credential()
+    if unavailable is not None:
+        return None, None, unavailable
     origin = cp_origin(env(URL_ENV).strip())
-    key = env(CREDENTIAL_ENV)
     tenant = (env("AV_TENANT_ID") or env("TENANT_ID")).strip().lower()
     if origin is None or not key or not _pray.TENANT.fullmatch(tenant):
         return None, None, "not_configured"

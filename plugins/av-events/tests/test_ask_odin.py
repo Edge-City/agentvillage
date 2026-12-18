@@ -895,7 +895,10 @@ MESSAGES_SHA256 = "7e3ac3c6dc3b00dc5bc298728e991e2438551a40751ae3237bfabded46444
 def test_the_error_messages_are_unchanged_and_carry_no_relay(tctx, odin_mod, cp):
     import hashlib
 
-    dumped = json.dumps(odin_mod.MESSAGES, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    # A community without EdgeOS features adds one entry, the shared sentence; every earlier message is unchanged.
+    earlier = {k: v for k, v in odin_mod.MESSAGES.items() if k != "community_unavailable"}
+    assert odin_mod.MESSAGES["community_unavailable"] == odin_mod._pray.COMMUNITY_UNAVAILABLE
+    dumped = json.dumps(earlier, sort_keys=True, ensure_ascii=False).encode("utf-8")
     assert hashlib.sha256(dumped).hexdigest() == MESSAGES_SHA256
     for status, body in ((404, {"error": "not_found"}), (503, {"error": "busy"}), (200, {"error": "model_failed"})):
         cp.script = [reply(status, body)]
@@ -1072,3 +1075,41 @@ def test_direct_messages_only_in_plain_words(odin_mod):
     assert message.startswith("Not sent: ODIN answers direct messages only.")
     assert "never from or into a group" in message
     assert "direct messages only" in (odin_mod.__doc__ or "")
+
+
+# ---- A community without EdgeOS features (AV_COMMUNITY_FEATURES_OFF=1, no EdgeOS key) -------------------------
+
+
+@pytest.mark.parametrize("where", ["process", "dotenv"])
+def test_community_marker_without_key_answers_locally(odin_mod, cp, on, home, monkeypatch, where):
+    monkeypatch.setenv("EDGEOS_API_KEY", "")
+    if where == "process":
+        monkeypatch.setenv("AV_COMMUNITY_FEATURES_OFF", "1")
+    else:
+        monkeypatch.delenv("AV_COMMUNITY_FEATURES_OFF", raising=False)
+        (home / ".env").write_text("AV_COMMUNITY_FEATURES_OFF=1\n", encoding="utf-8")
+    result, facts = odin_mod.ask_answer(ARGS, SESSION)
+    assert result == {"error": "community_unavailable", "message": odin_mod._pray.COMMUNITY_UNAVAILABLE}
+    assert odin_mod._pray.COMMUNITY_UNAVAILABLE == "Not available in this community."
+    assert facts["attempts"] == 0
+    assert cp.requests == []
+
+
+@pytest.mark.parametrize("marker", ["0", "true", "", "yes", "2"])
+def test_community_marker_other_values_keep_todays_answer(odin_mod, cp, on, monkeypatch, marker):
+    monkeypatch.setenv("EDGEOS_API_KEY", "")
+    monkeypatch.delenv("AV_COMMUNITY_FEATURES_OFF", raising=False)
+    before = odin_mod.ask_answer(ARGS, SESSION)
+    monkeypatch.setenv("AV_COMMUNITY_FEATURES_OFF", marker)
+    assert odin_mod.ask_answer(ARGS, SESSION) == before
+    assert before[0] == odin_mod._error("not_configured")
+    assert cp.requests == []
+
+
+def test_community_marker_with_key_sends_as_before(odin_mod, cp, on, monkeypatch):
+    monkeypatch.delenv("AV_COMMUNITY_FEATURES_OFF", raising=False)
+    before = odin_mod.ask_answer(ARGS, SESSION)
+    monkeypatch.setenv("AV_COMMUNITY_FEATURES_OFF", "1")
+    assert odin_mod.ask_answer(ARGS, SESSION) == before
+    assert len(cp.requests) == 2
+    assert cp.requests[0] == cp.requests[1]

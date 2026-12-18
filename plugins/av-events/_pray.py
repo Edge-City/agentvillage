@@ -225,6 +225,31 @@ def _session_kind(session_id: Any, task_id: Any) -> Optional[str]:
     return None
 
 
+# ---- The box's credential, and a community without EdgeOS features -------------------------
+
+#: The box's own EdgeOS key: the bearer every control-plane tool here sends (`ask_village`, `ask_odin`,
+#: `search_village`, `query_village`), as the EdgeOS skill's scripts send it.
+CREDENTIAL_ENV = "EDGEOS_API_KEY"
+#: The control plane writes it, exactly "1", for a resident created without Index who holds no EdgeOS key.
+COMMUNITY_FEATURES_OFF_ENV = "AV_COMMUNITY_FEATURES_OFF"
+COMMUNITY_UNAVAILABLE_CODE = "community_unavailable"
+#: The answer for such a box, before any request. The one copy of the sentence in Python (its TypeScript twin:
+#: skills/edgeos/scripts/events.ts COMMUNITY_UNAVAILABLE). The wording is pending approval.
+COMMUNITY_UNAVAILABLE = "Not available in this community."
+
+
+def box_credential() -> tuple[str, Optional[str]]:
+    """THE one read of the box's EdgeOS key for the control-plane tools (`skills/edgeos/scripts/tests/
+    community-gate-scan.test.ts` fails on any other read). A configured key always wins: `(key, None)`. With no key
+    and `AV_COMMUNITY_FEATURES_OFF` exactly "1" (the process environment, else `$HERMES_HOME/.env`, as `_core.env`
+    reads every setting): `("", "community_unavailable")`, and the tool answers locally with COMMUNITY_UNAVAILABLE.
+    Anything else: `("", None)`, and the tool answers as it always has."""
+    key = env(CREDENTIAL_ENV)
+    if not key and env(COMMUNITY_FEATURES_OFF_ENV) == "1":
+        return "", COMMUNITY_UNAVAILABLE_CODE
+    return key, None
+
+
 # ---- The control plane's origin, and one request's outcome -------------------------
 
 
@@ -297,6 +322,9 @@ def register_lineage(ctx: Any) -> None:
 
 
 __all__ = [
+    "COMMUNITY_FEATURES_OFF_ENV",
+    "COMMUNITY_UNAVAILABLE",
+    "COMMUNITY_UNAVAILABLE_CODE",
     "CONTACT",
     "CP_HOSTS",
     "JS_TRIM",
@@ -304,6 +332,7 @@ __all__ = [
     "TENANT",
     "URL_ENV",
     "Attempt",
+    "box_credential",
     "cp_origin",
     "cron_delivers_privately",
     "cron_delivery_targets",

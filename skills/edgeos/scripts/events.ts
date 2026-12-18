@@ -92,6 +92,34 @@ export function setting(name: string, env: Env): string {
   return dotenvValue(join(hermesHome(env), ".env"), name);
 }
 
+/**
+ * The answer every EdgeOS script gives, before any request, on a box whose community has no EdgeOS features: the
+ * control plane writes `AV_COMMUNITY_FEATURES_OFF=1` for a resident created without Index who holds no EdgeOS key.
+ * The one copy of the sentence in TypeScript (its Python twin: plugins/av-events/_pray.py COMMUNITY_UNAVAILABLE).
+ * The wording is pending approval.
+ */
+export const COMMUNITY_UNAVAILABLE = "Not available in this community.";
+export const COMMUNITY_FEATURES_OFF_ENV = "AV_COMMUNITY_FEATURES_OFF";
+export const EDGEOS_KEY_ENV = "EDGEOS_API_KEY";
+
+/** The box's EdgeOS key (blank when none), or the local answer for a marked box with no key. */
+export type EdgeosCredential = { ok: true; key: string } | { ok: false; answer: { code: 2; out: ""; err: string } };
+
+/**
+ * THE one read of the box's EdgeOS key, for every script that sends it to EdgeOS or to the control plane
+ * (tests/community-gate-scan.test.ts fails on any other read). A configured key always wins. With no key and
+ * `AV_COMMUNITY_FEATURES_OFF` exactly "1" (the environment, else `$HERMES_HOME/.env`), the answer is local:
+ * exit 2 with COMMUNITY_UNAVAILABLE. Anything else is `ok` with the key, blank or not, and the caller answers as
+ * it always has.
+ */
+export function edgeosCredential(env: Env): EdgeosCredential {
+  const key = setting(EDGEOS_KEY_ENV, env);
+  if (!key && setting(COMMUNITY_FEATURES_OFF_ENV, env) === "1") {
+    return { ok: false, answer: { code: 2, out: "", err: `${COMMUNITY_UNAVAILABLE}\n` } };
+  }
+  return { ok: true, key };
+}
+
 /** The API base when it is https on an EdgeOS host (no userinfo, port 443 or none); else null. */
 export function apiBase(raw: string): string | null {
   let url: URL;
@@ -284,7 +312,9 @@ export async function run(argv: string[], env: Env = process.env, fetchImpl: typ
   } catch {
     return { code: 2, out: "", err: "events: HERMES_TIMEZONE is not a time zone this runtime knows\n" };
   }
-  const key = setting("EDGEOS_API_KEY", env);
+  const credential = edgeosCredential(env);
+  if (!credential.ok) return credential.answer;
+  const key = credential.key;
   const popup = setting("AV_POPUP_ID", env);
   if (!popup) return { code: 2, out: "", err: "events: AV_POPUP_ID is not set: the village schedule is not connected to this agent\n" };
   if (!key) return { code: 2, out: "", err: "events: EDGEOS_API_KEY is not set: the village schedule is not connected to this agent\n" };

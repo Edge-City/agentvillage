@@ -1005,3 +1005,41 @@ def test_the_key_is_registered_as_a_secret(tctx, cp, plugin):
     assert KEY not in core._LITERAL_SECRETS
     call(tctx, ARGS)
     assert KEY in core._LITERAL_SECRETS
+
+
+# ---- A community without EdgeOS features (AV_COMMUNITY_FEATURES_OFF=1, no EdgeOS key) -------------------------
+
+
+@pytest.mark.parametrize("where", ["process", "dotenv"])
+def test_community_marker_without_key_answers_locally(qv_mod, cp, on, home, monkeypatch, where):
+    monkeypatch.setenv("EDGEOS_API_KEY", "")
+    if where == "process":
+        monkeypatch.setenv("AV_COMMUNITY_FEATURES_OFF", "1")
+    else:
+        monkeypatch.delenv("AV_COMMUNITY_FEATURES_OFF", raising=False)
+        (home / ".env").write_text("AV_COMMUNITY_FEATURES_OFF=1\n", encoding="utf-8")
+    result, facts = qv_mod.query_answer(ARGS, SESSION)
+    assert result == {"error": "community_unavailable", "message": qv_mod._pray.COMMUNITY_UNAVAILABLE}
+    assert qv_mod._pray.COMMUNITY_UNAVAILABLE == "Not available in this community."
+    assert facts["attempts"] == 0
+    assert cp.requests == []
+
+
+@pytest.mark.parametrize("marker", ["0", "true", "", "yes", "2"])
+def test_community_marker_other_values_keep_todays_answer(qv_mod, cp, on, monkeypatch, marker):
+    monkeypatch.setenv("EDGEOS_API_KEY", "")
+    monkeypatch.delenv("AV_COMMUNITY_FEATURES_OFF", raising=False)
+    before = qv_mod.query_answer(ARGS, SESSION)
+    monkeypatch.setenv("AV_COMMUNITY_FEATURES_OFF", marker)
+    assert qv_mod.query_answer(ARGS, SESSION) == before
+    assert before[0] == qv_mod._error("not_configured")
+    assert cp.requests == []
+
+
+def test_community_marker_with_key_sends_as_before(qv_mod, cp, on, monkeypatch):
+    monkeypatch.delenv("AV_COMMUNITY_FEATURES_OFF", raising=False)
+    before = qv_mod.query_answer(ARGS, SESSION)
+    monkeypatch.setenv("AV_COMMUNITY_FEATURES_OFF", "1")
+    assert qv_mod.query_answer(ARGS, SESSION) == before
+    assert len(cp.requests) == 2
+    assert cp.requests[0] == cp.requests[1]

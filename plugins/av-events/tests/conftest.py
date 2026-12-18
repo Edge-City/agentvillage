@@ -27,6 +27,7 @@ PLUGIN_DIR = Path(__file__).resolve().parents[1]
 MODULE_NAME = "hermes_plugins.av_events"
 
 AV_ENV_VARS = (
+    "AV_COMMUNITY_FEATURES_OFF",
     "AV_EVENTS_ENABLED",
     "AV_EVENTS_URL",
     "AV_EVENTS_TOKEN",
