@@ -26,6 +26,13 @@ fkg = sys.modules['village_bridge._forkicks_grant']
 mc = sys.modules['village_bridge._mini_app_card']
 mg = sys.modules['village_bridge._mini_app_grant']
 
+
+def no_telegram():
+    """av-events loaded, its one read (`_core.telegram_offered`) saying this box offers no Telegram."""
+    core = types.ModuleType('hermes_plugins.av_events._core')
+    core.telegram_offered = lambda: False
+    return patch.dict(sys.modules, {'hermes_plugins.av_events._core': core})
+
 VECTORS = json.loads(Path(__file__).with_name('vectors').joinpath('mini-app-card.json').read_text(encoding='utf-8'))
 FK_VECTORS = json.loads(Path(__file__).with_name('vectors').joinpath('forkicks-approval-card.json').read_text(encoding='utf-8'))
 
@@ -473,6 +480,17 @@ class DispatchTest(Base):
             (self.draft_dir() / (DRAFT + '.await')).unlink()
             self.assertEqual(self.confirm()['instruction'], mc.ACTION_APPROVE_IN_BOT)
             self.assertFalse((self.draft_dir() / (DRAFT + '.await')).exists())
+
+    def test_no_telegram_the_agent_is_not_sent_to_the_bot(self):
+        self.prepare()
+        with no_telegram():
+            response = self.confirm()
+        self.assertEqual(response, {'error': 'approval_required', 'instruction': mc.ACTION_NO_TELEGRAM_FORMS[mc.ACTION_PLACED_ON_APPROVAL]})
+        self.assertTrue(response['instruction'].startswith('Tell the owner: "I\'ll do it as soon as you approve." When they approve'))
+        self.assertTrue((self.draft_dir() / (DRAFT + '.await')).exists())
+        with no_telegram(), patch.object(bridge, '_ensure_mini_app_pass', return_value=False):
+            (self.draft_dir() / (DRAFT + '.await')).unlink()
+            self.assertEqual(self.confirm()['instruction'], mc.ACTION_NO_TELEGRAM_FORMS[mc.ACTION_APPROVE_IN_BOT])
 
     def test_executed_replay_reuses_the_proof(self):
         self.prepare()

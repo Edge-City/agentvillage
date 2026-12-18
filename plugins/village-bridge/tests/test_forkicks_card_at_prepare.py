@@ -208,6 +208,33 @@ class CardAtPrepareTest(unittest.TestCase):
                 self.daemon.start.assert_not_called()
                 self.assert_nothing_placed()
 
+    def test_no_telegram_the_prepare_answer_does_not_send_the_owner_to_the_bot(self):
+        core = types.ModuleType('hermes_plugins.av_events._core')
+        core.telegram_offered = lambda: False
+        with patch.dict(sys.modules, {'hermes_plugins.av_events._core': core}):
+            response = self.prepare()
+            self.assertEqual(response['data'], self.prepared)
+            self.assertEqual((response['approval'], response['instruction']),
+                             ('requested', mini.NO_TELEGRAM_FORMS[mini.ORDER_PLACED_ON_APPROVAL]))
+            # The propose went out but its read failed (the card IS out): the same shorter words.
+            for path in self.home.joinpath('forkicks-drafts').glob('*'):
+                path.unlink()
+            self.daemon = on_grant.Daemon()
+            for mock in self.modules.values():
+                mock.configure_mock(side_effect=None, return_value=self.daemon)
+            self.daemon.wait.side_effect = RuntimeError('timeout')
+            response = self.prepare()
+            self.assertEqual((response['approval'], response['instruction']),
+                             ('requested', mini.NO_TELEGRAM_FORMS[mini.ORDER_PLACED_ON_APPROVAL]))
+            # And with the pass unavailable, the older instruction's shorter form.
+            for path in self.home.joinpath('forkicks-drafts').glob('*'):
+                path.unlink()
+            with patch.object(fixture.bridge, '_ensure_forkicks_pass', return_value=False):
+                response = self.prepare()
+            self.assertEqual((response['approval'], response['instruction']),
+                             ('requested', mini.NO_TELEGRAM_FORMS[mini.ORDER_APPROVE_IN_BOT]))
+        self.assert_nothing_placed()
+
     # ---- the card could not be raised: the preview, and an honest instruction --------------------
 
     def test_every_refusal_at_prepare_returns_the_preview_and_says_nothing_was_ordered(self):

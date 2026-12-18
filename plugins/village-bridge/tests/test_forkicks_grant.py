@@ -22,6 +22,13 @@ fk = sys.modules['village_bridge._forkicks']
 grant = sys.modules['village_bridge._forkicks_grant']
 ENSURE = bridge._ensure_forkicks_pass  # the real one (setUp patches it)
 
+
+def no_telegram():
+    """av-events loaded, its one read (`_core.telegram_offered`) saying this box offers no Telegram."""
+    core = types.ModuleType('hermes_plugins.av_events._core')
+    core.telegram_offered = lambda: False
+    return patch.dict(sys.modules, {'hermes_plugins.av_events._core': core})
+
 DRAFT = '550e8400-e29b-41d4-a716-446655440000'
 TASK = 'propose:' + 'a' * 32
 KEY = 'marketplace.app.action:forkicks.order.confirm:' + DRAFT
@@ -173,6 +180,17 @@ class ForKicksOnGrantTest(unittest.TestCase):
             response = self.ask()
         self.assertEqual(response['instruction'], mini.ORDER_APPROVE_IN_BOT)
         self.assertFalse(self.marker().exists())
+
+    def test_no_telegram_the_agent_is_not_sent_to_the_bot(self):
+        with no_telegram():
+            response = self.ask()
+        self.assertEqual(response, {'error': 'approval_required', 'instruction': mini.NO_TELEGRAM_FORMS[mini.ORDER_PLACED_ON_APPROVAL]})
+        self.assertIn("I've sent your approval card; tap Approve and I'll place it.", response['instruction'])
+        self.assertNotIn('approvals bot', response['instruction']); self.assertNotIn('t.me', response['instruction'])
+        self.assertTrue(self.marker().exists())  # the same card and tracking: only the words change
+        self.marker().unlink()
+        with no_telegram(), patch.object(bridge, '_ensure_forkicks_pass', return_value=False):
+            self.assertEqual(self.ask()['instruction'], mini.NO_TELEGRAM_FORMS[mini.ORDER_APPROVE_IN_BOT])
 
     def test_operator_poller_switch_off_means_no_poller_and_the_older_instruction(self):
         ap = types.ModuleType('hermes_plugins.av_events._approval')

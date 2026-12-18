@@ -274,6 +274,13 @@ class Helpers:
 # --------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def telegram_box(monkeypatch):
+    """Every test starts on a box as every box is today, with Telegram (a placeholder bot token in the process
+    environment, which `_core.telegram_offered` reads before any `.env`): approval replies keep their chat line."""
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "placeholder-token")
+
+
 @pytest.fixture()
 def av() -> Helpers:
     return Helpers()

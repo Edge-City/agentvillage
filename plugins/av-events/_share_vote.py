@@ -1694,7 +1694,7 @@ _LANDING = "on the Agent Village landing page."
 
 
 def _refuse(code: str, **extra: Any) -> dict:
-    message = REFUSALS[code]
+    message = _approval.chat_line_for_box(REFUSALS[code])
     if code == "not_available_no_consent":
         community = _box_names.community_name(hermes_home())
         if community != _box_names.DEFAULT_COMMUNITY_NAME:
@@ -1705,7 +1705,7 @@ def _refuse(code: str, **extra: Any) -> dict:
 def _state_answer(outcome: Outcome, **fields: Any) -> dict:
     state = outcome.state
     result: dict[str, Any] = {"success": True, **fields, "state": state,
-                              "message": STATE_MESSAGES.get(state, STATE_MESSAGES["error"])}
+                              "message": _approval.chat_line_for_box(STATE_MESSAGES.get(state, STATE_MESSAGES["error"]))}
     if outcome.code:
         result["code"] = outcome.code
     return result

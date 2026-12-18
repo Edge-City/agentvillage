@@ -2216,3 +2216,45 @@ def test_unit_a_cleaning_that_is_not_idempotent_refuses(mods, monkeypatch):
     real = mods.sv.display_line
     monkeypatch.setattr(mods.sv, "display_line", lambda text: real(text) + " x")
     assert mods.sv.clean_rationale("They sleep early") == (None, "rationale_invalid")
+
+
+# --------------------------------------------------------------------------
+# A box that offers no Telegram: the replies without the approvals chat line, nothing added
+# --------------------------------------------------------------------------
+
+CHAT_LINE = "\nOpen approvals chat: https://t.me/AgentVillageApprovalsBot"
+REQUESTED = ("The resident has been asked in their approval channel. A yes you read in chat is not an approval. "
+             "Do not share or vote another way.")
+TOO_MANY = ("Nothing was proposed: five digests are already waiting for the resident. Wait for their answers, "
+            "or revoke one, before proposing another.")
+
+
+def test_todays_box_gets_todays_share_and_vote_replies_byte_for_byte(tctx, serve):
+    assert share(tctx)["message"] == REQUESTED + CHAT_LINE
+    for _ in range(4):
+        share(tctx)
+    assert share(tctx)["message"] == TOO_MANY + CHAT_LINE
+    assert vote(tctx)["message"] == REQUESTED + CHAT_LINE
+
+
+def test_no_telegram_leaves_the_chat_line_out_of_share_and_vote_replies(tctx, serve, monkeypatch):
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    out = share(tctx)
+    assert out["state"] == "requested" and out["message"] == REQUESTED
+    for _ in range(4):
+        share(tctx)
+    assert share(tctx)["message"] == TOO_MANY
+    out = vote(tctx)
+    assert out["state"] == "requested" and out["message"] == REQUESTED
+    assert len(serve.proposals()) == 6  # the same proposals as on today's box: only words change
+
+
+def test_a_failed_telegram_read_keeps_the_chat_line(tctx, serve, mods, monkeypatch):
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    core = sys.modules[mods.sv.__name__.rsplit(".", 1)[0] + "._core"]
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(core, "telegram_offered", boom)
+    assert share(tctx)["message"] == REQUESTED + CHAT_LINE

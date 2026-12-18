@@ -38,7 +38,7 @@ from pathlib import Path
 
 from ._forkicks import (CARD_VALUE_MAX, SUMMARY_HTML_MAX_BYTES, SUMMARY_MAX_BYTES, canonical, card_name_fakes_line,
                         card_value_fits)
-from ._mini_apps import APPROVALS_CHAT_LINE, approval_modules, projection
+from ._mini_apps import APPROVALS_CHAT_LINE, approval_modules, instruction_for_box, projection
 
 PARENT_CLASS = "marketplace.app.action"
 SHOWN = ("item", "total", "when", "shared")
@@ -89,6 +89,16 @@ ACTION_PLACED_ON_APPROVAL = ("The approval card for this exact action is in the 
                              "automatically and they get a message in this chat; never ask them to approve or confirm here, "
                              "and never claim it was done before a receipt. If they ask later, retry the same operation with "
                              "this SAME draftId; never prepare another draft.")
+#: On a box that offers no Telegram (`_mini_apps.instruction_for_box`): the two above with the approvals bot and its link
+#: left out, nothing added. The first sentence of the second names only the bot, so it goes whole.
+ACTION_NO_TELEGRAM_FORMS = {
+    ACTION_APPROVE_IN_BOT: ("Ask the owner to approve this exact action on its card, then retry the same operation with "
+                            "this SAME draftId. Never prepare another draft to retry an uncertain confirm."),
+    ACTION_PLACED_ON_APPROVAL: ("Tell the owner: \"I'll do it as soon as you approve.\" When they approve, it runs "
+                                "automatically and they get a message in this chat; never ask them to approve or confirm "
+                                "here, and never claim it was done before a receipt. If they ask later, retry the same "
+                                "operation with this SAME draftId; never prepare another draft."),
+}
 ACTION_UNPINNED = ("This action has no approval card set up yet, so it cannot run. Nothing was done. Tell the owner the app "
                    "is not ready for this yet; never retry it or work around it.")
 ACTION_CARD_REFUSED = ("This draft cannot be shown whole on a plain approval card, so it cannot be confirmed. Nothing was "
@@ -101,6 +111,11 @@ ACTION_CONFIRMATION_REQUIRED = "Show the exact saved preview and wait for a new 
 ACTION_CONFIRM_IN_PROGRESS = ("That action is already being confirmed. Wait about two minutes, then confirm the SAME draft "
                               "again: if it went through you get the same receipt. Never prepare a new draft for it.")
 # ---- end of product's words ------------------------------------------------------------------------------------------
+
+
+def action_instruction_for_box(instruction):
+    """`instruction` as this box can follow it (`_mini_apps.instruction_for_box` with this card's two forms)."""
+    return instruction_for_box(instruction, ACTION_NO_TELEGRAM_FORMS)
 
 
 def member_class(operation: str) -> str:
@@ -438,7 +453,7 @@ def authorize_action(record, app_id, operation, draft_id, declaration, on_reques
     granted = ap.wait(task)
     if granted.exit_code != 0 or granted.status != "granted":
         tracked = on_requested(task) if on_requested is not None and granted.exit_code == 6 else None
-        return None, {"error": "approval_required", "instruction": tracked or ACTION_APPROVE_IN_BOT}
+        return None, {"error": "approval_required", "instruction": action_instruction_for_box(tracked or ACTION_APPROVE_IN_BOT)}
     started = ap.start(task, key, held)
     if not started.ok or started.doc.get("authorization") != "grant":
         return None, {"error": "approval_not_started"}

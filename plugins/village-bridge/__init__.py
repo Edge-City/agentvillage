@@ -23,7 +23,7 @@ from pathlib import Path
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 from urllib.error import HTTPError
 from urllib.parse import unquote, urlsplit
-from ._mini_apps import (installed, authorize_send, gate_verified, READ_OPERATIONS, WRITE_OPERATIONS, APP_SCOPED_OPERATIONS, APPROVE_IN_BOT,
+from ._mini_apps import (installed, authorize_send, gate_verified, READ_OPERATIONS, WRITE_OPERATIONS, APP_SCOPED_OPERATIONS, APPROVE_IN_BOT, instruction_for_box,
                          ZZZBOT, ZZZ_OPERATIONS, ZZZ_POST_WRITES, ZZZ_TEAM_WRITE_OPERATIONS, ZZZ_OWNER_WRITE_OPERATIONS, ZZZ_TEAM_BORROWS, DS_OPERATIONS, DS_WRITE_OPERATIONS,
                          KISMET_OPERATIONS, KISMET_WRITE_OPERATIONS, LIBRARY_OPERATIONS, FAVORLOOP_OPERATIONS, FAVORLOOP_WRITE_OPERATIONS,
                          ECV_OPERATIONS, ECV_WRITE_OPERATIONS,
@@ -1083,7 +1083,7 @@ def transport(config, payload, flat_card=True, operation_class=None, *, timeout=
             # for this exact preview (yet). Not a transport error: the same draft stays sendable. Never the
             # bot text (fold 2, S1): the daemon's own approval_required keeps APPROVE_IN_BOT.
             "star_approval_required": STAR_APPROVAL_UNVERIFIED,
-            "forkicks_approval_required": ORDER_APPROVE_IN_BOT,
+            "forkicks_approval_required": instruction_for_box(ORDER_APPROVE_IN_BOT),
             "DRAFT_NOT_EDITABLE": SLOPFOLIO_ERRORS["DRAFT_NOT_EDITABLE"],
             "DRAFT_NOT_FOUND": SLOPFOLIO_ERRORS["DRAFT_NOT_FOUND"],
         }
@@ -1821,7 +1821,7 @@ def _forkicks_card_at_prepare(home, config, draft_id):
             task = None
         if task is not None:
             tracked = _forkicks_grant.instruction_if_tracked(home, draft_id, task, _ensure_forkicks_pass)
-            return {"approval": "requested", "instruction": tracked or ORDER_APPROVE_IN_BOT}
+            return {"approval": "requested", "instruction": instruction_for_box(tracked or ORDER_APPROVE_IN_BOT)}
     return {"approval": "unavailable" if refusal.get("error") == "approval_unavailable" else "refused",
             "error": refusal.get("error") or "approval_refused", "instruction": ORDER_CARD_NOT_RAISED}
 
@@ -1833,7 +1833,7 @@ def _generic_error(result):
     if code == "mini_app_confirm_in_progress":
         return {"error": code, "instruction": _mini_app_card.ACTION_CONFIRM_IN_PROGRESS, "retryable": True}
     if code == "mini_app_approval_required":
-        return {"error": code, "instruction": _mini_app_card.ACTION_APPROVE_IN_BOT}
+        return {"error": code, "instruction": _mini_app_card.action_instruction_for_box(_mini_app_card.ACTION_APPROVE_IN_BOT)}
     out = {"error": code, "instruction": _mini_app_card.ACTION_UNCLEAR}
     if isinstance(result, dict) and type(result.get("status")) is int and 400 <= result["status"] <= 599:
         out["status"] = result["status"]

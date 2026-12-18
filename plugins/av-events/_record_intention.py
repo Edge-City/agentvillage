@@ -239,7 +239,7 @@ from ._core import (
     uuid7,
 )
 from . import _inference_run
-from ._approval import APPROVALS_CHAT_LINE
+from ._approval import APPROVALS_CHAT_LINE, chat_line_for_box
 from ._cron import cron_job_id_from
 from ._intentions import (
     CHAT_CONFIRMATIONS,
@@ -560,7 +560,7 @@ def _has_lone_surrogate(text: str) -> bool:
 
 
 def _refuse(code: str) -> dict:
-    return {"success": False, "error": code, "message": REFUSALS[code]}
+    return {"success": False, "error": code, "message": chat_line_for_box(REFUSALS[code])}
 
 
 #: A DNS name or an IPv4 literal: letters, digits, dots and hyphens only.
@@ -1725,7 +1725,7 @@ def _held_through_approval(result: dict, intention_id: str, text: str, norm: str
         )
         _attach_intent_link(result)
     elif outcome.state in ("requested", "cleared", "starting", "publishing"):
-        result["message"] = (
+        result["message"] = chat_line_for_box(
             f"{held} The resident has been asked in their approval channel whether to publish it, and it is "
             f"published once they approve. A yes you read in chat is not an approval. {_NO_OTHER_WAY}"
             f"{APPROVALS_CHAT_LINE}"
@@ -1776,7 +1776,7 @@ def _stated_through_approval(result: dict, text: str, source: str) -> dict:
         return _attach_intent_link(result)
     if outcome.state in ("requested", "starting"):
         refused = "approval_pending"
-        message = (
+        message = chat_line_for_box(
             "The resident's approval policy asks them before a stated intention is published, and they have "
             "been asked in their approval channel; it is published once they approve. Do not retry it."
             + APPROVALS_CHAT_LINE

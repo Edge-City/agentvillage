@@ -85,6 +85,7 @@ try:  # POSIX
 except ImportError:  # pragma: no cover - Windows
     fcntl = None  # type: ignore[assignment]
 
+from . import _core
 from ._core import DIR_MODE, FILE_MODE, hermes_home, register_literal_secret
 
 logger = logging.getLogger("av-events")
@@ -94,6 +95,19 @@ logger = logging.getLogger("av-events")
 #: the answers that say the resident was asked, so the agent's message gives them the card one tap away.
 APPROVALS_CHAT_URL = "https://t.me/AgentVillageApprovalsBot"
 APPROVALS_CHAT_LINE = "\nOpen approvals chat: " + APPROVALS_CHAT_URL
+
+
+def chat_line_for_box(text: str) -> str:
+    """`text` as this box can use it: on a box that offers no Telegram (`_core.telegram_offered`), the same words with
+    `APPROVALS_CHAT_LINE` left out, so a member who approves on the web is never sent to a bot they do not have.
+    Nothing is added. A box with Telegram, a text without the line, or any failure to read: `text` unchanged."""
+    try:
+        if APPROVALS_CHAT_LINE in text and not _core.telegram_offered():
+            return text.replace(APPROVALS_CHAT_LINE, "")
+    except Exception:  # noqa: BLE001 - today's words
+        pass
+    return text
+
 
 TRUTHY = frozenset({"1", "true", "yes", "on"})
 ENABLED_ENV = "AV_APPROVAL_ENABLED"
