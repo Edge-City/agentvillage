@@ -104,10 +104,22 @@ test("names the check refuses: every forbidden character class, length, spacing,
   expect(nameProblem("海辺の村・みなと")).toBe("character");
   expect(nameProblem("二〇二七")).toBe("character");
   expect(nameProblem(7)).toBe("not_text");
+  // The first character is a letter or a digit of any script: never punctuation, a mark or a switch.
+  for (const first of ["-wipe-user", "--wipe-user", "'Harbor", "’Harbor", ".Harbor", "·Harbor", "&Harbor", "\u0301Harbor"]) {
+    expect({ first, problem: nameProblem(first) }).toEqual({ first, problem: "first_character" });
+  }
+  for (const first of ["9 Harbor", "海辺", "Éle", "٣ Palms"]) expect({ first, problem: nameProblem(first) }).toEqual({ first, problem: null });
 });
 
 test("every refused class stops the install before anything is staged, without printing the value", () => {
+  // The supported form is one argument, --community-name=<value>; the cases below use it, then the split form.
   const cases: [string, string, string][] = [
+    ["--community-name", "-wipe-user", "community_name_invalid=first_character"],
+    ["--community-name", "--wipe-user", "community_name_invalid=first_character"],
+    ["--agent-name", "-x", "agent_name_invalid=first_character"],
+    ["--community-name", "'Harbor", "community_name_invalid=first_character"],
+    ["--community-name", ".Harbor", "community_name_invalid=first_character"],
+    ["--community-name", "\u0301Harbor", "community_name_invalid=first_character"],
     ["--community-name", "Harbor*Commons", "community_name_invalid=character"],
     ["--community-name", "Harbor[x](y)", "community_name_invalid=character"],
     ["--community-name", "Harbor`#|", "community_name_invalid=character"],
@@ -125,15 +137,33 @@ test("every refused class stops the install before anything is staged, without p
   ];
   for (const [flag, value, line] of cases) {
     const home = temp("names-refused-");
-    const run = install(home, [flag, value, ...(flag === "--agent-name" ? ["--community-name", COMMUNITY] : [])]);
+    const run = install(home, [`${flag}=${value}`, ...(flag === "--agent-name" ? [`--community-name=${COMMUNITY}`] : [])]);
     expect({ value, code: run.code }).toEqual({ value, code: 1 });
     expect(run.stdout.split("\n")).toContain(`agentvillage-install: ${line}`);
     expect(run.stdout).not.toContain("Edge Hermes installer");
-    if (value.trim().length > 3) expect(run.stdout + run.stderr).not.toContain(value);
+    if (value.trim().length > 3 && value !== "--wipe-user") expect(run.stdout + run.stderr).not.toContain(value);
     for (const name of ["AGENTS.md", "SOUL.md", "skills", "plugins", "config.yaml", "av-events"]) {
       expect({ value, name, there: existsSync(join(home, name)) }).toEqual({ value, name, there: false });
     }
   }
+  // The split form is read too, and refuses a value that starts with "-" the same way; a value that is itself a
+  // switch ("--wipe-user") is never taken as one.
+  for (const [args, line] of [
+    [["--community-name", "-x"], "community_name_invalid=first_character"],
+    [["--agent-name", "'Kai"], "agent_name_invalid=first_character"],
+  ] as [string[], string][]) {
+    const home = temp("names-split-");
+    const run = install(home, args);
+    expect({ args, code: run.code }).toEqual({ args, code: 1 });
+    expect(run.stdout.split("\n")).toContain(`agentvillage-install: ${line}`);
+    expect(existsSync(join(home, "AGENTS.md"))).toBe(false);
+  }
+  const split = temp("names-split-switch-");
+  expect(install(split, ["--community-name", "--wipe-user"]).code).toBe(1);
+  expect(existsSync(join(split, "AGENTS.md"))).toBe(false);
+  const ok = temp("names-split-ok-");
+  expect(install(ok, ["--community-name", COMMUNITY]).code).toBe(0);
+  expect(status(ok).community_name).toBe(COMMUNITY);
 }, 240_000);
 
 // ---- No flags: today's bytes --------------------------------------------------------------------------------------
@@ -197,30 +227,30 @@ async function expectNamed(home: string, community: string, agent: string, flags
 
 test("--community-name alone, --agent-name alone, both, and a Japanese name", async () => {
   let home = temp("names-c-");
-  expect(install(home, ["--community-name", COMMUNITY]).code).toBe(0);
+  expect(install(home, [`--community-name=${COMMUNITY}`]).code).toBe(0);
   await expectNamed(home, COMMUNITY, "Edge", { community: true, agent: false });
 
   home = temp("names-a-");
-  expect(install(home, ["--agent-name", AGENT]).code).toBe(0);
+  expect(install(home, [`--agent-name=${AGENT}`]).code).toBe(0);
   await expectNamed(home, "Agent Village", AGENT, { community: false, agent: true });
 
   home = temp("names-both-");
-  expect(install(home, ["--community-name", COMMUNITY, "--agent-name", AGENT]).code).toBe(0);
+  expect(install(home, [`--community-name=${COMMUNITY}`, `--agent-name=${AGENT}`]).code).toBe(0);
   await expectNamed(home, COMMUNITY, AGENT, { community: true, agent: true });
 
   home = temp("names-ja-");
-  expect(install(home, ["--community-name", JAPANESE, "--agent-name", "カイ"]).code).toBe(0);
+  expect(install(home, [`--community-name=${JAPANESE}`, "--agent-name=カイ"]).code).toBe(0);
   await expectNamed(home, JAPANESE, "カイ", { community: true, agent: true });
 
   // Outer spaces are trimmed before the check and the record.
   home = temp("names-trim-");
-  expect(install(home, ["--community-name", `  ${COMMUNITY} `]).code).toBe(0);
+  expect(install(home, [`--community-name=  ${COMMUNITY} `]).code).toBe(0);
   expect(status(home).community_name).toBe(COMMUNITY);
 }, 240_000);
 
 test("the resident's nickname still wins over the box's default name", async () => {
   const home = temp("names-nick-");
-  expect(install(home, ["--agent-name", AGENT]).code).toBe(0);
+  expect(install(home, [`--agent-name=${AGENT}`]).code).toBe(0);
   writeFileSync(join(home, "av-profile.json"), JSON.stringify({ version: 1, nickname: "Mira", about_me: "", interests: [], preferences: {} }));
   expect(await welcomeOf(home)).toContain("I'm Mira, your personal agent in Agent Village.");
 });
@@ -265,7 +295,7 @@ test("the status file is read strictly: anything but a clean name is today's wor
 // ---- A community with no EdgeOS features -------------------------------------------------------------------------
 
 test("features off: no Skylight line in the welcome, no Mosaic line in AGENTS.md; with and without names; a key wins", async () => {
-  for (const flags of [[], ["--community-name", COMMUNITY, "--agent-name", AGENT]]) {
+  for (const flags of [[], [`--community-name=${COMMUNITY}`, `--agent-name=${AGENT}`]]) {
     const home = temp("names-off-");
     writeFileSync(join(home, ".env"), "AV_COMMUNITY_FEATURES_OFF=1\n");
     expect(communityFeaturesOff(home, {})).toBe(true);
@@ -299,7 +329,7 @@ test("features off: no Skylight line in the welcome, no Mosaic line in AGENTS.md
 
 test("a re-install moves a box both ways: names then none (today's words), none then names", async () => {
   const home = temp("names-reinstall-");
-  expect(install(home, ["--community-name", COMMUNITY, "--agent-name", AGENT]).code).toBe(0);
+  expect(install(home, [`--community-name=${COMMUNITY}`, `--agent-name=${AGENT}`]).code).toBe(0);
   await expectNamed(home, COMMUNITY, AGENT, { community: true, agent: true });
   const plain = install(home, []);
   expect(plain.code).toBe(0);
@@ -308,7 +338,7 @@ test("a re-install moves a box both ways: names then none (today's words), none 
   expect(text).toContain("Welcome to Agent Village ☀️");
   expect(text).toContain("I'm Edge, your personal agent in Agent Village.");
   expect(readFileSync(join(home, "AGENTS.md"), "utf8")).not.toContain(COMMUNITY);
-  expect(install(home, ["--community-name", COMMUNITY, "--agent-name", AGENT]).code).toBe(0);
+  expect(install(home, [`--community-name=${COMMUNITY}`, `--agent-name=${AGENT}`]).code).toBe(0);
   await expectNamed(home, COMMUNITY, AGENT, { community: true, agent: true });
 }, 240_000);
 

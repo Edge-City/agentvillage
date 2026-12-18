@@ -11,7 +11,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { setting } from "../../edgeos/scripts/events";
+import { edgeosCredential } from "../../edgeos/scripts/events";
 
 export const DEFAULT_COMMUNITY_NAME = "Agent Village";
 export const DEFAULT_AGENT_NAME = "Edge";
@@ -21,13 +21,14 @@ export const NAME_MAX = 60;
 export const INSTALL_STATUS_FILE = join("av-events", "install-status.json");
 
 /**
- * Letters, marks and digits of any script, the space, and five punctuation marks: hyphen, apostrophe (straight or
+ * The first character a letter or a digit (nameProblem); then letters, marks and digits of any script, the space, and
+ * five punctuation marks: hyphen, apostrophe (straight or
  * curly), period, middle dot, ampersand. Nothing else: no markup (`* _ [ ] ( ) < > \` # |`), no path or link
  * (`\ / :`), no quote or template (`" $ { }`), no control character or line break.
  */
 const ALLOWED = /^[\p{L}\p{M}\p{Nd} \-'’.·&]+$/u;
 
-export type NameProblem = "not_text" | "empty" | "too_long" | "character" | "double_space";
+export type NameProblem = "not_text" | "empty" | "too_long" | "first_character" | "character" | "double_space";
 
 /** The name with its outer spaces (U+0020 only) trimmed. */
 export function trimName(raw: string): string {
@@ -41,6 +42,8 @@ export function nameProblem(raw: unknown): NameProblem | null {
   const length = [...name].length;
   if (length === 0) return "empty";
   if (length > NAME_MAX) return "too_long";
+  // A letter or a digit first (any script): never punctuation, a mark or a space, so no value reads as a switch.
+  if (!/^[\p{L}\p{Nd}]/u.test(name)) return "first_character";
   if (!ALLOWED.test(name)) return "character";
   if (name.includes("  ")) return "double_space";
   return null;
@@ -70,14 +73,14 @@ export function defaultAgentName(home: string): string {
 }
 
 /**
- * True when the box's community has no EdgeOS features: `AV_COMMUNITY_FEATURES_OFF` is exactly "1" and the box holds
- * no EdgeOS key, each read as the EdgeOS skill reads its settings (`setting`: the environment when set and not
- * blank, else `$HERMES_HOME/.env`). A configured key wins. Never throws.
+ * True when the box's community has no EdgeOS features: the EdgeOS skill's one shared check
+ * (skills/edgeos/scripts/events.ts edgeosCredential) answers locally, that is `AV_COMMUNITY_FEATURES_OFF` is exactly
+ * "1" and the box holds no EdgeOS key (the environment when set and not blank, else `$HERMES_HOME/.env`). A configured
+ * key wins. Never throws.
  */
 export function communityFeaturesOff(home: string, env: Record<string, string | undefined> = process.env): boolean {
   try {
-    const at = { ...env, HERMES_HOME: home };
-    return !setting("EDGEOS_API_KEY", at) && setting("AV_COMMUNITY_FEATURES_OFF", at) === "1";
+    return !edgeosCredential({ ...env, HERMES_HOME: home }).ok;
   } catch {
     return false;
   }

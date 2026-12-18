@@ -5,8 +5,10 @@
  * (skills/agent-profile/scripts/box-community.ts); the installer records the names for it in
  * `av-events/install-status.json` (install_status.ts recordBoxNamesStatus).
  *
- * Each flag is optional and independent. Absent: today's words. A value the check refuses
- * (box-community.ts nameProblem) stops the install before anything is staged.
+ * Each flag is optional and independent. Absent: today's words. The supported form is one argument,
+ * `--community-name=<value>` (the split form `--community-name <value>` is read too, as every flag of this installer
+ * is). A value the check refuses (box-community.ts nameProblem: a value starting with `-` among them, in either form)
+ * stops the install before anything is staged.
  */
 import { readFlag } from "./args";
 import { DEFAULT_AGENT_NAME, DEFAULT_COMMUNITY_NAME, type NameProblem, nameProblem, trimName } from "../skills/agent-profile/scripts/box-community";
@@ -23,8 +25,8 @@ export interface BoxNames {
 
 export class BoxNameInvalid extends Error {
   constructor(readonly field: "community_name" | "agent_name", readonly problem: NameProblem) {
-    super(`${field} is not a name a box may be given (${problem}): 1 to 60 characters of letters, marks, digits, `
-      + "single spaces and - ' ’ . · &");
+    super(`${field} is not a name a box may be given (${problem}): 1 to 60 characters, a letter or digit first, then `
+      + "letters, marks, digits, single spaces and - ' ’ . · &");
   }
 }
 
