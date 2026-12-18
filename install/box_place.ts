@@ -275,6 +275,8 @@ export const NO_TELEGRAM_PHRASES: Readonly<Record<string, ReadonlyArray<StagedPh
       line: 84, uses: "no-telegram", placed: () => "arrive by themselves.",
       today: `arrive in their approval bot by themselves. The static bot chat link is\n  allowed: ${APPROVALS_LINK}`,
     },
+    // "The same approval" is the wait for the resident's tap the sections above describe.
+    { line: 90, uses: "no-telegram", today: "these go through the same\napproval bot;", placed: () => "these go through the same\napproval;" },
     {
       line: 94, uses: "no-telegram", placed: () => "The tool asks them; it is shared only when they approve it.",
       today: "The tool asks them in\n  their approval bot; it is shared only when they approve it there.",
