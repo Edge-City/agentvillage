@@ -92,7 +92,13 @@ plugin extends them once, at ``register()``:
   281-297); the 67 core commands fill the 60-slot menu first, so the installer
   names ``village`` in ``platforms.telegram.extra.command_menu.priority``
   (install/av_display.ts ``configureVillageMenu``). Residents may run it:
-  ``village`` is in install/config.ts ``RESIDENT_SLASH_COMMANDS``.
+  ``village`` is in install/config.ts ``RESIDENT_SLASH_COMMANDS``. The reply
+  only leaves words out for a box that lacks a feature: no Intents line when the
+  community's features are off (av-events ``_pray.box_credential``, the one
+  Python read of the EdgeOS key and of ``AV_COMMUNITY_FEATURES_OFF``), and no
+  approval bot or its Telegram link when the box has no Telegram (no
+  ``TELEGRAM_BOT_TOKEN``, read through av-events ``_core.env``). A box with
+  both, or any failure to read either, gets ``VILLAGE_TEXT`` as it is.
 
 * The first-contact note points at ``/village``, not ``/help`` (rc44). On the
   box's very first message ever (no session yet), Hermes adds a system note to
@@ -147,6 +153,8 @@ import importlib
 import importlib.util
 import inspect
 import logging
+import sys
+import types
 from pathlib import Path
 from typing import Any, Dict, FrozenSet
 
@@ -382,28 +390,87 @@ VILLAGE_DESCRIPTION = village_description(DEFAULT_COMMUNITY_NAME)
 APPROVALS_CHAT_URL = "https://t.me/AgentVillageApprovalsBot"
 
 
-def village_text(community: str) -> str:
-    """The reply. Fixed text: no LLM call, no network. Names as the app nav and the skills use them."""
-    return "\n".join((f"{community}, from here:",) + _VILLAGE_LINES)
+def village_text(community: str, features_off: bool = False, telegram: bool = True) -> str:
+    """The reply. Fixed text: no LLM call, no network. Names as the app nav and the skills use them. A box whose
+    community features are off has no Intents line; a box with no Telegram has the Approvals line without the approval
+    bot and its link. Words are only ever left out, never added."""
+    lines = [f"{community}, from here:"]
+    for line in _VILLAGE_LINES:
+        if line == _INTENTS_LINE and features_off:
+            continue
+        lines.append(_APPROVALS_LINE_NO_TELEGRAM if line == _APPROVALS_LINE and not telegram else line)
+    return "\n".join(lines)
 
 
+_INTENTS_LINE = "\u2022 Intents: tell me what you want to do or who you want to meet; I find matches and introduce you."
+_APPROVALS_LINE = (
+    "\u2022 Approvals: I check with you in the approval bot before I act for you. Open approvals chat: " + APPROVALS_CHAT_URL
+)
+#: The Approvals line on a box with no Telegram: today's line with "in the approval bot" and the link left out.
+_APPROVALS_LINE_NO_TELEGRAM = "\u2022 Approvals: I check with you before I act for you."
 _VILLAGE_LINES = (
-    "\u2022 Intents: tell me what you want to do or who you want to meet; I find matches and introduce you.",
+    _INTENTS_LINE,
     "\u2022 Rolodex: ask me who someone is, or mark someone as met.",
     "\u2022 Ask the village: ask what people in the group have said about a topic.",
     "\u2022 Calendar: what's on, and your RSVPs.",
     "\u2022 Decisions: vote on the village's questions when a vote is open.",
     "\u2022 Gold Stars: thank someone (you approve each one first).",
-    "\u2022 Approvals: I check with you in the approval bot before I act for you. Open approvals chat: " + APPROVALS_CHAT_URL,
+    _APPROVALS_LINE,
     "More in the web app: https://agents.edgecity.live",
 )
-#: The reply with today's words (`village_command` names the box's community).
+#: The reply with today's words (`village_command` names the box's community and leaves out what it lacks).
 VILLAGE_TEXT = village_text(DEFAULT_COMMUNITY_NAME)
+
+#: av-events' modules are loaded by path under this package name, av-events' own `__init__.py` never run: `_pray`
+#: imports its siblings relatively, so it cannot be loaded alone as `_box_names.py` is.
+_AV_EVENTS_PACKAGE = "av_display_av_events"
+_AV_EVENTS: Dict[str, Any] = {}
+#: Hermes's switch for the Telegram platform: the gateway runs Telegram only with a bot token here
+#: (gateway/config_env.py `_Cred(Platform.TELEGRAM, ("TELEGRAM_BOT_TOKEN",), ...)`; the Telegram adapter's
+#: `_is_connected`). The control plane writes it on every box that has Telegram.
+TELEGRAM_TOKEN_ENV = "TELEGRAM_BOT_TOKEN"
+
+
+def _av_events_module(name: str) -> Any:
+    """av-events' module `name` (`plugins/av-events/<name>.py`, beside this plugin's directory); None when it cannot be
+    loaded. Loaded once."""
+    if name not in _AV_EVENTS:
+        try:
+            if _AV_EVENTS_PACKAGE not in sys.modules:
+                package = types.ModuleType(_AV_EVENTS_PACKAGE)
+                package.__path__ = [str(Path(__file__).resolve().parent.parent / "av-events")]  # type: ignore[attr-defined]
+                package.__package__ = _AV_EVENTS_PACKAGE
+                sys.modules[_AV_EVENTS_PACKAGE] = package
+            _AV_EVENTS[name] = importlib.import_module(f"{_AV_EVENTS_PACKAGE}.{name}")
+        except Exception:  # noqa: BLE001 - no module: today's words
+            _AV_EVENTS[name] = None
+    return _AV_EVENTS[name]
+
+
+def community_features_off() -> bool:
+    """Whether this box's community has no EdgeOS features, read only through av-events' `_pray.box_credential`
+    (no EdgeOS key and `AV_COMMUNITY_FEATURES_OFF` exactly "1"; a key always wins). Any failure: False. Never raises."""
+    pray = _av_events_module("_pray")
+    try:
+        return pray is not None and pray.box_credential()[1] == pray.COMMUNITY_UNAVAILABLE_CODE
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def telegram_offered() -> bool:
+    """Whether this box has Telegram: a bot token in `TELEGRAM_BOT_TOKEN`, read through av-events' `_core.env` (the
+    process environment, else `$HERMES_HOME/.env`). Only its presence is used. Any failure: True. Never raises."""
+    core = _av_events_module("_core")
+    try:
+        return core is None or bool(core.env(TELEGRAM_TOKEN_ENV))
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def village_command(raw_args: str = "") -> str:
-    """The ``/village`` handler: the same fixed text whatever follows the command, naming the box's community."""
-    return village_text(community_name())
+    """The ``/village`` handler: the same fixed text whatever follows the command, naming the box's community and
+    leaving out what the box does not have."""
+    return village_text(community_name(), features_off=community_features_off(), telegram=telegram_offered())
 
 
 def register_village_command(ctx: Any) -> bool:
