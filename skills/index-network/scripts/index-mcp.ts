@@ -60,8 +60,8 @@ export interface IndexMcpTarget {
   fetch?: typeof fetch;
   /** Tests only; defaults to INDEX_MCP_TIMEOUT_MS. */
   timeoutMs?: number;
-  /** The box's Hermes home, for a create's network (indexNetwork); defaults to $HERMES_HOME, else ~/.hermes. */
-  home?: string;
+  /** The box's network for a create, read once by a caller that makes several; left out, createIntentDirect reads it ($HERMES_HOME, else ~/.hermes). */
+  network?: IndexNetwork;
 }
 
 type JsonRpcMessage = {
@@ -456,6 +456,9 @@ const NETWORK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 /** Why this box creates no intent: its community's network is not set, what is set is not an id, or it is not set and the box cannot tell whose it is. */
 export type IndexNetworkCode = "index_network_unset" | "index_network_invalid" | "index_network_community_unknown";
 
+/** indexNetwork's answer: the id, or a code (no intent may be created), or neither (the default community). */
+export type IndexNetwork = { id: string; code: null } | { id: null; code: IndexNetworkCode | null };
+
 /**
  * The Index network this box's new intents are created in (`AV_INDEX_NETWORK_ID`, the environment, else
  * `$HERMES_HOME/.env`): Index shares an intent in every network its owner belongs to when a create names none. The
@@ -468,7 +471,7 @@ export type IndexNetworkCode = "index_network_unset" | "index_network_invalid" |
  * With a code, no intent may be created. `own`: whether the box has a community of its own, by the name its last
  * install recorded; the installer, which is about to record it, passes its own answer.
  */
-export function indexNetwork(home: string, own?: boolean): { id: string; code: null } | { id: null; code: IndexNetworkCode | null } {
+export function indexNetwork(home: string, own?: boolean): IndexNetwork {
   const raw = envOrDotenv(INDEX_NETWORK_ENV, home).toLowerCase();
   if (raw !== "") return NETWORK_ID.test(raw) ? { id: raw, code: null } : { id: null, code: "index_network_invalid" };
   if (own === undefined && communityUnknown(home)) return { id: null, code: "index_network_community_unknown" };
@@ -506,7 +509,7 @@ export type DirectCreate =
  * a URL indexCreateUrl refuses is status 0 with `badUrl`, and no request.
  */
 export async function createIntentDirect(target: IndexMcpTarget, description: string, sourceId?: string): Promise<DirectCreate> {
-  const network = indexNetwork(target.home ?? (process.env.HERMES_HOME?.trim() || join(homedir(), ".hermes")));
+  const network = target.network ?? indexNetwork(process.env.HERMES_HOME?.trim() || join(homedir(), ".hermes"));
   if (network.code !== null) return { ok: false, status: 0, refusal: null, badNetwork: network.code };
   const url = indexCreateUrl(target.mcpUrl);
   if (url === null) return { ok: false, status: 0, refusal: null, badUrl: true };

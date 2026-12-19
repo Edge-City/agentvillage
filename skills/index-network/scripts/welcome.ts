@@ -1564,7 +1564,7 @@ export async function reseedRun(home: string, options: WelcomeOptions = {}, flag
       wait: 0,
       poll: options.pollMs ?? WELCOME_SEED_POLL_MS,
     };
-    const target: IndexMcpTarget = { apiKey: envOrDotenv("INDEX_API_KEY", home), mcpUrl: indexMcpUrl(), fetch: options.fetch, home };
+    const target: IndexMcpTarget = { apiKey: envOrDotenv("INDEX_API_KEY", home), mcpUrl: indexMcpUrl(), fetch: options.fetch, network: indexNetwork(home) };
     const first = await listIntents({ ...target, timeoutMs: options.timeoutMs ?? WELCOME_INDEX_TIMEOUT_MS });
     // Nothing sent: no marker with a line sent, so the run-once guard is not spent.
     if (!first.rows) return sentNothing(UNREACHABLE, "list-unavailable");
@@ -1719,7 +1719,7 @@ async function indexRead(home: string, options: WelcomeOptions, welcomed: boolea
     wait: options.waitMs ?? WELCOME_SEED_WAIT_MS,
     poll: options.pollMs ?? WELCOME_SEED_POLL_MS,
   };
-  const target: IndexMcpTarget = { apiKey: envOrDotenv("INDEX_API_KEY", home), mcpUrl: indexMcpUrl(), fetch: options.fetch, home };
+  const target: IndexMcpTarget = { apiKey: envOrDotenv("INDEX_API_KEY", home), mcpUrl: indexMcpUrl(), fetch: options.fetch, network: indexNetwork(home) };
   const first = await listIntents({ ...target, timeoutMs: options.timeoutMs ?? WELCOME_INDEX_TIMEOUT_MS });
   return first.rows
     ? await seedWelcome(home, target, { read: first.read, rows: first.rows }, clock, options.now ?? new Date(), welcomed)

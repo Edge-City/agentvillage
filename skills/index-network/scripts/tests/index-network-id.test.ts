@@ -163,12 +163,14 @@ describe("createIntentDirect", () => {
     expect(i.bodies).toEqual([]);
   });
 
-  test("the box's home may be given instead of $HERMES_HOME", async () => {
+  test("a network the caller has read is used as it is, code or id, and not read again", async () => {
     own();
     process.env.HERMES_HOME = join(home, "elsewhere");
     const i = index();
-    expect(await createIntentDirect({ ...target(i.fetch), home }, LINES[0]!)).toMatchObject({ badNetwork: "index_network_unset" });
+    expect(await createIntentDirect({ ...target(i.fetch), network: indexNetwork(home) }, LINES[0]!)).toMatchObject({ badNetwork: "index_network_unset" });
     expect(i.bodies).toEqual([]);
+    expect(await createIntentDirect({ ...target(i.fetch), network: { id: NETWORK, code: null } }, LINES[0]!)).toMatchObject({ ok: true });
+    expect(i.bodies.map((b) => JSON.parse(b).networkIds)).toEqual([[NETWORK]]);
   });
 });
 
