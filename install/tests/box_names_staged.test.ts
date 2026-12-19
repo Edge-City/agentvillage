@@ -128,7 +128,7 @@ test("the table holds the files a box stages and the agent reads, and no pinned,
     expect(/^skills\/(kismet|favorloop|library|mosaic|eci-volunteers|slopfolio|zzzbot|approval)\//.test(key)).toBe(false);
   }
   expect(stagedPhrasesFor(join(REPO, "workspace", "SOUL.md"))).toBe(STAGED_PHRASES["workspace/SOUL.md"]);
-  expect(stagedPhrasesFor(join(REPO, "skills", "index-network", "tools.md"))).toBeUndefined();
+  expect(stagedPhrasesFor(join(REPO, "skills", "edgeos", "SKILL.md"))).toBeUndefined();
   expect(stagedPhrasesFor("/elsewhere/workspace/SOUL.md")).toBeUndefined();
 });
 

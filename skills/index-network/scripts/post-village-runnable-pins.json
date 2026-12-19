@@ -3,7 +3,7 @@
     "skills/index-network/scripts/post-village-policy.ts": "70d66738545b2fdd70592e9285f28b9e1332e4c1a3f233bd5b68355497d5d68d",
     "skills/index-network/scripts/job-holds.ts": "bcf846504ca1eb6e1f1fca9a6e8027e736b8ea422d76e358b851d9bcd37f6803",
     "skills/index-network/scripts/proactive.ts": "4468139887e706643b6fd2bd972b988b1ba42bfe3e47b7be09f3cff35c4cb00f",
-    "skills/index-network/scripts/post-village-runnable.ts": "7d4361f061d5260f4e0038fcf70941ddca74733d879163eae8fdafc6d3b69a26",
+    "skills/index-network/scripts/post-village-runnable.ts": "748ab0c6b36ec4c115af78bfbb4bb51a0acef066df00cec8797a2b1170996f74",
     "skills/index-network/scripts/send-daily-brief.ts": "fd151874e1b5be56286c94f5ecbcdaaf04d52d3dbc0331144afedc525d98d0d9",
     "skills/index-network/scripts/drop-opportunity.ts": "1d697d3571ad36279c1c4dc9e9b3570b953689cffc217f679d0fc1129caf274d",
     "skills/index-network/scripts/pending-alert.ts": "e4ff9c8effe0d5dc816953afcbbe048fff5ab9334bd5adacb94a0e113829e51b",
@@ -15,6 +15,8 @@
       "scriptSha256": "92289c315ddc9ff3173dcfd9e1a89b2452c2afec3d4b66e846143faf709892c7",
       "promptSha256": "e9e364d168215a3b4139d5e8c0534af65b0bdc940821d63afd443fd67be29cdf",
       "ownCommunityPromptSha256": "e9e364d168215a3b4139d5e8c0534af65b0bdc940821d63afd443fd67be29cdf",
+      "noTelegramPromptSha256": "e9e364d168215a3b4139d5e8c0534af65b0bdc940821d63afd443fd67be29cdf",
+      "ownCommunityNoTelegramPromptSha256": "e9e364d168215a3b4139d5e8c0534af65b0bdc940821d63afd443fd67be29cdf",
       "noAgent": true,
       "failureDeliver": "local"
     },
@@ -23,6 +25,8 @@
       "scriptSha256": "92289c315ddc9ff3173dcfd9e1a89b2452c2afec3d4b66e846143faf709892c7",
       "promptSha256": "83bc10ee2f6585146476345ed4de5aabe801651d21a3e105e1a00e49dc33de50",
       "ownCommunityPromptSha256": "6b2d5bcc0d6273279e8c7734de4b40606446dfc08fb827320cca8518c10cef41",
+      "noTelegramPromptSha256": "07062506fc7d589d04be059956a7b05f265bb9f229d1218abad0d4acb09318b1",
+      "ownCommunityNoTelegramPromptSha256": "779970e51d3b31f7ea24b636d950e2163d1d36ba70884cb13ca5c1818b15aa8d",
       "noAgent": false,
       "failureDeliver": "local"
     },
@@ -31,6 +35,8 @@
       "scriptSha256": "92289c315ddc9ff3173dcfd9e1a89b2452c2afec3d4b66e846143faf709892c7",
       "promptSha256": "eb9e1dd630ee0ec61d2fd7e5c040fe10c2977256da37f0838aaf32b9b2cd74fd",
       "ownCommunityPromptSha256": "1e5ed47401cc3b1efacfaa87f12ba2eaf411153d7a6a72e8a5b73395c5b5b191",
+      "noTelegramPromptSha256": "79c2ac3552ef5286f5683889a8a373428bebc2fdc2dacc73b0e51490b8575630",
+      "ownCommunityNoTelegramPromptSha256": "ce15aa5392d341bd8daba73b169f165dcd3eb00b0e857de92c6705e4ccfe430c",
       "noAgent": false,
       "failureDeliver": "local"
     },
@@ -39,6 +45,8 @@
       "scriptSha256": "92289c315ddc9ff3173dcfd9e1a89b2452c2afec3d4b66e846143faf709892c7",
       "promptSha256": "2e55f629db30881a9a1c60cfe1816fdb0f8543e5e871b5245435dffcf7d99c45",
       "ownCommunityPromptSha256": "46064431c020f598def282868dc513f94fdd85dff9fd5f39149f9c5b545ceda0",
+      "noTelegramPromptSha256": "129909f259e98a66dc98c6c90c1f2399094935decf96275203c77333f54154e8",
+      "ownCommunityNoTelegramPromptSha256": "4486f58273122e2e0454641a7bb83f91e94c146868bb08b0a9bcf4a04c79f5ea",
       "noAgent": false,
       "failureDeliver": "local"
     },
@@ -47,6 +55,8 @@
       "scriptSha256": "92289c315ddc9ff3173dcfd9e1a89b2452c2afec3d4b66e846143faf709892c7",
       "promptSha256": "2e55f629db30881a9a1c60cfe1816fdb0f8543e5e871b5245435dffcf7d99c45",
       "ownCommunityPromptSha256": "46064431c020f598def282868dc513f94fdd85dff9fd5f39149f9c5b545ceda0",
+      "noTelegramPromptSha256": "129909f259e98a66dc98c6c90c1f2399094935decf96275203c77333f54154e8",
+      "ownCommunityNoTelegramPromptSha256": "4486f58273122e2e0454641a7bb83f91e94c146868bb08b0a9bcf4a04c79f5ea",
       "noAgent": false,
       "failureDeliver": "local"
     },
@@ -55,6 +65,8 @@
       "scriptSha256": "92289c315ddc9ff3173dcfd9e1a89b2452c2afec3d4b66e846143faf709892c7",
       "promptSha256": "31f98acf10b5db5ded2ed1db1fe511625ae2924d0eca46c8bc900c4cd8bab316",
       "ownCommunityPromptSha256": "356ec5a1c46f4ba5eedfa8c236186207189aececcb811862c5d45c739eafc976",
+      "noTelegramPromptSha256": "31f98acf10b5db5ded2ed1db1fe511625ae2924d0eca46c8bc900c4cd8bab316",
+      "ownCommunityNoTelegramPromptSha256": "356ec5a1c46f4ba5eedfa8c236186207189aececcb811862c5d45c739eafc976",
       "noAgent": false,
       "failureDeliver": "local"
     },
@@ -63,6 +75,8 @@
       "scriptSha256": "92289c315ddc9ff3173dcfd9e1a89b2452c2afec3d4b66e846143faf709892c7",
       "promptSha256": "83bc10ee2f6585146476345ed4de5aabe801651d21a3e105e1a00e49dc33de50",
       "ownCommunityPromptSha256": "6b2d5bcc0d6273279e8c7734de4b40606446dfc08fb827320cca8518c10cef41",
+      "noTelegramPromptSha256": "07062506fc7d589d04be059956a7b05f265bb9f229d1218abad0d4acb09318b1",
+      "ownCommunityNoTelegramPromptSha256": "779970e51d3b31f7ea24b636d950e2163d1d36ba70884cb13ca5c1818b15aa8d",
       "noAgent": false,
       "failureDeliver": "local"
     },
@@ -71,6 +85,8 @@
       "scriptSha256": "92289c315ddc9ff3173dcfd9e1a89b2452c2afec3d4b66e846143faf709892c7",
       "promptSha256": "2e55f629db30881a9a1c60cfe1816fdb0f8543e5e871b5245435dffcf7d99c45",
       "ownCommunityPromptSha256": "46064431c020f598def282868dc513f94fdd85dff9fd5f39149f9c5b545ceda0",
+      "noTelegramPromptSha256": "129909f259e98a66dc98c6c90c1f2399094935decf96275203c77333f54154e8",
+      "ownCommunityNoTelegramPromptSha256": "4486f58273122e2e0454641a7bb83f91e94c146868bb08b0a9bcf4a04c79f5ea",
       "noAgent": false,
       "failureDeliver": "local"
     }
