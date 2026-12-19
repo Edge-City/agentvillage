@@ -3051,7 +3051,7 @@ There is no generic abort; each call site interprets its own hook's returns.
   (`parent_session_id`) alike, because a cron run and a delegated child carry Hermes's date line but
   no time and no message stamp, and the gate refuses `date`. The format is ov#347's `events.ts`
   `nowLine`; the zone is `HERMES_TIMEZONE` (process env, then `.env`), else or when unknown
-  Asia/Kolkata, labelled `IST` (another zone prints `Intl` en-US's short label). A chat turn then reads
+  the community's (`AV_COMMUNITY_TIMEZONE`), else Asia/Kolkata, labelled `IST` (another zone prints `Intl` en-US's short label). A chat turn then reads
   `[Thu 2026-10-15 00:54:12 IST] <text>` + `\n\n` + the Now line. Like the reminder it is persisted
   in `api_content` and replayed, so older turns keep their own (older) line; the newest is the
   clock. Outside the telemetry guard; `clock_line` in `AV_HOOKS_DISABLED` turns it off. Idempotent

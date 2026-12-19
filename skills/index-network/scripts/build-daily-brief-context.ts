@@ -34,10 +34,11 @@ import {
   pruneDeliveryLog,
   readDeliveryLog,
 } from "./delivery-state";
-import { communityTimeZone } from "./community";
+import { DEFAULT_AUDIENCE, DEFAULT_COMMUNITY_TIMEZONE, communityAudience, communityTimeZone } from "./community";
 import { callIndexTool, indexMcpUrl, toolJsonArray, toolJsonObject } from "./index-mcp";
 import { envOrDotenv } from "./proactive-text";
 import { writeStateFile } from "./state-file";
+import { DEFAULT_COMMUNITY_NAME, communityName } from "../../agent-profile/scripts/box-community";
 import { zoneLabel } from "../../edgeos/scripts/events";
 
 /**
@@ -1111,10 +1112,42 @@ export function filterCooldownQuestions(
   });
 }
 
+/**
+ * Whether this box is an Edge City India box: nothing on it names another community. Each of the four names one on
+ * some box the others miss: the installer's `--community-name`; the zone (communityTimeZone); `AV_COMMUNITY_ID`, which
+ * the control plane writes only for another community; and the box image's community record (communityAudience).
+ */
+function indiaBox(home: string): boolean {
+  return communityName(home) === DEFAULT_COMMUNITY_NAME
+    && VILLAGE_TZ === DEFAULT_COMMUNITY_TIMEZONE
+    && !envOrDotenv("AV_COMMUNITY_ID", home)
+    && communityAudience() === DEFAULT_AUDIENCE;
+}
+
+/**
+ * The place the brief's weather is for: `AV_COMMUNITY_WEATHER_PLACE`, as `latitude,longitude` in decimal degrees.
+ * Unset, Mandrem on an Edge City India box; any other box, and a value that is not a place, throws, so that brief has
+ * no weather rather than another place's.
+ */
+function weatherPlace(): { latitude: number; longitude: number } {
+  const home = process.env.HERMES_HOME?.trim() || process.cwd();
+  const set = envOrDotenv(WEATHER_PLACE_VAR, home);
+  if (!set) {
+    if (indiaBox(home)) return MANDREM;
+    throw new Error(`${WEATHER_PLACE_VAR} is not set for this community`);
+  }
+  const [, latitude, longitude] = (/^(-?\d{1,2}(?:\.\d+)?), ?(-?\d{1,3}(?:\.\d+)?)$/.exec(set) ?? []).map(Number);
+  if (latitude === undefined || longitude === undefined || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
+    throw new Error(`${WEATHER_PLACE_VAR} is not latitude,longitude in decimal degrees`);
+  }
+  return { latitude, longitude };
+}
+
 async function fetchOpenMeteoWeather(date: string): Promise<DailyBriefWeather> {
+  const { latitude, longitude } = weatherPlace();
   const params = new URLSearchParams({
-    latitude: String(MANDREM_LAT),
-    longitude: String(MANDREM_LON),
+    latitude: String(latitude),
+    longitude: String(longitude),
     daily: "temperature_2m_max,weather_code",
     temperature_unit: "celsius",
     timezone: VILLAGE_TZ,
@@ -1235,9 +1268,9 @@ async function fetchRsvps(date: string, warnings: string[]): Promise<{ source: "
  */
 export const sourceLimits = { optionalMs: 8_000 };
 
-/** Mandrem, Goa, India — Edge City India 2026 location. */
-const MANDREM_LAT = 15.66;
-const MANDREM_LON = 73.71;
+/** Mandrem, Goa, India — Edge City India 2026 location: the weather's place on an Edge City India box (weatherPlace). */
+const MANDREM = { latitude: 15.66, longitude: 73.71 };
+const WEATHER_PLACE_VAR = "AV_COMMUNITY_WEATHER_PLACE";
 
 /**
  * Map WMO weather codes to human-readable descriptions and emojis.

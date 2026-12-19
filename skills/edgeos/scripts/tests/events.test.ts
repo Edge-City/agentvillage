@@ -270,6 +270,22 @@ describe("today and the listing head every output (DATE-1)", () => {
       .toEqual(["Today is Tue 2026-10-13 (PDT)", "Listing: today = Tue 2026-10-13"]);
   });
 
+  test("with no HERMES_TIMEZONE the days are the community's, from the environment or .env; its own zone still wins", async () => {
+    const tokyo = ["Today is Wed 2026-10-14 (GMT+9)", "Listing: today = Wed 2026-10-14"];
+    const losAngeles = ["Today is Tue 2026-10-13 (PDT)", "Listing: today = Tue 2026-10-13"];
+    const read = (over: Record<string, string>) => firstTwo(["--when", "today"], AFTER_MIDNIGHT, over);
+    expect(await read({ AV_COMMUNITY_TIMEZONE: "America/Los_Angeles" })).toEqual(losAngeles);
+    expect(await read({ HERMES_TIMEZONE: "  ", HERMES_HOME: home([`EDGEOS_API_KEY=${KEY}`, `AV_POPUP_ID=${POPUP}`, "AV_COMMUNITY_TIMEZONE=America/Los_Angeles"]) })).toEqual(losAngeles);
+    expect(await read({ HERMES_TIMEZONE: "Asia/Tokyo", AV_COMMUNITY_TIMEZONE: "America/Los_Angeles" })).toEqual(tokyo);
+  });
+
+  test("neither zone set, India's own set, or a community zone that is refused: India, as before", async () => {
+    const india = ["Today is Wed 2026-10-14 (IST)", "Listing: today = Wed 2026-10-14"];
+    for (const over of [{}, { AV_COMMUNITY_TIMEZONE: "Asia/Kolkata" }, { AV_COMMUNITY_TIMEZONE: "UTC" }] as Record<string, string>[]) {
+      expect(await firstTwo(["--when", "today"], AFTER_MIDNIGHT, over)).toEqual(india);
+    }
+  });
+
   test("error paths print no header", async () => {
     const bad = await run(["--when", "next week"], env(), fakeFetch([]).impl, AFTER_MIDNIGHT);
     expect([bad.code, bad.out]).toEqual([2, ""]);
