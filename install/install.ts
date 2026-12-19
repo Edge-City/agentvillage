@@ -19,6 +19,10 @@
  *   - every file above and every staged plugin names the app at `AV_APP_URL` (`app_url.ts`: unset, Edge City's
  *     `https://agents.edgecity.live`, byte for byte as shipped); a value that is not a bare https origin stops the run
  *     before any step, `agentvillage-install: app_url_invalid`, exit 1. Set, one check line `agentvillage-install: app_url=<origin>`
+ *   - on a box of a community of its own, the Index skill names that community's Index network, `AV_INDEX_NETWORK_ID`
+ *     (docs/deployment.md "Another community's Index network"). Not set there: one line,
+ *     `agentvillage-install: index_network_unset`, and the skill says to create no intent. On any box, a value that is
+ *     not a UUID stops the run before any step, `agentvillage-install: index_network_invalid`, exit 1
  *   - retired skill bundles (`RETIRED_SKILL_DIRS`, e.g. `geo-esmeralda`) → removed from `$HERMES_HOME/skills/`
  *   - `terminal.cwd` in config.yaml → `$HERMES_HOME`
  *   - `model.default` from `$HERMES_HOME/.env` `HERMES_MODEL` when config.yaml names no model (`configureModelFromEnv`;
@@ -105,6 +109,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execSync, spawnSync } from "node:child_process";
 
+import { INDEX_NETWORK_ENV, type IndexNetworkCode, indexNetwork } from "../skills/index-network/scripts/index-mcp";
 import { APP_URL_INVALID_LINE, type AppUrl, AppUrlInvalid, appUrlLine, appUrlSetting, copyRendered, renderAppUrlText } from "./app_url";
 
 import { installProfileIdentity, resolveProfile, RESIDENT_ONLY_PLUGINS } from "./profile";
@@ -419,6 +424,8 @@ function installArchiveRedaction(): string {
   }
 }
 
+const indexNetworkLine = (code: IndexNetworkCode): string => `agentvillage-install: ${code}`;
+
 function main(): void {
   ensureHermesAvailable();
 
@@ -469,6 +476,16 @@ function main(): void {
     return;
   }
 
+  // The Index network of this box's community (AV_INDEX_NETWORK_ID, index-mcp.ts indexNetwork): a value that is not an
+  // id stops here, before any step. The value is never printed.
+  const network = indexNetwork(hermesHome(), ownCommunity(names.community));
+  if (network.code === "index_network_invalid") {
+    console.log(indexNetworkLine(network.code));
+    console.error(`error: ${INDEX_NETWORK_ENV} must be the UUID of an Index network; nothing installed`);
+    process.exitCode = 1;
+    return;
+  }
+
   const wipeUser = process.argv.includes("--wipe-user");
   const welcomeState = wipeUser ? null : captureWelcomeState(TARGET_HOME);
 
@@ -481,7 +498,10 @@ function main(): void {
   const skipIndex = skipIndexRun();
   // --no-telegram with no bot token on the box (box_place.ts noTelegramStaging): the staged skills leave out the
   // approvals bot's Telegram link. Without the flag, or with a token, every staged file is as before.
-  const staging: BoxNames = noTelegramStaging(hermesHome()) ? { ...names, noTelegram: true } : names;
+  const placing: BoxNames = network.id === null ? names : { ...names, indexNetwork: network.id };
+  const staging: BoxNames = noTelegramStaging(hermesHome()) ? { ...placing, noTelegram: true } : placing;
+  // Not told it, on a box of a community of its own with Index: the box creates no intent until it is (and reinstalled).
+  if (network.code !== null && !skipIndex) console.log(indexNetworkLine(network.code));
   removeLegacyWorkspaceEdge();
   removeRetiredFiles();
   copySoulFile(names);

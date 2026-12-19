@@ -493,6 +493,27 @@ any of these names one: the installer's `--community-name`,
 A value that is not a place gives no weather on any box; the brief's
 diagnostics say why.
 
+**Another community's Index network.** `AV_INDEX_NETWORK_ID`, the UUID of the
+community's network on Index, in `$HERMES_HOME/.env` (or the box's environment).
+Index shares a new intent in every network its owner belongs to when the create
+names none, so a box installed with a `--community-name` of its own names this
+one on every create, and creates no intent without it:
+- `record_intention` (plugins/av-events) and the welcome's first intents add it
+  to the request they send;
+- a call the agent makes with Index's own `create_intent`, or
+  `index_create_intent` of Index's Hermes plugin, is refused by av-events'
+  `pre_tool_call` unless `networkIds` is exactly that id;
+- the installer writes it into the Index skill's words.
+Unset on such a box, each of these refuses with `index_network_unset`; a value
+that is not a UUID is `index_network_invalid` on any box and stops the
+installer before any step. The plugin and the welcome read it at each call, the
+gateway's plugin as its process loaded it (a change needs a gateway restart);
+the skill's words change at the next install. The person must already be a
+member of the network: Index answers a create with 403 otherwise. Unset on a box
+of the default community, nothing changes. It does not cover a request the agent
+writes by hand with the box's key, or the create page Index's Hermes plugin adds
+to the box's dashboard.
+
 **A new community's scheduled jobs.** The post-village end stays Edge City
 India's, 2026-11-01T18:30Z, for every box, and no variable moves it. A new
 community's box is therefore past that end: the nine covered job kinds (the

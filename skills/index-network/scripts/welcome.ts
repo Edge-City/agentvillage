@@ -31,7 +31,8 @@ import { postVillageRuntimeAllowed as postVillageAllowed } from "./post-village-
  * not exist, the script claims that marker (created exclusively, so the
  * creates run once per box, in both modes) and creates up to three of those
  * lines at once, each with one `POST <origin>/api/intents` of
- * `{description: <the line's text>, sourceType: "agentvillage"}` and nothing
+ * `{description: <the line's text>, sourceType: "agentvillage"}` (and, on a
+ * box of a community of its own, that community's `networkIds`) and nothing
  * else (index-mcp.ts createIntentDirect: no `/prepare`, no
  * `preparationReceipt`, so Index stores the line as written and runs no
  * admission); a line that repeats another one, or any intent Index lists
@@ -158,6 +159,7 @@ import {
   callIndexTool,
   createIntentDirect,
   indexMcpUrl,
+  indexNetwork,
   toolJsonArray,
   toolJsonObject,
 } from "./index-mcp";
@@ -989,6 +991,10 @@ async function seedWelcome(
     lines.push({ text, title: cleanTitle(text, TITLE_MAX, "word")!, key });
   }
   if (lines.length === 0) return unchanged;
+  // No network to create them in (index-mcp.ts indexNetwork): nothing is created, and the marker is not claimed, so the
+  // one seed is still there once the box is told its network.
+  const { code } = indexNetwork(home);
+  if (code !== null) return { read: first.read, seed: { ...NO_SEED, ...(seedTrailerV2(home) ? { seed_codes: [code] } : {}) } };
   try {
     if (!postVillageAllowed(home, "welcome_seed")) return unchanged;
     if (!claimSeed(home, selected.length, now)) return awaitSeed(home, target, first, clock);
@@ -1051,6 +1057,7 @@ type SeedLine = { out: { id: string | null; title: string | null } | IntentRefus
 export function createFailureCode(failed: Extract<DirectCreate, { ok: false }>): string {
   if (failed.status > 0) return `create-http-${failed.status}`;
   if (failed.badUrl) return CREATE_BAD_URL;
+  if (failed.badNetwork) return failed.badNetwork;
   return failed.timedOut ? "create-timeout" : "create-unreachable";
 }
 
@@ -1557,7 +1564,7 @@ export async function reseedRun(home: string, options: WelcomeOptions = {}, flag
       wait: 0,
       poll: options.pollMs ?? WELCOME_SEED_POLL_MS,
     };
-    const target: IndexMcpTarget = { apiKey: envOrDotenv("INDEX_API_KEY", home), mcpUrl: indexMcpUrl(), fetch: options.fetch };
+    const target: IndexMcpTarget = { apiKey: envOrDotenv("INDEX_API_KEY", home), mcpUrl: indexMcpUrl(), fetch: options.fetch, home };
     const first = await listIntents({ ...target, timeoutMs: options.timeoutMs ?? WELCOME_INDEX_TIMEOUT_MS });
     // Nothing sent: no marker with a line sent, so the run-once guard is not spent.
     if (!first.rows) return sentNothing(UNREACHABLE, "list-unavailable");
@@ -1571,6 +1578,8 @@ export async function reseedRun(home: string, options: WelcomeOptions = {}, flag
       lines.push({ text, title: cleanTitle(text, TITLE_MAX, "word")!, key });
     }
     if (lines.length === 0) return sentNothing(first.read);
+    const network = indexNetwork(home);
+    if (network.code !== null) return sentNothing(first.read, network.code);
     if (flags.dryRun) {
       const would = wouldCreate(lines);
       return welcomeBranch(first.read, { ...would, seed_codes: [...cutCodes, ...(would.seed_codes ?? [])].slice(0, SEED_CODES_MAX) });
@@ -1710,7 +1719,7 @@ async function indexRead(home: string, options: WelcomeOptions, welcomed: boolea
     wait: options.waitMs ?? WELCOME_SEED_WAIT_MS,
     poll: options.pollMs ?? WELCOME_SEED_POLL_MS,
   };
-  const target: IndexMcpTarget = { apiKey: envOrDotenv("INDEX_API_KEY", home), mcpUrl: indexMcpUrl(), fetch: options.fetch };
+  const target: IndexMcpTarget = { apiKey: envOrDotenv("INDEX_API_KEY", home), mcpUrl: indexMcpUrl(), fetch: options.fetch, home };
   const first = await listIntents({ ...target, timeoutMs: options.timeoutMs ?? WELCOME_INDEX_TIMEOUT_MS });
   return first.rows
     ? await seedWelcome(home, target, { read: first.read, rows: first.rows }, clock, options.now ?? new Date(), welcomed)

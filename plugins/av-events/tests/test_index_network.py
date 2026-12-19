@@ -1,0 +1,215 @@
+"""AV_INDEX_NETWORK_ID: the Index network a box's new intents are created in (`_index_network.py`).
+
+Index shares an intent in every network its owner belongs to when a create names none. So on a box of a community of
+its own no create goes out without that community's network id: unset, blank and malformed are refused with a code, and
+a create the agent makes with Index's own tools is refused unless it names exactly that id. A box of the default
+community (no id set) sends what it sent before, byte for byte.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import urllib.parse
+from typing import Any
+
+import pytest
+
+KEY = "index-key-for-network-tests-0123456789"
+TEXT = "Looking for a climbing partner on weekends"
+INTENT = "9b2f0c1e-0000-4000-8000-00000000abcd"
+NETWORK = "3f1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+OTHER = "7b8c9d0e-1f2a-4b3c-9d4e-5f6a7b8c9d0e"
+COMMUNITY = "Harbor Commons"
+DIRECT = ["mcp__index__create_intent", "index_create_intent", "create_intent"]
+MALFORMED = ["harbor", NETWORK[:-1], NETWORK + "0", f"{NETWORK},{OTHER}", f'["{NETWORK}"]', NETWORK.replace("-", ""), f"{NETWORK}\n{OTHER}"]
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.requests: list[tuple[str, str, Any, dict]] = []
+
+    def open(self, request, timeout=None):  # noqa: ANN001 - urllib's opener API
+        self.requests.append((request.get_method(), urllib.parse.urlsplit(request.full_url).path, request.data,
+                              {k.lower(): v for k, v in request.header_items()}))
+
+        class Answer:
+            status = 200
+
+            def read(self, _n=-1):
+                return json.dumps({"intentId": INTENT, "networkIds": []}).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return None
+
+        return Answer()
+
+
+def own_box(home, name: str = COMMUNITY) -> None:
+    (home / "av-events").mkdir(exist_ok=True)
+    (home / "av-events" / "install-status.json").write_text(json.dumps({"version": 1, "community_name": name}), encoding="utf-8")
+
+
+@pytest.fixture()
+def mod(plugin, av):
+    return lambda name: sys.modules[f"{av.MODULE_NAME}.{name}"]
+
+
+@pytest.fixture()
+def index(mod, monkeypatch, home):
+    fake = Recorder()
+    monkeypatch.setattr(mod("_record_intention"), "_OPENER", fake)
+    monkeypatch.setenv("INDEX_API_KEY", KEY)
+    monkeypatch.setenv("AV_RECORD_INTENTION", "1")
+    monkeypatch.delenv("AV_INDEX_NETWORK_ID", raising=False)
+    return fake
+
+
+def pre_tool_call(plugin, tool: str, args: Any) -> Any:
+    return plugin.build_hooks()["pre_tool_call"](tool_name=tool, args=args, session_id="s")
+
+
+# ---- The create the plugin makes ------------------------------------------------------------------------------------
+
+
+def test_default_community_sends_the_same_bytes_as_before(home, index, mod):
+    """No id set: these are the exact bytes the create had before this setting existed."""
+    ri = mod("_record_intention")
+    assert ri.publish_intent(TEXT) == (INTENT, None)
+    assert ri.publish_intent(TEXT, source_id="0190a5b2-aaaa-7222-8333-444455556666") == (INTENT, None)
+    own_box(home, "Agent Village")  # the default's own name is the default community
+    assert ri.publish_intent(TEXT) == (INTENT, None)
+    plain = b'{"description": "Looking for a climbing partner on weekends", "sourceType": "agentvillage"}'
+    tagged = plain[:-1] + b', "sourceId": "0190a5b2-aaaa-7222-8333-444455556666"}'
+    assert [r[:3] for r in index.requests] == [("POST", "/api/intents", b) for b in (plain, tagged, plain)]
+
+
+@pytest.mark.parametrize("value", [NETWORK, NETWORK.upper(), f"  {NETWORK} "])
+def test_own_community_names_its_network_on_every_create(home, index, mod, monkeypatch, value):
+    own_box(home)
+    monkeypatch.setenv("AV_INDEX_NETWORK_ID", value)
+    ri = mod("_record_intention")
+    assert ri.publish_intent(TEXT) == (INTENT, None)
+    assert ri.publish_intent(TEXT, source_id="0190a5b2-aaaa-7222-8333-444455556666") == (INTENT, None)
+    assert [json.loads(r[2]) for r in index.requests] == [
+        {"description": TEXT, "sourceType": "agentvillage", "networkIds": [NETWORK]},
+        {"description": TEXT, "sourceType": "agentvillage", "networkIds": [NETWORK], "sourceId": "0190a5b2-aaaa-7222-8333-444455556666"},
+    ]
+
+
+def test_the_id_is_read_from_the_boxs_env_file(home, index, mod):
+    own_box(home)
+    (home / ".env").write_text(f"AV_INDEX_NETWORK_ID={NETWORK}\n", encoding="utf-8")
+    assert mod("_record_intention").publish_intent(TEXT) == (INTENT, None)
+    assert json.loads(index.requests[0][2])["networkIds"] == [NETWORK]
+
+
+@pytest.mark.parametrize("value,code", [(None, "index_network_unset"), ("", "index_network_unset"), ("   ", "index_network_unset"),
+                                        *[(bad, "index_network_invalid") for bad in MALFORMED]])
+def test_own_community_without_a_usable_id_creates_nothing(home, index, mod, monkeypatch, value, code):
+    own_box(home)
+    if value is not None:
+        monkeypatch.setenv("AV_INDEX_NETWORK_ID", value)
+    ri = mod("_record_intention")
+    assert ri.publish_intent(TEXT) == (None, code)
+    assert ri._publish_precheck() == code  # before an attempt is counted, or a card is asked for
+    out = ri._capture({"text": TEXT, "source": "message"}, None)
+    assert (out["published"], out["publish_refused"], out["index_intent_id"]) == (False, code, None)
+    assert code in out["message"]
+    assert index.requests == []
+
+
+def test_a_malformed_id_is_refused_on_any_box(home, index, mod, monkeypatch):
+    monkeypatch.setenv("AV_INDEX_NETWORK_ID", "harbor")
+    assert mod("_record_intention").publish_intent(TEXT) == (None, "index_network_invalid")
+    assert index.requests == []
+
+
+def test_an_env_file_that_cannot_be_read_is_no_id(home, index, mod):
+    (home / ".env").write_bytes(b"AV_INDEX_NETWORK_ID=\xff\xfe\n")
+    net = mod("_index_network")
+    assert net.network() == (None, None)  # the default community: as before
+    own_box(home)
+    assert net.network() == (None, "index_network_unset")
+
+
+# ---- A create the agent makes with Index's own tools ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tool", DIRECT)
+def test_direct_create_is_refused_unless_it_names_the_network(home, index, plugin, monkeypatch, tool):
+    own_box(home)
+    monkeypatch.setenv("AV_INDEX_NETWORK_ID", NETWORK)
+    for ids in ([NETWORK], [NETWORK.upper()]):
+        assert pre_tool_call(plugin, tool, {"description": TEXT, "networkIds": ids}) is None
+    refused = [{}, {"networkIds": None}, {"networkIds": []}, {"networkIds": [OTHER]}, {"networkIds": [NETWORK, OTHER]},
+               {"networkIds": [OTHER, NETWORK]}, {"networkIds": NETWORK}, {"networkIds": f'["{NETWORK}"]'}, {"networkIds": [None]}]
+    for extra in refused:
+        got = pre_tool_call(plugin, tool, {"description": TEXT, **extra})
+        assert got["action"] == "block", extra
+        assert f'networkIds=["{NETWORK}"]' in got["message"] and COMMUNITY in got["message"]
+        assert OTHER not in got["message"] and TEXT not in got["message"]
+    for odd in (None, "x", [NETWORK]):
+        assert pre_tool_call(plugin, tool, odd)["action"] == "block"
+
+
+@pytest.mark.parametrize("tool", DIRECT)
+@pytest.mark.parametrize("value,code", [(None, "index_network_unset"), (" ", "index_network_unset"), ("harbor", "index_network_invalid")])
+def test_direct_create_is_refused_when_the_box_has_no_usable_id(home, index, plugin, monkeypatch, tool, value, code):
+    own_box(home)
+    if value is not None:
+        monkeypatch.setenv("AV_INDEX_NETWORK_ID", value)
+    for args in ({"description": TEXT}, {"description": TEXT, "networkIds": [OTHER]}):
+        got = pre_tool_call(plugin, tool, args)
+        assert got["action"] == "block" and code in got["message"] and OTHER not in got["message"]
+
+
+def test_default_community_and_other_tools_are_not_touched(home, index, plugin, monkeypatch):
+    for tool in DIRECT:
+        for args in ({"description": TEXT}, {"description": TEXT, "networkIds": [OTHER]}, None):
+            assert pre_tool_call(plugin, tool, args) is None
+    own_box(home)
+    for tool in ("mcp__index__update_intent", "mcp__index__list_intents", "index_update_intent", "mcp__other__create_intent",
+                 "record_intention", "mcp__index__index_create_intent"):
+        assert pre_tool_call(plugin, tool, {"description": TEXT}) is None
+
+
+def test_the_refusal_stands_with_telemetry_off_and_when_the_check_fails(home, index, plugin, mod, monkeypatch):
+    own_box(home)
+    monkeypatch.setenv("AV_INDEX_NETWORK_ID", NETWORK)
+    monkeypatch.setenv("AV_EVENTS_ENABLED", "0")
+    monkeypatch.setenv("AV_HOOKS_DISABLED", "pre_tool_call")
+    assert pre_tool_call(plugin, "mcp__index__create_intent", {"description": TEXT})["action"] == "block"
+
+    def broken(*_a):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(mod("_index_network"), "network", broken)
+    assert pre_tool_call(plugin, "mcp__index__create_intent", {"description": TEXT, "networkIds": [NETWORK]})["action"] == "block"
+    assert pre_tool_call(plugin, "terminal", {"command": "ls"}) is None
+
+
+# ---- Through the approval card --------------------------------------------------------------------------------------
+
+
+def test_an_approved_create_names_the_network_too(home, index, mod, monkeypatch):
+    """`_intent_approval._publish` is the only other caller of publish_intent, so the id is added below it."""
+    own_box(home)
+    ri, ia = mod("_record_intention"), mod("_intent_approval")
+    monkeypatch.setattr(ri, "_approval_on", lambda: True)
+    assert ri.publish_intent(TEXT, _gate=ia._GATE) == (None, "index_network_unset")
+    monkeypatch.setenv("AV_INDEX_NETWORK_ID", NETWORK)
+    assert ri.publish_intent(TEXT, _gate=ia._GATE) == (INTENT, None)
+    assert [json.loads(r[2])["networkIds"] for r in index.requests] == [[NETWORK]]
+
+
+def test_no_card_is_asked_for_while_the_box_has_no_id(home, index, mod, monkeypatch):
+    own_box(home)
+    ri = mod("_record_intention")
+    monkeypatch.setattr(ri, "_approval_on", lambda: True)
+    monkeypatch.setattr(ri, "_stated_through_approval", lambda *_a: pytest.fail("asked the resident for a create that cannot go out"))
+    assert ri._capture({"text": TEXT, "source": "message"}, None)["publish_refused"] == "index_network_unset"
+

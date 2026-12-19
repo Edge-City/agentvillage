@@ -1,0 +1,206 @@
+import { allowPostVillageFixture } from "./post-village-fixtures";
+/**
+ * AV_INDEX_NETWORK_ID, the Index network a box's new intents are created in: the direct create (index-mcp.ts
+ * createIntentDirect) and the welcome that makes it. Index shares an intent in every network its owner belongs to when
+ * a create names none, so a box given a community of its own names that community's network or creates nothing. A box
+ * of the default community sends what it sent before, byte for byte. The plugin's own create and the agent's direct
+ * tool calls: plugins/av-events/tests/test_index_network.py.
+ *
+ *   bun test skills/index-network/scripts/tests/index-network-id.test.ts
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
+
+import { type IndexMcpTarget, createIntentDirect, indexNetwork } from "../index-mcp";
+import { DRY_RUN_FLAG, RESEED_FLAG, SELECTED_HEADING, WELCOME_SEED_FILE, main, welcomeRun } from "../welcome";
+import { FAKE_API_KEY, FAKE_MCP_URL, createdReply, indexMcpFake } from "./index-mcp-fake";
+
+const REPO = join(import.meta.dir, "..", "..", "..", "..");
+const NETWORK = "3f1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+const OTHER = "7b8c9d0e-1f2a-4b3c-9d4e-5f6a7b8c9d0e";
+const LINES = ["Looking for people building agent memory", "Hiring a founding engineer who loves Rust"];
+const MALFORMED = ["harbor", NETWORK.slice(1), `${NETWORK}0`, `${NETWORK},${OTHER}`, `["${NETWORK}"]`, NETWORK.replaceAll("-", "")];
+const VARS = ["INDEX_API_KEY", "INDEX_MCP_URL", "INDEX_API_URL", "HERMES_HOME", "AV_WELCOME_SEED_MODE", "AV_SEED_TRAILER_V2", "AV_WELCOME_SEED_TAG",
+  "AV_CONNECTIONS_URL", "AV_INDEX_NETWORK_ID"];
+const saved: Record<string, string | undefined> = {};
+let home: string;
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "av-index-network-"));
+  allowPostVillageFixture(home, "welcome_seed");
+  for (const key of VARS) {
+    saved[key] = process.env[key];
+    delete process.env[key];
+  }
+  process.env.HERMES_HOME = home;
+  process.env.INDEX_API_KEY = FAKE_API_KEY;
+  process.env.INDEX_MCP_URL = FAKE_MCP_URL;
+  process.env.AV_SEED_TRAILER_V2 = "1";
+  writeFileSync(join(home, "USER.md"), ["# Participant profile", "", SELECTED_HEADING, ...LINES.map((l) => `- [meet] ${l}`), ""].join("\n"));
+});
+afterEach(() => {
+  rmSync(home, { recursive: true, force: true });
+  for (const key of VARS) {
+    if (saved[key] === undefined) delete process.env[key];
+    else process.env[key] = saved[key];
+  }
+});
+
+/** The box as an install with `--community-name=<name>` records it. */
+function community(name: string): void {
+  mkdirSync(join(home, "av-events"), { recursive: true });
+  writeFileSync(join(home, "av-events", "install-status.json"), JSON.stringify({ version: 1, community_name: name }));
+}
+const own = () => community("Harbor Commons");
+
+/** A fake Index whose creates land, and the raw body of each create. */
+function index() {
+  const rows: Array<{ id: string; summary: string; status: string }> = [];
+  const bodies: string[] = [];
+  const fake = indexMcpFake({
+    tools: { list_intents: () => `Your signals:\n\n${JSON.stringify({ success: true, intents: rows, pagination: { limit: 20, offset: 0, count: rows.length } })}` },
+    create: (body, n) => {
+      const id = `dddddddd-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
+      rows.push({ id, summary: String(body.description), status: "active" });
+      return createdReply(id);
+    },
+  });
+  const fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith("/api/intents")) bodies.push(String(init?.body));
+    return fake.fetch(url, init);
+  }) as typeof globalThis.fetch;
+  return { fetch, bodies };
+}
+const target = (fetch: typeof globalThis.fetch): IndexMcpTarget => ({ apiKey: FAKE_API_KEY, mcpUrl: FAKE_MCP_URL, fetch, timeoutMs: 200 });
+async function welcome(i: ReturnType<typeof index>, argv: string[]): Promise<Record<string, unknown>> {
+  const err: string[] = [];
+  await main(["--home", home, ...argv], { stdout: () => {}, stderr: (s) => err.push(s) }, (a) => welcomeRun(a, { fetch: i.fetch, timeoutMs: 200 }));
+  return JSON.parse(err.join("").trim()) as Record<string, unknown>;
+}
+const files = () => (readdirSync(join(home), { recursive: true }) as string[]).filter((f) => /welcome-(seed|reseed)/.test(f));
+
+describe("indexNetwork: the box's setting", () => {
+  test("a UUID is the id, lower-cased; a community of its own without one, or any box with a malformed one, is refused", () => {
+    expect(indexNetwork(home)).toEqual({ id: null, code: null });
+    community("Agent Village");
+    expect(indexNetwork(home)).toEqual({ id: null, code: null });
+    own();
+    for (const blank of [undefined, "", "   "]) {
+      if (blank === undefined) delete process.env.AV_INDEX_NETWORK_ID;
+      else process.env.AV_INDEX_NETWORK_ID = blank;
+      expect(indexNetwork(home)).toEqual({ id: null, code: "index_network_unset" });
+    }
+    for (const bad of MALFORMED) {
+      process.env.AV_INDEX_NETWORK_ID = bad;
+      own();
+      expect({ bad, got: indexNetwork(home) }).toEqual({ bad, got: { id: null, code: "index_network_invalid" } });
+      community("Agent Village");
+      expect({ bad, got: indexNetwork(home) }).toEqual({ bad, got: { id: null, code: "index_network_invalid" } });
+    }
+    process.env.AV_INDEX_NETWORK_ID = ` ${NETWORK.toUpperCase()} `;
+    expect(indexNetwork(home)).toEqual({ id: NETWORK, code: null });
+    delete process.env.AV_INDEX_NETWORK_ID;
+    writeFileSync(join(home, ".env"), `AV_INDEX_NETWORK_ID=${NETWORK}\n`);
+    expect(indexNetwork(home)).toEqual({ id: NETWORK, code: null });
+  });
+});
+
+describe("createIntentDirect", () => {
+  test("the default community: the same bytes as before the setting existed", async () => {
+    const i = index();
+    await createIntentDirect(target(i.fetch), LINES[0]!);
+    await createIntentDirect(target(i.fetch), LINES[0]!, "ec000000-b128-4220-86be-c9ef8ccf0cdc");
+    expect(i.bodies).toEqual([
+      `{"description":"${LINES[0]}","sourceType":"agentvillage"}`,
+      `{"description":"${LINES[0]}","sourceType":"agentvillage","sourceId":"ec000000-b128-4220-86be-c9ef8ccf0cdc"}`,
+    ]);
+  });
+
+  test("a community of its own: every create names its network", async () => {
+    own();
+    process.env.AV_INDEX_NETWORK_ID = NETWORK;
+    const i = index();
+    expect(await createIntentDirect(target(i.fetch), LINES[0]!)).toMatchObject({ ok: true });
+    expect(await createIntentDirect(target(i.fetch), LINES[0]!, "ec000000-b128-4220-86be-c9ef8ccf0cdc")).toMatchObject({ ok: true });
+    expect(i.bodies.map((b) => (JSON.parse(b) as { networkIds?: unknown }).networkIds)).toEqual([[NETWORK], [NETWORK]]);
+  });
+
+  test("a community of its own with no usable id: nothing is sent, and the answer says why", async () => {
+    own();
+    const i = index();
+    for (const [value, code] of [[undefined, "index_network_unset"], ["", "index_network_unset"], ...MALFORMED.map((m) => [m, "index_network_invalid"])] as Array<[string | undefined, string]>) {
+      if (value === undefined) delete process.env.AV_INDEX_NETWORK_ID;
+      else process.env.AV_INDEX_NETWORK_ID = value;
+      expect(await createIntentDirect(target(i.fetch), LINES[0]!)).toEqual({ ok: false, status: 0, refusal: null, badNetwork: code as "index_network_unset" });
+    }
+    expect(i.bodies).toEqual([]);
+  });
+
+  test("the box's home may be given instead of $HERMES_HOME", async () => {
+    own();
+    process.env.HERMES_HOME = join(home, "elsewhere");
+    const i = index();
+    expect(await createIntentDirect({ ...target(i.fetch), home }, LINES[0]!)).toMatchObject({ badNetwork: "index_network_unset" });
+    expect(i.bodies).toEqual([]);
+  });
+});
+
+describe("the welcome's first intents", () => {
+  test("named with the box's network, on the first welcome and on a --reseed", async () => {
+    own();
+    process.env.AV_INDEX_NETWORK_ID = NETWORK;
+    delete process.env.HERMES_HOME; // the welcome is told its home
+    const i = index();
+    expect(await welcome(i, ["--draft"])).toMatchObject({ intents_seeded: 2, seed_failed: 0 });
+    expect(i.bodies.map((b) => JSON.parse(b))).toEqual(LINES.map((description) => ({ description, sourceType: "agentvillage", networkIds: [NETWORK] })));
+  });
+
+  test("no usable id: nothing is created, the trailer carries the code, and the one seed is not spent", async () => {
+    own();
+    delete process.env.HERMES_HOME;
+    for (const [value, code] of [["", "index_network_unset"], ["harbor", "index_network_invalid"]] as const) {
+      process.env.AV_INDEX_NETWORK_ID = value;
+      const i = index();
+      expect(await welcome(i, ["--draft"])).toMatchObject({ intents_seeded: 0, seed_failed: 0, seed_codes: [code] });
+      expect(i.bodies).toEqual([]);
+      expect(existsSync(join(home, WELCOME_SEED_FILE))).toBe(false);
+    }
+    // Once the box is told its network, the same seed runs.
+    process.env.AV_INDEX_NETWORK_ID = NETWORK;
+    const later = index();
+    expect(await welcome(later, ["--draft"])).toMatchObject({ intents_seeded: 2 });
+    expect(later.bodies).toHaveLength(2);
+  });
+
+  test("--reseed and --reseed --dry-run say the code and leave no marker", async () => {
+    own();
+    mkdirSync(join(home, "memory"), { recursive: true });
+    writeFileSync(join(home, WELCOME_SEED_FILE), `${JSON.stringify({ seededAt: "2026-12-01T00:00:00Z", selected: 2, created: 0, failed: 2, done: true })}\n`);
+    for (const argv of [[RESEED_FLAG], [RESEED_FLAG, DRY_RUN_FLAG]]) {
+      const i = index();
+      expect(await welcome(i, argv)).toMatchObject({ intents_seeded: 0, seed_failed: 0, seed_codes: ["index_network_unset"] });
+      expect(i.bodies).toEqual([]);
+      expect(files()).toEqual([WELCOME_SEED_FILE]);
+    }
+  });
+});
+
+test("the overlay's code makes a create in two places, and both name the network", () => {
+  // Every code file that could send one: Index's create path, or a call of its create_intent tool. A new place is red
+  // here until it goes through indexNetwork / _index_network.network too.
+  const CREATE = /["'`][^"'`\n]*\/api\/intents["'`]|["'`]\/intents["'`]|callIndexTool\([^)]*["'`]create_intent|["'`]name["'`]?\s*:\s*["'`](?:mcp__index__|index_)?create_intent["'`]/;
+  const hits: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      if (["node_modules", ".git", ".test-deps", "tests", "fixtures", "docs"].includes(name)) continue;
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) walk(path);
+      else if (/\.(ts|tsx|js|cjs|mjs|py|sh)$/.test(name) && CREATE.test(readFileSync(path, "utf8").replace(/^\s*(?:\*|\/\/|#).*$/gm, ""))) hits.push(relative(REPO, path));
+    }
+  };
+  walk(REPO);
+  expect(hits.sort()).toEqual(["plugins/av-events/_record_intention.py", "skills/index-network/scripts/index-mcp.ts"]);
+  expect(readFileSync(join(REPO, "plugins/av-events/_record_intention.py"), "utf8")).toContain("network_id, code = _index_network.network()");
+});
