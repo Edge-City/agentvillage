@@ -14,7 +14,8 @@ import sys
 import pytest
 
 COMMUNITY = "Harbor Commons"
-LANDING = "the Research participation panel on the Harbor Commons landing page"
+#: Another community's consent answers name only its app, never a page that may not exist there.
+LANDING = "the Harbor Commons app"
 TODAY_LANDING = "the Research participation panel on the Agent Village landing page"
 
 
@@ -107,8 +108,30 @@ def test_consent_names_the_communitys_landing_page(home, consent):
     assert declined.count(LANDING) == 2 and "Agent Village" not in declined
     withdrawn = consent.consent_sentence({"state": "withdrawn", "research": False, "withdrawn_at": "2026-09-01T00:00:00Z"})
     assert withdrawn.endswith(f"To opt back in, use {LANDING}.")
-    assert consent.consent_sentence(None, community="海辺工業大学").endswith(
-        "the Research participation panel on the 海辺工業大学 landing page.")
+    assert consent.consent_sentence(None, community="海辺工業大学").endswith("use the 海辺工業大学 app.")
+    # A re-grant the withdrawal's margin closed: no panel to turn off and on, only the app.
+    margin = {"state": "withdrawn", "research": False, "withdrawn_at": "2026-09-01T00:00:00Z",
+              "accepted_at": "2026-09-02T00:00:00Z"}
+    assert consent.consent_sentence(margin).endswith(f"To opt back in, use {LANDING}.")
+    margin_pending = {**margin, "withdrawal_pending_until": "2026-10-05T00:00:00Z"}
+    assert consent.consent_sentence(margin_pending).endswith(f"unless you opt back in from {LANDING}.")
+    # Could not check: the choice is made in the app, never in chat.
+    unavailable = consent.consent_sentence(consent.ConsentUnavailable("timeout"))
+    assert unavailable == ("I could not check your research status right now. The choice is made in the "
+                           f"{COMMUNITY} app, never in chat.")
+    for answer in (none, granted, declined, withdrawn, unavailable, consent.consent_sentence(margin),
+                   consent.consent_sentence(margin_pending)):
+        assert "Research participation panel" not in answer and "landing page" not in answer
+
+
+def test_the_default_communitys_own_name_keeps_todays_consent_words(home, consent):
+    write_status(home, community_name="Agent Village")
+    assert consent.consent_sentence(None) == consent.SENTENCE_NONE
+    assert consent.consent_sentence(consent.ConsentUnavailable("timeout")) == consent.SENTENCE_UNAVAILABLE
+    margin = {"state": "withdrawn", "research": False, "withdrawn_at": "2026-09-01T00:00:00Z",
+              "accepted_at": "2026-09-02T00:00:00Z"}
+    assert consent.consent_sentence(margin).endswith("turn the Research participation panel off and on again.")
+    assert consent.tool_description("Agent Village") == consent.TOOL_DESCRIPTION
 
 
 class ToolCtx:
@@ -129,7 +152,8 @@ def test_consent_tool_description_names_the_landing_page_and_keeps_the_research(
     assert consent.register_consent_tool(ctx)
     description = ctx.tools["consent_status"]["schema"]["description"]
     assert ctx.tools["consent_status"]["description"] == description
-    assert f"Research participation panel on the {COMMUNITY} landing page, never in chat." in description
+    assert description.endswith(f"Read-only: consent is changed only in the {COMMUNITY} app, never in chat.")
+    assert "Research participation panel" not in description
     # The research programme keeps its name.
     assert "is in the Agent Village research" in description
     assert consent.TOOL_DESCRIPTION.count("Agent Village") == 2
@@ -173,7 +197,8 @@ def test_not_in_the_research_names_the_landing_page_and_keeps_the_research(home,
     assert today == share_vote.REFUSALS["not_available_no_consent"]
     write_status(home, community_name=COMMUNITY)
     named = share_vote._refuse("not_available_no_consent")["message"]
-    assert named.endswith(f"on the {COMMUNITY} landing page.")
+    assert named.endswith(f"They can change that in the {COMMUNITY} app.")
+    assert "landing page" not in named and "Research participation panel" not in named
     assert "the resident is not in the Agent Village research" in named
     assert named.count("Agent Village") == 1
     # Every other refusal is as it was.

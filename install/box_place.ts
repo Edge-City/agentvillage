@@ -5,6 +5,10 @@
  * (skills/agent-profile/scripts/box-community.ts); the installer records the names for it in
  * `av-events/install-status.json` (install_status.ts recordBoxNamesStatus).
  *
+ * A community name other than the default's (ownCommunity) also stages the template workspace/community/context.md in
+ * place of the default community's context, and not that community's own skill (ownCommunityPhrases,
+ * install/paths.ts DEFAULT_COMMUNITY_SKILLS).
+ *
  * Each flag is optional and independent. Absent: today's words. The supported form is one argument,
  * `--community-name=<value>` (the split form `--community-name <value>` is read too, as every flag of this installer
  * is). A value the check refuses (box-community.ts nameProblem: a value starting with `-` among them, in either form)
@@ -54,6 +58,16 @@ export function boxNamesFromArgs(): BoxNames {
 }
 
 export const boxNameInvalidLine = (e: BoxNameInvalid): string => `agentvillage-install: ${e.field}_invalid=${e.problem}`;
+
+/**
+ * Whether the box was given a community of its own: `--community-name` with a name other than the default's
+ * (DEFAULT_COMMUNITY_NAME, the community today's words describe). Only then does a box leave out the default
+ * community's context and skill (ownCommunityPhrases, install/paths.ts DEFAULT_COMMUNITY_SKILLS). No name, or the
+ * default's own: as before.
+ */
+export function ownCommunity(community: string | null): boolean {
+  return community !== null && community !== DEFAULT_COMMUNITY_NAME;
+}
 
 /**
  * `--no-telegram`: the box offers no Telegram, so the staged files leave out the words that send the resident to the
@@ -106,7 +120,8 @@ export const AGENTS_PHRASES: ReadonlyArray<(c: string, a: string) => string> = [
 /**
  * A place the staged AGENTS.md names the app the resident uses as "the Edge City app": for a box given a community
  * name it is that community's app. Replaced only then (today's words do not come from the default names). The same
- * three words in the name gate's quoted example of a product name ("Edge City India", "the Edge City app") stay.
+ * three words in the name gate's quoted example of a product name ("Edge City India", "the Edge City app") stay (a box
+ * given a community of its own leaves that example out, ownCommunityPhrases).
  */
 export const AGENTS_APP_PHRASES: ReadonlyArray<Phrase & { uses: "community" }> = [
   {
@@ -119,13 +134,15 @@ export const AGENTS_APP_PHRASES: ReadonlyArray<Phrase & { uses: "community" }> =
 export const AGENTS_MOSAIC_LINE = "- **Mosaic** — ";
 
 /**
- * `text` (the workspace AGENTS.md) for this box: each AGENTS_PHRASES phrase with the box's names, and, when the
+ * `text` (the workspace AGENTS.md) for this box: each AGENTS_PHRASES phrase with the box's names, for a community of
+ * its own the template's context in place of the default community's (ownCommunityPhrases), and, when the
  * community has no EdgeOS features, without the Mosaic line. With no names and the features on: `text` unchanged.
  */
 export function placeAgentsMd(text: string, names: BoxNames, featuresOff: boolean): string {
   let out = placePhrases(text, [
     ...AGENTS_PHRASES.map((phrase) => ({ today: phrase(DEFAULT_COMMUNITY_NAME, DEFAULT_AGENT_NAME), placed: phrase })),
     ...AGENTS_APP_PHRASES,
+    ...(ownCommunity(names.community) ? ownCommunityPhrases()[AGENTS_KEY]! : []),
   ], names);
   if (featuresOff) out = out.split("\n").filter((line) => !line.startsWith(AGENTS_MOSAIC_LINE)).join("\n");
   return out;
@@ -145,13 +162,14 @@ export interface StagedPhrase extends Phrase {
    * `placed` is a rephrase that does not give `today` back for today's names (an article or a possessive that would
    * not fit an arbitrary name, or a line break that moves): the phrase is replaced only when the install was given the
    * name it uses. "no-telegram": `placed` is `today` with words left out, none added, replaced only on a box staged
-   * without Telegram (BoxNames.noTelegram).
+   * without Telegram (BoxNames.noTelegram). "own-community": replaced only on a box given a community of its own
+   * (ownCommunity), never for the default's own name.
    */
   uses?: PhraseUse;
 }
 
 /** When a phrase is replaced (StagedPhrase.uses). */
-export type PhraseUse = "community" | "agent" | "no-telegram";
+export type PhraseUse = "community" | "agent" | "no-telegram" | "own-community";
 
 /** Nothing to place: no names given and Telegram not staged out. Every file is then copied as before. */
 const nothingToPlace = (names: BoxNames): boolean => names.community === null && names.agent === null && names.noTelegram !== true;
@@ -160,7 +178,8 @@ const nothingToPlace = (names: BoxNames): boolean => names.community === null &&
  * `text` with each phrase's `today` replaced by `placed` for the box's names, in one pass, so a name written in is never
  * read again as another phrase. A name the install was not given is today's ("Agent Village", "Edge"); a rephrased
  * phrase (`uses`) is left as shipped unless its name was given; a "no-telegram" phrase only on a box staged without
- * Telegram. With no names and Telegram not staged out: `text` unchanged.
+ * Telegram; an "own-community" phrase only on a box given a community of its own. With no names and Telegram not
+ * staged out: `text` unchanged.
  */
 export function placePhrases(text: string, phrases: ReadonlyArray<Phrase & { uses?: PhraseUse }>, names: BoxNames): string {
   if (nothingToPlace(names)) return text;
@@ -169,7 +188,9 @@ export function placePhrases(text: string, phrases: ReadonlyArray<Phrase & { use
   const agent = names.agent ?? DEFAULT_AGENT_NAME;
   const live = phrases.filter((p) => p.uses === "no-telegram"
     ? names.noTelegram === true
-    : named && (p.uses === undefined || names[p.uses] !== null));
+    : p.uses === "own-community"
+      ? ownCommunity(names.community)
+      : named && (p.uses === undefined || names[p.uses] !== null));
   if (live.length === 0) return text;
   const today = live.map((p) => p.today);
   const any = new RegExp(today.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
@@ -289,16 +310,123 @@ export const NO_TELEGRAM_PHRASES: Readonly<Record<string, ReadonlyArray<StagedPh
   ],
 };
 
-/** This checkout's root: STAGED_PHRASES and NO_TELEGRAM_PHRASES keys are paths under it. */
+/** This checkout's root: STAGED_PHRASES, NO_TELEGRAM_PHRASES and ownCommunityPhrases keys are paths under it. */
 const CHECKOUT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-/** The phrases of the file at `source` (an absolute path in this checkout), or undefined when it has none. */
-export function stagedPhrasesFor(source: string): ReadonlyArray<StagedPhrase> | undefined {
+const AGENTS_KEY = "workspace/AGENTS.md";
+
+/**
+ * The words a box given a community of its own is staged with in place of the default community's context, one
+ * template in the repo so they can be read and replaced in one place: `{{COMMUNITY}}` is the community's name, and
+ * each part starts at its marker line. The template is read only for such a box; a box given no community name never
+ * reads it.
+ */
+export const COMMUNITY_CONTEXT_TEMPLATE = join(CHECKOUT, "workspace", "community", "context.md");
+export const COMMUNITY_SLOT = "{{COMMUNITY}}";
+export const COMMUNITY_CONTEXT_MARKERS = {
+  agents: "<!-- AGENTS.md: the body of \"## Community context\" -->",
+  soul: "<!-- SOUL.md: after \"their personal agent in *<community>*.\" -->",
+} as const;
+
+/** The template's two parts with `community` written in; throws when the template is not the two marked parts. */
+export function communityContextWords(
+  community: string, template: string = readFileSync(COMMUNITY_CONTEXT_TEMPLATE, "utf8"),
+): { agents: string; soul: string } {
+  const at = (marker: string): number => {
+    const first = template.indexOf(`\n${marker}\n`);
+    if (first < 0 || template.indexOf(`\n${marker}\n`, first + 1) >= 0) throw new Error(`community context template: ${marker} must occur once`);
+    return first;
+  };
+  const agentsAt = at(COMMUNITY_CONTEXT_MARKERS.agents);
+  const soulAt = at(COMMUNITY_CONTEXT_MARKERS.soul);
+  if (soulAt < agentsAt) throw new Error("community context template: the AGENTS.md part comes first");
+  const agents = template.slice(agentsAt + COMMUNITY_CONTEXT_MARKERS.agents.length + 2, soulAt).trim();
+  const soul = template.slice(soulAt + COMMUNITY_CONTEXT_MARKERS.soul.length + 2).trim();
+  for (const [part, text] of [["AGENTS.md", agents], ["SOUL.md", soul]] as const) {
+    if (!text.includes(COMMUNITY_SLOT)) throw new Error(`community context template: the ${part} part names no ${COMMUNITY_SLOT}`);
+    if (text.includes("<!--") || text.replaceAll(COMMUNITY_SLOT, "").includes("{{")) {
+      throw new Error(`community context template: the ${part} part holds a comment or another slot`);
+    }
+  }
+  if (soul.includes("\n")) throw new Error("community context template: the SOUL.md part is one line");
+  const fill = (text: string): string => text.split(COMMUNITY_SLOT).join(community);
+  return { agents: fill(agents), soul: fill(soul) };
+}
+
+/** The body of the shipped AGENTS.md's "## Community context" section: the default community's context. */
+function defaultCommunityContext(): string {
+  const text = readFileSync(join(CHECKOUT, AGENTS_KEY), "utf8");
+  const head = "\n## Community context\n\n";
+  const start = text.indexOf(head);
+  const end = text.indexOf("\n\n## ", start + head.length);
+  if (start < 0 || end < 0) throw new Error("workspace/AGENTS.md has no Community context section");
+  return text.slice(start + head.length, end);
+}
+
+let ownPhrases: Readonly<Record<string, ReadonlyArray<StagedPhrase & { uses: "own-community" }>>> | undefined;
+
+/**
+ * Keyed by file: on a box given a community of its own (ownCommunity), each place a staged standing instruction
+ * describes the default community (its event in India, its dates, its god agent ODIN, its `edge-india` skill, which
+ * such a box does not stage) as one exact phrase of the shipped file: the context itself replaced by the template's
+ * words (communityContextWords), the rest left out (`placed` is `today` with words removed and none added) or, for
+ * the app's pages, named for the community. Built on first use, so a box given no community name reads neither the
+ * template nor anything else here. box_community_context.test.ts and box_community_words.test.ts hold each phrase.
+ */
+export function ownCommunityPhrases(): Readonly<Record<string, ReadonlyArray<StagedPhrase & { uses: "own-community" }>>> {
+  ownPhrases ??= {
+    [AGENTS_KEY]: [
+      { line: 34, uses: "own-community", today: defaultCommunityContext(), placed: (c) => communityContextWords(c).agents },
+      {
+        line: 15, uses: "own-community", placed: () => "",
+        today: "**ODIN:** questions about the village constitution, its rules or what ODIN thinks, or \"ask ODIN\": call "
+          + "`ask_odin` (if it is not in your tool list, find it with `tool_search` (\"ask_odin\")); relay ODIN's reply exactly "
+          + "as the tool says.\n\n",
+      },
+      // The research choice: where it is made, without naming a page another community may not have.
+      {
+        line: 26, uses: "own-community", placed: (c) => `Changes happen only in the ${c} app, never in chat.`,
+        today: "Changes happen only on the Research participation panel on the Agent Village landing page, never in chat.",
+      },
+      { line: 50, uses: "own-community", today: " (\"Edge City India\", \"the Edge City app\")", placed: () => "" },
+      { line: 81, uses: "own-community", today: ", then the website copy in `edge-india`", placed: () => "" },
+      {
+        line: 82, uses: "own-community", placed: () => "",
+        today: "; ODIN (`ask_odin`) also searches the whole village and can name people, so ask it when yours finds nothing",
+      },
+      {
+        line: 85, uses: "own-community", placed: () => "",
+        today: "- **`edge-india`** (`skills/edge-india/SKILL.md`, skill name `edge-india-2026`) — that local copy "
+          + "(`knowledge/edge-india/`, start at `index.md`), checked by the `Edge — knowledge sync` job, searched and read "
+          + "with the skill's `refs.ts`: historical India guidance, not current availability. A recent sync does not make "
+          + "its event dates current.\n",
+      },
+    ],
+    "workspace/SOUL.md": [
+      {
+        line: 11, uses: "own-community", placed: (c) => communityContextWords(c).soul,
+        today: "Edge City India ran October 11 to November 1, 2026 and has ended; speak of it as history, never current availability.",
+      },
+      {
+        line: 43, uses: "own-community", placed: () => "wants now. Never carry plans forward",
+        today: "wants now, after the event. Never carry India or earlier-village plans forward",
+      },
+      { line: 56, uses: "own-community", today: "open the Edge City pages", placed: (c) => `open the ${c} pages` },
+    ],
+  };
+  return ownPhrases;
+}
+
+/**
+ * The phrases of the file at `source` (an absolute path in this checkout), or undefined when it has none. With
+ * `own` (a box given a community of its own, ownCommunity), the file's ownCommunityPhrases too.
+ */
+export function stagedPhrasesFor(source: string, own = false): ReadonlyArray<StagedPhrase> | undefined {
   const key = relative(CHECKOUT, source);
-  const named = STAGED_PHRASES[key];
-  const cut = NO_TELEGRAM_PHRASES[key];
-  if (cut === undefined) return named;
-  return named === undefined ? cut : [...named, ...cut];
+  const lists = [STAGED_PHRASES[key], NO_TELEGRAM_PHRASES[key], own && key !== AGENTS_KEY ? ownCommunityPhrases()[key] : undefined]
+    .filter((list): list is ReadonlyArray<StagedPhrase> => list !== undefined);
+  if (lists.length <= 1) return lists[0];
+  return lists.flat();
 }
 
 /**
@@ -308,7 +436,7 @@ export function stagedPhrasesFor(source: string): ReadonlyArray<StagedPhrase> | 
  * none of its live phrases: `copyRendered` exactly as before.
  */
 export function copyPlaced(source: string, target: string, app: AppUrl | null, names: BoxNames): void {
-  const phrases = nothingToPlace(names) ? undefined : stagedPhrasesFor(source);
+  const phrases = nothingToPlace(names) ? undefined : stagedPhrasesFor(source, ownCommunity(names.community));
   if (phrases === undefined) {
     copyRendered(source, target, app);
     return;

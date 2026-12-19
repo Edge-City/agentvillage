@@ -128,16 +128,18 @@ function presentOrDangling(path: string): boolean {
  * from `<targetSkillsRoot>/<name>/`, one log line per removal, and returns the
  * names removed. Idempotent: a name already gone is skipped silently. Only a
  * plain directory name directly under the root is acted on (a name with a path
- * separator or `..` is refused and logged), and a name still in
- * `EDGE_SKILL_NAMES` is never removed. Nothing else under the root is read or
- * touched, so Hermes's bundled skills and a resident's own stay.
+ * separator or `..` is refused and logged), and a name still in `staged`
+ * (the skills this box stages; by default `EDGE_SKILL_NAMES`) is never removed.
+ * Nothing else under the root is read or touched, so Hermes's bundled skills
+ * and a resident's own stay.
  */
 export function removeRetiredSkillDirs(
   targetSkillsRoot: string,
   names: readonly string[] = RETIRED_SKILL_DIRS,
   log: (line: string) => void = console.log,
+  staged: readonly string[] = EDGE_SKILL_NAMES,
 ): string[] {
-  const shipped = new Set<string>(EDGE_SKILL_NAMES);
+  const shipped = new Set<string>(staged);
   const removed: string[] = [];
   for (const name of names) {
     if (!isPlainDirName(name)) {

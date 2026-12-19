@@ -122,7 +122,7 @@ describe("AC #1: cron.wrap_response is false after the installer step", () => {
     const reconcile = readFileSync(join(import.meta.dir, "..", "reconcile_digest_crons.ts"), "utf8");
     const call = reconcile.indexOf("\nconfigureCronWrapResponse();\n");
     expect(call).toBeGreaterThan(0);
-    expect(call).toBeLessThan(reconcile.indexOf("reconcileDigestCronJobs(hermesExecEnv())"));
+    expect(call).toBeLessThan(reconcile.indexOf("reconcileDigestCronJobs(hermesExecEnv(), "));
   });
 });
 

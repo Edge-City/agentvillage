@@ -154,8 +154,9 @@ import { copySkillBundles, removeRetiredSkillDirs, removeSkillFiles } from "./sk
 import { INDEX_SKILL_ENTRY_FILES, skipIndexRun, withoutIndexSkillLine, withoutIndexWelcome } from "./skip_index";
 import { hermesBin, hermesExecEnv, hermesRunner } from "./hermes_cli";
 import {
-  EDGE_SKILL_NAMES,
+  DEFAULT_COMMUNITY_SKILLS,
   hermesHome,
+  skillNamesFor,
   skillsDir,
   targetWorkspace,
 } from "./paths";
@@ -168,7 +169,7 @@ import { cronFailedLine, recordSlashAccessStatus, slashAccessFailedLine, writeIn
 import { recordRelaySlashAccessStatus, relaySlashAccessFailedLine } from "./install_status";
 import { modelAllowFailedLine, recordModelAllowStatus } from "./install_status";
 import { recordBoxNamesStatus, recordIndexSkippedStatus, recordNoTelegramStatus, recordTelegramConflictPatchStatus } from "./install_status";
-import { type BoxNames, BoxNameInvalid, boxNameInvalidLine, boxNamesFromArgs, NO_NAMES, noTelegramStaging, placeAgentsMd } from "./box_place";
+import { type BoxNames, BoxNameInvalid, boxNameInvalidLine, boxNamesFromArgs, NO_NAMES, noTelegramStaging, ownCommunity, placeAgentsMd } from "./box_place";
 import { communityFeaturesOff } from "../skills/agent-profile/scripts/box-community";
 import {
   patchHermesTelegramConflict,
@@ -343,12 +344,17 @@ function copyPluginFiles(phase: "before-approval" | "after-approval"): void {
 function copySkillFiles(skipIndex = false, names: BoxNames = NO_NAMES): void {
   const targetSkillsRoot = skillsDir();
   removeRetiredSkillDirs(targetSkillsRoot);
+  // A community of its own (box_place.ts ownCommunity): not the default community's skills (paths.ts
+  // DEFAULT_COMMUNITY_SKILLS), and a copy an earlier install left goes. Otherwise every bundle, as before.
+  const own = ownCommunity(names.community);
+  const skills = skillNamesFor(own);
+  if (own) removeRetiredSkillDirs(targetSkillsRoot, DEFAULT_COMMUNITY_SKILLS, console.log, skills);
   // --skip-index (skip_index.ts): the Index skill's SKILL.md is not staged, and a copy an earlier install left goes.
   if (skipIndex) removeSkillFiles(targetSkillsRoot, INDEX_SKILL_ENTRY_FILES);
   // The box's names in the skill files that name the community or the agent (box_place.ts STAGED_PHRASES).
-  const copied = copySkillBundles(SOURCE_SKILLS, targetSkillsRoot, undefined, undefined, skipIndex ? INDEX_SKILL_ENTRY_FILES : [], names);
+  const copied = copySkillBundles(SOURCE_SKILLS, targetSkillsRoot, skills, undefined, skipIndex ? INDEX_SKILL_ENTRY_FILES : [], names);
   if (copied > 0) {
-    console.log(`→ staged ${copied} files into ${targetSkillsRoot}/{${EDGE_SKILL_NAMES.join(",")}}${skipIndex ? ` (--skip-index: not ${INDEX_SKILL_ENTRY_FILES.join(", ")})` : ""}`);
+    console.log(`→ staged ${copied} files into ${targetSkillsRoot}/{${skills.join(",")}}${skipIndex ? ` (--skip-index: not ${INDEX_SKILL_ENTRY_FILES.join(", ")})` : ""}`);
   }
 }
 
@@ -507,7 +513,8 @@ function main(): void {
   disableTelegramLinkPreviews();
   // The relay pilot: unset or empty, nothing is read or written here but an address the pilot wrote, taken out again.
   const telegramSendsPatch: TelegramSendsPatchStatus | null = applyTelegramRelayPilot(relayPilot);
-  configureVillageTimezone();
+  // A community of its own with no zone given: no default community's zone (config.ts configureVillageTimezone).
+  configureVillageTimezone(ownCommunity(names.community));
   configureCronScriptTimeout();
   configureCronWrapResponse();
   setContextFileMaxChars();
@@ -550,7 +557,7 @@ function main(): void {
   } else if (skipIndex) {
     console.log("→ index network: unconfigured (--skip-index); the Index skill is not listed and index-links is not enabled");
   } else {
-    cronFailures = installIndex();
+    cronFailures = installIndex(ownCommunity(names.community));
   }
   try {
     writeInstallStatus(hermesHome(), cronFailures);

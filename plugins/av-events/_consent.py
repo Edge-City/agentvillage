@@ -92,8 +92,16 @@ CONSENT_KEYS = (
 _STRING_KEYS = ("brief_version", "accepted_at", "withdrawn_at", "popup_id", "withdrawal_pending_until")
 _DATE_KEYS = ("accepted_at", "withdrawn_at", "withdrawal_pending_until")
 
+def own_community(community: str) -> bool:
+    """A community of its own: a name other than the default's (install/box_place.ts ownCommunity)."""
+    return community != _box_names.DEFAULT_COMMUNITY_NAME
+
+
 def panel_for(community: str) -> str:
-    """Where consent is changed, on the landing page of the app as this community knows it."""
+    """Where consent is changed: the default community's landing page panel; for a community of its own, only its
+    app, since a page of that name is not known to exist there (OWN_COMMUNITY_UNAVAILABLE, own_description)."""
+    if own_community(community):
+        return f"the {community} app"
     return f"the Research participation panel on the {community} landing page"
 
 
@@ -113,6 +121,13 @@ SENTENCE_UNAVAILABLE = (
     "on the landing page shows it."
 )
 
+
+def sentence_unavailable(community: str) -> str:
+    """The could-not-check sentence: today's, or for a community of its own where the choice is made."""
+    if own_community(community):
+        return f"I could not check your research status right now. The choice is made in the {community} app, never in chat."
+    return SENTENCE_UNAVAILABLE
+
 def tool_description(community: str) -> str:
     """The tool's description; "the Agent Village research" names the research programme and stays."""
     return (
@@ -120,8 +135,10 @@ def tool_description(community: str) -> str:
         "their data may be used for training, from the research consent record. Call this "
         "whenever they ask whether they are in the research or the training data, or about "
         "their research consent; answer only from what it returns and never guess. Takes no "
-        "arguments: call it with an empty object. Read-only: consent is changed only on the "
-        f"Research participation panel on the {community} landing page, never in chat."
+        "arguments: call it with an empty object. Read-only: consent is changed only "
+        + (f"in the {community} app" if own_community(community)
+           else f"on the Research participation panel on the {community} landing page")
+        + ", never in chat."
     )
 
 
@@ -238,13 +255,15 @@ def consent_sentence(status: ConsentResult, community: Optional[str] = None) -> 
     The panel is named on the community's landing page: `community`, else the
     name the installer recorded for this box (`_box_names`), else Agent Village.
     """
-    panel = panel_for(community if community is not None else _box_names.community_name())
+    name = community if community is not None else _box_names.community_name()
+    panel = panel_for(name)
+    unavailable = sentence_unavailable(name)
     if isinstance(status, ConsentUnavailable):
-        return SENTENCE_UNAVAILABLE
+        return unavailable
     if status is None:
         return _sentence_none(panel)
     if not isinstance(status, dict):
-        return SENTENCE_UNAVAILABLE
+        return unavailable
 
     state = status.get("state")
     research = status.get("research") is True
@@ -272,7 +291,7 @@ def consent_sentence(status: ConsentResult, community: Optional[str] = None) -> 
 
     if research:
         # `research` true outside `granted` contradicts the contract.
-        return SENTENCE_UNAVAILABLE
+        return unavailable
 
     if state == "declined":
         head = (
@@ -296,6 +315,9 @@ def consent_sentence(status: ConsentResult, community: Optional[str] = None) -> 
                 f"Your opt-in at {accepted} came too close to your withdrawal at {withdrawn} to count, "
                 f"so you are not in the research, {NO_TRAINING}."
             )
+            if own_community(name):
+                # No panel to name for a community of its own: only where the choice is made.
+                return f"{head} {_deletion(pending, panel)}" if pending else f"{head} To opt back in, use {panel}."
             if pending:
                 return (
                     f"{head} Your data is deleted on {pending} unless you opt back in: "
@@ -315,7 +337,7 @@ def consent_sentence(status: ConsentResult, community: Optional[str] = None) -> 
             f"out, or none was scheduled. To opt back in, use {panel}."
         )
 
-    return SENTENCE_UNAVAILABLE
+    return unavailable
 
 
 # --------------------------------------------------------------------------
@@ -447,7 +469,10 @@ def consent_status_tool(args: Any = None, **_kwargs: Any) -> str:
             logger.warning("av-events: consent_status failed=%s", type(exc).__name__)
         except Exception:  # noqa: BLE001
             pass
-        return SENTENCE_UNAVAILABLE
+        try:
+            return sentence_unavailable(_box_names.community_name())
+        except Exception:  # noqa: BLE001
+            return SENTENCE_UNAVAILABLE
 
 
 def register_consent_tool(ctx: Any) -> bool:
@@ -489,6 +514,8 @@ __all__ = [
     "ConsentUnavailable",
     "SENTENCE_NONE",
     "SENTENCE_UNAVAILABLE",
+    "own_community",
+    "sentence_unavailable",
     "TOOLSET",
     "TOOL_NAME",
     "TOOL_SCHEMA",

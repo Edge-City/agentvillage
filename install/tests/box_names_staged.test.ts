@@ -12,7 +12,10 @@ import { afterEach, expect, test } from "bun:test";
 import YAML from "yaml";
 
 import { DEFAULT_AGENT_NAME, DEFAULT_COMMUNITY_NAME } from "../../skills/agent-profile/scripts/box-community";
-import { type BoxNames, copyPlaced, NO_NAMES, placePhrases, STAGED_PHRASES, type StagedPhrase, stagedPhrasesFor } from "../box_place";
+import {
+  type BoxNames, copyPlaced, NO_NAMES, ownCommunity, ownCommunityPhrases, placePhrases, STAGED_PHRASES, type StagedPhrase,
+  stagedPhrasesFor,
+} from "../box_place";
 import { copyRendered } from "../app_url";
 
 const REPO = join(import.meta.dir, "..", "..");
@@ -68,6 +71,22 @@ function expected(key: string, names: BoxNames): string {
   }
   return text;
 }
+
+/**
+ * What the installer stages for `names`: `expected`, and for a community of its own the default community's words
+ * left out too (box_place.ts ownCommunityPhrases; box_community_words.test.ts holds those).
+ */
+function expectedStaged(key: string, names: BoxNames): string {
+  let text = expected(key, names);
+  if (!ownCommunity(names.community)) return text;
+  const c = names.community ?? DEFAULT_COMMUNITY_NAME;
+  const a = names.agent ?? DEFAULT_AGENT_NAME;
+  for (const p of ownCommunityPhrases()[key] ?? []) text = text.replace(p.today, () => p.placed(c, a));
+  return text;
+}
+
+/** A community of its own does not stage the default community's skill (box_community_context.test.ts). */
+const stagedFor = (key: string, names: BoxNames): boolean => !(ownCommunity(names.community) && key.startsWith("skills/edge-india/"));
 
 // ---- The table ----------------------------------------------------------------------------------------------------
 
@@ -196,7 +215,7 @@ test("copyPlaced: no names is copyRendered byte for byte; names keep the file's 
   expect(readFileSync(join(dir, "a.md")).equals(readFileSync(soul))).toBe(true);
   expect(readFileSync(join(dir, "a.md")).equals(readFileSync(join(dir, "b.md")))).toBe(true);
   copyPlaced(soul, join(dir, "c.md"), null, { community: COMMUNITY, agent: AGENT });
-  expect(readFileSync(join(dir, "c.md"), "utf8")).toBe(expected("workspace/SOUL.md", { community: COMMUNITY, agent: AGENT }));
+  expect(readFileSync(join(dir, "c.md"), "utf8")).toBe(expectedStaged("workspace/SOUL.md", { community: COMMUNITY, agent: AGENT }));
   expect(statSync(join(dir, "c.md")).mode & 0o7777).toBe(statSync(soul).mode & 0o7777);
   const tools = join(REPO, "skills", "index-network", "tools.md");
   copyPlaced(tools, join(dir, "d.md"), null, { community: COMMUNITY, agent: AGENT });
@@ -228,7 +247,11 @@ test("flags: each file staged with the names; a re-install without flags puts to
   const names = { community: COMMUNITY, agent: AGENT };
   expect(install(home, [`--community-name=${COMMUNITY}`, `--agent-name=${AGENT}`]).code).toBe(0);
   for (const key of Object.keys(STAGED_PHRASES)) {
-    expect({ key, text: readFileSync(join(home, TARGET(key)), "utf8") }).toEqual({ key, text: expected(key, names) });
+    if (!stagedFor(key, names)) {
+      expect({ key, there: existsSync(join(home, TARGET(key))) }).toEqual({ key, there: false });
+      continue;
+    }
+    expect({ key, text: readFileSync(join(home, TARGET(key)), "utf8") }).toEqual({ key, text: expectedStaged(key, names) });
   }
   expect(readFileSync(join(home, "SOUL.md"), "utf8")).not.toContain("Agent Village");
   expect(install(home, []).code).toBe(0);
@@ -241,7 +264,12 @@ test("flags: a Japanese community name and an agent name alone", () => {
   let home = temp("box-staged-ja-");
   expect(install(home, ["--community-name=海辺工業大学"]).code).toBe(0);
   for (const key of Object.keys(STAGED_PHRASES)) {
-    expect({ key, text: readFileSync(join(home, TARGET(key)), "utf8") }).toEqual({ key, text: expected(key, { community: "海辺工業大学", agent: null }) });
+    const names = { community: "海辺工業大学", agent: null };
+    if (!stagedFor(key, names)) {
+      expect({ key, there: existsSync(join(home, TARGET(key))) }).toEqual({ key, there: false });
+      continue;
+    }
+    expect({ key, text: readFileSync(join(home, TARGET(key)), "utf8") }).toEqual({ key, text: expectedStaged(key, names) });
   }
   home = temp("box-staged-agent-");
   expect(install(home, ["--agent-name=Kai"]).code).toBe(0);
