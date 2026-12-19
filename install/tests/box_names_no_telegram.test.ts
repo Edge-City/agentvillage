@@ -2,8 +2,9 @@
  * A box staged without Telegram (box_place.ts): the installer is given `--no-telegram` and the box holds no bot token
  * (noTelegramStaging, through box-community.ts telegramOffered). Then the staged record-intention skill and, with the
  * approval gate, the approval skill leave out each place that gives the approvals bot's Telegram link or names the
- * approval bot on Telegram (NO_TELEGRAM_PHRASES): words removed, none added. Without the flag, or with a token, every
- * staged file is the shipped file byte for byte. Gold Stars' skill is not touched: the mini-app manifest pins its bytes.
+ * approval bot on Telegram (NO_TELEGRAM_PHRASES): words removed, none added (the Index skill's files, whose words are
+ * also said of the app instead: box_no_telegram_index_skill.test.ts). Without the flag, or with a token, every staged
+ * file is the shipped file byte for byte. Gold Stars' skill is not touched: the mini-app manifest pins its bytes.
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -38,7 +39,8 @@ function temp(prefix: string): string {
 
 const shipped = (key: string): string => readFileSync(join(REPO, key), "utf8");
 const count = (text: string, part: string): number => text.split(part).length - 1;
-const entries = () => Object.entries(NO_TELEGRAM_PHRASES);
+const INDEX = Object.keys(NO_TELEGRAM_PHRASES).filter((key) => key.startsWith("skills/index-network/"));
+const entries = () => Object.entries(NO_TELEGRAM_PHRASES).filter(([key]) => !INDEX.includes(key));
 
 /** `short` is `long` with characters left out and none added or reordered. */
 function isDeletionOf(short: string, long: string): boolean {
@@ -50,7 +52,7 @@ function isDeletionOf(short: string, long: string): boolean {
 // ---- The table ----------------------------------------------------------------------------------------------------
 
 test("each phrase occurs exactly once in its shipped file, starts on its line, and is only ever shortened", () => {
-  expect(Object.keys(NO_TELEGRAM_PHRASES).sort()).toEqual([APPROVAL, RECORD]);
+  expect(entries().map(([key]) => key).sort()).toEqual([APPROVAL, RECORD]);
   let phrases = 0;
   for (const [key, list] of entries()) {
     const text = shipped(key);
@@ -245,7 +247,7 @@ function differing(a: Map<string, Buffer>, b: Map<string, Buffer>): string[] {
   return keys.filter((k) => !a.get(k) || !b.get(k) || !a.get(k)!.equals(b.get(k)!));
 }
 
-test("the installer: no flag is today's tree; --no-telegram and no token cuts record-intention only; a token is today's tree", () => {
+test("the installer: no flag is today's tree; --no-telegram and no token changes record-intention and the Index skill only; a token is today's tree", () => {
   const plain = temp("box-no-telegram-plain-");
   const cut = temp("box-no-telegram-cut-");
   const token = temp("box-no-telegram-token-");
@@ -259,10 +261,11 @@ test("the installer: no flag is today's tree; --no-telegram and no token cuts re
   expect(readFileSync(join(plain, RECORD)).equals(readFileSync(join(REPO, RECORD)))).toBe(true);
   expect(status(plain)).not.toHaveProperty("no_telegram");
   expect(a.stdout).not.toContain("no_telegram");
-  // The flag and no token: only record-intention differs (the approval skill is not staged without the gate).
+  // The flag and no token: only record-intention and the Index skill differ (the approval skill is not staged without the gate).
   const plainTree = staged(plain);
   const cutTree = staged(cut);
-  expect(differing(plainTree, cutTree)).toEqual([RECORD]);
+  expect(INDEX.length).toBe(6);
+  expect(differing(plainTree, cutTree)).toEqual([...INDEX, RECORD].sort());
   expect(readFileSync(join(cut, RECORD), "utf8")).toBe(placePhrases(shipped(RECORD), NO_TELEGRAM_PHRASES[RECORD]!, NO_TELEGRAM));
   expect(status(cut).no_telegram).toBe(true);
   expect(b.stdout).not.toContain(NO_TELEGRAM_IGNORED_LINE);
