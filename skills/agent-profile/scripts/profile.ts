@@ -218,6 +218,22 @@ export function agentName(result: ReadResult, fallback = DEFAULT_NAME): string {
   return result.status === "ok" && result.profile.nickname ? result.profile.nickname : fallback;
 }
 
+/**
+ * The language a box's own fixed words (the welcome, the scheduled messages) are written in for this resident, when it
+ * is not English: "ja" when the primary subtag of their `preferences.language` is `ja` in any case (`ja`, `ja-JP`),
+ * else null: no file, a file or a tag the reader refuses, or any other language. The value is this module's own, never
+ * the file's text. Never throws and logs nothing (the caller that reads the name logs a bad file).
+ */
+export function fixedWordsLanguage(home: string): "ja" | null {
+  try {
+    const result = readProfile(home, () => {});
+    const tag = result.status === "ok" ? result.profile.preferences.language : undefined;
+    return tag?.split("-")[0]?.toLowerCase() === "ja" ? "ja" : null;
+  } catch {
+    return null;
+  }
+}
+
 const TONE_WORDS: Record<string, string> = { warm: "warm", direct: "direct", playful: "playful" };
 const BREVITY_WORDS: Record<string, string> = { short: "short replies", normal: "replies of normal length" };
 

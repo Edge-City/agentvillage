@@ -97,7 +97,7 @@ import { followUp } from "./summarize-negotiations";
 import { backfillAnnounced, clearStage, dueSubjects, intentionLink, listAcceptedConnections, outcomeQuestion, readAskedIds, recordAttempt, stageFor, writeStage } from "./outcome-ask";
 import { CARDS_PER_EVENING, canonicalId, cardBudget, carriedStages, dueRatingSubjects, eveningJobState, noteAccepted, ratingCardsOn, ratingStageFor, readRatedIds, recordStaged, textAskOn, writeRatingStage } from "./rating-cards";
 import { type Delivery, deliveryFor, inWindow, isTeamTenant, minuteOfDay, prunePreviewFiles, readJobSettings } from "./job-settings";
-import { DEFAULT_NAME, agentName, readProfile } from "../../agent-profile/scripts/profile";
+import { DEFAULT_NAME, agentName, fixedWordsLanguage, readProfile } from "../../agent-profile/scripts/profile";
 
 /** OV-301 fix rounds 1 and 2: what a match field may hold (proactive-text.ts). */
 export { MATCH_FIELD_LATIN_KEPT, MATCH_FIELD_LATIN_RANGES, MATCH_FIELD_MAX_LENGTH, MATCH_FIELD_MAX_WORDS, MATCH_FIELD_SCRIPTS, MATCH_FIELD_STOP_PHRASES, MATCH_FIELD_STOP_WORDS } from "./proactive-text";
@@ -179,8 +179,8 @@ export const STATE_HEALED = "state-renamed-aside";
  * Output: the resident's nickname from `$HERMES_HOME/av-profile.json`, read through the
  * agent-profile skill's own reader (the control plane's whole nickname rule, applied again), else
  * Edge. A nickname that would trip the cron scanner is Edge too (it would otherwise silence the
- * whole message). Only the name from that file: the resident's about me and its tone, brevity and
- * language are not given to these jobs (P1 left them to a follow-up). The morning brief also gets
+ * whole message). Only the name and the language (languageFor) from that file: the resident's about
+ * me and its tone and brevity are not given to these jobs. The morning brief also gets
  * the interests they stated (statedInterestsFor, DATA-372, else contextInterestsFor), and every
  * job that writes to them about a person, and the brief, gets the Preferences they stated on their
  * Context page (preferencesFor). Never throws; a missing or bad file is Edge (one stderr line for
@@ -231,9 +231,21 @@ export function preferencesFor(home: string): string[] {
   return contextPreferences(readContextTags(home));
 }
 
-/** The Script Output of an agent job: the agent's name first, then the job's own view. */
+/**
+ * `{ language: "ja" }` when the resident's language is Japanese (agent-profile's fixedWordsLanguage: a value of its
+ * own, never the file's text), for the line of each job prompt that says to write the message in it; nothing in every
+ * other case, so those jobs are given what they always were. Nothing either beside a fixed question, which goes out
+ * word for word (the av-events plugin matches the outcome question's English).
+ */
+export function languageFor(home: string, view: Record<string, unknown>): { language?: "ja" } {
+  if ("outcomeQuestion" in view || "closeoutQuestion" in view) return {};
+  const language = fixedWordsLanguage(home);
+  return language ? { language } : {};
+}
+
+/** The Script Output of an agent job: the agent's name first, the language when there is one to name, then the job's own view. */
 export function withAgentName(home: string, view: Record<string, unknown>): Record<string, unknown> {
-  return { agentName: agentNameFor(home), ...view };
+  return { agentName: agentNameFor(home), ...languageFor(home, view), ...view };
 }
 
 export function homeDir(options: ProactiveOptions = {}): string {

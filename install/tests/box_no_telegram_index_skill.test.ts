@@ -176,7 +176,7 @@ test("the pins: four reviewed texts of each prompt, one for every such box whate
 /**
  * The scripts keep their bytes (the covered ones are pinned). With comments taken out, these are all that still name
  * Telegram, none of it words for a resident on such a box: the welcome leaves its one sentence out by the install's
- * mark (welcome-telegram.test.ts), the rest are word lists, markers of where an item came from and a request header.
+ * mark, in English (welcome-telegram.test.ts) and in Japanese (welcome-language.test.ts), the rest are word lists, markers of where an item came from and a request header.
  */
 test("no script of the skill has another Telegram sentence to print", () => {
   const named: Record<string, number> = {};
@@ -186,5 +186,5 @@ test("no script of the skill has another Telegram sentence to print", () => {
     const hits = strings.filter((s) => /telegram/i.test(s)).length;
     if (hits) named[rel] = hits;
   }
-  expect(Object.keys(named).sort()).toEqual(["context-tags.ts", "index-mcp.ts", "proactive-text.ts", "question-guard.ts", "question-vocab.ts", "welcome.ts"]);
+  expect(Object.keys(named).sort()).toEqual(["context-tags.ts", "index-mcp.ts", "proactive-text.ts", "question-guard.ts", "question-vocab.ts", "welcome-words.ts", "welcome.ts"]);
 });

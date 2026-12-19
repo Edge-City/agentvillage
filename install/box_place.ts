@@ -484,13 +484,31 @@ const intentNetwork = (line: number): OwnCommunityPhrase => ({
 });
 
 /**
+ * One line for each job prompt that writes to the resident, in front of "# What to write" (at `line` of the prompt):
+ * the message's language. The trigger gives the job `language` only for a resident whose language is Japanese
+ * (skills/index-network/scripts/proactive.ts languageFor), so for every other one it says to do nothing. Only a
+ * community of its own sets a language for its members; the default community's prompts stay as shipped.
+ */
+export const PROMPT_LANGUAGE_LINE = "When the Script Output's `language` is `ja`, write the message in plain, polite Japanese (です・ます), "
+  + "with every heading, label and sentence these instructions give in English and the words in a date, a time or the weather. "
+  + "Names, titles, links, `match.headline`, `you.intent` and the last line stay exactly as given. When there is no `language`, skip this line.";
+const promptLanguage = (line: number): OwnCommunityPhrase => ({
+  line, uses: "own-community", today: "# What to write\n", placed: () => `${PROMPT_LANGUAGE_LINE}\n\n# What to write\n`,
+});
+
+/** On the two fixed English texts AGENTS.md has the agent send itself: the resident's language. */
+const IN_JAPANESE = "in Japanese if the name gate gives their language as `ja`";
+
+/**
  * Keyed by file: on a box given a community of its own (ownCommunity), each place a staged standing instruction, the
  * Index skill or one of its job prompts describes the default community (its event in India, its dates, its god agent
  * ODIN, its `edge-india` skill, which such a box does not stage) as one exact phrase of the shipped file: the context
  * itself replaced by the template's words (communityContextWords), the rest left out (`placed` is `today` with words
- * removed and none added) or said of the box's own community. Built on first use, so a box given no community name reads
- * neither the template nor anything else here. box_community_context.test.ts, box_community_words.test.ts and
- * box_community_index_skill.test.ts hold each phrase.
+ * removed and none added) or said of the box's own community. Such a community's members may have a language set, so
+ * the fixed words the agent sends by itself, and the job prompts, also say when to use it (IN_JAPANESE,
+ * PROMPT_LANGUAGE_LINE). Built on first use, so a box given no community name reads neither the template nor anything
+ * else here. box_community_context.test.ts, box_community_words.test.ts, box_community_index_skill.test.ts and
+ * box_community_language.test.ts hold each phrase.
  */
 export function ownCommunityPhrases(): Readonly<Record<string, ReadonlyArray<StagedPhrase & { uses: "own-community" }>>> {
   ownPhrases ??= {
@@ -508,6 +526,13 @@ export function ownCommunityPhrases(): Readonly<Record<string, ReadonlyArray<Sta
         today: "Changes happen only on the Research participation panel on the Agent Village landing page, never in chat.",
       },
       { line: 50, uses: "own-community", today: " (\"Edge City India\", \"the Edge City app\")", placed: () => "" },
+      {
+        line: 56, uses: "own-community", today: "follows, say once `Index wanted", placed: () => `follows, say once, ${IN_JAPANESE}, \`Index wanted`,
+      },
+      {
+        line: 58, uses: "own-community", today: "send the welcome below verbatim (no tool call), except",
+        placed: () => `send the welcome below verbatim (no tool call), ${IN_JAPANESE}, except`,
+      },
       { line: 81, uses: "own-community", today: ", then the website copy in `edge-india`", placed: () => "" },
       {
         line: 82, uses: "own-community", placed: () => "",
@@ -581,9 +606,10 @@ export function ownCommunityPhrases(): Readonly<Record<string, ReadonlyArray<Sta
     ],
     // The job prompts. Their words for another community carry no name, so each has one digest for every such box
     // (post-village-runnable-pins.json ownCommunityPromptSha256, install/post_village_runnable_pins.ts).
-    [`${INDEX_SKILL}/prompts/ask-questions.md`]: [PROMPT_EVENT],
+    [`${INDEX_SKILL}/prompts/ask-questions.md`]: [PROMPT_EVENT, promptLanguage(9)],
     [`${INDEX_SKILL}/prompts/brief.md`]: [
       PROMPT_EVENT,
+      promptLanguage(9),
       {
         line: 14, uses: "own-community", placed: () => "never imply there is a current schedule to obtain",
         today: "never imply the ended India village has a current schedule to obtain",
@@ -594,9 +620,9 @@ export function ownCommunityPhrases(): Readonly<Record<string, ReadonlyArray<Sta
       },
     ],
     [`${INDEX_SKILL}/prompts/memory-signals.md`]: [PROMPT_EVENT, intentRule(5)],
-    [`${INDEX_SKILL}/prompts/negotiation-summary.md`]: [PROMPT_EVENT],
-    [`${INDEX_SKILL}/prompts/opportunity-drop.md`]: [PROMPT_EVENT],
-    [`${INDEX_SKILL}/prompts/pending-alert.md`]: [PROMPT_EVENT],
+    [`${INDEX_SKILL}/prompts/negotiation-summary.md`]: [PROMPT_EVENT, promptLanguage(9)],
+    [`${INDEX_SKILL}/prompts/opportunity-drop.md`]: [PROMPT_EVENT, promptLanguage(9)],
+    [`${INDEX_SKILL}/prompts/pending-alert.md`]: [PROMPT_EVENT, promptLanguage(9)],
   };
   return ownPhrases;
 }

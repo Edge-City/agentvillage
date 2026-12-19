@@ -3,8 +3,8 @@ import { runAllowedProactive } from "./post-village-fixtures";
  * P1-fix S5: every proactive agent job's Script Output names the agent: `agentName` is the
  * resident's nickname from $HERMES_HOME/av-profile.json, read through the agent-profile skill's
  * reader (the control plane's whole nickname rule), else "Edge". Each job's prompt says to use it.
- * Only the name reaches these jobs from that file: never the resident's about me or its tone,
- * brevity and language. (DATA-372: the morning brief alone also gets the interests the resident
+ * Only the name and, for Japanese, the language (proactive-language.test.ts) reach these jobs from
+ * that file: never the resident's about me or its tone and brevity. (DATA-372: the morning brief alone also gets the interests the resident
  * stated, as `you.interests`; digest-interests.test.ts covers that path. The fake context here
  * carries none. The Preferences they stated on their Context page arrive as `you.preferences`:
  * context-tags.test.ts.)
