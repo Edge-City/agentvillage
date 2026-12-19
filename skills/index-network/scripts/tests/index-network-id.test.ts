@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
+import { useCommunityFileForTests } from "../community";
 import { type IndexMcpTarget, createIntentDirect, indexNetwork } from "../index-mcp";
 import { DRY_RUN_FLAG, RESEED_FLAG, SELECTED_HEADING, WELCOME_SEED_FILE, main, welcomeRun } from "../welcome";
 import { FAKE_API_KEY, FAKE_MCP_URL, createdReply, indexMcpFake } from "./index-mcp-fake";
@@ -23,7 +24,7 @@ const OTHER = "7b8c9d0e-1f2a-4b3c-9d4e-5f6a7b8c9d0e";
 const LINES = ["Looking for people building agent memory", "Hiring a founding engineer who loves Rust"];
 const MALFORMED = ["harbor", NETWORK.slice(1), `${NETWORK}0`, `${NETWORK},${OTHER}`, `["${NETWORK}"]`, NETWORK.replaceAll("-", "")];
 const VARS = ["INDEX_API_KEY", "INDEX_MCP_URL", "INDEX_API_URL", "HERMES_HOME", "AV_WELCOME_SEED_MODE", "AV_SEED_TRAILER_V2", "AV_WELCOME_SEED_TAG",
-  "AV_CONNECTIONS_URL", "AV_INDEX_NETWORK_ID"];
+  "AV_CONNECTIONS_URL", "AV_INDEX_NETWORK_ID", "AV_COMMUNITY_TIMEZONE", "AV_COMMUNITY_ID"];
 const saved: Record<string, string | undefined> = {};
 let home: string;
 
@@ -104,6 +105,43 @@ describe("indexNetwork: the box's setting", () => {
     delete process.env.AV_INDEX_NETWORK_ID;
     writeFileSync(join(home, ".env"), `AV_INDEX_NETWORK_ID=${NETWORK}\n`);
     expect(indexNetwork(home)).toEqual({ id: NETWORK, code: null });
+  });
+});
+
+describe("a box told its community by another sign than its name", () => {
+  const record = (text: string) => () => {
+    writeFileSync(join(home, "community.json"), text, { mode: 0o644 });
+    useCommunityFileForTests(join(home, "community.json"), process.getuid!());
+  };
+  const SIGNS: Array<[string, () => void]> = [
+    ["zone", () => void (process.env.AV_COMMUNITY_TIMEZONE = "Asia/Tokyo")],
+    ["zone in .env", () => writeFileSync(join(home, ".env"), "AV_COMMUNITY_TIMEZONE=Asia/Tokyo\n")],
+    ["a zone it does not know", () => void (process.env.AV_COMMUNITY_TIMEZONE = "Tokyo")],
+    ["id", () => void (process.env.AV_COMMUNITY_ID = "harbor")],
+    ["id in .env", () => writeFileSync(join(home, ".env"), "AV_COMMUNITY_ID=harbor\n")],
+    ["image record", record(JSON.stringify({ version: 1, audience_id: "agentvillage/harbor", share_label: "Harbor" }))],
+    ["an image record it cannot use", record("{")],
+  ];
+  afterEach(() => useCommunityFileForTests());
+  for (const [name, set] of SIGNS)
+    for (const recorded of [false, true]) // a later install without the name records the default's, or none
+      test(`${name}${recorded ? ", and the default's name recorded" : ""}: refused, and the installer's own answer does not undo it`, async () => {
+        if (recorded) community("Agent Village");
+        expect(indexNetwork(home)).toEqual({ id: null, code: null });
+        set();
+        const i = index();
+        for (const own of [undefined, false, true]) expect(indexNetwork(home, own)).toEqual({ id: null, code: "index_network_unset" });
+        expect(await createIntentDirect(target(i.fetch), LINES[0]!)).toMatchObject({ ok: false, badNetwork: "index_network_unset" });
+        expect(await welcome(i, ["--draft"])).toMatchObject({ intents_seeded: 0, seed_codes: ["index_network_unset"] });
+        expect(i.bodies).toEqual([]);
+        process.env.AV_INDEX_NETWORK_ID = NETWORK;
+        expect(await createIntentDirect(target(i.fetch), LINES[0]!)).toMatchObject({ ok: true });
+        expect(i.bodies.map((b) => JSON.parse(b).networkIds)).toEqual([[NETWORK]]);
+      });
+  test("the default community's own zone and a blank id are no sign", () => {
+    process.env.AV_COMMUNITY_TIMEZONE = "Asia/Kolkata";
+    process.env.AV_COMMUNITY_ID = " ";
+    expect(indexNetwork(home)).toEqual({ id: null, code: null });
   });
 });
 

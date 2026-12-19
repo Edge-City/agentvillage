@@ -27,6 +27,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { DEFAULT_COMMUNITY_NAME, communityName, communityUnknown } from "../../agent-profile/scripts/box-community";
+import { DEFAULT_AUDIENCE, DEFAULT_COMMUNITY_TIMEZONE, communityAudience } from "./community";
 import { envOrDotenv } from "./proactive-text";
 
 export const INDEX_MCP_PROTOCOL_VERSION = "2026-07-28";
@@ -460,12 +461,23 @@ export type IndexNetworkCode = "index_network_unset" | "index_network_invalid" |
 export type IndexNetwork = { id: string; code: null } | { id: null; code: IndexNetworkCode | null };
 
 /**
+ * Whether a sign other than its recorded name says this box is not the default community's: `AV_COMMUNITY_TIMEZONE`,
+ * `AV_COMMUNITY_ID`, or the box image's community record. Each names one on some box the others miss; all are the
+ * default on an Edge City India box. The twin of _index_network.py `_another_community`.
+ */
+function anotherCommunity(home: string): boolean {
+  return !["", DEFAULT_COMMUNITY_TIMEZONE].includes(envOrDotenv("AV_COMMUNITY_TIMEZONE", home))
+    || envOrDotenv("AV_COMMUNITY_ID", home) !== ""
+    || communityAudience() !== DEFAULT_AUDIENCE;
+}
+
+/**
  * The Index network this box's new intents are created in (`AV_INDEX_NETWORK_ID`, the environment, else
  * `$HERMES_HOME/.env`): Index shares an intent in every network its owner belongs to when a create names none. The
  * TypeScript twin of plugins/av-events/_index_network.py `network`:
  *   - set to a UUID: that id, lower-cased;
  *   - set to anything else: `index_network_invalid`, on any box. Never dropped;
- *   - unset or blank: `index_network_unset` on a box given a community of its own; `index_network_community_unknown`
+ *   - unset or blank: `index_network_unset` on a box of another community, by its name or anotherCommunity; `index_network_community_unknown`
  *     when the file that records the name is there and cannot be read for it (box-community.ts communityUnknown); else
  *     no id and no code: the default community's create is what it was.
  * With a code, no intent may be created. `own`: whether the box has a community of its own, by the name its last
@@ -475,7 +487,7 @@ export function indexNetwork(home: string, own?: boolean): IndexNetwork {
   const raw = envOrDotenv(INDEX_NETWORK_ENV, home).toLowerCase();
   if (raw !== "") return NETWORK_ID.test(raw) ? { id: raw, code: null } : { id: null, code: "index_network_invalid" };
   if (own === undefined && communityUnknown(home)) return { id: null, code: "index_network_community_unknown" };
-  return { id: null, code: own ?? communityName(home) !== DEFAULT_COMMUNITY_NAME ? "index_network_unset" : null };
+  return { id: null, code: (own ?? communityName(home) !== DEFAULT_COMMUNITY_NAME) || anotherCommunity(home) ? "index_network_unset" : null };
 }
 
 /**

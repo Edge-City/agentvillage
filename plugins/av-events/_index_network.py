@@ -7,32 +7,32 @@ every create, or makes none. `network()` is the one Python reader; its TypeScrip
 
 - set to a UUID: that id, lower-cased;
 - set to anything else: `index_network_invalid`, on any box. Never dropped;
-- unset or blank: `index_network_unset` on a box given a community of its own (the name the installer recorded,
-  `_box_names`); `index_network_community_unknown` when the file that records it is there and cannot be read for it;
-  else no id and no refusal: the default community's create is what it was.
+- unset or blank: `index_network_unset` on a box of another community, which any one of four signs says: the name the
+  installer recorded (`_box_names`), `AV_COMMUNITY_TIMEZONE`, `AV_COMMUNITY_ID`, or the box image's community record.
+  Each names one on some box the others miss. `index_network_community_unknown` when the file that records the name is
+  there and cannot be read for it, or a sign cannot be read; else no id and no refusal: the default community's create
+  is what it was.
 
 Two places use it. `_record_intention.publish_intent` adds the id to the plugin's own create. `safe_directive`, in this
 plugin's `pre_tool_call`, refuses the agent's own calls of Index's tools, by MCP or by Index's Hermes plugin, that would
 put an intent in another network: a create unless `networkIds` is exactly that id; sharing an intent that exists
-(`index_add_intent_to_network`), or joining a network (`index_join_network`, `join_network`), unless `networkId` is it,
-since no approval stands in the way: the gate runs those without asking unless the resident changed the setting, and is
-not sent an MCP join; and an update that names networks unless they are exactly it (Index's takes none today). Index's
-MCP join takes an invite link, which does not say which network it is for, so it is always refused here.
+(`index_add_intent_to_network`), or joining a network (`index_join_network`, `join_network`,
+`create_network_membership`), unless `networkId` is it; starting a network (`index_create_network`, `create_network`),
+always, since whoever starts one is in it; and an update that names networks unless they are exactly it (Index's takes
+none today). Index's MCP join takes an invite link, which does not say which network it is for, so it is always refused
+here.
 
 It refuses rather than rewrites: the approval gate judges the arguments the agent sent, so the call a person approves
 must already be the call that runs. The refusal of a create gives the id, so the agent can send the call again. The
 fields it reads are the ones Index's plugin sends on (`tools.py` at the commit a box installs;
 tests/test_index_network.py runs its handlers), and Hermes passes an MCP call's arguments through unchanged.
-
-Not covered: a request the agent writes by hand with the box's own key (terminal, `execute_code`), and the page Index's
-Hermes plugin adds to the box's dashboard.
 """
 
 from __future__ import annotations
 
 from typing import Any, Optional
 
-from . import _box_names
+from . import _box_names, _user_md_gate
 from ._consent import own_community
 from ._core import env
 from ._intentions import FULL_ID_PATTERN, INDEX_PLUGIN_TOOLS, INDEX_SERVER, classify_tool, split_tool_name
@@ -41,9 +41,23 @@ NETWORK_ENV = "AV_INDEX_NETWORK_ID"
 UNSET = "index_network_unset"
 INVALID = "index_network_invalid"
 COMMUNITY_UNKNOWN = "index_network_community_unknown"
+#: Every reason `network()` gives for no create.
+CODES = frozenset({UNSET, INVALID, COMMUNITY_UNKNOWN})
+#: What starting a network does. No call of it can name this box's network, so it is never let through.
+STARTED = "started"
 #: Calls that name one network in `networkId`, and what each does: Index's Hermes plugin's, then by MCP or bare.
-_NETWORK_TOOLS = {"index_add_intent_to_network": "shared", "index_join_network": "joined"}
-_MCP_NETWORK_TOOLS = {"add_intent_to_network": "shared", "join_network": "joined"}
+_NETWORK_TOOLS = {"index_add_intent_to_network": "shared", "index_join_network": "joined", "index_create_network": STARTED}
+_MCP_NETWORK_TOOLS = {"add_intent_to_network": "shared", "join_network": "joined", "create_network_membership": "joined",
+                      "create_network": STARTED}
+
+
+def _another_community() -> bool:
+    """Whether any of the four signs says this box is not the default community's. All four are the default on an Edge
+    City India box. Raises when the box's `.env` cannot be read."""
+    return (own_community(_box_names.community_name())
+            or env("AV_COMMUNITY_TIMEZONE") not in ("", "Asia/Kolkata")
+            or env("AV_COMMUNITY_ID") != ""
+            or _user_md_gate.community_audience() != _user_md_gate.DEFAULT_AUDIENCE)
 
 
 def network() -> tuple[Optional[str], Optional[str]]:
@@ -56,16 +70,21 @@ def network() -> tuple[Optional[str], Optional[str]]:
         return (raw.lower(), None) if FULL_ID_PATTERN.fullmatch(raw) else (None, INVALID)
     if _box_names.community_unknown():
         return None, COMMUNITY_UNKNOWN
-    return None, UNSET if own_community(_box_names.community_name()) else None
+    try:
+        return None, UNSET if _another_community() else None
+    except Exception:  # noqa: BLE001 - a sign that cannot be read says nothing
+        return None, COMMUNITY_UNKNOWN
 
 
 def _named_networks(tool_name: Any, args: Any) -> Optional[tuple[str, Any]]:
-    """`("created" | "shared" | "joined" | "changed", the networks the call names)` for a call that can put an intent in
-    a network, else None."""
+    """`("created" | "shared" | "joined" | "started" | "changed", the networks the call names)` for a call that can put
+    an intent in a network, else None."""
     values = args if isinstance(args, dict) else {}
     server, tool = split_tool_name(tool_name)
     single = (_NETWORK_TOOLS.get(tool) if server is None else None) or (
         _MCP_NETWORK_TOOLS.get(tool) if server in (None, INDEX_SERVER) else None)
+    if single == STARTED:
+        return single, None
     if single is not None:
         return single, [values.get("networkId")]
     if classify_tool(tool_name) != "index":
@@ -79,11 +98,13 @@ def _named_networks(tool_name: Any, args: Any) -> Optional[tuple[str, Any]]:
 
 
 def _refusal(act: str, network_id: Optional[str], code: Optional[str]) -> dict:
-    community = _box_names.community_name()
+    name = _box_names.community_name()
+    community = name if own_community(name) else "this community"  # a box told its community by another sign only
+    team = f"the {name} team" if own_community(name) else "the community's team"
     if network_id is None:
         message = (f"Refused, nothing was {act} (code {code}): this box has not been told which Index network its "
                    f"community uses, so it puts no intent in any. Do not do it another way. If the person asks, "
-                   f"the {community} team has to set it.")
+                   f"{team} has to set it.")
     elif act == "created":
         message = (f"Refused, nothing was created: a new intent here goes to the Index network of {community} and no "
                    f'other. Call this again with networkIds=["{network_id}"].')
@@ -115,4 +136,4 @@ def safe_directive(tool_name: Any, args: Any) -> Optional[dict]:
         return {"action": "block", "message": f"Refused, nothing was {act}: this box's Index network could not be checked."}
 
 
-__all__ = ["COMMUNITY_UNKNOWN", "INVALID", "NETWORK_ENV", "UNSET", "network", "safe_directive"]
+__all__ = ["CODES", "COMMUNITY_UNKNOWN", "INVALID", "NETWORK_ENV", "UNSET", "network", "safe_directive"]

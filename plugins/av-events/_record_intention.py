@@ -1621,6 +1621,8 @@ def _capture(args: dict, held: Optional[str]) -> dict:
                 )
             elif code == "rate_capped":
                 tail = "This agent has reached its hourly limit for publishing to Index. It is recorded; do not retry it."
+            elif code in _index_network.CODES:
+                tail = NO_NETWORK_TAIL
             else:
                 tail = "Index could not take it just now. It is recorded; do not retry it with another tool."
             result["message"] = f"Recorded locally (intention_id {intention_id}, code {code}). {tail}"
@@ -1698,6 +1700,13 @@ def _advance_inline(intention_id: str, cls: str):
         ia.end_inline(intention_id)
 
 
+#: No usable `AV_INDEX_NETWORK_ID` (_index_network.CODES): Index was not asked, and trying again changes nothing.
+NO_NETWORK_TAIL = (
+    "Nothing was sent to Index: this box has not been told which Index network its community uses, and the community's "
+    "team has to set it. It is recorded; do not retry it or publish it another way."
+)
+
+
 def _index_tail(code: str) -> str:
     if code == "rejected":
         return ("Index did not accept it, most likely as too vague. Ask the resident one clarifying "
@@ -1705,6 +1714,8 @@ def _index_tail(code: str) -> str:
     if code == AMBIGUOUS:
         return ("Whether Index took it is unknown: no usable answer came back, and it may already be on "
                 "Index. It is recorded; do not retry it.")
+    if code in _index_network.CODES:
+        return f"{NO_NETWORK_TAIL} (code {code})"
     return f"Index could not take it just now (code {code}). It is recorded; do not retry it with another tool."
 
 

@@ -26,7 +26,8 @@ NETWORK = "3f1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
 OTHER = "7b8c9d0e-1f2a-4b3c-9d4e-5f6a7b8c9d0e"
 COMMUNITY = "Harbor Commons"
 DIRECT = ["mcp__index__create_intent", "index_create_intent", "create_intent"]
-JOIN = ["index_join_network", "join_network", "mcp__index__join_network"]
+JOIN = ["index_join_network", "join_network", "mcp__index__join_network", "mcp__index__create_network_membership"]
+START = ["index_create_network", "create_network", "mcp__index__create_network"]
 SHARE = ["index_add_intent_to_network", "add_intent_to_network", "mcp__index__add_intent_to_network"]
 #: A status file that is there and does not say whose box this is.
 BROKEN = [b"", b"{", b"[]", b"null", b'{"community_name": null}', b'{"community_name": ""}', b'{"community_name": "a<b"}', b'{"community_name": 7}']
@@ -139,9 +140,84 @@ def test_a_malformed_id_is_refused_on_any_box(home, index, mod, monkeypatch):
 def test_an_env_file_that_cannot_be_read_is_no_id(home, index, mod):
     (home / ".env").write_bytes(b"AV_INDEX_NETWORK_ID=\xff\xfe\n")
     net = mod("_index_network")
-    assert net.network() == (None, None)  # the default community: as before
+    # Nor does it say whose box this is: the signs it could hold cannot be read.
+    assert net.network() == (None, "index_network_community_unknown")
     own_box(home)
     assert net.network() == (None, "index_network_unset")
+
+
+# ---- A box told its community by another sign than its name -----------------------------------------------------------
+
+
+SIGNS = ["zone", "zone in .env", "a zone it does not know", "id", "id in .env", "image record", "an image record it cannot use"]
+
+
+@pytest.mark.parametrize("named", [False, True])  # a later install without the name records the default's, or none
+@pytest.mark.parametrize("sign", SIGNS)
+def test_any_sign_of_another_community_is_enough(home, index, plugin, mod, monkeypatch, tmp_path, sign, named):
+    for name in ("AV_COMMUNITY_TIMEZONE", "AV_COMMUNITY_ID"):
+        monkeypatch.delenv(name, raising=False)
+    if named:
+        own_box(home, "Agent Village")
+    net, ri = mod("_index_network"), mod("_record_intention")
+    assert net.network() == (None, None)
+    gate = mod("_user_md_gate")
+    if sign.endswith("in .env"):
+        (home / ".env").write_text("AV_COMMUNITY_TIMEZONE=Asia/Tokyo\n" if sign.startswith("zone") else "AV_COMMUNITY_ID=harbor\n", encoding="utf-8")
+    elif sign == "id":
+        monkeypatch.setenv("AV_COMMUNITY_ID", "harbor")
+    elif "image" in sign:
+        record = tmp_path / "community.json"
+        record.write_text("{" if "cannot" in sign else json.dumps({"version": 1, "audience_id": "agentvillage/harbor", "share_label": "Harbor"}), encoding="utf-8")
+        record.chmod(0o644)
+        monkeypatch.setattr(gate, "COMMUNITY_FILE", str(record))
+        monkeypatch.setattr(gate, "COMMUNITY_FILE_OWNER", os.getuid())
+    else:
+        monkeypatch.setenv("AV_COMMUNITY_TIMEZONE", "Asia/Tokyo" if sign == "zone" else "Tokyo")
+    assert ri.publish_intent(TEXT) == (None, "index_network_unset")
+    for tool in DIRECT + SHARE + JOIN + START:
+        got = pre_tool_call(plugin, tool, {"description": TEXT, "networkId": OTHER, "networkIds": [OTHER]})
+        assert got["action"] == "block" and "index_network_unset" in got["message"], tool
+        assert "the community's team has to set it" in got["message"] and "Agent Village" not in got["message"]
+    assert index.requests == []
+    monkeypatch.setenv("AV_INDEX_NETWORK_ID", NETWORK)
+    assert ri.publish_intent(TEXT) == (INTENT, None)
+    assert json.loads(index.requests[0][2])["networkIds"] == [NETWORK]
+    assert "Agent Village" not in pre_tool_call(plugin, DIRECT[0], {"description": TEXT})["message"]
+
+
+def test_the_default_communitys_own_zone_is_no_sign(home, index, mod, monkeypatch):
+    monkeypatch.setenv("AV_COMMUNITY_TIMEZONE", "Asia/Kolkata")
+    monkeypatch.setenv("AV_COMMUNITY_ID", " ")
+    assert mod("_index_network").network() == (None, None)
+
+
+@pytest.mark.parametrize("value", [None, "harbor"])
+def test_what_the_agent_is_told_when_the_box_has_no_network(home, index, mod, monkeypatch, value):
+    """Index was not asked, and the state lasts: never "just now"."""
+    own_box(home)
+    if value is not None:
+        monkeypatch.setenv("AV_INDEX_NETWORK_ID", value)
+    ri = mod("_record_intention")
+    monkeypatch.setattr(ri, "_approval_on", lambda: False)
+    code = "index_network_unset" if value is None else "index_network_invalid"
+    got = ri._capture({"text": TEXT, "source": "message"}, None)
+    assert got["published"] is False and got["publish_refused"] == code
+    for text in (got["message"], ri._index_tail(code)):
+        assert "Nothing was sent to Index" in text and "just now" not in text and code in text and "It is recorded" in text
+    assert index.requests == []
+
+
+@pytest.mark.parametrize("tool", START)
+def test_starting_a_network_is_refused_whatever_it_names(home, index, plugin, monkeypatch, tool):
+    """Whoever starts a network is in it, as whoever joins one is."""
+    args = {"title": "Climbers", "networkId": NETWORK, "networkIds": [NETWORK]}
+    assert pre_tool_call(plugin, tool, args) is None  # the default community: as before
+    own_box(home)
+    assert "index_network_unset" in pre_tool_call(plugin, tool, args)["message"]
+    monkeypatch.setenv("AV_INDEX_NETWORK_ID", NETWORK)
+    got = pre_tool_call(plugin, tool, args)
+    assert got["action"] == "block" and "nothing was started" in got["message"] and "themselves on Index" in got["message"]
 
 
 # ---- A create the agent makes with Index's own tools ----------------------------------------------------------------
@@ -204,8 +280,7 @@ def test_the_refusal_stands_with_telemetry_off_and_when_the_check_fails(home, in
 
 @pytest.mark.parametrize("tool", SHARE + JOIN)
 def test_sharing_into_or_joining_another_network_is_refused(home, index, plugin, monkeypatch, tool):
-    """The approval gate is no cover: the call's class runs without asking unless the resident changed the setting (an
-    MCP join is not sent to the gate at all). Index's MCP join takes an invite and no id, so it can never name this one."""
+    """Index's MCP join takes an invite and no id, so it can never name this one."""
     args = {"intentId": INTENT, "networkId": OTHER}
     assert pre_tool_call(plugin, tool, args) is None  # the default community: as before
     own_box(home)
