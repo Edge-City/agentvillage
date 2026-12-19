@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  AUTHOR_ROUTED_PLATFORMS, LEASE_S, MARK_REL, MAX_PLAIN, RETRY_MS, STATUS_REL, TURN_QUIET_MS, WATCH_POLL_MS,
+  AUTHOR_ROUTED_PLATFORMS, DM_PLATFORMS, LEASE_S, MARK_REL, MAX_PLAIN, RETRY_MS, STATUS_REL, TURN_QUIET_MS, WATCH_POLL_MS,
   LOCK_REL, connectorBase, formBatch, pushRun, readMark, relayFor, relayFromEnv, runArchiveCommand, sign, signedPost, signedString, tryFileLock, trigger, watch,
   takenLines, parseAnswer, processIdentity, type LeaseAnswer, type Post, type PushContext,
   DM_PROOF_VERSION, OWED_PER_RUN, OWED_IDLE_MIN_MS, OWED_IDLE_MAX_MS, dmProvable, type RunResult,
@@ -191,6 +191,31 @@ test("lead ANSWER L74485: the agent's DM rows go only on platforms the resident'
   for (const dm of ["telegram", [7], ["Tele gram"], null]) {
     const a = parseAnswer({ take: { interval_id: "1", sessions: [], reach_from: null, withdrawn_gaps: [], dm_platforms: dm }, skip_platforms: [] });
     expect([dm, a === null ? null : a.take && (a.take as { dm_platforms: string[] }).dm_platforms]).toEqual([dm, dm === null ? [] : null]);
+  }
+});
+
+test("LINE is closed to the archive (absent from the approved consent): line is in neither list a row goes on, so no row of a LINE chat leaves the box, the resident's or the agent's, even under a take that names line as a DM platform; each is counted; the other rows go as before (mutants: line in DM_PLATFORMS; line in AUTHOR_ROUTED_PLATFORMS)", async () => {
+  expect(DM_PLATFORMS.has("line")).toBe(false);
+  expect(AUTHOR_ROUTED_PLATFORMS.has("line")).toBe(false);
+  const fill = (b: ReturnType<typeof box>) => {
+    const t = sec(NOW) - 60;
+    b.store.session({ id: "line-dm", source: "line", chat_type: "dm" }).session({ id: "discord-dm", source: "discord", chat_type: "dm" });
+    for (const s of ["line-dm", "discord-dm"]) {
+      b.store.add({ session_id: s, role: "user", content: words(`${s}-u`), timestamp: t });
+      b.store.add({ session_id: s, role: "assistant", content: words(`${s}-a`), timestamp: t + 1 });
+    }
+    b.intake.grant("1");
+  };
+  for (const dm of [["discord", "telegram"], ["discord", "telegram", "line"]]) {
+    const b = box();
+    fill(b);
+    b.intake.dmPlatforms = dm;
+    expect((await pushRun(b.ctx())).code).toBe("done");
+    const sent = b.intake.lines();
+    expect([dm, sent.map((l) => `${l.session_id}/${l.role}`).sort()]).toEqual([dm, ["discord-dm/assistant", "discord-dm/user"]]);
+    expect(JSON.stringify(sent)).not.toContain("line-dm");
+    const leftOut = JSON.parse(readFileSync(join(b.home, STATUS_REL), "utf8")).left_out;
+    expect([dm, leftOut.user_unknown_author, leftOut.assistant_not_own_conversation]).toEqual([dm, 1, 1]);
   }
 });
 
