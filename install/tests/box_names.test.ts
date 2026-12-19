@@ -332,6 +332,17 @@ test("the status file is read strictly: anything but a clean name is today's wor
   expect(recordedNames(home)).toEqual({ community: COMMUNITY, agent: null });
   writeInstallStatus(home, []);
   expect(recordedNames(home)).toEqual({ community: null, agent: null });
+  // One write with the names leaves the bytes the two did; with none, the bytes it always left.
+  const at = new Date("2026-12-01T00:00:00Z");
+  const bytes = () => readFileSync(join(home, INSTALL_STATUS_FILE), "utf8");
+  for (const names of [{ community: COMMUNITY, agent: AGENT }, { community: COMMUNITY, agent: null }, { community: null, agent: AGENT }, { community: null, agent: null }]) {
+    writeInstallStatus(home, ["a"], at);
+    recordBoxNamesStatus(home, names);
+    const two = bytes();
+    writeInstallStatus(home, ["a"], at, names);
+    expect(bytes()).toBe(two);
+  }
+  expect(bytes()).toBe('{"version":1,"at":"2026-12-01T00:00:00.000Z","cron_failed":["a"]}\n');
 });
 
 // ---- A community with no EdgeOS features -------------------------------------------------------------------------

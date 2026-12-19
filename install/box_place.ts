@@ -35,6 +35,11 @@ export interface BoxNames {
    * bot token (noTelegramStaging). Absent or false: today's words.
    */
   noTelegram?: boolean;
+  /**
+   * Staging only: the Index network of a box's own community (skills/index-network/scripts/index-mcp.ts indexNetwork),
+   * for the Index skill's words. Absent: the box was not told it.
+   */
+  indexNetwork?: string;
 }
 
 export class BoxNameInvalid extends Error {
@@ -151,7 +156,7 @@ export function placeAgentsMd(text: string, names: BoxNames, featuresOff: boolea
 /** One phrase a staged file names: its shipped text (`today`) and the same words with the box's names (`placed`). */
 export interface Phrase {
   today: string;
-  placed: (community: string, agent: string) => string;
+  placed: (community: string, agent: string, indexNetwork?: string) => string;
 }
 
 /** A phrase of a staged file other than AGENTS.md, anchored to the line it starts on in the shipped file. */
@@ -194,7 +199,7 @@ export function placePhrases(text: string, phrases: ReadonlyArray<Phrase & { use
   if (live.length === 0) return text;
   const today = live.map((p) => p.today);
   const any = new RegExp(today.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
-  return text.replace(any, (hit) => live[today.indexOf(hit)]!.placed(community, agent));
+  return text.replace(any, (hit) => live[today.indexOf(hit)]!.placed(community, agent, names.indexNetwork));
 }
 
 /**
@@ -466,16 +471,16 @@ const intentRule = (line: number): OwnCommunityPhrase => ({
 
 /**
  * The end of that rule's paragraph, then whose an intent is and how `create_intent` names that community's own network
- * (Index's `networkIds`; a create without it is shared in every network the person is in). A box is not told its
- * network's id, so the words take it only from an Index result.
+ * (Index's `networkIds`; a create without it is shared in every network the person is in). av-events refuses a call that
+ * does not name it, and every call while the box has not been told it (plugins/av-events/_index_network.py).
  */
 const intentNetwork = (line: number): OwnCommunityPhrase => ({
   line, uses: "own-community", today: "Do not automatically change existing intents.",
-  placed: (c) => "Do not automatically change existing intents.\n\n"
-    + `An intent belongs to the community it was made in: ${c}. When you call \`create_intent\`, name the Index network of ${c} `
-    + "and no other: `networkIds=[\"<its id>\"]`, with the id an Index tool result gives beside that network's name (such as "
-    + "the networks `list_intents` shows on an intent). Never guess an id, and never name another community's network: "
-    + "with no id from a tool result, leave `networkIds` out. `record_intention` takes no network.",
+  placed: (c, _a, id) => `Do not automatically change existing intents.\n\nAn intent belongs to the community it was made in: ${c}. ${id
+    ? `Every time you call \`create_intent\`, pass \`networkIds=["${id}"]\`, the Index network of ${c}, and no other id: without it, `
+      + "or with another, the call is refused. `record_intention` names that network by itself."
+    : `This box has not been told the Index network of ${c}, so no new intent can be published yet: do not call \`create_intent\`, `
+      + "and never pass another community's network. `record_intention` still records the want here."}`,
 });
 
 /**

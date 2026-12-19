@@ -90,10 +90,12 @@ INDEX_PLUGIN_TOOLS: dict[str, str] = {
     "index_update_intent": "update_intent",
 }
 
-#: The only arguments each plugin write reads (Index `tools.py`, as fetched
-#: 2026-10-04): all required, all strings, each passed through `_clean_string`.
-#: The plugin drops every other key (its schema does not forbid them, and
-#: Hermes passes them through), so neither does this observer read one.
+#: The required arguments of each plugin write (Index `tools.py`, as fetched
+#: 2026-10-04): all strings, each passed through `_clean_string`. A create also
+#: sends on `networkIds`, which `_index_network` checks before the call and this
+#: observer does not record. The plugin drops every other key (its schema does
+#: not forbid them, and Hermes passes them through), so neither does this
+#: observer read one.
 INDEX_PLUGIN_ARGS: dict[str, tuple[str, ...]] = {
     "index_create_intent": ("description",),
     "index_update_intent": ("intentId", "description"),

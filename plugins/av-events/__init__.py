@@ -22,7 +22,7 @@ import time
 from typing import Any, Callable, Optional
 
 from . import _approval, _approvals_reminder, _edgeos, _edgeos_guard, _inference_run, _intent_approval, _outcome_ask, _share_vote, _terminal_args
-from . import _setting_guard
+from . import _index_network, _setting_guard
 from . import _line_cron
 from ._ask_village import register_ask_village_tool
 from ._ask_odin import register_ask_odin_tool
@@ -1263,6 +1263,14 @@ def with_terminal_args_fix(telemetry: Callable) -> Callable:
             except BaseException:  # noqa: BLE001 - a log line must not cost the refusal
                 pass
             return setting_block
+        # INDEX NETWORK (`_index_network`): an Index create must name this box's community's network. No switch.
+        network_block = _index_network.safe_directive(kwargs.get("tool_name"), kwargs.get("args"))
+        if network_block is not None:
+            try:
+                logger.info("av-events: index_network refused tool=%s", kwargs.get("tool_name"))
+            except BaseException:  # noqa: BLE001 - a log line must not cost the refusal
+                pass
+            return network_block
         if result is not None:
             return result
         # LINE CRON (`_line_cron`): a job made in a relayed LINE chat delivers to the web chat, only where the
