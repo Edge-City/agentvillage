@@ -92,9 +92,11 @@ test("a community of its own: AGENTS.md and SOUL.md carry the template's words a
   // Nothing else moved: each listed place replaced on its own, independently of placePhrases, gives the same text.
   const by = (text: string, phrases: ReadonlyArray<{ today: string; placed: (c: string, a: string) => string }>): string =>
     phrases.reduce((out, p) => out.replace(p.today, () => p.placed(COMMUNITY, DEFAULT_AGENT_NAME)), text);
+  // The community's own places first: the consent sentence holds the shorter landing-page phrase.
   expect(agents).toBe(by(shipped("workspace/AGENTS.md"), [
+    ...ownCommunityPhrases()["workspace/AGENTS.md"]!,
     ...AGENTS_PHRASES.map((phrase) => ({ today: phrase(DEFAULT_COMMUNITY_NAME, DEFAULT_AGENT_NAME), placed: phrase })),
-    ...AGENTS_APP_PHRASES, ...ownCommunityPhrases()["workspace/AGENTS.md"]!,
+    ...AGENTS_APP_PHRASES,
   ]));
   expect(soul).toBe(by(shipped("workspace/SOUL.md"), [...STAGED_PHRASES["workspace/SOUL.md"]!, ...ownCommunityPhrases()["workspace/SOUL.md"]!]));
 });

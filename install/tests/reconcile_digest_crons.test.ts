@@ -777,7 +777,7 @@ test("F9: install.ts records the cron failures before the approval gate and the 
   // install.ts runs main() on import, so its order is pinned on the source.
   const source = readFileSync(join(import.meta.dir, "..", "install.ts"), "utf8");
   const main = source.slice(source.indexOf("function main(): void {"));
-  const recorded = main.indexOf("cronFailures = installIndex();");
+  const recorded = main.indexOf("cronFailures = installIndex(names.community);");
   const status = main.indexOf("writeInstallStatus(hermesHome(), cronFailures);");
   const approval = main.indexOf("runApprovalStep(SOURCE_SKILLS, { names: staging })");
   const restart = main.indexOf("restartGateway();");

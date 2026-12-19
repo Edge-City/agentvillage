@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, expect, test } from "bun:test";
+import YAML from "yaml";
 
 import { EDGE_SKILL_NAMES } from "../paths";
 import { INDEX_SKILL_ENTRY_FILES, withoutIndexSkillLine, withoutIndexWelcome } from "../skip_index";
@@ -26,7 +27,8 @@ const DEFAULT_COMMUNITY_WORDS = [
 const STANDING = ["AGENTS.md", "SOUL.md", "USER.md"];
 const VARS = ["INDEX_API_KEY", "INDEX_MCP_URL", "AV_CONNECTIONS_URL", "HERMES_HOME", "AV_APP_URL", "EDGEOS_API_KEY",
   "AV_COMMUNITY_FEATURES_OFF", "AV_COMMUNITY_NAME", "AV_AGENT_NAME", "AV_APPROVAL_ENABLED", "AV_RECALL_ENABLED",
-  "AV_PROFILE", "AV_MORALMOD_ARM", "AV_SLEEP_MODE", "TELEGRAM_BOT_API_BASE", "AV_ELICIT_ENABLED", "TELEGRAM_BOT_TOKEN"];
+  "AV_PROFILE", "AV_MORALMOD_ARM", "AV_SLEEP_MODE", "TELEGRAM_BOT_API_BASE", "AV_ELICIT_ENABLED", "TELEGRAM_BOT_TOKEN",
+  "AV_COMMUNITY_TIMEZONE", "HERMES_TIMEZONE"];
 const temps: string[] = [];
 
 afterEach(() => {
@@ -39,7 +41,9 @@ function temp(prefix: string): string {
   return dir;
 }
 
-function install(home: string, flags: string[], skipIndex = true): { code: number | null; stdout: string; stderr: string } {
+function install(
+  home: string, flags: string[], skipIndex = true, extraEnv: Record<string, string> = {},
+): { code: number | null; stdout: string; stderr: string } {
   const fakeHermes = join(home, "fake-hermes");
   if (!existsSync(fakeHermes)) {
     writeFileSync(fakeHermes, "#!/bin/sh\nexit 127\n");
@@ -47,7 +51,7 @@ function install(home: string, flags: string[], skipIndex = true): { code: numbe
   }
   const env: Record<string, string | undefined> = { ...process.env };
   for (const key of VARS) delete env[key];
-  Object.assign(env, { HOME: home, HERMES_HOME: home, HERMES_BIN: fakeHermes });
+  Object.assign(env, { HOME: home, HERMES_HOME: home, HERMES_BIN: fakeHermes }, extraEnv);
   const run = Bun.spawnSync({
     cmd: [process.execPath, join(REPO, "install", "install.ts"), "--no-restart", "--skip-crons",
       ...(skipIndex ? ["--skip-index"] : ["--index-api-key", "ix_box_community_context_test"]), ...flags],
@@ -159,4 +163,43 @@ test("the default community's own name, given: the default context and the edge-
   expect(contextSection(readFileSync(join(home, "AGENTS.md"), "utf8"))).toBe(contextSection(shipped));
   expect(readFileSync(join(home, "SOUL.md"), "utf8")).toContain("Edge City India ran October 11 to November 1, 2026 and has ended");
   expect(files(join(home, "skills", "edge-india"))).toEqual(files(join(REPO, "skills", "edge-india")));
+}, 120_000);
+
+// ---- The box's time zone -------------------------------------------------------------------------------------------
+
+const zoneOf = (home: string): unknown => (YAML.parse(readFileSync(join(home, "config.yaml"), "utf8")) as { timezone?: unknown }).timezone;
+
+test("another community with no zone given: no India zone is written; config.yaml's timezone stays unset", () => {
+  const home = temp("box-community-zone-none-");
+  const run = install(home, [`--community-name=${COMMUNITY}`]);
+  expect(run.code).toBe(0);
+  const zone = zoneOf(home);
+  expect(zone === undefined || zone === null || zone === "").toBe(true);
+  expect(readFileSync(join(home, "config.yaml"), "utf8")).not.toContain("Kolkata");
+  expect(run.stdout).not.toContain("Asia/Kolkata");
+}, 120_000);
+
+test("another community with its zone given (AV_COMMUNITY_TIMEZONE): that zone, as for any box", () => {
+  const home = temp("box-community-zone-given-");
+  expect(install(home, [`--community-name=${COMMUNITY}`], true, { AV_COMMUNITY_TIMEZONE: "Asia/Tokyo" }).code).toBe(0);
+  expect(zoneOf(home)).toBe("Asia/Tokyo");
+}, 120_000);
+
+test("no community name and no zone given: Asia/Kolkata, as before; the default's own name too", () => {
+  for (const flags of [[], ["--community-name=Agent Village"]]) {
+    const home = temp("box-community-zone-default-");
+    expect(install(home, flags).code).toBe(0);
+    expect(zoneOf(home)).toBe("Asia/Kolkata");
+  }
+}, 120_000);
+
+// ---- Research consent in AGENTS.md ---------------------------------------------------------------------------------
+
+test("another community: AGENTS.md says the research choice is made in the community's app, never in chat", () => {
+  const home = temp("box-community-consent-");
+  expect(install(home, [`--community-name=${COMMUNITY}`]).code).toBe(0);
+  const agents = readFileSync(join(home, "AGENTS.md"), "utf8");
+  expect(agents).toContain(`Changes happen only in the ${COMMUNITY} app, never in chat.`);
+  expect(agents).not.toContain("Research participation panel");
+  expect(agents).not.toContain("landing page");
 }, 120_000);

@@ -513,7 +513,8 @@ function main(): void {
   disableTelegramLinkPreviews();
   // The relay pilot: unset or empty, nothing is read or written here but an address the pilot wrote, taken out again.
   const telegramSendsPatch: TelegramSendsPatchStatus | null = applyTelegramRelayPilot(relayPilot);
-  configureVillageTimezone();
+  // A community of its own with no zone given: no default community's zone (config.ts configureVillageTimezone).
+  configureVillageTimezone(ownCommunity(names.community));
   configureCronScriptTimeout();
   configureCronWrapResponse();
   setContextFileMaxChars();

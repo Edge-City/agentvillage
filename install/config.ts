@@ -5,7 +5,7 @@ import YAML from "yaml";
 
 import { hermesHome } from "./paths";
 import { SLEEP_MODE_ENV, TRUTHY, dotenvFileValue, dotenvValue, sleepModeOn } from "./sleep_switch";
-import { COMMUNITY_TIMEZONE_VAR, DEFAULT_COMMUNITY_TIMEZONE, communityTimeZone, refusedCommunityTimeZone } from "../skills/index-network/scripts/community";
+import { COMMUNITY_TIMEZONE_VAR, DEFAULT_COMMUNITY_TIMEZONE, communityTimeZone, communityTimeZoneRaw, refusedCommunityTimeZone } from "../skills/index-network/scripts/community";
 
 const DEFAULT_MODEL_MAX_TOKENS = 4096;
 
@@ -1068,7 +1068,11 @@ export const VILLAGE_TIMEZONE = DEFAULT_COMMUNITY_TIMEZONE;
  *
  * The village zone is the community's (community.ts: `AV_COMMUNITY_TIMEZONE`
  * in the installer's environment). Unset, it is Asia/Kolkata, which is the
- * zone the words below name.
+ * zone the words below name; except on a box given a community of its own
+ * (`ownCommunity`, box_place.ts), where no zone given (or one refused) writes
+ * none: `timezone` is left as it is and one line says so, so Hermes keeps its
+ * own zone (HERMES_TIMEZONE, else the host's) and a later install that is
+ * given the community's zone writes it.
  *
  * - No zone configured (no `timezone` key, or an empty one, which is what
  *   Hermes writes by default) and `HERMES_TIMEZONE` unset or the village
@@ -1083,10 +1087,16 @@ export const VILLAGE_TIMEZONE = DEFAULT_COMMUNITY_TIMEZONE;
  * changes the file is not rewritten. Hermes reads the key at gateway start, so
  * it takes effect at the restart that ends every install.
  */
-export function configureVillageTimezone(): void {
+export function configureVillageTimezone(ownCommunity = false): void {
   // The village's zone: every schedule this overlay installs is written in it (DATA-314). Read as the
   // box's other readers read it: $HERMES_HOME/.env first, else the environment (community.ts).
   const communityEnv = { ...process.env, HERMES_HOME: hermesHome() };
+  // A community of its own with no zone of its own: no default community's zone either.
+  if (ownCommunity && (!communityTimeZoneRaw(communityEnv)?.trim() || refusedCommunityTimeZone(communityEnv) !== null)) {
+    const why = communityTimeZoneRaw(communityEnv)?.trim() ? "not a zone this box knows" : "not set";
+    console.log(`→ timezone: ${COMMUNITY_TIMEZONE_VAR} ${why} for this community; left as it is (Hermes keeps its own zone)`);
+    return;
+  }
   const VILLAGE_TIMEZONE = communityTimeZone(communityEnv);
   const refusedZone = refusedCommunityTimeZone(communityEnv);
   if (refusedZone !== null) {

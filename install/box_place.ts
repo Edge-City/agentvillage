@@ -383,6 +383,11 @@ export function ownCommunityPhrases(): Readonly<Record<string, ReadonlyArray<Sta
           + "`ask_odin` (if it is not in your tool list, find it with `tool_search` (\"ask_odin\")); relay ODIN's reply exactly "
           + "as the tool says.\n\n",
       },
+      // The research choice: where it is made, without naming a page another community may not have.
+      {
+        line: 26, uses: "own-community", placed: (c) => `Changes happen only in the ${c} app, never in chat.`,
+        today: "Changes happen only on the Research participation panel on the Agent Village landing page, never in chat.",
+      },
       { line: 50, uses: "own-community", today: " (\"Edge City India\", \"the Edge City app\")", placed: () => "" },
       { line: 81, uses: "own-community", today: ", then the website copy in `edge-india`", placed: () => "" },
       {

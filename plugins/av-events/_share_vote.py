@@ -1688,9 +1688,10 @@ STATE_MESSAGES: dict[str, str] = {
 }
 
 
-#: The words of not_available_no_consent that name the app's landing page: `_refuse` puts the community name the
-#: installer recorded there (`_box_names`). "the Agent Village research" names the research programme and stays.
-_LANDING = "on the Agent Village landing page."
+#: The words of not_available_no_consent that name where consent is changed: for a box whose recorded community
+#: (`_box_names`) is one of its own, `_refuse` names only that community's app (as `_consent.panel_for` does).
+#: "the Agent Village research" names the research programme and stays.
+_PANEL_LANDING = "on the Research participation panel on the Agent Village landing page."
 
 
 def _refuse(code: str, **extra: Any) -> dict:
@@ -1698,7 +1699,8 @@ def _refuse(code: str, **extra: Any) -> dict:
     if code == "not_available_no_consent":
         community = _box_names.community_name(hermes_home())
         if community != _box_names.DEFAULT_COMMUNITY_NAME:
-            message = message.replace(_LANDING, f"on the {community} landing page.")
+            # A community of its own: only its app, not a page that may not exist there (_consent.panel_for).
+            message = message.replace(_PANEL_LANDING, f"in the {community} app.")
     return {"success": False, "error": code, "message": message, **extra}
 
 
