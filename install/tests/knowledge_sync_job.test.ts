@@ -193,3 +193,67 @@ test("a failed create of the knowledge sync is named in the roll's failures (cro
   const failed = roll();
   expect(failed).toContain(KNOWLEDGE_SYNC_JOB);
 });
+
+// A box given a community of its own does not stage the edge-india skill, so it has no knowledge sync: the install
+// passes the community it was given; a roll on its own reads the name the last install recorded.
+function rollFor(community?: string | null): string[] {
+  const log = console.log;
+  const warn = console.warn;
+  console.log = () => {};
+  console.warn = () => {};
+  try {
+    return community === undefined
+      ? reconcileDigestCronJobs({ ...process.env }, ["bun", "install.ts"])
+      : reconcileDigestCronJobs({ ...process.env }, ["bun", "install.ts"], undefined, community);
+  } finally {
+    console.log = log;
+    console.warn = warn;
+  }
+}
+
+function recordCommunity(name: string): void {
+  mkdirSync(join(home, "av-events"), { recursive: true });
+  writeFileSync(join(home, "av-events", "install-status.json"), JSON.stringify({ community_name: name }));
+}
+
+test("another community's install: no knowledge sync even while the skill's script is still on disk", () => {
+  expect(rollFor("Harbor Commons")).toEqual([]);
+  expect(job(KNOWLEDGE_SYNC_JOB)).toBeUndefined();
+  expect(cronCalls().some((argv) => argv.includes(KNOWLEDGE_SYNC_JOB))).toBe(false);
+  expect(job("Edge — digest prepare")).toBeDefined();
+});
+
+test("another community's install: no knowledge sync is created, and an existing one is removed", () => {
+  // A box installed as the default before: its job goes as a retired one.
+  expect(roll()).toEqual([]);
+  expect(job(KNOWLEDGE_SYNC_JOB)).toBeDefined();
+  rmSync(join(home, "skills", "edge-india"), { recursive: true, force: true });
+  expect(rollFor("Harbor Commons")).toEqual([]);
+  expect(job(KNOWLEDGE_SYNC_JOB)).toBeUndefined();
+  expect(job("Edge — digest prepare")).toBeDefined();
+  // A fresh box of another community: never created.
+  const created = cronCalls().filter((argv) => argv[1] === "create").length;
+  expect(rollFor("Harbor Commons")).toEqual([]);
+  expect(cronCalls().filter((argv) => argv[1] === "create").length).toBe(created);
+  expect(job(KNOWLEDGE_SYNC_JOB)).toBeUndefined();
+});
+
+test("a roll on its own on another community's box reads the recorded name: the knowledge sync is removed, not created", () => {
+  expect(roll()).toEqual([]);
+  expect(job(KNOWLEDGE_SYNC_JOB)).toBeDefined();
+  recordCommunity("Harbor Commons");
+  rmSync(join(home, "skills", "edge-india"), { recursive: true, force: true });
+  expect(roll()).toEqual([]);
+  expect(job(KNOWLEDGE_SYNC_JOB)).toBeUndefined();
+  expect(jobs().length).toBeGreaterThan(0);
+});
+
+test("the default community's own name, recorded or given, keeps the knowledge sync; so does an install given none", () => {
+  recordCommunity("Agent Village");
+  expect(roll()).toEqual([]);
+  expect(job(KNOWLEDGE_SYNC_JOB)).toBeDefined();
+  // The install's own answer wins over the record: no name given is the default community.
+  recordCommunity("Harbor Commons");
+  expect(rollFor(null)).toEqual([]);
+  expect(job(KNOWLEDGE_SYNC_JOB)).toBeDefined();
+});

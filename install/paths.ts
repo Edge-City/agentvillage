@@ -39,6 +39,19 @@ export const EDGE_SKILL_NAMES = [
 ] as const;
 
 /**
+ * Skill bundles of the default community alone: a box given a community of its own (`--community-name` with a name
+ * other than the default's, box_place.ts ownCommunity) does not stage them, removes a copy an earlier install left,
+ * and has no job that runs their scripts (install_index.ts, the knowledge sync). Every other box: as EDGE_SKILL_NAMES.
+ */
+export const DEFAULT_COMMUNITY_SKILLS = ["edge-india"] as const satisfies ReadonlyArray<(typeof EDGE_SKILL_NAMES)[number]>;
+
+/** The skill bundles this box stages: EDGE_SKILL_NAMES, less DEFAULT_COMMUNITY_SKILLS for a community of its own. */
+export function skillNamesFor(ownCommunity: boolean): readonly string[] {
+  if (!ownCommunity) return EDGE_SKILL_NAMES;
+  return EDGE_SKILL_NAMES.filter((name) => !(DEFAULT_COMMUNITY_SKILLS as readonly string[]).includes(name));
+}
+
+/**
  * Generated skill directories the installer replaces instead of merging, so a
  * document removed from the snapshot is removed from existing Hermes homes too.
  */

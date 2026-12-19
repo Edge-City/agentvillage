@@ -216,12 +216,16 @@ test("each phrase the installer places stands exactly once in the shipped AGENTS
     expect({ today, count: text.split(today).length - 1 }).toEqual({ today, count: 1 });
   }
   expect(text.split("\n").filter((line) => line.startsWith(AGENTS_MOSAIC_LINE)).length).toBe(1);
-  // Left as they are, on purpose (box_place.ts): the tags header literal, a job's name, the event's name.
+  // Left as they are, on purpose (box_place.ts): the tags header literal; a job's name and the event's name too, unless
+  // the community is one of its own, which leaves out the default community's context and skill (ownCommunityPhrases).
   const placed = placeAgentsMd(text, { community: COMMUNITY, agent: AGENT }, false);
   expect(placed).toContain("[Context tags, kept in the Agent Village app]");
-  expect(placed).toContain("`Edge — knowledge sync`");
-  expect(placed).toContain("Edge City India");
+  expect(placed).not.toContain("`Edge — knowledge sync`");
+  expect(placed).not.toContain("Edge City India");
   expect(placed.split("Agent Village").length - 1).toBe(1);
+  const own = placeAgentsMd(text, { community: DEFAULT_COMMUNITY_NAME, agent: AGENT }, false);
+  expect(own).toContain("`Edge — knowledge sync`");
+  expect(own).toContain("Edge City India");
 });
 
 test("the app the resident uses: the community's own when its name was given, the shipped words otherwise", () => {
@@ -230,8 +234,11 @@ test("the app the resident uses: the community's own when its name was given, th
   const named = placeAgentsMd(text, { community: COMMUNITY, agent: null }, false);
   expect(named).toContain(`their about-me lines from the ${COMMUNITY} app, read by the name gate above.`);
   expect(named).not.toContain("their about-me lines from the Edge City app");
-  // The name gate's quoted example of a product name is not the resident's app: it stays.
-  expect(named).toContain('never in a place or product name ("Edge City India", "the Edge City app")');
+  // The name gate's quoted example of a product name is not the resident's app: it stays, unless the community is one of
+  // its own (no "Edge City India" there, ownCommunityPhrases).
+  expect(named).toContain("never in a place or product name; the welcome gate");
+  expect(placeAgentsMd(text, { community: DEFAULT_COMMUNITY_NAME, agent: null }, false))
+    .toContain('never in a place or product name ("Edge City India", "the Edge City app")');
   // Only the agent's name given, or no name at all: the shipped words.
   expect(placeAgentsMd(text, { community: null, agent: AGENT }, false)).toContain("their about-me lines from the Edge City app, read by the name gate above.");
   expect(placeAgentsMd(text, { community: null, agent: null }, false)).toBe(text);
