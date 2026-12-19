@@ -67,7 +67,8 @@ test("a template that is not the two marked parts is refused", () => {
 
 test("each place occurs exactly once in its shipped file and starts on its line", () => {
   const table = ownCommunityPhrases();
-  expect(Object.keys(table).sort()).toEqual(["workspace/AGENTS.md", "workspace/SOUL.md"]);
+  // The Index skill's files: box_community_index_skill.test.ts holds which.
+  expect(Object.keys(table).filter((key) => !key.startsWith("skills/index-network/")).sort()).toEqual(["workspace/AGENTS.md", "workspace/SOUL.md"]);
   for (const [key, list] of Object.entries(table)) {
     const text = shipped(key);
     for (const p of list) {

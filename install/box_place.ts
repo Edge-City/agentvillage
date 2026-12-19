@@ -365,13 +365,46 @@ function defaultCommunityContext(): string {
 
 let ownPhrases: Readonly<Record<string, ReadonlyArray<StagedPhrase & { uses: "own-community" }>>> | undefined;
 
+type OwnCommunityPhrase = StagedPhrase & { uses: "own-community" };
+
+/** The Index skill's files as keys of ownCommunityPhrases. */
+const INDEX_SKILL = "skills/index-network";
+
+/** The paragraph each Index job prompt opens with: the default community's event and its end. Left out. */
+const PROMPT_EVENT: OwnCommunityPhrase = {
+  line: 3, uses: "own-community", placed: () => "",
+  today: "Edge City India ran October 11 to November 1, 2026 and has ended. Treat its guides and plans as historical; never "
+    + "imply current India availability or that the resident is still there.\n\n",
+};
+
+/** The rule on what an intent is, at `line` of an Index skill file: without the default community's event. */
+const intentRule = (line: number): OwnCommunityPhrase => ({
+  line, uses: "own-community", placed: () => "wants now. Never carry plans forward",
+  today: "wants now, after Edge City India ended on November 1, 2026. Never carry plans from India or any earlier village forward",
+});
+
 /**
- * Keyed by file: on a box given a community of its own (ownCommunity), each place a staged standing instruction
- * describes the default community (its event in India, its dates, its god agent ODIN, its `edge-india` skill, which
- * such a box does not stage) as one exact phrase of the shipped file: the context itself replaced by the template's
- * words (communityContextWords), the rest left out (`placed` is `today` with words removed and none added) or, for
- * the app's pages, named for the community. Built on first use, so a box given no community name reads neither the
- * template nor anything else here. box_community_context.test.ts and box_community_words.test.ts hold each phrase.
+ * The end of that rule's paragraph, then whose an intent is and how `create_intent` names that community's own network
+ * (Index's `networkIds`; a create without it is shared in every network the person is in). A box is not told its
+ * network's id, so the words take it only from an Index result.
+ */
+const intentNetwork = (line: number): OwnCommunityPhrase => ({
+  line, uses: "own-community", today: "Do not automatically change existing intents.",
+  placed: (c) => "Do not automatically change existing intents.\n\n"
+    + `An intent belongs to the community it was made in: ${c}. When you call \`create_intent\`, name the Index network of ${c} `
+    + "and no other: `networkIds=[\"<its id>\"]`, with the id an Index tool result gives beside that network's name (such as "
+    + "the networks `list_intents` shows on an intent). Never guess an id, and never name another community's network: "
+    + "with no id from a tool result, leave `networkIds` out. `record_intention` takes no network.",
+});
+
+/**
+ * Keyed by file: on a box given a community of its own (ownCommunity), each place a staged standing instruction, the
+ * Index skill or one of its job prompts describes the default community (its event in India, its dates, its god agent
+ * ODIN, its `edge-india` skill, which such a box does not stage) as one exact phrase of the shipped file: the context
+ * itself replaced by the template's words (communityContextWords), the rest left out (`placed` is `today` with words
+ * removed and none added) or said of the box's own community. Built on first use, so a box given no community name reads
+ * neither the template nor anything else here. box_community_context.test.ts, box_community_words.test.ts and
+ * box_community_index_skill.test.ts hold each phrase.
  */
 export function ownCommunityPhrases(): Readonly<Record<string, ReadonlyArray<StagedPhrase & { uses: "own-community" }>>> {
   ownPhrases ??= {
@@ -413,6 +446,71 @@ export function ownCommunityPhrases(): Readonly<Record<string, ReadonlyArray<Sta
       },
       { line: 56, uses: "own-community", today: "open the Edge City pages", placed: (c) => `open the ${c} pages` },
     ],
+    [`${INDEX_SKILL}/SKILL.md`]: [
+      { line: 3, uses: "own-community", today: "Edge City India's Index Network bundle.", placed: (c) => `The Index Network bundle for ${c}.` },
+      { line: 11, uses: "own-community", today: "# Index Network — Edge City India", placed: (c) => `# Index Network — ${c}` },
+      intentRule(13),
+      intentNetwork(13),
+      {
+        line: 15, uses: "own-community", placed: (c) => `The bundle for surfacing opportunities in ${c} through Index Network.`,
+        today: "Edge's bundle for surfacing opportunities through Edge City India's Index Network integration.",
+      },
+      { line: 15, uses: "own-community", today: "the Edge-flavored procedural knowledge", placed: () => "the procedural knowledge" },
+      {
+        line: 34, uses: "own-community", placed: (c) => `This skill adds only the framing for ${c} on top`,
+        today: "This skill adds only Edge City India-specific framing on top",
+      },
+    ],
+    [`${INDEX_SKILL}/tools.md`]: [
+      { line: 42, uses: "own-community", today: "edit it in the Edge City app", placed: (c) => `edit it in the ${c} app` },
+      intentRule(60),
+      intentNetwork(60),
+      // The job's own zone is the community's (community.ts communityTimeZone).
+      { line: 111, uses: "own-community", today: "08:00 village time (IST)", placed: () => "08:00 village time" },
+      { line: 115, uses: "own-community", today: "unless the Edge City team turned it on", placed: (c) => `unless the ${c} team turned it on` },
+      { line: 115, uses: "own-community", today: "say the Edge City team decides", placed: (c) => `say the ${c} team decides` },
+      { line: 115, uses: "own-community", today: "switched off by the Edge City team", placed: (c) => `switched off by the ${c} team` },
+      { line: 115, uses: "own-community", today: "in settings the Edge City team manages", placed: (c) => `in settings the ${c} team manages` },
+      { line: 115, uses: "own-community", today: "the Edge City team needs to look", placed: (c) => `the ${c} team needs to look` },
+      // The sharing label is the box's community record's, which village-memory writes in the block's own note.
+      {
+        line: 155, uses: "own-community", placed: () => "share only lines tagged with the sharing label its note names.**",
+        today: "share only lines tagged Edge City India 2026.**",
+      },
+      {
+        line: 155, uses: "own-community",
+        today: "a line tagged `(...; Edge City India 2026)`, `(Edge City India 2026)` or `Summary (Edge City India 2026):` may go "
+          + "to Index, the village, a zzz.bot room, ODIN or another agent",
+        placed: () => "a line tagged `(...; <that label>)`, `(<that label>)` or `Summary (<that label>):` may go "
+          + "to Index, the village, a zzz.bot room or another agent",
+      },
+    ],
+    [`${INDEX_SKILL}/exemplars.md`]: [
+      {
+        line: 3, uses: "own-community", placed: () => "",
+        today: "Edge City India ran October 11 to November 1, 2026 and has ended. Never copy its dates, location, schedule or "
+          + "plans into a current reply. ",
+      },
+      { line: 7, uses: "own-community", today: "08:00 village time, IST", placed: () => "08:00 village time" },
+    ],
+    // The job prompts. Their words for another community carry no name, so each has one digest for every such box
+    // (post-village-runnable-pins.json ownCommunityPromptSha256, install/post_village_runnable_pins.ts).
+    [`${INDEX_SKILL}/prompts/ask-questions.md`]: [PROMPT_EVENT],
+    [`${INDEX_SKILL}/prompts/brief.md`]: [
+      PROMPT_EVENT,
+      {
+        line: 14, uses: "own-community", placed: () => "never imply there is a current schedule to obtain",
+        today: "never imply the ended India village has a current schedule to obtain",
+      },
+      {
+        line: 27, uses: "own-community", placed: () => "and never fill a gap with a guess",
+        today: "and never fill a gap with Edge Esmeralda (the previous popup) or Healdsburg",
+      },
+    ],
+    [`${INDEX_SKILL}/prompts/memory-signals.md`]: [PROMPT_EVENT, intentRule(5)],
+    [`${INDEX_SKILL}/prompts/negotiation-summary.md`]: [PROMPT_EVENT],
+    [`${INDEX_SKILL}/prompts/opportunity-drop.md`]: [PROMPT_EVENT],
+    [`${INDEX_SKILL}/prompts/pending-alert.md`]: [PROMPT_EVENT],
   };
   return ownPhrases;
 }
