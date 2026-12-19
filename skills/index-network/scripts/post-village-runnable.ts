@@ -8,11 +8,12 @@ function bytes(path: string): Buffer {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try { const meta = fstatSync(fd); if (!meta.isFile() || meta.size > 2 * 1024 * 1024) throw new Error("unsafe"); return readFileSync(fd); } finally { closeSync(fd); }
 }
+/** The job's prompt is the shipped one, or the one a box given a community of its own stages (install/box_place.ts ownCommunityPhrases). */
 export function indexRunnableShapeVerified(home: string, job: Record<string, unknown>): boolean {
   try {
     if (typeof job.name !== "string" || !Object.hasOwn(pins.jobs, job.name)) return false;
     const expected = pins.jobs[job.name as keyof typeof pins.jobs];
-    if (job.script !== expected.script || typeof job.prompt !== "string" || hash(job.prompt.trimEnd()) !== expected.promptSha256 || Boolean(job.no_agent) !== expected.noAgent || job.failure_deliver !== expected.failureDeliver) return false;
+    if (job.script !== expected.script || typeof job.prompt !== "string" || ![expected.promptSha256, expected.ownCommunityPromptSha256].includes(hash(job.prompt.trimEnd())) || Boolean(job.no_agent) !== expected.noAgent || job.failure_deliver !== expected.failureDeliver) return false;
     for (const [relative, digest] of Object.entries(pins.files)) if (hash(bytes(join(home, relative))) !== digest) return false;
     return hash(bytes(join(home, "scripts", expected.script))) === expected.scriptSha256;
   } catch { return false; }

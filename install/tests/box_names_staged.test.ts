@@ -217,9 +217,9 @@ test("copyPlaced: no names is copyRendered byte for byte; names keep the file's 
   copyPlaced(soul, join(dir, "c.md"), null, { community: COMMUNITY, agent: AGENT });
   expect(readFileSync(join(dir, "c.md"), "utf8")).toBe(expectedStaged("workspace/SOUL.md", { community: COMMUNITY, agent: AGENT }));
   expect(statSync(join(dir, "c.md")).mode & 0o7777).toBe(statSync(soul).mode & 0o7777);
-  const tools = join(REPO, "skills", "index-network", "tools.md");
-  copyPlaced(tools, join(dir, "d.md"), null, { community: COMMUNITY, agent: AGENT });
-  expect(readFileSync(join(dir, "d.md")).equals(readFileSync(tools))).toBe(true);
+  const other = join(REPO, "skills", "edgeos", "SKILL.md");
+  copyPlaced(other, join(dir, "d.md"), null, { community: COMMUNITY, agent: AGENT });
+  expect(readFileSync(join(dir, "d.md")).equals(readFileSync(other))).toBe(true);
   // The app address render first, then the names: both in the same file.
   const app = { origin: "https://app.example.org", host: "app.example.org" };
   const india = join(REPO, "skills", "edge-india", "SKILL.md");

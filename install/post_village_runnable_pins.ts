@@ -4,15 +4,23 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DIGEST_CRON_SPECS, expectedCronScriptArg, templateCronSpec } from "./install_index";
 import { postVillageKeyForJob } from "../skills/index-network/scripts/post-village-policy";
+import { placePhrases, stagedPhrasesFor } from "./box_place";
 export function runnablePins() {
   const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
   const source = (path: string) => readFileSync(join(import.meta.dir, "..", path));
   const files = Object.fromEntries(["post-village-policy.ts", "job-holds.ts", "proactive.ts", "post-village-runnable.ts", "send-daily-brief.ts", "drop-opportunity.ts", "pending-alert.ts", "summarize-negotiations.ts"].map((name) => [`skills/index-network/scripts/${name}`, hash(source(`skills/index-network/scripts/${name}`))]));
   const specs = [...DIGEST_CRON_SPECS, templateCronSpec("brief", "0 9 * * *"), templateCronSpec("digest-preview", "0 9 * * *")].filter((spec) => postVillageKeyForJob(spec.name));
+  // A prompt as every box stages it, and as a box given a community of its own does (box_place.ts ownCommunityPhrases):
+  // one text for every such community, since no phrase of a prompt writes the name in.
+  const prompt = (spec: (typeof specs)[number]) => (spec.promptFile ? source(`skills/${spec.promptFile}`).toString() : spec.promptBody ?? "").trimEnd();
+  const ownPrompt = (spec: (typeof specs)[number]) => {
+    const phrases = spec.promptFile ? stagedPhrasesFor(join(import.meta.dir, "..", "skills", spec.promptFile), true) : undefined;
+    return phrases ? placePhrases(prompt(spec), phrases, { community: "Another Community", agent: null }) : prompt(spec);
+  };
   const jobs = Object.fromEntries(specs.map((spec) => {
     if (!spec.scriptFile) throw new Error("covered-script-missing");
     const script = expectedCronScriptArg(spec)!;
-    return [spec.name, { script, scriptSha256: hash(source(`skills/${spec.scriptFile}`)), promptSha256: hash((spec.promptFile ? source(`skills/${spec.promptFile}`).toString() : spec.promptBody ?? "").trimEnd()), noAgent: Boolean(spec.noAgent), failureDeliver: spec.failureDeliver }];
+    return [spec.name, { script, scriptSha256: hash(source(`skills/${spec.scriptFile}`)), promptSha256: hash(prompt(spec)), ownCommunityPromptSha256: hash(ownPrompt(spec)), noAgent: Boolean(spec.noAgent), failureDeliver: spec.failureDeliver }];
   }));
   return { files, jobs };
 }
