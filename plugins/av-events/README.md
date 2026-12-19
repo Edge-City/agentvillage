@@ -1521,6 +1521,24 @@ DEBUG logging on, the gateway log shows `av-events: terminal_args neutralised=he
 **Fallback.** The DATA-312 prompt text (call `terminal` with the command only; see the root
 README) stays: it is what remains when this plugin is absent, disabled or switched off.
 
+## Scheduled jobs made in a LINE chat
+
+A relayed LINE chat's session platform is `line`, and Hermes stamps a job made there with that chat
+as its origin; `deliver` defaults to `origin`, so the job's output would go back to the LINE chat,
+where scheduled output is not sent. On a box whose relay fronts LINE (`GATEWAY_RELAY_PLATFORMS`
+names `line`, read on every call), the plugin's `pre_tool_call` returns one `modify` directive for a
+`cronjob_manage` (or legacy `cronjob`) `create` or `update` made in a LINE session (the session
+platform Hermes reads for the origin, `HERMES_SESSION_PLATFORM`): a create that names no target gets
+`deliver: relay:1`, the web chat, and each part of `deliver` or `failure_deliver` that names the
+LINE chat (`origin`, `line`, `line:<chat>`) becomes `relay:1`. The rule is `_line_cron.py`.
+
+A web chat job, every other tool and action, and every box whose relay fronts no LINE chat get no
+directive: the call reaches Hermes as written. A refusal (the setting guard, the EdgeOS guard, the
+USER.md gate) still wins. The approval gate judges the arguments as the model wrote them, as with
+DATA-312; the only difference is that the output goes to the member's web chat instead of LINE.
+The job's stored `origin` still names the LINE chat. With INFO logging the gateway log shows
+`av-events: line_cron set deliver to the web chat`.
+
 ## Messages
 
 Spec §4.1 `message.in/out`. `pre_llm_call`'s `user_message` is `message.in`, `post_llm_call`'s
