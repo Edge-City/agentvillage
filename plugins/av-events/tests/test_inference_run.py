@@ -517,6 +517,33 @@ def test_a_chat_capture_has_origin_chat(tool, av, plugin, monkeypatch):
     assert events(av, plugin, "intention.captured")[0]["payload"]["origin"] == "chat"
 
 
+@pytest.mark.parametrize("relay,origin", [("web,line", "chat"), ("web", "other"), (None, "other")])
+def test_a_line_capture_has_origin_chat_only_when_the_relay_fronts_line(tool, av, plugin, monkeypatch, relay, origin):
+    if relay is None:
+        monkeypatch.delenv("GATEWAY_RELAY_PLATFORMS", raising=False)
+    else:
+        monkeypatch.setenv("GATEWAY_RELAY_PLATFORMS", relay)
+    import sys as _sys
+
+    ri = _sys.modules[f"{plugin.__name__}._record_intention"]
+    monkeypatch.setattr(ri, "publish_intent", lambda text, **_: ("01920000-0000-7000-8000-0000000000aa", None))
+    tool.fire("on_session_start", session_id="line-dm", model="m", platform="line")
+    assert capture(tool, session="line-dm")["success"] is True
+    assert events(av, plugin, "intention.captured")[0]["payload"]["origin"] == origin
+
+
+@pytest.mark.parametrize("platform", ["relay", "web", "api_server"])
+def test_the_web_chat_and_machine_platforms_stay_origin_other_beside_line(tool, av, plugin, monkeypatch, platform):
+    monkeypatch.setenv("GATEWAY_RELAY_PLATFORMS", "web,line,relay")
+    import sys as _sys
+
+    ri = _sys.modules[f"{plugin.__name__}._record_intention"]
+    monkeypatch.setattr(ri, "publish_intent", lambda text, **_: ("01920000-0000-7000-8000-0000000000aa", None))
+    tool.fire("on_session_start", session_id="x-dm", model="m", platform=platform)
+    assert capture(tool, session="x-dm")["success"] is True
+    assert events(av, plugin, "intention.captured")[0]["payload"]["origin"] == "other"
+
+
 def test_the_origin_of_a_subagent_of_the_pass_is_still_memory_signal_sync(tool, box, av, plugin):
     box.run()
     tool.fire("subagent_start", child_session_id="child-1", parent_session_id=CRON_SESSION)

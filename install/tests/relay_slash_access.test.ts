@@ -211,10 +211,15 @@ test("relay: a config.yaml that cannot be parsed records relay_slash_access_fail
 test("relay: install.ts runs the step right after Telegram's and fails the run on it before the receipt", () => {
   const source = readFileSync(join(REPO_ROOT, "install", "install.ts"), "utf8");
   const telegram = source.indexOf("const slashAccessFailed = configureSlashAccess();");
-  const relay = source.indexOf("const relaySlashAccessFailed = configureRelaySlashAccess();");
+  const relay = source.indexOf("const webSlashAccessFailed = configureRelaySlashAccess();");
+  // A relay that fronts LINE chats: the same gate for them, recorded and reported as this step, the web chat's reason first.
+  const line = source.indexOf("const lineSlashAccessFailed = configureLineSlashAccess();");
+  const both = source.indexOf("const relaySlashAccessFailed = webSlashAccessFailed ?? lineSlashAccessFailed;");
   expect(telegram).toBeGreaterThan(0);
   expect(relay).toBeGreaterThan(telegram);
-  expect(relay).toBeLessThan(source.indexOf("const modelAllowFailed = configureModelAllow();"));
+  expect(line).toBeGreaterThan(relay);
+  expect(both).toBeGreaterThan(line);
+  expect(both).toBeLessThan(source.indexOf("const modelAllowFailed = configureModelAllow();"));
   expect(source).toContain("recordRelaySlashAccessStatus(hermesHome(), relaySlashAccessFailed);");
   expect(source).toContain("recordRelaySlashAccessStatus(hermesHome(), parseFailed);");
   expect(source).toContain("console.log(relaySlashAccessFailedLine(parseFailed));");

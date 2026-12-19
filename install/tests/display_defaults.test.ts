@@ -992,3 +992,15 @@ test("install.ts runs the relay step once, on every box, right after the Telegra
   expect(body).toMatch(/^  configureTelegramDisplay\(\);\n  configureRelayDisplay\(\);$/m);
   expect(main.indexOf("configureRelayDisplay();")).toBeLessThan(main.indexOf("restartGateway();"));
 });
+
+test("install.ts runs the LINE display step once, unconditionally, right after the relay step and before the restart", () => {
+  // Without display.platforms.line every tool call in a LINE chat is a message of its own; the step itself
+  // decides from the process environment whether the relay fronts LINE (off: nothing written).
+  const text = readFileSync(join(import.meta.dir, "..", "install.ts"), "utf8");
+  const main = text.slice(text.indexOf("function main(): void {"));
+  const body = main.slice(0, main.indexOf("\n}\n"));
+  expect(body.match(/^.*configureLineDisplay.*$/gm)).toEqual(["  configureLineDisplay();"]);
+  expect(body).toMatch(/^  configureRelayDisplay\(\);\n(?:  \/\/ .*\n)*  configureLineDisplay\(\);$/m);
+  expect(main.indexOf("configureLineDisplay();")).toBeLessThan(main.indexOf("restartGateway();"));
+  expect(text).toMatch(/^import \{[^}]*\bconfigureLineDisplay\b[^}]*\} from "\.\/display_defaults";$/m);
+});

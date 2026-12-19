@@ -44,6 +44,12 @@
  *     Hermes reads a web chat's gate (`configureRelaySlashAccess`); a box with no relay starts nothing for the block.
  *     When it cannot be written the run records `relay_slash_access_failed`, prints
  *     `agentvillage-install: relay_slash_access_failed=<why>` and exits non-zero after every other step
+ *   - LINE chat slash access and display, only when `GATEWAY_RELAY_URL` is set and `GATEWAY_RELAY_PLATFORMS` names
+ *     `line`: the web chat's four slash keys, less `/verbose` (`LINE_SLASH_LEFT_OUT`), under `platforms.line.extra` and its
+ *     display keys, streaming off, under
+ *     `display.platforms.line`, where Hermes reads a relayed LINE chat's (`configureLineSlashAccess`,
+ *     `configureLineDisplay`); no `enabled` key, so Hermes's own LINE adapter never starts. A failed gate is recorded
+ *     and reported as `relay_slash_access_failed`. Otherwise nothing is written or printed
  *   - Telegram backlog kept across gateway restarts (`platforms.telegram.extra.drop_pending_on_cold_boot: false`, only when unset;
  *     forced over any value under `AV_SLEEP_MODE`, docs/sleep-mode.md)
  *   - Under `AV_SLEEP_MODE` only: Hermes's Telegram adapter patched so a 409 from the doorbell webhook keeps the backlog
@@ -137,6 +143,7 @@ import {
   configureModelAllow,
   configureModelFallback,
   configureModelFromEnv,
+  configureLineSlashAccess,
   configureRelayHomeChannel,
   configureRelaySlashAccess,
   configureSlashAccess,
@@ -153,7 +160,7 @@ import {
   setTerminalCwd,
   unlistPlugins,
 } from "./config";
-import { configureRelayDisplay, configureTelegramDisplay } from "./display_defaults";
+import { configureLineDisplay, configureRelayDisplay, configureTelegramDisplay } from "./display_defaults";
 import { configureAvDisplay, configureVillageMenu } from "./av_display";
 import { configureAvGodconst } from "./av_godconst";
 import { configureAvVote } from "./av_vote";
@@ -535,7 +542,11 @@ function main(): void {
   // SEC-6: fail loud (fix round 1, S3): recorded below, and the run exits non-zero at its end.
   const slashAccessFailed = configureSlashAccess();
   // O.161 precondition p: the same gate for the web chat (Hermes's `relay` platform); fails loud the same way.
-  const relaySlashAccessFailed = configureRelaySlashAccess();
+  const webSlashAccessFailed = configureRelaySlashAccess();
+  // A relay that fronts LINE chats too: the same gate where Hermes reads a LINE chat's (off: nothing written or printed).
+  const lineSlashAccessFailed = configureLineSlashAccess();
+  // Recorded and reported as the one relay chat step, the web chat's reason first.
+  const relaySlashAccessFailed = webSlashAccessFailed ?? lineSlashAccessFailed;
   // A relay that fronts the web chat: its home channel (cron deliveries; no "No home channel" notice each turn).
   configureRelayHomeChannel();
   // SEC-6 half 2: the model observer's local list; fail loud like the step above.
@@ -561,6 +572,8 @@ function main(): void {
   const codeExecFailed = setCodeExecutionMode({ hermesPython: resolveHermesPython() });
   configureTelegramDisplay();
   configureRelayDisplay();
+  // A relay that fronts LINE chats: display.platforms.line (off: nothing read, written or printed).
+  configureLineDisplay();
   configureDashboardAuth();
   configureAvEvents();
   configureAvApproval();
@@ -721,7 +734,9 @@ function main(): void {
   }
   if (relaySlashAccessFailed) {
     console.log(relaySlashAccessFailedLine(relaySlashAccessFailed));
-    console.error("error: web chat slash access was not configured (a web chat can run /model); see the line above");
+    console.error(webSlashAccessFailed
+      ? "error: web chat slash access was not configured (a web chat can run /model); see the line above"
+      : "error: LINE chat slash access was not configured (a LINE chat can run /model); see the line above");
     process.exitCode = 1;
   }
   if (modelAllowFailed) {

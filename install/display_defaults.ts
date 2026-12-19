@@ -122,7 +122,7 @@
  * a YAML merge key (`<<`), for the reason `keepTelegramBacklogOnColdBoot`
  * gives. Idempotent: when nothing changes the file is not rewritten.
  */
-import { envOrDotenv, readConfig, writeConfig } from "./config";
+import { envOrDotenv, readConfig, relayFrontsLine, writeConfig } from "./config";
 
 /** Operator override: an "off" spelling leaves `config.yaml` untouched. */
 export const DISPLAY_DEFAULTS_ENV = "AV_DISPLAY_DEFAULTS";
@@ -181,6 +181,26 @@ export const RELAY_DISPLAY_DEFAULTS: readonly ManagedKey[] = [
   { key: "tool_progress", value: "off", policy: "always" },
   { key: "interim_assistant_messages", value: false, policy: "always" },
   { key: "streaming", value: true, policy: "unset" },
+  { key: "long_running_notifications", value: false, policy: "always" },
+  { key: "busy_ack_detail", value: false, policy: "always" },
+];
+
+/**
+ * The keys `configureLineDisplay` owns under `display.platforms.line`, on a box whose relay fronts LINE chats. Hermes
+ * v2026.9.24 files a relayed LINE chat under its own `line` platform, not the generic `relay`, so it reads
+ * `display.platforms.line` (gateway/run.py `_platform_config_key`), where it has no tier of its own
+ * (display_config.py): without this block a LINE chat would get a tool-progress line per call (`all`) and mid-turn
+ * commentary as separate messages. The web chat's keys, all `always`, but `streaming: false`: the control plane
+ * refuses an edit or a draft on LINE (each LINE message is a push or a reply that cannot be changed), and Hermes's
+ * relay adapter sends edits without asking (gateway/relay/adapter.py `edit_message` reads no descriptor), so a
+ * streamed preview would stay frozen in the chat with the rest sent after it. With streaming and interim messages
+ * off Hermes builds no stream consumer for the turn (gateway/run_turn_runner.py), and the answer goes as one send.
+ */
+export const LINE_DISPLAY_DEFAULTS: readonly ManagedKey[] = [
+  { key: "show_reasoning", value: false, policy: "always" },
+  { key: "tool_progress", value: "off", policy: "always" },
+  { key: "interim_assistant_messages", value: false, policy: "always" },
+  { key: "streaming", value: false, policy: "always" },
   { key: "long_running_notifications", value: false, policy: "always" },
   { key: "busy_ack_detail", value: false, policy: "always" },
 ];
@@ -334,5 +354,42 @@ export function configureRelayDisplay(): string[] {
   doc.display = { ...display, platforms: { ...platforms, relay: next } };
   writeConfig(doc);
   console.log(`→ relay display: ${written.join(", ")}${keptNote}`);
+  return written.map((entry) => entry.slice(0, entry.indexOf("=")));
+}
+
+/**
+ * Apply `LINE_DISPLAY_DEFAULTS` under `display.platforms.line`, only on a box whose relay fronts LINE chats
+ * (`relayFrontsLine(env)`, the install's process environment). Off: nothing is read, written or printed. Same switch
+ * and guards as the relay step: `AV_DISPLAY_DEFAULTS` off leaves the file untouched; a level that is not a mapping or
+ * holds a merge key leaves it alone with a warning. Touches no other block, the web chat's included.
+ * Returns the keys it wrote (empty when it changed nothing, was switched off, or LINE is off).
+ */
+export function configureLineDisplay(env: NodeJS.ProcessEnv = process.env): string[] {
+  if (!relayFrontsLine(env)) return [];
+  if (overrideOff("applying the LINE display settings")) {
+    console.log(`→ LINE display: left untouched (${DISPLAY_DEFAULTS_ENV} is off)`);
+    return [];
+  }
+  const doc: unknown = readConfig();
+  const skip = (why: string): string[] => {
+    console.log(`→ warning: ${why}; left the LINE display settings unset`);
+    return [];
+  };
+  if (!isMapping(doc)) return skip("the top level of config.yaml is not a mapping");
+  const display = section(doc, "display", "display");
+  if (typeof display === "string") return skip(display);
+  const platforms = section(display, "platforms", "display.platforms");
+  if (typeof platforms === "string") return skip(platforms);
+  const line = section(platforms, "line", "display.platforms.line");
+  if (typeof line === "string") return skip(line);
+
+  const { next, written } = settle(line, LINE_DISPLAY_DEFAULTS, false);
+  if (written.length === 0) {
+    console.log("→ LINE display settings already in place");
+    return [];
+  }
+  doc.display = { ...display, platforms: { ...platforms, line: next } };
+  writeConfig(doc);
+  console.log(`→ LINE display: ${written.join(", ")}`);
   return written.map((entry) => entry.slice(0, entry.indexOf("=")));
 }
