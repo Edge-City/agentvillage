@@ -195,20 +195,23 @@ test("a failed create of the knowledge sync is named in the roll's failures (cro
 });
 
 // A box given a community of its own does not stage the edge-india skill, so it has no knowledge sync: the install
-// passes the community it was given; a roll on its own reads the name the last install recorded.
-function rollFor(community?: string | null): string[] {
+// says so for the name it was given; reconcile_digest_crons.ts, for the name the last install recorded.
+function rollFor(ownCommunity: boolean): string[] {
   const log = console.log;
   const warn = console.warn;
   console.log = () => {};
   console.warn = () => {};
   try {
-    return community === undefined
-      ? reconcileDigestCronJobs({ ...process.env }, ["bun", "install.ts"])
-      : reconcileDigestCronJobs({ ...process.env }, ["bun", "install.ts"], undefined, community);
+    return reconcileDigestCronJobs({ ...process.env }, ["bun", "install.ts"], undefined, ownCommunity);
   } finally {
     console.log = log;
     console.warn = warn;
   }
+}
+
+/** The roll on its own, as the fleet runs it: the script, with this box's home. */
+function rollScript(): void {
+  execFileSync(process.execPath, [join(import.meta.dir, "..", "reconcile_digest_crons.ts")], { env: { ...process.env }, stdio: "pipe" });
 }
 
 function recordCommunity(name: string): void {
@@ -217,7 +220,7 @@ function recordCommunity(name: string): void {
 }
 
 test("another community's install: no knowledge sync even while the skill's script is still on disk", () => {
-  expect(rollFor("Harbor Commons")).toEqual([]);
+  expect(rollFor(true)).toEqual([]);
   expect(job(KNOWLEDGE_SYNC_JOB)).toBeUndefined();
   expect(cronCalls().some((argv) => argv.includes(KNOWLEDGE_SYNC_JOB))).toBe(false);
   expect(job("Edge — digest prepare")).toBeDefined();
@@ -228,32 +231,34 @@ test("another community's install: no knowledge sync is created, and an existing
   expect(roll()).toEqual([]);
   expect(job(KNOWLEDGE_SYNC_JOB)).toBeDefined();
   rmSync(join(home, "skills", "edge-india"), { recursive: true, force: true });
-  expect(rollFor("Harbor Commons")).toEqual([]);
+  expect(rollFor(true)).toEqual([]);
   expect(job(KNOWLEDGE_SYNC_JOB)).toBeUndefined();
   expect(job("Edge — digest prepare")).toBeDefined();
   // A fresh box of another community: never created.
   const created = cronCalls().filter((argv) => argv[1] === "create").length;
-  expect(rollFor("Harbor Commons")).toEqual([]);
+  expect(rollFor(true)).toEqual([]);
   expect(cronCalls().filter((argv) => argv[1] === "create").length).toBe(created);
   expect(job(KNOWLEDGE_SYNC_JOB)).toBeUndefined();
 });
 
-test("a roll on its own on another community's box reads the recorded name: the knowledge sync is removed, not created", () => {
-  expect(roll()).toEqual([]);
+test("the roll on its own on another community's box reads the recorded name: the knowledge sync is removed, not created", () => {
+  rollScript();
   expect(job(KNOWLEDGE_SYNC_JOB)).toBeDefined();
   recordCommunity("Harbor Commons");
-  rmSync(join(home, "skills", "edge-india"), { recursive: true, force: true });
-  expect(roll()).toEqual([]);
+  // The skill's script still on disk: the recorded name alone decides.
+  rollScript();
   expect(job(KNOWLEDGE_SYNC_JOB)).toBeUndefined();
-  expect(jobs().length).toBeGreaterThan(0);
+  expect(job("Edge — digest prepare")).toBeDefined();
+  rollScript();
+  expect(job(KNOWLEDGE_SYNC_JOB)).toBeUndefined();
 });
 
-test("the default community's own name, recorded or given, keeps the knowledge sync; so does an install given none", () => {
+test("the default community's own name recorded keeps the knowledge sync; so does an install with no community of its own", () => {
   recordCommunity("Agent Village");
-  expect(roll()).toEqual([]);
+  rollScript();
   expect(job(KNOWLEDGE_SYNC_JOB)).toBeDefined();
-  // The install's own answer wins over the record: no name given is the default community.
+  // The install's own answer wins over the record.
   recordCommunity("Harbor Commons");
-  expect(rollFor(null)).toEqual([]);
+  expect(rollFor(false)).toEqual([]);
   expect(job(KNOWLEDGE_SYNC_JOB)).toBeDefined();
 });

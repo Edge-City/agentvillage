@@ -16,9 +16,12 @@
  *   HERMES_HOME=/opt/data bun install/reconcile_digest_crons.ts
  */
 
+import { recordedNames } from "../skills/agent-profile/scripts/box-community";
+import { ownCommunity } from "./box_place";
 import { configureCronScriptTimeout, configureCronWrapResponse } from "./config";
 import { hermesExecEnv } from "./hermes_cli";
 import { reconcileDigestCronJobs } from "./install_index";
+import { hermesHome } from "./paths";
 
 console.log("AgentVillage Index cron reconciler");
 console.log("===================================");
@@ -26,7 +29,9 @@ console.log("===================================");
 configureCronScriptTimeout();
 // The delivering prompts carry their own manage line; no Hermes wrapper (DATA-373).
 configureCronWrapResponse();
-const failed = reconcileDigestCronJobs(hermesExecEnv());
+// A box of another community has no knowledge sync: the name is the one the last install recorded.
+const own = ownCommunity(recordedNames(hermesHome()).community);
+const failed = reconcileDigestCronJobs(hermesExecEnv(), process.argv, undefined, own);
 if (failed.length > 0) {
   // Every job was attempted; a mixed tenant is reported, never silent (B1-fix F9).
   console.error(`error: ${failed.length} Index cron job(s) failed to update (${failed.join(", ")})`);

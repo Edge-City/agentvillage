@@ -557,7 +557,7 @@ function main(): void {
   } else if (skipIndex) {
     console.log("→ index network: unconfigured (--skip-index); the Index skill is not listed and index-links is not enabled");
   } else {
-    cronFailures = installIndex(names.community);
+    cronFailures = installIndex(ownCommunity(names.community));
   }
   try {
     writeInstallStatus(hermesHome(), cronFailures);

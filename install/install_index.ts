@@ -99,8 +99,6 @@ import { HERMES_TIMEOUT_MS, HermesTimeout, hermesAvailable, hermesRunner } from 
 import { HERMES_JOB_ID_RE, installedJobsPath, missedSlot, rawSchedule, readJobsStore, storedJobEnabled } from "../skills/index-network/scripts/message-labels";
 import { type HoldsRead, readHolds } from "../skills/index-network/scripts/pause-job";
 import { CRON_NAME_PREFIX, hermesHome } from "./paths";
-import { ownCommunity } from "./box_place";
-import { recordedNames } from "../skills/agent-profile/scripts/box-community";
 import { TEMPLATE_NAMES, type TemplateName, adminScheduleKeys, prunePreviewFiles, readJobSettings, scheduleAdminManaged } from "../skills/index-network/scripts/job-settings";
 import { isExactZzzManagedJob, readJobRegistry, writeJobRegistry } from "./zzz_job_registry";
 import { zzzSleepOptIn } from "./zzz_sleep_gate";
@@ -1091,10 +1089,11 @@ export function reconcileDigestCronJobs(
   /** The kill timeout of the pending alert's pause, resume and remove (tests pass a short one). */
   hermesTimeoutMs: number = HERMES_TIMEOUT_MS,
   /**
-   * The box's community name: the install passes the one it was given (null: none); a reconcile on its own reads the
-   * one the last install recorded (box-community.ts recordedNames).
+   * Whether the box has a community of its own. The caller answers (box_place.ts ownCommunity): install.ts for the name
+   * it was given, reconcile_digest_crons.ts for the one the last install recorded. This module does not import that
+   * answer: every file it imports also runs in the approval check and has a code owner (.github/CODEOWNERS).
    */
-  community: string | null = recordedNames(hermesHome()).community,
+  ownCommunity = false,
 ): string[] {
   const home = hermesHome();
   const promptsDir = join(home, "skills");
@@ -1119,12 +1118,11 @@ export function reconcileDigestCronJobs(
   // not installed (an existing one is removed as retired; `install/sleep.ts wake` runs it when
   // stale), and every other job is created, and kept, paused for the control plane to fire.
   const sleep = sleepModeOn(env);
-  // A community of its own (box_place.ts ownCommunity) has no edge-india skill staged, so no knowledge sync either
-  // (an existing one is removed as retired).
-  const own = ownCommunity(community);
+  // A community of its own has no edge-india skill staged, so no knowledge sync either (an existing one is removed as
+  // retired).
   const activeSpecs = DIGEST_CRON_SPECS.filter(
     (spec) => (spec.name !== "Edge — token usage audit" || !tokenUsageAuditCronDisabled(argv, env))
-      && !((sleep || own) && spec.name === KNOWLEDGE_SYNC_JOB),
+      && !((sleep || ownCommunity) && spec.name === KNOWLEDGE_SYNC_JOB),
   );
   const specNames = new Set(activeSpecs.map((s) => s.name));
   // rc29: the hourly pending alert ships off; this install's switch for it (pendingAlertStep).
@@ -1375,10 +1373,10 @@ export function reconcileDigestCronJobs(
 }
 
 /**
- * Returns the names of the Index cron jobs that failed to reconcile (empty when none, or crons skipped). `community`:
- * the community name this install was given (null: none), for the jobs (reconcileDigestCronJobs).
+ * Returns the names of the Index cron jobs that failed to reconcile (empty when none, or crons skipped).
+ * `ownCommunity`: whether this install was given a community of its own, for the jobs (reconcileDigestCronJobs).
  */
-export function installIndex(community: string | null = null): string[] {
+export function installIndex(ownCommunity = false): string[] {
   const apiKey = readApiKey();
   // Persist the canonical (bare, lowercase) handle so the runtime source
   // (INDEX_TELEGRAM_HANDLE / MCP headers) never drifts from other systems by
@@ -1392,5 +1390,5 @@ export function installIndex(community: string | null = null): string[] {
   writeMcpServerEntry(apiKey, telegramHandle);
 
   if (process.argv.includes("--skip-crons")) return [];
-  return reconcileDigestCronJobs(hermesExecEnv(), process.argv, HERMES_TIMEOUT_MS, community);
+  return reconcileDigestCronJobs(hermesExecEnv(), process.argv, HERMES_TIMEOUT_MS, ownCommunity);
 }
