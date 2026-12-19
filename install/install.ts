@@ -14,7 +14,8 @@
  *     AGENTS.md has no `index-network` skill line (`skip_index.ts`). Without the flag all three are as shipped
  *   - `--no-telegram` (a box that offers no Telegram), only while the box holds no bot token: the staged record-intention
  *     skill, and the approval skill with the gate, leave out the approvals bot's Telegram link and the words naming that
- *     bot (`box_place.ts` NO_TELEGRAM_PHRASES; `no_telegram: true` in the status file). With a token, one line
+ *     bot; the Index skill and its job prompts do too, and name the app as where to approve
+ *     (`box_place.ts` NO_TELEGRAM_PHRASES; `no_telegram: true` in the status file). With a token, one line
  *     `agentvillage-install: no_telegram_ignored=token_present` and nothing changed. Without the flag every file is as shipped
  *   - every file above and every staged plugin names the app at `AV_APP_URL` (`app_url.ts`: unset, Edge City's
  *     `https://agents.edgecity.live`, byte for byte as shipped); a value that is not a bare https origin stops the run

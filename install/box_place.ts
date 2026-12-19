@@ -71,7 +71,7 @@ export function ownCommunity(community: string | null): boolean {
 
 /**
  * `--no-telegram`: the box offers no Telegram, so the staged files leave out the words that send the resident to the
- * approvals bot on Telegram (NO_TELEGRAM_PHRASES). Decided at install and recorded as `no_telegram` in the
+ * approvals bot on Telegram or promise a Telegram chat (NO_TELEGRAM_PHRASES). Decided at install and recorded as `no_telegram` in the
  * status file, which the welcome reads (box-community.ts stagedWithoutTelegram); the plugins' run-time read (av-events
  * `_core.telegram_offered`) looks at the bot token itself and does not read it.
  */
@@ -161,8 +161,8 @@ export interface StagedPhrase extends Phrase {
   /**
    * `placed` is a rephrase that does not give `today` back for today's names (an article or a possessive that would
    * not fit an arbitrary name, or a line break that moves): the phrase is replaced only when the install was given the
-   * name it uses. "no-telegram": `placed` is `today` with words left out, none added, replaced only on a box staged
-   * without Telegram (BoxNames.noTelegram). "own-community": replaced only on a box given a community of its own
+   * name it uses. "no-telegram": replaced only on a box staged without Telegram (BoxNames.noTelegram), whatever its
+   * names: `today` with words left out, or said of the app instead. "own-community": replaced only on a box given a community of its own
    * (ownCommunity), never for the default's own name.
    */
   uses?: PhraseUse;
@@ -271,10 +271,16 @@ const APPROVALS_LINK = "`Open approvals chat: https://t.me/AgentVillageApprovals
  * On a box staged without Telegram (BoxNames.noTelegram: `--no-telegram` and no bot token), each place a staged file
  * tells the agent to give the approvals bot's Telegram link, or names the approval bot on Telegram as where the
  * resident approves, left out: one exact phrase on its line of the shipped file, `placed` being `today` with words
- * removed and none added (box_names_no_telegram.test.ts holds both). Not here, on purpose: gold-stars/SKILL.md, whose
- * bytes the mini-app manifest pins (mini-apps/gold-stars/manifest.json sha256) and the mini-app install checks; the
- * byte-pinned Index job prompts and the Index skill's tools (unlisted on a `--skip-index` box); and mini-app skills the
- * box never stages from here (forkicks).
+ * removed and none added (box_names_no_telegram.test.ts holds both).
+ *
+ * The Index skill's files also say where to approve instead: the app. The control plane gives `--no-telegram` only to
+ * boxes whose residents answer approvals in the app, and nothing on the box says which channel a resident writes from,
+ * so the words are true of every such channel. They leave out what an accept opens as well: a Telegram chat is not
+ * there, and nothing the box holds says what is. The job prompts write no community name in, so each text has one
+ * digest (post-village-runnable-pins.json). box_no_telegram_index_skill.test.ts holds them.
+ *
+ * Not here, on purpose: gold-stars/SKILL.md, whose bytes the mini-app manifest pins (mini-apps/gold-stars/manifest.json
+ * sha256) and the mini-app install checks; and mini-app skills the box never stages from here (forkicks).
  */
 export const NO_TELEGRAM_PHRASES: Readonly<Record<string, ReadonlyArray<StagedPhrase & { uses: "no-telegram" }>>> = {
   "skills/record-intention/SKILL.md": [
@@ -306,6 +312,81 @@ export const NO_TELEGRAM_PHRASES: Readonly<Record<string, ReadonlyArray<StagedPh
     {
       line: 101, uses: "no-telegram", placed: () => "",
       today: `When telling the resident either action awaits their approval, include:\n${APPROVALS_LINK}\n\n`,
+    },
+  ],
+  "skills/index-network/tools.md": [
+    { line: 23, uses: "no-telegram", today: "path or a Telegram link yourself", placed: () => "path or a chat link yourself" },
+    {
+      line: 25, uses: "no-telegram", placed: () => "where one tap accepts the introduction: say so in one sentence",
+      today: "where one tap accepts the introduction and lets you message them: say so in one sentence",
+    },
+    {
+      line: 36, uses: "no-telegram", placed: () => "Accept (`accept_opportunity`",
+      today: "Your own accept shares the resident's Telegram too: once both sides have accepted, each of them can open a "
+        + "Telegram chat with the other. So accept (`accept_opportunity`",
+    },
+    {
+      line: 36, uses: "no-telegram", placed: () => "and in that reply say only what the tool's result says happened.",
+      today: "and say in that reply that once the other person accepts too, a Telegram chat opens between them.",
+    },
+    {
+      line: 69, uses: "no-telegram", placed: (c) => `say in that message that they can answer it in the ${c} app.\n`,
+      today: `append a separate line to that waiting message:\n${APPROVALS_LINK}\n`,
+    },
+    {
+      line: 86, uses: "no-telegram", placed: () => "",
+      today: "## Telegram handle\n\nIf they explicitly give a Telegram username, strip a leading `@` and call `update_my_profile` "
+        + "with `socials` set to one entry, `label` `telegram` and `value` the bare handle. Do not infer the handle from a "
+        + "display name, email, or chat id.\n\n",
+    },
+    {
+      line: 122, uses: "no-telegram", placed: () => "",
+      today: "The static approvals-chat line below is the exception to the standalone-link rule.\n",
+    },
+    {
+      line: 125, uses: "no-telegram", placed: () => "where one tap accepts the introduction: say so in plain words",
+      today: "where one tap accepts the introduction and lets you message that person: say so in plain words",
+    },
+    {
+      line: 128, uses: "no-telegram",
+      today: `message, include the static navigation line\n  ${APPROVALS_LINK}; it is not a\n  grant- or request-specific approval link.`,
+      placed: (c) => `message, give no link: say in words that they can answer it in the ${c} app.`,
+    },
+    {
+      line: 148, uses: "no-telegram", placed: () => "",
+      today: "- **Telegram:** Markdown on; `https://t.me/{handle}?text={uri-encoded-message}` pre-fills drafts.\n",
+    },
+  ],
+  // The same sentence four times: each phrase ends in the card below it.
+  "skills/index-network/exemplars.md": ([[26, "a link", "Maya"], [50, "the link", "Priya"], [66, "the link", "Ashish"], [84, "a link", "Adam"]] as const)
+    .map(([line, link, name]) => ({
+      line, uses: "no-telegram" as const, placed: () => `${link} opens Agent Village, where one tap accepts.\n> - [${name}]`,
+      today: `${link} opens Agent Village, where one tap accepts and lets you message them.\n> - [${name}]`,
+    })),
+  "skills/index-network/prompts/ask-questions.md": [
+    {
+      line: 11, uses: "no-telegram", placed: () => "where one tap accepts the introduction: say so",
+      today: "where one tap accepts the introduction and lets you message them: say so",
+    },
+  ],
+  "skills/index-network/prompts/brief.md": [
+    { line: 14, uses: "no-telegram", today: "so they stay apart in Telegram.", placed: () => "so they stay apart." },
+    {
+      line: 21, uses: "no-telegram", placed: () => "After that count line, say in a few words that they can answer in the app.",
+      today: `After that count line, include: ${APPROVALS_LINK}`,
+    },
+    { line: 36, uses: "no-telegram", today: "under these Telegram Markdown headings", placed: () => "under these Markdown headings" },
+  ],
+  "skills/index-network/prompts/negotiation-summary.md": [
+    {
+      line: 22, uses: "no-telegram", placed: () => "where one tap accepts the introduction: never present it",
+      today: "where one tap accepts the introduction and lets you message that person: never present it",
+    },
+  ],
+  "skills/index-network/prompts/opportunity-drop.md": [
+    {
+      line: 13, uses: "no-telegram", placed: () => "where one tap accepts the introduction: say so",
+      today: "where one tap accepts the introduction and lets you message them: say so",
     },
   ],
 };
@@ -529,7 +610,7 @@ export function stagedPhrasesFor(source: string, own = false): ReadonlyArray<Sta
 
 /**
  * Stage `source` at `target`: the app address render (`copyRendered`), then, when the install was given a name (or
- * stages a box without Telegram) and the file is in STAGED_PHRASES, its phrases with the box's names (after the
+ * stages a box without Telegram) and the file has phrases for it (stagedPhrasesFor), its phrases with the box's names (after the
  * render, as AGENTS.md, so a name is staged exactly as given). No names and Telegram not staged out, or a file with
  * none of its live phrases: `copyRendered` exactly as before.
  */
