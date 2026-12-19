@@ -558,7 +558,9 @@ its "Cronjob Response: <job name>" header (with the job id) and its "To stop
 or manage this job" footer. Instead each delivering prompt ends with its own
 label line, `(<Label> message - you can ask me to stop or manage it)`, which
 the model writes as the message's last line and leaves off a `[SILENT]`
-reply. The labels and their jobs: Daily digest = `Edge — daily digest`;
+reply (on a box given a community of its own, in Japanese for a resident whose
+language is Japanese; whatever reads the line or a label takes both). The
+labels and their jobs: Daily digest = `Edge — daily digest`;
 Conversation update = `Edge — negotiation summary`; Evening questions =
 `Edge — evening questions`; Extra introduction drops = both opportunity drops;
 Usage report = `Edge — token usage audit` (opt-in); Pending opportunity = `Edge — pending opportunity`. Template jobs added by an

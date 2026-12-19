@@ -145,8 +145,9 @@ table of replies that arm and replies that do not, and both suites check every e
   optional. Bold around the name alone fits the slot.
 - `normalise`, for matching only (`normalise_reply`): non-breaking and other special spaces become
   spaces; the reply is stripped; one trailing manage line (`normalise.manage_line`, any of the five
-  DATA-373 labels including the token usage audit's Usage report, e.g. `(Evening questions message - you can ask me to stop or manage it)`, a model
-  slip on the question) comes off and it is stripped again; trailing emoji come off; one pair of `**`, `*`, `_` or quote marks
+  DATA-373 labels including the token usage audit's Usage report, e.g. `(Evening questions message - you can ask me to stop or manage it)`, or its Japanese
+  form; a model slip on the question) comes off and it is stripped again; trailing emoji come
+  off; one pair of `**`, `*`, `_` or quote marks
   around the whole reply comes off; then it is stripped and trailing emoji come off again. The
   reply then has to match `^sentence$` in full. The message hash stays the hash of the reply
   exactly as it is, equal to `message.out`'s.

@@ -1,7 +1,8 @@
 /**
  * The resident's language on a box given a community of its own: each job prompt that writes to them has one line that
  * says to write in Japanese when the trigger gives `language` (box_place.ts PROMPT_LANGUAGE_LINE; the trigger's half:
- * skills/index-network/scripts/tests/proactive-language.test.ts), and AGENTS.md says the same of the two fixed texts
+ * skills/index-network/scripts/tests/proactive-language.test.ts) and the Japanese last line beside the English one,
+ * which the Index skill's tools.md explains, and AGENTS.md says the same of the two fixed texts
  * the agent sends by itself. Less those words each text is what such a box was staged with before; a box of the
  * default community is staged with none of them.
  */
@@ -12,6 +13,7 @@ import { join } from "node:path";
 import { expect, test } from "bun:test";
 
 import { promptText } from "../../skills/agent-profile/scripts/profile";
+import { JAPANESE_LABELS, japaneseLabelLine, labelLine, MESSAGE_LABELS, type MessageLabel, normalizeLabel } from "../../skills/index-network/scripts/message-labels";
 import { cronScanHit } from "../../skills/index-network/scripts/proactive-text";
 import { type BoxNames, NO_NAMES, ownCommunity, placeAgentsMd, placePhrases, PROMPT_LANGUAGE_LINE, stagedPhrasesFor } from "../box_place";
 import { withoutIndexSkillLine, withoutIndexWelcome } from "../skip_index";
@@ -39,17 +41,31 @@ const BEFORE: Readonly<Record<string, readonly [string, string]>> = {
   "pending-alert.md": ["356ec5a1c46f4ba5eedfa8c236186207189aececcb811862c5d45c739eafc976", "356ec5a1c46f4ba5eedfa8c236186207189aececcb811862c5d45c739eafc976"],
 };
 
-test("a community of its own: the line once, before what to write, and nothing else changed", () => {
+/** The Japanese last line of each prompt, as the resident reads it. */
+const LAST_LINES: Readonly<Record<string, readonly [keyof typeof JAPANESE_LABELS, string]>> = {
+  "ask-questions.md": ["Evening questions", "（「夕方の質問」のメッセージです。停止や管理は、私に頼むことができます）"],
+  "brief.md": ["Daily digest", "（「毎日のまとめ」のメッセージです。停止や管理は、私に頼むことができます）"],
+  "negotiation-summary.md": ["Conversation update", "（「会話の近況」のメッセージです。停止や管理は、私に頼むことができます）"],
+  "opportunity-drop.md": ["Extra introduction drops", "（「追加の紹介」のメッセージです。停止や管理は、私に頼むことができます）"],
+  "pending-alert.md": ["Pending opportunity", "（「返事待ちの紹介」のメッセージです。停止や管理は、私に頼むことができます）"],
+};
+const lastLineBlock = (japanese: string): string => "When the Script Output's `language` is `ja`, the line is this one instead, exactly as written:\n\n"
+  + `${japanese}\n\nWhen there is no \`language\`, it is this one:\n\n`;
+
+test("a community of its own: the line once, before what to write, the Japanese last line once, and nothing else changed", () => {
+  expect(Object.keys(LAST_LINES)).toEqual(Object.keys(BEFORE));
   expect(readdirSync(join(REPO, PROMPTS)).sort()).toEqual([...Object.keys(BEFORE), "memory-signals.md"].sort());
   for (const [file, before] of Object.entries(BEFORE)) {
     for (const [i, noTelegram] of [false, true].entries()) {
       const text = placed(file, { community: COMMUNITY, agent: null, noTelegram });
+      const [label, japanese] = LAST_LINES[file]!;
+      const block = lastLineBlock(japanese);
       expect({ file, noTelegram, n: count(text, `${PROMPT_LANGUAGE_LINE}\n\n# What to write\n`) }).toEqual({ file, noTelegram, n: 1 });
-      expect({ file, noTelegram, sha: sha256(text.replace(`${PROMPT_LANGUAGE_LINE}\n\n`, "").trimEnd()) }).toEqual({ file, noTelegram, sha: before[i]! });
+      expect({ file, noTelegram, sha: sha256(text.replace(`${PROMPT_LANGUAGE_LINE}\n\n`, "").replace(block, "").trimEnd()) }).toEqual({ file, noTelegram, sha: before[i]! });
+      // Both last lines, each a line of its own after "# Last line", the English one at the end as it always was.
+      expect({ file, noTelegram, n: count(text, japanese), tail: text.trimEnd().endsWith(`leave this line out.\n\n${block}${labelLine(label)}`) }).toEqual({ file, noTelegram, n: 1, tail: true });
       // Hermes scans the prompt together with the Script Output before every run.
       expect({ file, hit: cronScanHit(`{"agentName": "Mira", "language": "ja"}\n${text}`) }).toEqual({ file, hit: null });
-      // The label line at the end is matched by its English, so the line keeps it as given.
-      expect(text.trimEnd()).toMatch(/\n\([A-Z][a-z ]+ message - you can ask me to stop or manage it\)$/);
     }
   }
   expect(placed("memory-signals.md", { community: COMMUNITY, agent: null })).not.toContain("Japanese");
@@ -58,8 +74,28 @@ test("a community of its own: the line once, before what to write, and nothing e
 test("the line: one line, only for the value the trigger gives, and it keeps what must not be translated", () => {
   expect(PROMPT_LANGUAGE_LINE).not.toContain("\n");
   expect(PROMPT_LANGUAGE_LINE.startsWith("When the Script Output's `language` is `ja`, write the whole message in plain, polite Japanese")).toBe(true);
-  expect(PROMPT_LANGUAGE_LINE).toContain("Names, titles, links, `match.headline`, `you.intent` and the last line stay exactly as given.");
+  expect(PROMPT_LANGUAGE_LINE).toContain("Names, titles, links, `match.headline` and `you.intent` stay exactly as given, and the last line is the one given for `ja` under \"# Last line\".");
   expect(PROMPT_LANGUAGE_LINE.endsWith("When there is no `language`, skip this line.")).toBe(true);
+});
+
+test("tools.md of a community of its own explains the last line in both languages; less that, as before", () => {
+  const before = { own: "6bc542dc35a65a9367dc0b3d93d45d330f381d8cbddaeb30d58d118ad5297580", noTelegram: "3133f05f000dc8bf5998679833fe0a445c27a6d31d66860af0a2bb49469345e9" };
+  const rel = join("skills", "index-network", "tools.md");
+  for (const [kind, sha] of Object.entries(before)) {
+    const names = { community: COMMUNITY, agent: null, noTelegram: kind === "noTelegram" };
+    const text = placePhrases(shipped(rel), stagedPhrasesFor(join(REPO, rel), true)!, names);
+    const said = /On a message in Japanese the line is `([^`]+)`, with the label's Japanese name: ([^.]+?); the pause script takes either name\. /.exec(text)!;
+    expect(said[1]).toBe(japaneseLabelLine("<Label>"));
+    // Every label a message in Japanese can end with, and each name is one the pause script takes for that label.
+    const pairs = said[2]!.split("; ").map((pair) => pair.split(" = ") as [string, string]);
+    expect(pairs.map(([name, label]) => [label, name])).toEqual(Object.entries(JAPANESE_LABELS));
+    for (const [name, label] of pairs) expect({ name, label: normalizeLabel(name) }).toEqual({ name, label: label as MessageLabel });
+    expect(Object.keys(MESSAGE_LABELS).filter((label) => !(label in JAPANESE_LABELS))).toEqual(["Usage report"]);
+    expect({ kind, sha: sha256(text.replace(said[0], "")) }).toEqual({ kind, sha });
+  }
+  for (const names of [NO_NAMES, { community: "Agent Village", agent: "Kai" }]) {
+    expect(placePhrases(shipped(rel), stagedPhrasesFor(join(REPO, rel), ownCommunity(names.community))!, names)).not.toMatch(/Japanese|\p{Script=Hiragana}/u);
+  }
 });
 
 test("the default community: no prompt, and no AGENTS.md, says anything of a language", () => {

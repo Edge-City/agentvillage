@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import dataclasses
+import json
 import logging
 import os
 import re
@@ -453,6 +454,20 @@ def test_resident_line_is_products(heal):
     assert heal.RESIDENT_LINE == (
         "My last chat got tangled on my side, so I've started a fresh one. Anything from before this "
         "message I may not remember; just tell me again if needed.")
+
+
+@pytest.mark.parametrize("language, japanese", [("ja", True), ("ja-JP", True), ("en", False), ("jav", False), (None, False)])
+def test_the_line_is_in_the_residents_language(heal, on, monkeypatch, tmp_path, language, japanese):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    if language is not None:
+        (tmp_path / "av-profile.json").write_text(json.dumps({"version": 1, "preferences": {"language": language}}), encoding="utf-8")
+    fail_session(heal)
+    gateway = Gateway(Store())
+    dispatch(heal, gateway, Event(text="synthetic next message"))
+    assert gateway.adapter.sent == [("chat-1", heal.RESIDENT_LINE_JA if japanese else heal.RESIDENT_LINE)]
+    assert heal.RESIDENT_LINE_JA == (
+        "前のチャットでこちらに問題が起きたため、新しいチャットを始めました。このメッセージより前のことは、"
+        "覚えていないかもしれません。必要なときは、もう一度教えてください。")
 
 
 def test_no_fresh_session_without_a_failed_repair(heal, on):
