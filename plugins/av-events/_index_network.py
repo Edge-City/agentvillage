@@ -30,6 +30,8 @@ tests/test_index_network.py runs its handlers), and Hermes passes an MCP call's 
 
 from __future__ import annotations
 
+import os
+import re
 from typing import Any, Optional
 
 from . import _box_names, _user_md_gate
@@ -47,16 +49,29 @@ CODES = frozenset({UNSET, INVALID, COMMUNITY_UNKNOWN})
 STARTED = "started"
 #: Calls that name one network in `networkId`, and what each does: Index's Hermes plugin's, then by MCP or bare.
 _NETWORK_TOOLS = {"index_add_intent_to_network": "shared", "index_join_network": "joined", "index_create_network": STARTED}
-_MCP_NETWORK_TOOLS = {"add_intent_to_network": "shared", "join_network": "joined", "create_network_membership": "joined",
-                      "create_network": STARTED}
+_MCP_NETWORK_TOOLS = {"add_intent_to_network": "shared", "create_intent_index": "shared", "join_network": "joined",
+                      "create_network_membership": "joined", "create_network": STARTED}
+
+
+def _set_anywhere(name: str) -> set[str]:
+    """Every value `name` has in the process environment and on any line of `$HERMES_HOME/.env`, blanks left out.
+    Raises when that file is there and cannot be read: unlike `env`, which then says it is unset."""
+    try:
+        with open(os.path.join(_box_names.hermes_home(), ".env"), encoding="utf-8-sig") as handle:
+            lines = handle.read().split("\n")
+    except FileNotFoundError:
+        lines = []
+    found = (re.match(rf"\s*(?:export\s+)?{name}\s*=(.*)", line) for line in lines)
+    values = [os.environ.get(name, ""), *(re.sub(r"(?:^|\s)#.*", "", m[1]) for m in found if m)]
+    return {v.strip().strip("'\"") for v in values} - {""}
 
 
 def _another_community() -> bool:
     """Whether any of the four signs says this box is not the default community's. All four are the default on an Edge
-    City India box. Raises when the box's `.env` cannot be read."""
+    City India box. Raises when the box's `.env` is there and cannot be read."""
     return (own_community(_box_names.community_name())
-            or env("AV_COMMUNITY_TIMEZONE") not in ("", "Asia/Kolkata")
-            or env("AV_COMMUNITY_ID") != ""
+            or bool(_set_anywhere("AV_COMMUNITY_TIMEZONE") - {"Asia/Kolkata"})
+            or bool(_set_anywhere("AV_COMMUNITY_ID"))
             or _user_md_gate.community_audience() != _user_md_gate.DEFAULT_AUDIENCE)
 
 

@@ -23,6 +23,7 @@
  * body, or a resident's text, so callers can put them straight into their
  * warnings.
  */
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -461,13 +462,30 @@ export type IndexNetworkCode = "index_network_unset" | "index_network_invalid" |
 export type IndexNetwork = { id: string; code: null } | { id: null; code: IndexNetworkCode | null };
 
 /**
+ * Every value `name` has in the process environment and on any line of `$HERMES_HOME/.env`, blanks left out. Throws when
+ * that file is there and cannot be read: unlike envOrDotenv, which then says it is unset.
+ */
+function setAnywhere(name: string, home: string): string[] {
+  let raw = "";
+  try {
+    raw = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(join(home, ".env")));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw error;
+  }
+  const line = new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=(.*)$`);
+  const found = raw.split(/\r\n|\r|\n/).map((text) => line.exec(text)?.[1]?.replace(/(?:^|\s)#.*/, "") ?? "");
+  return [process.env[name] ?? "", ...found].map((v) => v.trim().replace(/^["']+|["']+$/g, "")).filter((v) => v !== "");
+}
+
+/**
  * Whether a sign other than its recorded name says this box is not the default community's: `AV_COMMUNITY_TIMEZONE`,
  * `AV_COMMUNITY_ID`, or the box image's community record. Each names one on some box the others miss; all are the
- * default on an Edge City India box. The twin of _index_network.py `_another_community`.
+ * default on an Edge City India box. Throws when the box's `.env` is there and cannot be read. The twin of
+ * _index_network.py `_another_community`.
  */
 function anotherCommunity(home: string): boolean {
-  return !["", DEFAULT_COMMUNITY_TIMEZONE].includes(envOrDotenv("AV_COMMUNITY_TIMEZONE", home))
-    || envOrDotenv("AV_COMMUNITY_ID", home) !== ""
+  return setAnywhere("AV_COMMUNITY_TIMEZONE", home).some((zone) => zone !== DEFAULT_COMMUNITY_TIMEZONE)
+    || setAnywhere("AV_COMMUNITY_ID", home).length > 0
     || communityAudience() !== DEFAULT_AUDIENCE;
 }
 
@@ -478,7 +496,7 @@ function anotherCommunity(home: string): boolean {
  *   - set to a UUID: that id, lower-cased;
  *   - set to anything else: `index_network_invalid`, on any box. Never dropped;
  *   - unset or blank: `index_network_unset` on a box of another community, by its name or anotherCommunity; `index_network_community_unknown`
- *     when the file that records the name is there and cannot be read for it (box-community.ts communityUnknown); else
+ *     when the file that records the name, or `.env`, is there and cannot be read for it (communityUnknown); else
  *     no id and no code: the default community's create is what it was.
  * With a code, no intent may be created. `own`: whether the box has a community of its own, by the name its last
  * install recorded; the installer, which is about to record it, passes its own answer.
@@ -487,7 +505,12 @@ export function indexNetwork(home: string, own?: boolean): IndexNetwork {
   const raw = envOrDotenv(INDEX_NETWORK_ENV, home).toLowerCase();
   if (raw !== "") return NETWORK_ID.test(raw) ? { id: raw, code: null } : { id: null, code: "index_network_invalid" };
   if (own === undefined && communityUnknown(home)) return { id: null, code: "index_network_community_unknown" };
-  return { id: null, code: (own ?? communityName(home) !== DEFAULT_COMMUNITY_NAME) || anotherCommunity(home) ? "index_network_unset" : null };
+  try {
+    const another = (own ?? communityName(home) !== DEFAULT_COMMUNITY_NAME) || anotherCommunity(home);
+    return { id: null, code: another ? "index_network_unset" : null };
+  } catch {
+    return { id: null, code: "index_network_community_unknown" };
+  }
 }
 
 /**

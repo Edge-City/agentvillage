@@ -119,6 +119,9 @@ describe("a box told its community by another sign than its name", () => {
     ["a zone it does not know", () => void (process.env.AV_COMMUNITY_TIMEZONE = "Tokyo")],
     ["id", () => void (process.env.AV_COMMUNITY_ID = "harbor")],
     ["id in .env", () => writeFileSync(join(home, ".env"), "AV_COMMUNITY_ID=harbor\n")],
+    ["id exported in .env", () => writeFileSync(join(home, ".env"), 'export  AV_COMMUNITY_ID="harbor"\n')],
+    ["id set and then blanked in .env", () => writeFileSync(join(home, ".env"), "AV_COMMUNITY_ID=harbor\r\nAV_COMMUNITY_ID=\r\n")],
+    ["id with a comment in .env", () => writeFileSync(join(home, ".env"), "AV_COMMUNITY_ID=harbor # ours\n")],
     ["image record", record(JSON.stringify({ version: 1, audience_id: "agentvillage/harbor", share_label: "Harbor" }))],
     ["an image record it cannot use", record("{")],
   ];
@@ -138,7 +141,20 @@ describe("a box told its community by another sign than its name", () => {
         expect(await createIntentDirect(target(i.fetch), LINES[0]!)).toMatchObject({ ok: true });
         expect(i.bodies.map((b) => JSON.parse(b).networkIds)).toEqual([[NETWORK]]);
       });
+  test("an .env that is there and cannot be read is not the default community's", async () => {
+    const i = index();
+    const env = join(home, ".env");
+    for (const make of [() => mkdirSync(env), () => writeFileSync(env, Buffer.from([0x41, 0x3d, 0xff, 0xfe]))]) {
+      rmSync(env, { recursive: true, force: true });
+      expect(indexNetwork(home)).toEqual({ id: null, code: null });
+      make();
+      expect(indexNetwork(home)).toEqual({ id: null, code: "index_network_community_unknown" });
+      expect(await createIntentDirect(target(i.fetch), LINES[0]!)).toMatchObject({ ok: false, badNetwork: "index_network_community_unknown" });
+    }
+    expect(i.bodies).toEqual([]);
+  });
   test("the default community's own zone and a blank id are no sign", () => {
+    writeFileSync(join(home, ".env"), "AV_COMMUNITY_TIMEZONE='Asia/Kolkata' # India\nAV_COMMUNITY_ID= # none\n#AV_COMMUNITY_ID=harbor\nMY_AV_COMMUNITY_ID=harbor\n");
     process.env.AV_COMMUNITY_TIMEZONE = "Asia/Kolkata";
     process.env.AV_COMMUNITY_ID = " ";
     expect(indexNetwork(home)).toEqual({ id: null, code: null });

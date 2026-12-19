@@ -28,7 +28,8 @@ COMMUNITY = "Harbor Commons"
 DIRECT = ["mcp__index__create_intent", "index_create_intent", "create_intent"]
 JOIN = ["index_join_network", "join_network", "mcp__index__join_network", "mcp__index__create_network_membership"]
 START = ["index_create_network", "create_network", "mcp__index__create_network"]
-SHARE = ["index_add_intent_to_network", "add_intent_to_network", "mcp__index__add_intent_to_network"]
+SHARE = ["index_add_intent_to_network", "add_intent_to_network", "mcp__index__add_intent_to_network",
+         "mcp__index__create_intent_index"]
 #: A status file that is there and does not say whose box this is.
 BROKEN = [b"", b"{", b"[]", b"null", b'{"community_name": null}', b'{"community_name": ""}', b'{"community_name": "a<b"}', b'{"community_name": 7}']
 MALFORMED = ["harbor", NETWORK[:-1], NETWORK + "0", f"{NETWORK},{OTHER}", f'["{NETWORK}"]', NETWORK.replace("-", ""), f"{NETWORK}\n{OTHER}"]
@@ -149,7 +150,14 @@ def test_an_env_file_that_cannot_be_read_is_no_id(home, index, mod):
 # ---- A box told its community by another sign than its name -----------------------------------------------------------
 
 
-SIGNS = ["zone", "zone in .env", "a zone it does not know", "id", "id in .env", "image record", "an image record it cannot use"]
+ENV_LINES = {
+    "zone in .env": "AV_COMMUNITY_TIMEZONE=Asia/Tokyo",
+    "id in .env": "AV_COMMUNITY_ID=harbor",
+    "id exported in .env": 'export  AV_COMMUNITY_ID="harbor"',
+    "id set and then blanked in .env": "AV_COMMUNITY_ID=harbor\nAV_COMMUNITY_ID=",
+    "id with a comment in .env": "AV_COMMUNITY_ID=harbor # ours",
+}
+SIGNS = [*ENV_LINES, "zone", "a zone it does not know", "id", "image record", "an image record it cannot use"]
 
 
 @pytest.mark.parametrize("named", [False, True])  # a later install without the name records the default's, or none
@@ -162,8 +170,8 @@ def test_any_sign_of_another_community_is_enough(home, index, plugin, mod, monke
     net, ri = mod("_index_network"), mod("_record_intention")
     assert net.network() == (None, None)
     gate = mod("_user_md_gate")
-    if sign.endswith("in .env"):
-        (home / ".env").write_text("AV_COMMUNITY_TIMEZONE=Asia/Tokyo\n" if sign.startswith("zone") else "AV_COMMUNITY_ID=harbor\n", encoding="utf-8")
+    if sign in ENV_LINES:
+        (home / ".env").write_text(ENV_LINES[sign] + "\n", encoding="utf-8")
     elif sign == "id":
         monkeypatch.setenv("AV_COMMUNITY_ID", "harbor")
     elif "image" in sign:
@@ -186,7 +194,19 @@ def test_any_sign_of_another_community_is_enough(home, index, plugin, mod, monke
     assert "Agent Village" not in pre_tool_call(plugin, DIRECT[0], {"description": TEXT})["message"]
 
 
+def test_an_env_file_that_is_there_and_cannot_be_opened_is_not_the_default_community(home, index, plugin, mod, monkeypatch):
+    (home / ".env").unlink(missing_ok=True)
+    net = mod("_index_network")
+    assert net.network() == (None, None)
+    (home / ".env").mkdir()  # there, and no reader can open it, root included
+    assert net.network() == (None, "index_network_community_unknown")
+    assert pre_tool_call(plugin, DIRECT[0], {"description": TEXT})["action"] == "block"
+    monkeypatch.setenv("AV_INDEX_NETWORK_ID", NETWORK)
+    assert net.network() == (NETWORK, None)
+
+
 def test_the_default_communitys_own_zone_is_no_sign(home, index, mod, monkeypatch):
+    (home / ".env").write_text("AV_COMMUNITY_TIMEZONE='Asia/Kolkata' # India\nAV_COMMUNITY_ID= # none\n#AV_COMMUNITY_ID=harbor\nMY_AV_COMMUNITY_ID=harbor\n", encoding="utf-8")
     monkeypatch.setenv("AV_COMMUNITY_TIMEZONE", "Asia/Kolkata")
     monkeypatch.setenv("AV_COMMUNITY_ID", " ")
     assert mod("_index_network").network() == (None, None)
