@@ -57,7 +57,7 @@ test("a community of its own: the line once, before what to write, and nothing e
 
 test("the line: one line, only for the value the trigger gives, and it keeps what must not be translated", () => {
   expect(PROMPT_LANGUAGE_LINE).not.toContain("\n");
-  expect(PROMPT_LANGUAGE_LINE.startsWith("When the Script Output's `language` is `ja`, write the message in plain, polite Japanese")).toBe(true);
+  expect(PROMPT_LANGUAGE_LINE.startsWith("When the Script Output's `language` is `ja`, write the whole message in plain, polite Japanese")).toBe(true);
   expect(PROMPT_LANGUAGE_LINE).toContain("Names, titles, links, `match.headline`, `you.intent` and the last line stay exactly as given.");
   expect(PROMPT_LANGUAGE_LINE.endsWith("When there is no `language`, skip this line.")).toBe(true);
 });

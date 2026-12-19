@@ -489,8 +489,8 @@ const intentNetwork = (line: number): OwnCommunityPhrase => ({
  * (skills/index-network/scripts/proactive.ts languageFor), so for every other one it says to do nothing. Only a
  * community of its own sets a language for its members; the default community's prompts stay as shipped.
  */
-export const PROMPT_LANGUAGE_LINE = "When the Script Output's `language` is `ja`, write the message in plain, polite Japanese (です・ます), "
-  + "with every heading, label and sentence these instructions give in English and the words in a date, a time or the weather. "
+export const PROMPT_LANGUAGE_LINE = "When the Script Output's `language` is `ja`, write the whole message in plain, polite Japanese (です・ます): "
+  + "put every heading, label and sentence these instructions give in English into Japanese, and the words of any date, time or weather too. "
   + "Names, titles, links, `match.headline`, `you.intent` and the last line stay exactly as given. When there is no `language`, skip this line.";
 const promptLanguage = (line: number): OwnCommunityPhrase => ({
   line, uses: "own-community", today: "# What to write\n", placed: () => `${PROMPT_LANGUAGE_LINE}\n\n# What to write\n`,
