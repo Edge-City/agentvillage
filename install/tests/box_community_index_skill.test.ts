@@ -5,7 +5,7 @@
  * shipped-shape check (post-village-runnable.ts). With no community name, or the default's own, each file is the
  * shipped file, byte for byte.
  */
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -37,10 +37,11 @@ afterEach(() => {
   for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function install(flags: string[], skipIndex = false, dotenv: string | null = null): { home: string; code: number; out: string } {
+function install(flags: string[], skipIndex = false, dotenv: string | null = null, before: (home: string) => void = () => {}): { home: string; code: number; out: string } {
   const home = mkdtempSync(join(tmpdir(), "box-index-skill-"));
   temps.push(home);
   if (dotenv !== null) writeFileSync(join(home, ".env"), dotenv);
+  before(home);
   const fakeHermes = join(home, "fake-hermes");
   writeFileSync(fakeHermes, "#!/bin/sh\nexit 127\n");
   chmodSync(fakeHermes, 0o755);
@@ -136,6 +137,22 @@ test("a network id that is not one stops the install before anything is staged, 
     expect(out).not.toContain("harbor-net");
     expect(existsSync(join(home, "skills"))).toBe(false);
   }
+}, 120_000);
+
+test("another community whose name cannot be recorded: the install fails, before the restart; the default's does not", () => {
+  // The status file's place is taken by a folder, so neither it nor the name in it can be written.
+  const blocked = (home: string) => mkdirSync(join(home, "av-events", "install-status.json"), { recursive: true });
+  const own = install([`--community-name=${COMMUNITY}`], false, null, blocked);
+  expect(own.code).toBe(1);
+  expect(own.out).toContain("agentvillage-install: community_name_not_recorded\n");
+  expect(own.out).toContain("gateway not restarted");
+  expect(install([], false, null, blocked).out).not.toContain("community_name_not_recorded");
+}, 120_000);
+
+test("a config.yaml that stops the install still leaves the box its community's name", () => {
+  const run = install([`--community-name=${COMMUNITY}`], false, null, (home) => writeFileSync(join(home, "config.yaml"), "a: 1\na: 2\n"));
+  expect(run.code).toBe(1);
+  expect(JSON.parse(readFileSync(join(run.home, "av-events", "install-status.json"), "utf8")).community_name).toBe(COMMUNITY);
 }, 120_000);
 
 test("no community name, or the default's own: every text is the shipped one, byte for byte, and no network words", () => {

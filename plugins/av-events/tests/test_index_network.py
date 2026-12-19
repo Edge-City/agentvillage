@@ -22,6 +22,9 @@ NETWORK = "3f1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
 OTHER = "7b8c9d0e-1f2a-4b3c-9d4e-5f6a7b8c9d0e"
 COMMUNITY = "Harbor Commons"
 DIRECT = ["mcp__index__create_intent", "index_create_intent", "create_intent"]
+SHARE = ["index_add_intent_to_network", "add_intent_to_network", "mcp__index__add_intent_to_network"]
+#: A status file that is there and does not say whose box this is.
+BROKEN = [b"", b"{", b"[]", b"null", b'{"community_name": null}', b'{"community_name": ""}', b'{"community_name": "a<b"}', b'{"community_name": 7}']
 MALFORMED = ["harbor", NETWORK[:-1], NETWORK + "0", f"{NETWORK},{OTHER}", f'["{NETWORK}"]', NETWORK.replace("-", ""), f"{NETWORK}\n{OTHER}"]
 
 
@@ -173,7 +176,7 @@ def test_default_community_and_other_tools_are_not_touched(home, index, plugin, 
             assert pre_tool_call(plugin, tool, args) is None
     own_box(home)
     for tool in ("mcp__index__update_intent", "mcp__index__list_intents", "index_update_intent", "mcp__other__create_intent",
-                 "record_intention", "mcp__index__index_create_intent"):
+                 "record_intention", "mcp__index__index_create_intent", "mcp__other__add_intent_to_network", "index_list_intent_networks"):
         assert pre_tool_call(plugin, tool, {"description": TEXT}) is None
 
 
@@ -190,6 +193,76 @@ def test_the_refusal_stands_with_telemetry_off_and_when_the_check_fails(home, in
     monkeypatch.setattr(mod("_index_network"), "network", broken)
     assert pre_tool_call(plugin, "mcp__index__create_intent", {"description": TEXT, "networkIds": [NETWORK]})["action"] == "block"
     assert pre_tool_call(plugin, "terminal", {"command": "ls"}) is None
+
+
+# ---- An existing intent shared into another network -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tool", SHARE)
+def test_sharing_an_intent_into_another_network_is_refused(home, index, plugin, monkeypatch, tool):
+    """The approval gate is no cover: the call's class runs without asking unless the resident changed the setting."""
+    args = {"intentId": INTENT, "networkId": OTHER}
+    assert pre_tool_call(plugin, tool, args) is None  # the default community: as before
+    own_box(home)
+    for value, code in ((None, "index_network_unset"), ("harbor", "index_network_invalid")):
+        if value is not None:
+            monkeypatch.setenv("AV_INDEX_NETWORK_ID", value)
+        for network in (OTHER, NETWORK):
+            got = pre_tool_call(plugin, tool, {**args, "networkId": network})
+            assert got["action"] == "block" and code in got["message"]
+    monkeypatch.setenv("AV_INDEX_NETWORK_ID", NETWORK)
+    for network in (NETWORK, f" {NETWORK.upper()} "):
+        assert pre_tool_call(plugin, tool, {**args, "networkId": network}) is None
+    for bad in (args, {"intentId": INTENT}, {**args, "networkId": [NETWORK]}, {**args, "networkId": None}, None, "x"):
+        got = pre_tool_call(plugin, tool, bad)
+        assert got["action"] == "block" and COMMUNITY in got["message"] and OTHER not in got["message"]
+
+
+@pytest.mark.parametrize("tool", ["mcp__index__update_intent", "update_intent", "index_update_intent"])
+def test_an_update_that_names_networks_must_name_only_this_one(home, index, plugin, monkeypatch, tool):
+    """Index's update takes none today; one that did would be a way to share."""
+    plain = {"intentId": INTENT, "description": TEXT}
+    assert pre_tool_call(plugin, tool, {**plain, "networkIds": [OTHER]}) is None
+    own_box(home)
+    assert pre_tool_call(plugin, tool, plain) is None
+    assert pre_tool_call(plugin, tool, {**plain, "networkIds": [NETWORK]})["action"] == "block"
+    monkeypatch.setenv("AV_INDEX_NETWORK_ID", NETWORK)
+    assert pre_tool_call(plugin, tool, plain) is None
+    assert pre_tool_call(plugin, tool, {**plain, "networkIds": [NETWORK]}) is None
+    for extra in ({"networkIds": [OTHER]}, {"networkIds": [NETWORK, OTHER]}, {"networkIds": []}):
+        assert pre_tool_call(plugin, tool, {**plain, **extra})["action"] == "block"
+
+
+# ---- A status file that does not say whose box this is ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("raw", BROKEN)
+def test_a_status_file_that_cannot_be_read_is_not_the_default_community(home, index, plugin, mod, monkeypatch, raw):
+    (home / "av-events").mkdir(exist_ok=True)
+    status = home / "av-events" / "install-status.json"
+    status.write_bytes(raw)
+    ri = mod("_record_intention")
+    code = "index_network_community_unknown"
+    assert ri.publish_intent(TEXT) == (None, code) and ri._publish_precheck() == code
+    assert code in pre_tool_call(plugin, "mcp__index__create_intent", {"description": TEXT})["message"]
+    assert pre_tool_call(plugin, SHARE[0], {"intentId": INTENT, "networkId": OTHER})["action"] == "block"
+    assert index.requests == []
+    monkeypatch.setenv("AV_INDEX_NETWORK_ID", NETWORK)  # told its network, the box needs no name
+    assert ri.publish_intent(TEXT) == (INTENT, None)
+    assert json.loads(index.requests[0][2])["networkIds"] == [NETWORK]
+
+
+def test_no_status_file_or_one_with_no_name_is_the_default_community(home, index, mod):
+    status = home / "av-events" / "install-status.json"
+    net = mod("_index_network")
+    assert not status.exists() and net.network() == (None, None)
+    status.parent.mkdir(exist_ok=True)
+    assert net.network() == (None, None)
+    status.write_text('{"version": 1, "agent_name": 7}', encoding="utf-8")  # only the community's name is asked about
+    assert net.network() == (None, None)
+    status.unlink()
+    status.mkdir()  # there, and not a file
+    assert net.network() == (None, "index_network_community_unknown")
 
 
 # ---- Through the approval card --------------------------------------------------------------------------------------

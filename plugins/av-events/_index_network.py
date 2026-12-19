@@ -8,15 +8,18 @@ every create, or makes none. `network()` is the one Python reader; its TypeScrip
 - set to a UUID: that id, lower-cased;
 - set to anything else: `index_network_invalid`, on any box. Never dropped;
 - unset or blank: `index_network_unset` on a box given a community of its own (the name the installer recorded,
-  `_box_names`), else no id and no refusal: the default community's create is what it was.
+  `_box_names`); `index_network_community_unknown` when the file that records it is there and cannot be read for it;
+  else no id and no refusal: the default community's create is what it was.
 
 Two places use it. `_record_intention.publish_intent` adds the id to the plugin's own create. `safe_directive`, in this
-plugin's `pre_tool_call`, refuses a create the agent makes itself with Index's MCP tool or Index's Hermes plugin unless
-`networkIds` is exactly that id. It refuses rather than rewrites: the approval gate judges the arguments the agent sent,
-so the call a person approves must already be the call that runs. The refusal gives the id, so the agent can send the
-call again.
+plugin's `pre_tool_call`, refuses the agent's own calls of Index's tools, by MCP or by Index's Hermes plugin, that would
+put an intent in another network: a create unless `networkIds` is exactly that id; sharing an intent that exists
+(`index_add_intent_to_network`) unless `networkId` is it, since the approval gate runs that call without asking unless
+the resident changed the setting; and an update that names networks unless they are exactly it (Index's takes none
+today). It refuses rather than rewrites: the approval gate judges the arguments the agent sent, so the call a person
+approves must already be the call that runs. The refusal of a create gives the id, so the agent can send the call again.
 
-Not covered: a request the agent writes by hand with the box's own key (terminal, `execute_code`), and the page Index's
+Not covered: joining a network, after which Index itself shares the person's intents in it (the Index side's rule); a request the agent writes by hand with the box's own key (terminal, `execute_code`), and the page Index's
 Hermes plugin adds to the box's dashboard.
 """
 
@@ -27,11 +30,14 @@ from typing import Any, Optional
 from . import _box_names
 from ._consent import own_community
 from ._core import env
-from ._intentions import FULL_ID_PATTERN, INDEX_PLUGIN_TOOLS, classify_tool, split_tool_name
+from ._intentions import FULL_ID_PATTERN, INDEX_PLUGIN_TOOLS, INDEX_SERVER, classify_tool, split_tool_name
 
 NETWORK_ENV = "AV_INDEX_NETWORK_ID"
 UNSET = "index_network_unset"
 INVALID = "index_network_invalid"
+COMMUNITY_UNKNOWN = "index_network_community_unknown"
+#: Sharing an intent that exists: Index's Hermes plugin, and the name an MCP server of Index's would give it.
+_SHARE_TOOLS = frozenset({(None, "index_add_intent_to_network"), (None, "add_intent_to_network"), (INDEX_SERVER, "add_intent_to_network")})
 
 
 def network() -> tuple[Optional[str], Optional[str]]:
@@ -42,45 +48,62 @@ def network() -> tuple[Optional[str], Optional[str]]:
         raw = ""
     if raw:
         return (raw.lower(), None) if FULL_ID_PATTERN.fullmatch(raw) else (None, INVALID)
+    if _box_names.community_unknown():
+        return None, COMMUNITY_UNKNOWN
     return None, UNSET if own_community(_box_names.community_name()) else None
 
 
-def _creates_intent(tool_name: Any) -> bool:
-    """Index's `create_intent`, by its MCP name, bare, or as Index's Hermes plugin registers it."""
-    _, tool = split_tool_name(tool_name)
-    return classify_tool(tool_name) == "index" and INDEX_PLUGIN_TOOLS.get(tool, tool) == "create_intent"
+def _named_networks(tool_name: Any, args: Any) -> Optional[tuple[str, Any]]:
+    """`("created" | "shared" | "changed", the networks the call names)` for a call that can put an intent in a network,
+    else None."""
+    values = args if isinstance(args, dict) else {}
+    server, tool = split_tool_name(tool_name)
+    if (server, tool) in _SHARE_TOOLS:
+        return "shared", [values.get("networkId")]
+    if classify_tool(tool_name) != "index":
+        return None
+    act = INDEX_PLUGIN_TOOLS.get(tool, tool)
+    if act == "create_intent":
+        return "created", values.get("networkIds")
+    if act == "update_intent" and "networkIds" in values:
+        return "changed", values["networkIds"]
+    return None
 
 
-def _refusal(network_id: Optional[str], code: Optional[str]) -> dict:
+def _refusal(act: str, network_id: Optional[str], code: Optional[str]) -> dict:
     community = _box_names.community_name()
-    if network_id is not None:
+    if network_id is None:
+        message = (f"Refused, nothing was {act} (code {code}): this box has not been told which Index network its "
+                   f"community uses, so it puts no intent in any. Do not do it another way. If the person asks, "
+                   f"the {community} team has to set it.")
+    elif act == "created":
         message = (f"Refused, nothing was created: a new intent here goes to the Index network of {community} and no "
                    f'other. Call this again with networkIds=["{network_id}"].')
     else:
-        message = (f"Refused, nothing was created (code {code}): this box has not been told which Index network "
-                   f"{community} uses, so it creates no intent. Do not create it another way. If the person asks, "
-                   f"the {community} team has to set it.")
+        message = (f"Refused, nothing was {act}: an intent here stays in the Index network of {community}. If the "
+                   "person wants it in another community too, they can share it there themselves on Index.")
     return {"action": "block", "message": message}
 
 
 def safe_directive(tool_name: Any, args: Any) -> Optional[dict]:
-    """The block directive for an Index create that does not name this box's network, else None. Never raises: a
-    create this cannot check is refused."""
+    """The block directive for an Index call that would put an intent in a network that is not this box's, else None.
+    Never raises: such a call this cannot check is refused."""
     try:
-        if not _creates_intent(tool_name):
-            return None
+        call = _named_networks(tool_name, args)
     except Exception:  # noqa: BLE001 - not a tool name
         return None
+    if call is None:
+        return None
+    act, ids = call
     try:
         network_id, code = network()
         if network_id is None and code is None:
             return None
-        ids = args.get("networkIds") if isinstance(args, dict) else None
-        if network_id is not None and isinstance(ids, list) and [str(i).lower() for i in ids] == [network_id]:
+        if network_id is not None and isinstance(ids, list) and [str(i).strip().lower() for i in ids] == [network_id]:
             return None
-        return _refusal(network_id, code)
+        return _refusal(act, network_id, code)
     except Exception:  # noqa: BLE001 - never into Hermes
-        return {"action": "block", "message": "Refused, nothing was created: this box's Index network could not be checked."}
+        return {"action": "block", "message": f"Refused, nothing was {act}: this box's Index network could not be checked."}
 
 
-__all__ = ["INVALID", "NETWORK_ENV", "UNSET", "network", "safe_directive"]
+__all__ = ["COMMUNITY_UNKNOWN", "INVALID", "NETWORK_ENV", "UNSET", "network", "safe_directive"]

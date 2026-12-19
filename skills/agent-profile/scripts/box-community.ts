@@ -76,17 +76,38 @@ export function stagedWithoutTelegram(home: string): boolean {
   }
 }
 
+/** The installer's status file. Throws: no file (ENOENT), unreadable, or not a JSON object. */
+function readStatus(home: string): Record<string, unknown> {
+  const parsed = JSON.parse(readFileSync(join(home, INSTALL_STATUS_FILE), "utf8")) as unknown;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+  return parsed as Record<string, unknown>;
+}
+
+const cleanName = (v: unknown): string | null => (typeof v === "string" && nameProblem(v) === null && trimName(v) === v ? v : null);
+
 /** The names the last install recorded, each only when it is a string that passes the check unchanged. Never throws. */
 export function recordedNames(home: string): { community: string | null; agent: string | null } {
   let status: Record<string, unknown> = {};
   try {
-    const parsed = JSON.parse(readFileSync(join(home, INSTALL_STATUS_FILE), "utf8")) as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) status = parsed as Record<string, unknown>;
+    status = readStatus(home);
   } catch {
     // missing or unreadable: today's words
   }
-  const clean = (v: unknown): string | null => (typeof v === "string" && nameProblem(v) === null && trimName(v) === v ? v : null);
-  return { community: clean(status.community_name), agent: clean(status.agent_name) };
+  return { community: cleanName(status.community_name), agent: cleanName(status.agent_name) };
+}
+
+/**
+ * True when the status file is there and does not say whose box this is: it cannot be read, is not a JSON object, or
+ * holds a community name the check refuses. No file, or one with no community name, is the default community's box:
+ * false. For a reader that must not take the first for the second. Never throws (_box_names.py community_unknown).
+ */
+export function communityUnknown(home: string): boolean {
+  try {
+    const status = readStatus(home);
+    return "community_name" in status && cleanName(status.community_name) === null;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | null)?.code !== "ENOENT";
+  }
 }
 
 /** The community's name for this box: the recorded one, else "Agent Village". Never throws. */

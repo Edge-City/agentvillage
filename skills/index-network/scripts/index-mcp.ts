@@ -26,7 +26,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { DEFAULT_COMMUNITY_NAME, communityName } from "../../agent-profile/scripts/box-community";
+import { DEFAULT_COMMUNITY_NAME, communityName, communityUnknown } from "../../agent-profile/scripts/box-community";
 import { envOrDotenv } from "./proactive-text";
 
 export const INDEX_MCP_PROTOCOL_VERSION = "2026-07-28";
@@ -453,8 +453,8 @@ export function indexCreateUrl(mcpUrl: string): string | null {
 
 export const INDEX_NETWORK_ENV = "AV_INDEX_NETWORK_ID";
 const NETWORK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-/** Why this box creates no intent: its community's network is not set, or what is set is not an id. */
-export type IndexNetworkCode = "index_network_unset" | "index_network_invalid";
+/** Why this box creates no intent: its community's network is not set, what is set is not an id, or it is not set and the box cannot tell whose it is. */
+export type IndexNetworkCode = "index_network_unset" | "index_network_invalid" | "index_network_community_unknown";
 
 /**
  * The Index network this box's new intents are created in (`AV_INDEX_NETWORK_ID`, the environment, else
@@ -462,17 +462,17 @@ export type IndexNetworkCode = "index_network_unset" | "index_network_invalid";
  * TypeScript twin of plugins/av-events/_index_network.py `network`:
  *   - set to a UUID: that id, lower-cased;
  *   - set to anything else: `index_network_invalid`, on any box. Never dropped;
- *   - unset or blank: `index_network_unset` on a box given a community of its own, else no id and no code: the default
- *     community's create is what it was.
+ *   - unset or blank: `index_network_unset` on a box given a community of its own; `index_network_community_unknown`
+ *     when the file that records the name is there and cannot be read for it (box-community.ts communityUnknown); else
+ *     no id and no code: the default community's create is what it was.
  * With a code, no intent may be created. `own`: whether the box has a community of its own, by the name its last
  * install recorded; the installer, which is about to record it, passes its own answer.
  */
-export function indexNetwork(
-  home: string, own: boolean = communityName(home) !== DEFAULT_COMMUNITY_NAME,
-): { id: string; code: null } | { id: null; code: IndexNetworkCode | null } {
+export function indexNetwork(home: string, own?: boolean): { id: string; code: null } | { id: null; code: IndexNetworkCode | null } {
   const raw = envOrDotenv(INDEX_NETWORK_ENV, home).toLowerCase();
   if (raw !== "") return NETWORK_ID.test(raw) ? { id: raw, code: null } : { id: null, code: "index_network_invalid" };
-  return { id: null, code: own ? "index_network_unset" : null };
+  if (own === undefined && communityUnknown(home)) return { id: null, code: "index_network_community_unknown" };
+  return { id: null, code: own ?? communityName(home) !== DEFAULT_COMMUNITY_NAME ? "index_network_unset" : null };
 }
 
 /**

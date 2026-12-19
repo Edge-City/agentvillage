@@ -107,6 +107,31 @@ describe("indexNetwork: the box's setting", () => {
   });
 });
 
+describe("a status file that does not say whose box this is", () => {
+  test("there and unreadable or malformed: refused with its own code, unless the box was told its network", async () => {
+    const path = join(home, "av-events", "install-status.json");
+    const i = index();
+    mkdirSync(join(home, "av-events"), { recursive: true });
+    for (const raw of ["", "{", "[]", "null", '{"community_name":null}', '{"community_name":""}', '{"community_name":"a<b"}', '{"community_name":7}']) {
+      writeFileSync(path, raw);
+      expect({ raw, got: indexNetwork(home) }).toEqual({ raw, got: { id: null, code: "index_network_community_unknown" } });
+      expect(await createIntentDirect(target(i.fetch), LINES[0]!)).toMatchObject({ ok: false, badNetwork: "index_network_community_unknown" });
+      expect(indexNetwork(home, false)).toEqual({ id: null, code: null }); // the installer knows, and writes the file afresh
+    }
+    expect(i.bodies).toEqual([]);
+    process.env.AV_INDEX_NETWORK_ID = NETWORK;
+    expect(indexNetwork(home)).toEqual({ id: NETWORK, code: null });
+    delete process.env.AV_INDEX_NETWORK_ID;
+    rmSync(path);
+    expect(indexNetwork(home)).toEqual({ id: null, code: null });
+    writeFileSync(path, '{"version":1,"agent_name":7}'); // only the community's name is asked about
+    expect(indexNetwork(home)).toEqual({ id: null, code: null });
+    rmSync(path);
+    mkdirSync(path);
+    expect(indexNetwork(home)).toEqual({ id: null, code: "index_network_community_unknown" });
+  });
+});
+
 describe("createIntentDirect", () => {
   test("the default community: the same bytes as before the setting existed", async () => {
     const i = index();

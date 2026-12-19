@@ -23,6 +23,8 @@
  *     (docs/deployment.md "Another community's Index network"). Not set there: one line,
  *     `agentvillage-install: index_network_unset`, and the skill says to create no intent. On any box, a value that is
  *     not a UUID stops the run before any step, `agentvillage-install: index_network_invalid`, exit 1
+ *   - a community name of its own (`--community-name`) that is not in the status file at the end of the run:
+ *     `agentvillage-install: community_name_not_recorded`, no gateway restart, exit 1
  *   - retired skill bundles (`RETIRED_SKILL_DIRS`, e.g. `geo-esmeralda`) → removed from `$HERMES_HOME/skills/`
  *   - `terminal.cwd` in config.yaml → `$HERMES_HOME`
  *   - `model.default` from `$HERMES_HOME/.env` `HERMES_MODEL` when config.yaml names no model (`configureModelFromEnv`;
@@ -175,7 +177,7 @@ import { recordRelaySlashAccessStatus, relaySlashAccessFailedLine } from "./inst
 import { modelAllowFailedLine, recordModelAllowStatus } from "./install_status";
 import { recordBoxNamesStatus, recordIndexSkippedStatus, recordNoTelegramStatus, recordTelegramConflictPatchStatus } from "./install_status";
 import { type BoxNames, BoxNameInvalid, boxNameInvalidLine, boxNamesFromArgs, NO_NAMES, noTelegramStaging, ownCommunity, placeAgentsMd } from "./box_place";
-import { communityFeaturesOff } from "../skills/agent-profile/scripts/box-community";
+import { communityFeaturesOff, recordedNames } from "../skills/agent-profile/scripts/box-community";
 import {
   patchHermesTelegramConflict,
   TELEGRAM_CONFLICT_PATCH_OK,
@@ -449,6 +451,7 @@ function main(): void {
   if (parseFailed) {
     try {
       writeInstallStatus(hermesHome(), []);
+      recordBoxNamesStatus(hermesHome(), names); // the file is written afresh: without it the box would forget whose it is
       recordSlashAccessStatus(hermesHome(), parseFailed);
       recordRelaySlashAccessStatus(hermesHome(), parseFailed);
       recordModelAllowStatus(hermesHome(), parseFailed);
@@ -657,6 +660,13 @@ function main(): void {
     postVillageAudit.reasons.push("audit-status-write-failed");
   }
   console.log(`agentvillage-install: post_village_policy=${JSON.stringify(postVillageAudit)}`);
+  // A box of a community of its own whose status file does not hold its name would read as the default community's.
+  if (ownCommunity(names.community) && recordedNames(hermesHome()).community !== names.community) {
+    console.log("agentvillage-install: community_name_not_recorded");
+    console.error("error: the community's name could not be recorded in av-events/install-status.json; gateway not restarted");
+    process.exitCode = 1;
+    return;
+  }
   if (postVillageAudit.status === "unverified") {
     console.error("error: covered post-village job state is unverified; gateway not restarted; inspect the fixed audit reasons");
     process.exitCode = 1;
