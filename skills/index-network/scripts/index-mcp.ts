@@ -23,6 +23,13 @@
  * body, or a resident's text, so callers can put them straight into their
  * warnings.
  */
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+import { DEFAULT_COMMUNITY_NAME, communityName, communityUnknown } from "../../agent-profile/scripts/box-community";
+import { DEFAULT_AUDIENCE, DEFAULT_COMMUNITY_TIMEZONE, communityAudience } from "./community";
+import { envOrDotenv } from "./proactive-text";
 
 export const INDEX_MCP_PROTOCOL_VERSION = "2026-07-28";
 
@@ -55,6 +62,8 @@ export interface IndexMcpTarget {
   fetch?: typeof fetch;
   /** Tests only; defaults to INDEX_MCP_TIMEOUT_MS. */
   timeoutMs?: number;
+  /** The box's network for a create, read once by a caller that makes several; left out, createIntentDirect reads it ($HERMES_HOME, else ~/.hermes). */
+  network?: IndexNetwork;
 }
 
 type JsonRpcMessage = {
@@ -444,25 +453,88 @@ export function indexCreateUrl(mcpUrl: string): string | null {
   return origin === null ? null : `${origin}/api/intents`;
 }
 
+export const INDEX_NETWORK_ENV = "AV_INDEX_NETWORK_ID";
+const NETWORK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** Why this box creates no intent: its community's network is not set, what is set is not an id, or it is not set and the box cannot tell whose it is. */
+export type IndexNetworkCode = "index_network_unset" | "index_network_invalid" | "index_network_community_unknown";
+
+/** indexNetwork's answer: the id, or a code (no intent may be created), or neither (the default community). */
+export type IndexNetwork = { id: string; code: null } | { id: null; code: IndexNetworkCode | null };
+
+/**
+ * Every value `name` has in the process environment and on any line of `$HERMES_HOME/.env`, blanks left out. Throws when
+ * that file is there and cannot be read: unlike envOrDotenv, which then says it is unset.
+ */
+function setAnywhere(name: string, home: string): string[] {
+  let raw = "";
+  try {
+    raw = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(join(home, ".env")));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw error;
+  }
+  const line = new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=(.*)$`);
+  const found = raw.split(/\r\n|\r|\n/).map((text) => line.exec(text)?.[1]?.replace(/(?:^|\s)#.*/, "") ?? "");
+  return [process.env[name] ?? "", ...found].map((v) => v.trim().replace(/^["']+|["']+$/g, "")).filter((v) => v !== "");
+}
+
+/**
+ * Whether a sign other than its recorded name says this box is not the default community's: `AV_COMMUNITY_TIMEZONE`,
+ * `AV_COMMUNITY_ID`, or the box image's community record. Each names one on some box the others miss; all are the
+ * default on an Edge City India box. Throws when the box's `.env` is there and cannot be read. The twin of
+ * _index_network.py `_another_community`.
+ */
+function anotherCommunity(home: string): boolean {
+  return setAnywhere("AV_COMMUNITY_TIMEZONE", home).some((zone) => zone !== DEFAULT_COMMUNITY_TIMEZONE)
+    || setAnywhere("AV_COMMUNITY_ID", home).length > 0
+    || communityAudience() !== DEFAULT_AUDIENCE;
+}
+
+/**
+ * The Index network this box's new intents are created in (`AV_INDEX_NETWORK_ID`, the environment, else
+ * `$HERMES_HOME/.env`): Index shares an intent in every network its owner belongs to when a create names none. The
+ * TypeScript twin of plugins/av-events/_index_network.py `network`:
+ *   - set to a UUID: that id, lower-cased;
+ *   - set to anything else: `index_network_invalid`, on any box. Never dropped;
+ *   - unset or blank: `index_network_unset` on a box of another community, by its name or anotherCommunity; `index_network_community_unknown`
+ *     when the file that records the name, or `.env`, is there and cannot be read for it (communityUnknown); else
+ *     no id and no code: the default community's create is what it was.
+ * With a code, no intent may be created. `own`: whether the box has a community of its own, by the name its last
+ * install recorded; the installer, which is about to record it, passes its own answer.
+ */
+export function indexNetwork(home: string, own?: boolean): IndexNetwork {
+  const raw = envOrDotenv(INDEX_NETWORK_ENV, home).toLowerCase();
+  if (raw !== "") return NETWORK_ID.test(raw) ? { id: raw, code: null } : { id: null, code: "index_network_invalid" };
+  if (own === undefined && communityUnknown(home)) return { id: null, code: "index_network_community_unknown" };
+  try {
+    const another = (own ?? communityName(home) !== DEFAULT_COMMUNITY_NAME) || anotherCommunity(home);
+    return { id: null, code: another ? "index_network_unset" : null };
+  } catch {
+    return { id: null, code: "index_network_community_unknown" };
+  }
+}
+
 /**
  * One direct create's outcome: a 2xx answer (Index's id when the answer
  * names one it could have issued, else null: then whatever answered may not
  * be Index and may have stored nothing, so the caller counts that line only
  * when Index lists it), or not, with the HTTP status (0: no answer: a
- * transport failure, a refused redirect, `timedOut`, or `badUrl`: no origin
- * passed indexOrigin, so nothing was sent) and, only when the body is
+ * transport failure, a refused redirect, `timedOut`, `badUrl`: no origin
+ * passed indexOrigin, or `badNetwork`: indexNetwork's code; with either,
+ * nothing was sent) and, only when the body is
  * Index's `intent_needs_revision` refusal (intentRefusal), that refusal.
  */
 export type DirectCreate =
   | { ok: true; id: string | null }
-  | { ok: false; status: number; refusal: IntentRefusal | null; timedOut?: boolean; badUrl?: true };
+  | { ok: false; status: number; refusal: IntentRefusal | null; timedOut?: boolean; badUrl?: true; badNetwork?: IndexNetworkCode };
 
 /**
  * One `POST <origin>/api/intents` with `{description, sourceType:
  * "agentvillage"}` and nothing else: no `preparationReceipt` (Index then
- * stores the line as written and runs no admission), no `networkIds` (shared
- * in every network the resident is in). `description` is sent exactly as
- * given. F-28: `sourceId`, only when the caller passes one (the welcome's seed
+ * stores the line as written and runs no admission). `networkIds` names the
+ * box's own network (indexNetwork); a box with a code there sends nothing
+ * (`badNetwork`), and the default community's box sends no `networkIds`
+ * (shared in every network the resident is in). `description` is sent exactly
+ * as given. F-28: `sourceId`, only when the caller passes one (the welcome's seed
  * tag, welcome.ts SEED_SOURCE_ID, behind AV_WELCOME_SEED_TAG), goes last;
  * without it the body is byte for byte the one above. Same key as every Index call, `x-api-key`; JSON only; one request,
  * no retry, the target's timeout, no redirect. The shape is the av-events
@@ -472,6 +544,8 @@ export type DirectCreate =
  * a URL indexCreateUrl refuses is status 0 with `badUrl`, and no request.
  */
 export async function createIntentDirect(target: IndexMcpTarget, description: string, sourceId?: string): Promise<DirectCreate> {
+  const network = target.network ?? indexNetwork(process.env.HERMES_HOME?.trim() || join(homedir(), ".hermes"));
+  if (network.code !== null) return { ok: false, status: 0, refusal: null, badNetwork: network.code };
   const url = indexCreateUrl(target.mcpUrl);
   if (url === null) return { ok: false, status: 0, refusal: null, badUrl: true };
   const send = target.fetch ?? globalThis.fetch;
@@ -480,7 +554,8 @@ export async function createIntentDirect(target: IndexMcpTarget, description: st
     res = await send(url, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json", "x-api-key": target.apiKey },
-      body: JSON.stringify(sourceId === undefined ? { description, sourceType: AGENTVILLAGE_SOURCE_TYPE } : { description, sourceType: AGENTVILLAGE_SOURCE_TYPE, sourceId }),
+      // JSON leaves out a key whose value is undefined.
+      body: JSON.stringify({ description, sourceType: AGENTVILLAGE_SOURCE_TYPE, networkIds: network.id === null ? undefined : [network.id], sourceId }),
       redirect: "error",
       signal: AbortSignal.timeout(target.timeoutMs ?? INDEX_MCP_TIMEOUT_MS),
     });

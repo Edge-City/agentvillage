@@ -82,25 +82,44 @@ def _no_constant(value: str) -> Any:
     raise ValueError(value)
 
 
+def _status(home: Optional[str]) -> dict:
+    """The installer's status file. Raises: no file (FileNotFoundError), unreadable, or not a JSON object."""
+    path = os.path.join(home if home is not None else hermes_home(), INSTALL_STATUS_FILE)
+    with open(path, "rb") as handle:
+        raw = handle.read()
+    # JSON as JavaScript reads it: invalid UTF-8 becomes U+FFFD, and NaN or Infinity is no JSON.
+    parsed = json.loads(raw.decode("utf-8", errors="replace"), parse_constant=_no_constant)
+    if not isinstance(parsed, dict):
+        raise ValueError("not an object")
+    return parsed
+
+
+def _clean(value: Any) -> Optional[str]:
+    return value if isinstance(value, str) and name_problem(value) is None and trim_name(value) == value else None
+
+
 def recorded_names(home: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
     """(community, agent) the last install recorded, each only when it is a string that passes the check unchanged,
     else None. Never raises (box-community.ts recordedNames)."""
-    status: dict = {}
     try:
-        path = os.path.join(home if home is not None else hermes_home(), INSTALL_STATUS_FILE)
-        with open(path, "rb") as handle:
-            raw = handle.read()
-        # JSON as JavaScript reads it: invalid UTF-8 becomes U+FFFD, and NaN or Infinity is no JSON.
-        parsed = json.loads(raw.decode("utf-8", errors="replace"), parse_constant=_no_constant)
-        if isinstance(parsed, dict):
-            status = parsed
+        status = _status(home)
     except Exception:  # noqa: BLE001 - missing or unreadable: today's words
         status = {}
+    return _clean(status.get("community_name")), _clean(status.get("agent_name"))
 
-    def clean(value: Any) -> Optional[str]:
-        return value if isinstance(value, str) and name_problem(value) is None and trim_name(value) == value else None
 
-    return clean(status.get("community_name")), clean(status.get("agent_name"))
+def community_unknown(home: Optional[str] = None) -> bool:
+    """True when the status file is there and does not say whose box this is: it cannot be read, is not a JSON object,
+    or holds a community name the check refuses. No file, or one with no community name, is the default community's
+    box: False. For a reader that must not take the first for the second. Never raises (box-community.ts
+    communityUnknown)."""
+    try:
+        status = _status(home)
+    except FileNotFoundError:
+        return False
+    except Exception:  # noqa: BLE001 - there, and not readable
+        return True
+    return "community_name" in status and _clean(status["community_name"]) is None
 
 
 def community_name(home: Optional[str] = None) -> str:
@@ -115,5 +134,5 @@ def default_agent_name(home: Optional[str] = None) -> str:
 
 __all__ = [
     "DEFAULT_AGENT_NAME", "DEFAULT_COMMUNITY_NAME", "INSTALL_STATUS_FILE", "NAME_MAX", "community_name",
-    "default_agent_name", "hermes_home", "name_problem", "recorded_names", "trim_name",
+    "community_unknown", "default_agent_name", "hermes_home", "name_problem", "recorded_names", "trim_name",
 ]

@@ -5,7 +5,7 @@
  * shipped-shape check (post-village-runnable.ts). With no community name, or the default's own, each file is the
  * shipped file, byte for byte.
  */
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -29,16 +29,19 @@ const SETUP_HEADER = "[Edge City profile, written at setup]";
 const VARS = ["INDEX_API_KEY", "INDEX_MCP_URL", "AV_CONNECTIONS_URL", "HERMES_HOME", "AV_APP_URL", "EDGEOS_API_KEY",
   "AV_COMMUNITY_FEATURES_OFF", "AV_COMMUNITY_NAME", "AV_AGENT_NAME", "AV_APPROVAL_ENABLED", "AV_RECALL_ENABLED",
   "AV_PROFILE", "AV_MORALMOD_ARM", "AV_SLEEP_MODE", "TELEGRAM_BOT_API_BASE", "AV_ELICIT_ENABLED", "TELEGRAM_BOT_TOKEN",
-  "AV_COMMUNITY_TIMEZONE", "HERMES_TIMEZONE"];
+  "AV_COMMUNITY_TIMEZONE", "HERMES_TIMEZONE", "AV_INDEX_NETWORK_ID"];
+const NETWORK = "3f1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
 const temps: string[] = [];
 
 afterEach(() => {
   for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function installed(flags: string[], skipIndex = false): string {
+function install(flags: string[], skipIndex = false, dotenv: string | null = null, before: (home: string) => void = () => {}): { home: string; code: number; out: string } {
   const home = mkdtempSync(join(tmpdir(), "box-index-skill-"));
   temps.push(home);
+  if (dotenv !== null) writeFileSync(join(home, ".env"), dotenv);
+  before(home);
   const fakeHermes = join(home, "fake-hermes");
   writeFileSync(fakeHermes, "#!/bin/sh\nexit 127\n");
   chmodSync(fakeHermes, 0o755);
@@ -49,8 +52,12 @@ function installed(flags: string[], skipIndex = false): string {
       ...(skipIndex ? ["--skip-index"] : ["--index-api-key", "ix_box_index_skill_test"]), ...flags],
     cwd: REPO, env: { ...env, HOME: home, HERMES_HOME: home, HERMES_BIN: fakeHermes }, stdout: "pipe", stderr: "pipe",
   });
-  expect({ code: run.exitCode, stderr: run.stderr.toString() }).toEqual({ code: 0, stderr: run.stderr.toString() });
-  return home;
+  return { home, code: run.exitCode, out: run.stdout.toString() + run.stderr.toString() };
+}
+function installed(flags: string[], skipIndex = false, dotenv: string | null = null): string {
+  const run = install(flags, skipIndex, dotenv);
+  expect({ code: run.code, out: run.out }).toEqual({ code: 0, out: run.out });
+  return run.home;
 }
 
 /** Every Markdown file of the shipped skill, relative to it: what the agent reads and the prompts its jobs run. */
@@ -94,15 +101,14 @@ for (const skipIndex of [false, true]) {
 }
 
 test("another community: the skill names it, and its own network for a new intent; its jobs' prompts are still the shipped shape", () => {
-  const home = installed([`--community-name=${COMMUNITY}`, "--agent-name=Kai"]);
+  const home = installed([`--community-name=${COMMUNITY}`, "--agent-name=Kai"], false, `AV_INDEX_NETWORK_ID=${NETWORK.toUpperCase()}\n`);
   const skill = readFileSync(join(home, SKILL, "SKILL.md"), "utf8");
   const tools = readFileSync(join(home, SKILL, "tools.md"), "utf8");
   expect(skill).toContain(`# Index Network — ${COMMUNITY}\n`);
   for (const text of [skill, tools]) {
     expect(text).toContain("An intent is what the resident wants now. Never carry plans forward as current wants");
-    expect(text).toContain(`An intent belongs to the community it was made in: ${COMMUNITY}. When you call \`create_intent\`, name the Index `
-      + `network of ${COMMUNITY} and no other: \`networkIds=["<its id>"]\``);
-    expect(text).toContain("Never guess an id, and never name another community's network");
+    expect(text).toContain(`An intent belongs to the community it was made in: ${COMMUNITY}. Every time you call \`create_intent\`, pass `
+      + `\`networkIds=["${NETWORK}"]\`, the Index network of ${COMMUNITY}, and no other id: without it, or with another, the call is refused.`);
   }
   expect(tools).toContain(`edit it in the ${COMMUNITY} app`);
   expect(tools.split(`the ${COMMUNITY} team`).length - 1).toBe(5);
@@ -110,9 +116,73 @@ test("another community: the skill names it, and its own network for a new inten
   expect(shapes(home, (prompt) => `${prompt} And more.`)).toEqual(every(false));
 }, 120_000);
 
+test("another community whose network the box was not told: the skill says to create none, and the install goes on", () => {
+  for (const dotenv of [null, "AV_INDEX_NETWORK_ID=\n"]) {
+    const { home, code, out } = install([`--community-name=${COMMUNITY}`], false, dotenv);
+    expect(code).toBe(0);
+    expect(out).toContain("agentvillage-install: index_network_unset\n");
+    for (const rel of ["SKILL.md", "tools.md"]) {
+      const text = readFileSync(join(home, SKILL, rel), "utf8");
+      expect(text).toContain(`This box has not been told the Index network of ${COMMUNITY}, so no new intent can be published yet: do not call \`create_intent\``);
+      expect(text).not.toContain("networkIds");
+    }
+  }
+}, 120_000);
+
+test("a network id that is not one stops the install before anything is staged, on any box; the value is not printed", () => {
+  for (const flags of [[`--community-name=${COMMUNITY}`], []]) {
+    const { home, code, out } = install(flags, false, "AV_INDEX_NETWORK_ID=harbor-net\n");
+    expect(code).toBe(1);
+    expect(out).toContain("agentvillage-install: index_network_invalid\n");
+    expect(out).not.toContain("harbor-net");
+    expect(existsSync(join(home, "skills"))).toBe(false);
+  }
+}, 120_000);
+
+test("another community whose name cannot be recorded: nothing is installed; the default's install is not stopped by it", () => {
+  // The status file's place is taken by a folder, so neither it nor the name in it can be written.
+  const blocked = (home: string) => mkdirSync(join(home, "av-events", "install-status.json"), { recursive: true });
+  const own = install([`--community-name=${COMMUNITY}`], false, null, blocked);
+  expect(own.code).toBe(1);
+  expect(own.out).toContain("agentvillage-install: community_name_not_recorded\n");
+  expect(own.out).toContain("nothing installed");
+  expect(existsSync(join(own.home, "skills"))).toBe(false);
+  expect(install([], false, null, blocked).out).not.toContain("community_name_not_recorded");
+}, 120_000);
+
+test("another community: whatever step fails, the status file it leaves holds the community's name", () => {
+  const STOPS: Array<[string, (home: string) => void]> = [
+    ["a config.yaml it cannot parse", (home) => writeFileSync(join(home, "config.yaml"), "a: 1\na: 2\n")],
+    ["a skills folder it cannot make", (home) => writeFileSync(join(home, "skills"), "")],
+    ["a plugins folder it cannot make", (home) => writeFileSync(join(home, "plugins"), "")],
+  ];
+  for (const [label, stop] of STOPS) {
+    // A box that was the default community's, or whose file was lost, as the install finds it.
+    for (const old of ['{"version":1,"cron_failed":[]}', "{", null]) {
+      const run = install([`--community-name=${COMMUNITY}`], false, null, (home) => {
+        stop(home);
+        if (old === null) return;
+        mkdirSync(join(home, "av-events"));
+        writeFileSync(join(home, "av-events", "install-status.json"), old);
+      });
+      const status = JSON.parse(readFileSync(join(run.home, "av-events", "install-status.json"), "utf8"));
+      expect({ label, old, failed: run.code !== 0, name: status.community_name }).toEqual({ label, old, failed: true, name: COMMUNITY });
+    }
+  }
+}, 120_000);
+
+test("install.ts writes the status file only with the names in the same write", () => {
+  const source = readFileSync(join(REPO, "install", "install.ts"), "utf8");
+  const writes = source.split("\n").filter((line) => line.includes("writeInstallStatus(") && !line.startsWith("import"));
+  expect(writes).toHaveLength(3);
+  for (const line of writes) expect(line).toContain(", new Date(), names);");
+});
+
 test("no community name, or the default's own: every text is the shipped one, byte for byte, and no network words", () => {
   for (const flags of [[], ["--community-name=Agent Village"], ["--agent-name=Kai"]]) {
-    const home = installed(flags);
+    const { home, code, out } = install(flags);
+    expect(code).toBe(0);
+    expect(out).not.toContain("index_network");
     for (const rel of TEXTS) {
       const same = readFileSync(join(home, SKILL, rel)).equals(readFileSync(join(REPO, SKILL, rel)));
       expect({ flags, rel, same }).toEqual({ flags, rel, same: true });

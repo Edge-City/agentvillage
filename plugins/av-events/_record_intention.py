@@ -28,7 +28,7 @@ Only an intention that stays local gets a uuid v7 minted here.
 MCP protocol version this module could send (`legacy: 'reject'`), so the
 overlay's own writes go to REST (`intent.controller.ts`, under `/api`), with
 the same `x-api-key`: `POST /api/intents {description, sourceType,
-sourceId?}` (success `{intentId, networkIds, sourceType, sourceId}`), `PATCH
+networkIds?, sourceId?}` (success `{intentId, networkIds, sourceType, sourceId}`), `PATCH
 /api/intents/{id} {description}`, and `PATCH /api/intents/{id}/archive` with
 no body. Headers `x-api-key`, `accept: application/json`, and
 `content-type: application/json` when there is a body; nothing else (the
@@ -238,7 +238,7 @@ from ._core import (
     register_literal_secret,
     uuid7,
 )
-from . import _inference_run
+from . import _index_network, _inference_run
 from ._approval import APPROVALS_CHAT_LINE, chat_line_for_box
 from ._cron import cron_job_id_from
 from ._intentions import (
@@ -834,9 +834,13 @@ SOURCE_TYPE = "agentvillage"
 def publish_intent(text: str, *, source_id: Optional[str] = None, _gate: Any = None) -> tuple[Optional[str], Optional[str]]:
     """`POST /api/intents` -> `(Index's intent id, None)` or `(None, code)`.
 
-    Body `{description, sourceType, sourceId?}` and nothing else (Index's
-    schema is strict; we send neither `networkIds`, so the intent is shared in
-    every network the resident belongs to, nor `preparationReceipt`: since
+    Body `{description, sourceType, networkIds?, sourceId?}` and nothing else
+    (Index's schema is strict). `networkIds` is this box's community's network
+    (`_index_network`: `AV_INDEX_NETWORK_ID`); a box of a community of its own
+    with no usable id sends nothing (`index_network_unset`,
+    `index_network_invalid`); the default community's box sends none, so the
+    intent is shared in every network the resident belongs to. Never
+    `preparationReceipt`: since
     Index's a91c3ff (13 Oct 2026) a create with `sourceType = "agentvillage"`
     and no receipt is stored verbatim without admission; 422 remains
     `rejected` for a schema-invalid body).
@@ -858,7 +862,13 @@ def publish_intent(text: str, *, source_id: Optional[str] = None, _gate: Any = N
         # other caller reaches Index.
         logger.warning("av-events: record_intention publish_refused=approval_required")
         return None, "approval_required"
+    network_id, code = _index_network.network()
+    if code is not None:
+        logger.warning("av-events: record_intention publish_refused=%s", code)
+        return None, code
     body: dict[str, Any] = {"description": text, "sourceType": SOURCE_TYPE}
+    if network_id is not None:
+        body["networkIds"] = [network_id]
     if source_id is not None:
         body["sourceId"] = source_id
     payload, code = index_request("POST", CREATE_PATH, body)
@@ -1460,10 +1470,10 @@ def reserve_publish() -> Optional[str]:
 
 
 def _publish_precheck() -> Optional[str]:
-    """`no_key` / `url_refused` before an attempt is counted against the cap."""
+    """`no_key` / `url_refused` / no network for this box's community, before an attempt is counted against the cap."""
     if not env("INDEX_API_KEY"):
         return "no_key"
-    return api_origin()[1]
+    return api_origin()[1] or _index_network.network()[1]
 
 
 def _capture(args: dict, held: Optional[str]) -> dict:
@@ -1611,6 +1621,8 @@ def _capture(args: dict, held: Optional[str]) -> dict:
                 )
             elif code == "rate_capped":
                 tail = "This agent has reached its hourly limit for publishing to Index. It is recorded; do not retry it."
+            elif code in _index_network.CODES:
+                tail = NO_NETWORK_TAIL
             else:
                 tail = "Index could not take it just now. It is recorded; do not retry it with another tool."
             result["message"] = f"Recorded locally (intention_id {intention_id}, code {code}). {tail}"
@@ -1688,6 +1700,13 @@ def _advance_inline(intention_id: str, cls: str):
         ia.end_inline(intention_id)
 
 
+#: No usable `AV_INDEX_NETWORK_ID` (_index_network.CODES): Index was not asked, and trying again changes nothing.
+NO_NETWORK_TAIL = (
+    "Nothing was sent to Index: this box has not been told which Index network its community uses, and the community's "
+    "team has to set it. It is recorded; do not retry it or publish it another way."
+)
+
+
 def _index_tail(code: str) -> str:
     if code == "rejected":
         return ("Index did not accept it, most likely as too vague. Ask the resident one clarifying "
@@ -1695,6 +1714,8 @@ def _index_tail(code: str) -> str:
     if code == AMBIGUOUS:
         return ("Whether Index took it is unknown: no usable answer came back, and it may already be on "
                 "Index. It is recorded; do not retry it.")
+    if code in _index_network.CODES:
+        return f"{NO_NETWORK_TAIL} (code {code})"
     return f"Index could not take it just now (code {code}). It is recorded; do not retry it with another tool."
 
 
