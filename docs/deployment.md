@@ -464,8 +464,10 @@ zone such as `America/Los_Angeles`, replaces Asia/Kolkata as village time: the
 zone the installer writes and warns about, the brief's day, the default zone of
 a delivery window without a `tz` (`skills/index-network/scripts/community.ts`),
 the day of a pass, the memory signal sync's run date, and the plugins' quiet
-hours, send window, stage date, pickup hours and a rating card's evening
-window without a `tz`. Daylight time is followed. Unset, a box is an Edge City India box
+hours, send window, stage date and pickup hours. Where `HERMES_TIMEZONE` gives
+no known zone, it is also the zone of the `Now:` line, the village schedule
+(`skills/edgeos/scripts/events.ts`) and the rating cards' quiet hours.
+Daylight time is followed. Unset, a box is an Edge City India box
 and nothing above changes. A value that is set and refused (`UTC`, `EST`, an
 offset, a wrong case, a zone the box's tz database lacks) counts as unset; the
 installer prints one `!! WARNING:` line and each plugin logs it once.
@@ -477,6 +479,19 @@ readers read `$HERMES_HOME/.env` first and then the environment, in Hermes's
 order, and parse `.env` as Hermes does (python-dotenv: inline `#` comments,
 quotes, `${VAR}`), so a command the control plane runs (`install/jobs.ts`,
 `install/install.ts`) agrees with the gateway. The zone is not a gate.
+
+**Another community's weather.** `AV_COMMUNITY_WEATHER_PLACE`, as
+`latitude,longitude` in decimal degrees (`37.76,-122.42`), is the place the
+morning brief's weather is for. Set it in `$HERMES_HOME/.env` with no comment
+after it (a box image passes Hermes only the names in
+`box-image/hermes-env.names`, and this one is not there). The
+two numbers are sent to open-meteo.com, so give the community's place, never a
+resident's. Unset, an Edge City India box asks for Mandrem, Goa, as before, and
+any other box gets no weather in its brief. A box is another community's when
+any of these names one: the installer's `--community-name`,
+`AV_COMMUNITY_TIMEZONE`, `AV_COMMUNITY_ID`, or the box image's community record.
+A value that is not a place gives no weather on any box; the brief's
+diagnostics say why.
 
 **A new community's scheduled jobs.** The post-village end stays Edge City
 India's, 2026-11-01T18:30Z, for every box, and no variable moves it. A new

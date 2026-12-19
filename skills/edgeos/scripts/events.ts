@@ -6,8 +6,8 @@
  *   bun skills/edgeos/scripts/events.ts --when today|tomorrow|weekend|YYYY-MM-DD
  *                                       [--days N] [--search WORDS] [--rsvped] [--json]
  *
- * It works out the local calendar days (the village zone is `$HERMES_TIMEZONE`, else Asia/Kolkata),
- * turns their local midnights into the UTC window EdgeOS wants, calls the events list once with the
+ * It works out the local calendar days (the village zone is `$HERMES_TIMEZONE`, else the community's
+ * (`AV_COMMUNITY_TIMEZONE`), else Asia/Kolkata), turns their local midnights into the UTC window EdgeOS wants, calls the events list once with the
  * popup id and `event_status=published`, and prints one line per event grouped by local day: local
  * start and end with the zone label, the title, the venue, the person's RSVP status and the event id,
  * then `link <url>`, the event's portal page (B-138; portal-link.ts), when `AV_PORTAL_URL` is the portal's.
@@ -31,12 +31,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { communityTimeZone } from "../../index-network/scripts/community";
 import { eventLink, portalBase } from "./portal-link";
 
 /** EdgeOS hosts the key may be sent to; equals plugins/av-events/edgeos_tool_allowlist.json `hosts`. */
 export const EDGEOS_HOSTS = ["api.edgeos.world"] as const;
 export const DEFAULT_BASE = "https://api.edgeos.world/api/v1";
-export const DEFAULT_TZ = "Asia/Kolkata";
 export const MAX_DAYS = 14;
 
 type Env = Record<string, string | undefined>;
@@ -306,7 +306,7 @@ export async function run(argv: string[], env: Env = process.env, fetchImpl: typ
   if ("error" in parsed) {
     return { code: 2, out: "", err: `events: ${parsed.error}\nusage: bun skills/edgeos/scripts/events.ts --when today|tomorrow|weekend|YYYY-MM-DD [--days N] [--search WORDS] [--rsvped] [--json]\n` };
   }
-  const tz = env.HERMES_TIMEZONE?.trim() || DEFAULT_TZ;
+  const tz = env.HERMES_TIMEZONE?.trim() || communityTimeZone(env);
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: tz });
   } catch {

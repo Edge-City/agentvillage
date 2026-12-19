@@ -285,6 +285,34 @@ def test_an_invalid_zone_is_asia_kolkata(plugin, monkeypatch, zone):
     assert clock(plugin).now_line(utc("2026-10-14T18:45:00Z")) == "Now: Thu 2026-10-15 00:15 IST (12:15 AM)"
 
 
+@pytest.mark.parametrize("own", [None, "   ", "Mars/Olympus_Mons"])
+def test_with_no_zone_of_its_own_the_line_is_in_the_communitys_zone(plugin, monkeypatch, own):
+    """`AV_COMMUNITY_TIMEZONE`, as events.ts reads it: only where HERMES_TIMEZONE is unset, blank or unknown."""
+    if own is None:
+        monkeypatch.delenv("HERMES_TIMEZONE", raising=False)
+    else:
+        monkeypatch.setenv("HERMES_TIMEZONE", own)
+    monkeypatch.setenv("AV_COMMUNITY_TIMEZONE", "America/Los_Angeles")
+    assert clock(plugin).now_line(utc("2026-10-14T18:45:00Z")) == "Now: Wed 2026-10-14 11:45 PDT (11:45 AM)"
+
+
+@pytest.mark.parametrize("community", ["", "Asia/Kolkata", "UTC", "Mars/Olympus"])
+def test_a_community_zone_that_is_indias_or_refused_is_asia_kolkata(plugin, monkeypatch, community):
+    monkeypatch.delenv("HERMES_TIMEZONE", raising=False)
+    monkeypatch.setenv("AV_COMMUNITY_TIMEZONE", community)
+    assert clock(plugin).now_line(utc("2026-10-14T18:45:00Z")) == "Now: Thu 2026-10-15 00:15 IST (12:15 AM)"
+
+
+@pytest.mark.parametrize("own, expected", [
+    ("Asia/Kolkata", "Now: Thu 2026-10-15 00:15 IST (12:15 AM)"),
+    ("America/New_York", "Now: Wed 2026-10-14 14:45 EDT (2:45 PM)"),
+])
+def test_the_boxs_own_zone_wins_over_the_communitys(plugin, monkeypatch, own, expected):
+    monkeypatch.setenv("HERMES_TIMEZONE", own)
+    monkeypatch.setenv("AV_COMMUNITY_TIMEZONE", "America/Los_Angeles")
+    assert clock(plugin).now_line(utc("2026-10-14T18:45:00Z")) == expected
+
+
 def test_zone_from_the_dotenv(plugin, home, monkeypatch):
     monkeypatch.delenv("HERMES_TIMEZONE", raising=False)
     (home / ".env").write_text("HERMES_TIMEZONE=America/New_York\n", encoding="utf-8")

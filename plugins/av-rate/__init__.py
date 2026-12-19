@@ -35,8 +35,9 @@ whose id ``av-events/installed_jobs.json`` lists, ``enabled`` false, ``state`` `
 (``AV_TEAM_TENANT`` exactly ``1``; a team tenant's stages are dropped), and it is not quiet hours:
 the resident's evening window from ``av-events/job-settings.json`` (``jobs.evening.window``
 ``HH:MM-HH:MM`` and ``tz``, job-settings.ts grammar) or, with none, 08:00 to 22:00 in the box's zone
-(``HERMES_TIMEZONE``, read as the av-events clock line reads it; ``Asia/Kolkata`` when unset or
-unknown). A stopped job, quiet hours, an unreadable job store or invalid settings DEFER
+(``HERMES_TIMEZONE``, read as the av-events clock line reads it; when unset or unknown, the
+community's, ``AV_COMMUNITY_TIMEZONE``, else ``Asia/Kolkata``). A stopped job, quiet hours, an
+unreadable job store or invalid settings DEFER
 the stage to the next pick-up, never drop it; a stage older than ``STAGE_MAX_AGE_S`` (3 days) is
 dropped and counted.
 
@@ -539,20 +540,23 @@ def box_zone(home: Optional[str] = None) -> str:
     """The box's zone for the default quiet hours: `HERMES_TIMEZONE` read as av-events `_clock.py`
     reads it (`zone_name`, :93-95: the process environment, a present blank value authoritative, else
     `$HERMES_HOME/.env`; this module's `env` is the same reader), so the cards keep the clock of the
-    message stamp and the Now line. Unset or blank: DEFAULT_TZ. A name zoneinfo does not know (a path
-    included): DEFAULT_TZ, as `_clock.py` `_zone` falls back, logged once as `box_zone_invalid` (never
+    message stamp and the Now line. Unset or blank: the community's zone (community_zone_name; DEFAULT_TZ
+    when that is unset too), as job-settings.ts boxZone falls back. A name zoneinfo does not know (a path
+    included): the same, as `_clock.py` `_zone` falls back, logged once as `box_zone_invalid` (never
     the value). Keep in step with `plugins/av-events/_clock.py` `zone_name` and `_zone`."""
     global _BOX_ZONE_LOGGED
     name = env(BOX_ZONE_VAR, home)
-    if not name or name == DEFAULT_TZ:
+    if name == DEFAULT_TZ:
         return DEFAULT_TZ
+    if not name:
+        return community_zone_name()
     try:
         ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError, OSError):
         if not _BOX_ZONE_LOGGED:
             _BOX_ZONE_LOGGED = True
             _log("box_zone_invalid")
-        return DEFAULT_TZ
+        return community_zone_name()
     return name
 
 
