@@ -49,12 +49,13 @@ plugins/av-events/
   _search_village.py  the search_village tool, dark behind AV_SEARCH_VILLAGE: the main group's scrubbed messages matching words, through the control plane (no model call)
   _query_village.py   the query_village tool, on the same switch: one read-only SQL SELECT the app runs over the main group's scrubbed messages (in-memory SQLite), through the control plane
   _village_visible.py  the village tools, elicitation_record and ask_odin stay out of Hermes's tool_search bridge: wraps tools.tool_search._core_tool_names (R-DEON)
+  _language.py        the one Python read of the resident's language for our own fixed words: Japanese or English (agent-profile's fixedWordsLanguage)
   _heal_reasoning.py  dark behind AV_HEAL_REASONING_HISTORY: heals a history that mixes two providers' encrypted reasoning (HOT-RASOOL-2)
   _brief_items.py  read-only count of inferred intentions awaiting an answer, for the morning brief (DATA-222, DATA-314); never imported by the plugin
   tool_categories.json        frozen seed: tool name -> category (tool_categories_v4)
   edgeos_tool_allowlist.json  frozen seed: EdgeOS operations (edgeos_tool_allowlist_v1)
   cron_job_names.json         frozen seed: the cron names cron.run may carry (cron_job_names_v4)
-  outcome_question.json       the evening outcome ask's fixed question: sentence, normalise steps, question key rule, shared cases with keys and hashes (outcome_question_v5)
+  outcome_question.json       the evening outcome ask's fixed question: sentence, normalise steps, question key rule, shared cases with keys and hashes (outcome_question_v6)
   tests/           pytest suite; drives a fake ctx, never imports Hermes
 ```
 

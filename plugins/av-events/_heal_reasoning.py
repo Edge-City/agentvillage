@@ -29,8 +29,8 @@ plugins, no Hermes patch:
    The same 400 again on a marked session is not reclassified: Hermes's own ``format_error``
    fallback runs as before (never a loop), and the session is queued for step 3.
 3. ``pre_gateway_dispatch``: the next message in a DM whose repair failed starts a fresh session
-   through the gateway's own ``/new`` handler, then the resident gets ``RESIDENT_LINE`` once and
-   their message is dispatched into the fresh session.
+   through the gateway's own ``/new`` handler, then the resident gets ``RESIDENT_LINE`` once, in their
+   language, and their message is dispatched into the fresh session.
 
 Logging: codes and counts only, never message text or ids (``av-events: heal_reasoning code=...``).
 
@@ -50,6 +50,7 @@ from collections import OrderedDict
 from typing import Any, Optional
 
 from ._core import env_flag_on
+from ._language import JAPANESE, fixed_words_language
 
 logger = logging.getLogger("av-events")
 
@@ -68,6 +69,11 @@ RETRY_REASON = "thinking_signature"
 RESIDENT_LINE = (
     "My last chat got tangled on my side, so I've started a fresh one. Anything from before this "
     "message I may not remember; just tell me again if needed."
+)
+#: The same line for a resident whose language is Japanese. NOT YET READ BY A FLUENT READER.
+RESIDENT_LINE_JA = (
+    "前のチャットでこちらに問題が起きたため、新しいチャットを始めました。このメッセージより前のことは、"
+    "覚えていないかもしれません。必要なときは、もう一度教えてください。"
 )
 
 #: Session marks.
@@ -308,7 +314,7 @@ async def pre_gateway_dispatch(**kwargs: Any) -> None:
         await reset(dataclasses.replace(event, text="/new"))
         adapter = adapter_for(source)
         if adapter is not None:
-            await adapter.send(source.chat_id, RESIDENT_LINE)
+            await adapter.send(source.chat_id, RESIDENT_LINE_JA if fixed_words_language() == JAPANESE else RESIDENT_LINE)
         _log("fresh_session")
     except Exception:  # noqa: BLE001 - never break dispatch; the code is the whole report
         _log("fresh_session_error")
@@ -339,6 +345,7 @@ __all__ = [
     "FAILED",
     "MIXED_PROVIDER_TEXT",
     "RESIDENT_LINE",
+    "RESIDENT_LINE_JA",
     "RETRY_REASON",
     "STRIP",
     "SWITCH",

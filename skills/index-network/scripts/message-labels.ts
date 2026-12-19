@@ -9,7 +9,9 @@
  * `(<Label> message - you can ask me to stop or manage it)` (DATA-373).
  * MESSAGE_LABELS maps each label to its job names; skills/index-network/tools.md
  * ("Cron schedule", moved there from workspace/AGENTS.md) lists the same mapping, and install/tests/
- * cron_wrapper.test.ts pins both to the prompts' own lines.
+ * cron_wrapper.test.ts pins both to the prompts' own lines. A resident whose language is Japanese gets the same line in
+ * Japanese (japaneseLabelLine, JAPANESE_LABELS) on a box given a community of its own, whose prompts and tools.md give it
+ * (install/box_place.ts). A label is read in either language, whatever the resident's is now: sent messages stay.
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -33,6 +35,23 @@ export type MessageLabel = keyof typeof MESSAGE_LABELS;
 /** The labels in a fixed order. */
 export const MESSAGE_LABEL_NAMES = Object.freeze(Object.keys(MESSAGE_LABELS) as MessageLabel[]);
 
+/**
+ * The labels of the messages that go out in Japanese, in the web app's words for them (it has none for a pending
+ * opportunity). Not the usage report: its job is given no language, so it stays English. NOT YET READ BY A FLUENT
+ * READER (nor japaneseLabelLine).
+ */
+export const JAPANESE_LABELS: Readonly<Record<Exclude<MessageLabel, "Usage report">, string>> = Object.freeze({
+  "Daily digest": "毎日のまとめ",
+  "Conversation update": "会話の近況",
+  "Evening questions": "夕方の質問",
+  "Extra introduction drops": "追加の紹介",
+  "Pending opportunity": "返事待ちの紹介",
+});
+
+/** The label line a message ends with: `label` is a label, or for the second its Japanese name. */
+export const labelLine = (label: string): string => `(${label} message - you can ask me to stop or manage it)`;
+export const japaneseLabelLine = (label: string): string => `（「${label}」のメッセージです。停止や管理は、私に頼むことができます）`;
+
 /** A `--label` value longer than this is not a label. */
 export const MAX_LABEL_CHARS = 40;
 
@@ -41,9 +60,10 @@ export function isMessageLabel(value: unknown): value is MessageLabel {
   return typeof value === "string" && Object.hasOwn(MESSAGE_LABELS, value);
 }
 
-/** Former label names, folded to lower case, and the label each now means. Already-sent messages carry these. */
+/** Former label names, folded to lower case, and the Japanese ones, and the label each means. Sent messages carry these. */
 const LABEL_ALIASES: Readonly<Record<string, MessageLabel>> = Object.freeze({
   "introduction suggestion": "Extra introduction drops",
+  ...Object.fromEntries(Object.entries(JAPANESE_LABELS).map(([label, name]) => [name, label as MessageLabel])),
 });
 
 /**

@@ -19,7 +19,7 @@ import YAML from "yaml";
 import { configureCronScriptTimeout, configureCronWrapResponse } from "../config";
 import { DIGEST_CRON_SPECS, type DigestCronSpec, templateCronSpec } from "../install_index";
 import { TEMPLATE_NAMES } from "../../skills/index-network/scripts/job-settings";
-import { MESSAGE_LABELS } from "../../skills/index-network/scripts/message-labels";
+import { JAPANESE_LABELS, japaneseLabelLine, labelLine, MESSAGE_LABELS } from "../../skills/index-network/scripts/message-labels";
 
 const ORIGINAL_HOME = process.env.HERMES_HOME;
 let home: string;
@@ -259,6 +259,14 @@ describe("AC #2: each delivering prompt ends with its own manage line", () => {
     expect(manage.test(manageLine("Introduction suggestion"))).toBe(true);
     const alternation = /^\\\(\(\?:([^)]+)\) message/.exec(seed.normalise.manage_line)![1].split("|").sort();
     expect(alternation).toEqual([...emitted, "Introduction suggestion"].sort());
+    // The same labels' lines in Japanese, for the ones that have one; the same label left out, and nothing looser.
+    const japanese = Object.entries(JAPANESE_LABELS);
+    for (const [label, name] of japanese) expect({ label, strips: manage.test(japaneseLabelLine(name)) }).toEqual({ label, strips: !NOT_IN_OUTCOME_SEED.has(label) });
+    const names = /\|（「\(\?:([^)]+)\)」/.exec(seed.normalise.manage_line)![1].split("|").sort();
+    expect(names).toEqual(japanese.filter(([label]) => !NOT_IN_OUTCOME_SEED.has(label)).map(([, name]) => name).sort());
+    for (const line of [japaneseLabelLine("Daily digest"), labelLine("毎日のまとめ"), japaneseLabelLine("毎日のまとめ").slice(1, -1), `${japaneseLabelLine("毎日のまとめ")}。`]) {
+      expect({ line, strips: manage.test(line) }).toEqual({ line, strips: false });
+    }
   });
 
   test("tools.md's Cron schedule maps every label to exactly its jobs; the agent stops and restarts all six with the pause script", () => {

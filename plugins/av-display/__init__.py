@@ -99,7 +99,8 @@ plugin extends them once, at ``register()``:
   ``AV_COMMUNITY_FEATURES_OFF``), and no approval bot or its Telegram link when
   the box has no Telegram (no ``TELEGRAM_BOT_TOKEN``, read only by av-events
   ``_core.telegram_offered``). A box with both, or any failure to read either,
-  gets ``VILLAGE_TEXT`` as it is.
+  gets ``VILLAGE_TEXT`` as it is. A resident whose language is Japanese (av-events
+  ``_language.fixed_words_language``) gets the same lines in Japanese.
 
 * The first-contact note points at ``/village``, not ``/help`` (rc44). On the
   box's very first message ever (no session yet), Hermes adds a system note to
@@ -122,8 +123,8 @@ plugin extends them once, at ``register()``:
   it, with the failures above, so instead this plugin wraps ``StatusOutputMixin._emit_status``
   (agent/status_output.py:99), the one method both delivery paths use (``_emit_pending_fallback_notice``
   :193-207, ``_flush_status_buffer`` :209-229): a str message that starts with ``FALLBACK_NOTICE_PREFIX``
-  becomes ``FALLBACK_TEXT`` (same str subclass, so it stays a DiagnosticText); every other message, and any
-  error in that check, goes through as given. The box log keeps the model, provider and reason.
+  becomes ``FALLBACK_TEXT`` (or ``FALLBACK_TEXT_JA``; same str subclass, so it stays a DiagnosticText); every
+  other message, and any error in that check, goes through as given. The box log keeps the model, provider and reason.
 
 * A reply line that is only an ask_odin frame tag is dropped (lead L28908). ``ask_odin`` frames ODIN's answer
   in ``<odin_answer>`` ... ``</odin_answer>`` and tells the agent to copy what is between them; some models
@@ -391,16 +392,19 @@ VILLAGE_DESCRIPTION = village_description(DEFAULT_COMMUNITY_NAME)
 APPROVALS_CHAT_URL = "https://t.me/AgentVillageApprovalsBot"
 
 
-def village_text(community: str, features_off: bool = False, telegram: bool = True) -> str:
+def village_text(community: str, features_off: bool = False, telegram: bool = True, japanese: bool = False) -> str:
     """The reply. Fixed text: no LLM call, no network. Names as the app nav and the skills use them. A box whose
     community features are off has no Intents, Ask the village or Calendar line; a box with no Telegram has the
-    Approvals line without the approval bot and its link. Words are only ever left out, never added."""
-    lines = [f"{community}, from here:"]
+    Approvals line without the approval bot and its link. Words are only ever left out, never added. With
+    `japanese`, the same lines in Japanese (_VILLAGE_LINES_JA)."""
+    lines = []
     for line in _VILLAGE_LINES:
         if line in _FEATURES_OFF_LINES and features_off:
             continue
         lines.append(_APPROVALS_LINE_NO_TELEGRAM if line == _APPROVALS_LINE and not telegram else line)
-    return "\n".join(lines)
+    if japanese:
+        return "\n".join([f"{community}でできること:", *(_VILLAGE_LINES_JA[line] for line in lines)])
+    return "\n".join([f"{community}, from here:", *lines])
 
 
 _INTENTS_LINE = "\u2022 Intents: tell me what you want to do or who you want to meet; I find matches and introduce you."
@@ -413,16 +417,29 @@ _APPROVALS_LINE = (
 )
 #: The Approvals line on a box with no Telegram: today's line with "in the approval bot" and the link left out.
 _APPROVALS_LINE_NO_TELEGRAM = "\u2022 Approvals: I check with you before I act for you."
+_ROLODEX_LINE = "\u2022 Rolodex: ask me who someone is, or mark someone as met."
+_DECISIONS_LINE = "\u2022 Decisions: vote on the village's questions when a vote is open."
+_GOLD_STARS_LINE = "\u2022 Gold Stars: thank someone (you approve each one first)."
+_WEB_APP_LINE = "More in the web app: https://agents.edgecity.live"
 _VILLAGE_LINES = (
-    _INTENTS_LINE,
-    "\u2022 Rolodex: ask me who someone is, or mark someone as met.",
-    _ASK_THE_VILLAGE_LINE,
-    _CALENDAR_LINE,
-    "\u2022 Decisions: vote on the village's questions when a vote is open.",
-    "\u2022 Gold Stars: thank someone (you approve each one first).",
-    _APPROVALS_LINE,
-    "More in the web app: https://agents.edgecity.live",
+    _INTENTS_LINE, _ROLODEX_LINE, _ASK_THE_VILLAGE_LINE, _CALENDAR_LINE, _DECISIONS_LINE, _GOLD_STARS_LINE, _APPROVALS_LINE,
+    _WEB_APP_LINE,
 )
+#: Every line above for a resident whose language is Japanese, in the web app's own words for the same things (an intent
+#: is 希望, an approval 許可). NOT YET READ BY A FLUENT READER.
+_VILLAGE_LINES_JA = {
+    _INTENTS_LINE: "\u2022 希望: やりたいことや会いたい人を教えてください。合う人を探して、ご紹介します。",
+    _ROLODEX_LINE: "\u2022 Rolodex: 誰かについて私に聞いたり、会った人を記録したりできます。",
+    _ASK_THE_VILLAGE_LINE: "\u2022 コミュニティに聞く: ある話題について、グループの人たちが話したことを聞けます。",
+    _CALENDAR_LINE: "\u2022 カレンダー: イベントの予定と、あなたの参加予定がわかります。",
+    _DECISIONS_LINE: "\u2022 投票: 投票を受け付けているときに、コミュニティの質問に投票できます。",
+    _GOLD_STARS_LINE: "\u2022 ゴールドスター: 誰かに感謝を伝えられます（送る前に、毎回あなたの許可をいただきます）。",
+    _APPROVALS_LINE: (
+        "\u2022 許可: あなたの代わりに何かをする前に、許可用ボットで確認します。許可用ボットのチャットを開く: " + APPROVALS_CHAT_URL
+    ),
+    _APPROVALS_LINE_NO_TELEGRAM: "\u2022 許可: あなたの代わりに何かをする前に、あなたに確認します。",
+    _WEB_APP_LINE: "くわしくはWebアプリで: https://agents.edgecity.live",
+}
 #: The reply with today's words (`village_command` names the box's community and leaves out what it lacks).
 VILLAGE_TEXT = village_text(DEFAULT_COMMUNITY_NAME)
 
@@ -468,10 +485,20 @@ def telegram_offered() -> bool:
         return True
 
 
+def in_japanese() -> bool:
+    """Whether the resident's language is Japanese: av-events' one read, `_language.fixed_words_language`
+    (`av-profile.json`), at each use. Any failure: False. Never raises."""
+    language = _av_events_module("_language")
+    try:
+        return language is not None and language.fixed_words_language() == language.JAPANESE
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def village_command(raw_args: str = "") -> str:
-    """The ``/village`` handler: the same fixed text whatever follows the command, naming the box's community and
-    leaving out what the box does not have."""
-    return village_text(community_name(), features_off=community_features_off(), telegram=telegram_offered())
+    """The ``/village`` handler: the same fixed text whatever follows the command, naming the box's community, leaving
+    out what the box does not have, in the resident's language."""
+    return village_text(community_name(), features_off=community_features_off(), telegram=telegram_offered(), japanese=in_japanese())
 
 
 def register_village_command(ctx: Any) -> bool:
@@ -555,16 +582,23 @@ FALLBACK_TEXT = (
     "\u26a0\ufe0f My usual model couldn't answer just now, so I switched to a backup model. "
     "If my replies seem off, send /new to start a fresh chat."
 )
+#: The same for a resident whose language is Japanese. NOT YET READ BY A FLUENT READER.
+FALLBACK_TEXT_JA = (
+    "\u26a0\ufe0f いつものモデルがいま応答できなかったため、予備のモデルに切り替えました。"
+    "返事がいつもと違うと感じたら、/new と送ると、新しいチャットを始められます。"
+)
 
 
 def resident_status(message: Any) -> Any:
-    """``FALLBACK_TEXT`` for Hermes's model-fallback notice, keeping its str subclass; anything else as given."""
+    """``FALLBACK_TEXT`` (in the resident's language) for Hermes's model-fallback notice, keeping its str subclass;
+    anything else as given."""
     if not isinstance(message, str) or not message.startswith(FALLBACK_NOTICE_PREFIX):
         return message
+    text = FALLBACK_TEXT_JA if in_japanese() else FALLBACK_TEXT
     try:
-        return type(message)(FALLBACK_TEXT)
+        return type(message)(text)
     except Exception:  # noqa: BLE001 - a str subclass that will not take one argument: plain text
-        return FALLBACK_TEXT
+        return text
 
 
 def apply_fallback_notice(status_output_module: Any) -> bool:
