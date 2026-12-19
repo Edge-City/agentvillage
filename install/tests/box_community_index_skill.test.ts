@@ -139,21 +139,44 @@ test("a network id that is not one stops the install before anything is staged, 
   }
 }, 120_000);
 
-test("another community whose name cannot be recorded: the install fails, before the restart; the default's does not", () => {
+test("another community whose name cannot be recorded: nothing is installed; the default's install is not stopped by it", () => {
   // The status file's place is taken by a folder, so neither it nor the name in it can be written.
   const blocked = (home: string) => mkdirSync(join(home, "av-events", "install-status.json"), { recursive: true });
   const own = install([`--community-name=${COMMUNITY}`], false, null, blocked);
   expect(own.code).toBe(1);
   expect(own.out).toContain("agentvillage-install: community_name_not_recorded\n");
-  expect(own.out).toContain("gateway not restarted");
+  expect(own.out).toContain("nothing installed");
+  expect(existsSync(join(own.home, "skills"))).toBe(false);
   expect(install([], false, null, blocked).out).not.toContain("community_name_not_recorded");
 }, 120_000);
 
-test("a config.yaml that stops the install still leaves the box its community's name", () => {
-  const run = install([`--community-name=${COMMUNITY}`], false, null, (home) => writeFileSync(join(home, "config.yaml"), "a: 1\na: 2\n"));
-  expect(run.code).toBe(1);
-  expect(JSON.parse(readFileSync(join(run.home, "av-events", "install-status.json"), "utf8")).community_name).toBe(COMMUNITY);
+test("another community: whatever step fails, the status file it leaves holds the community's name", () => {
+  const STOPS: Array<[string, (home: string) => void]> = [
+    ["a config.yaml it cannot parse", (home) => writeFileSync(join(home, "config.yaml"), "a: 1\na: 2\n")],
+    ["a skills folder it cannot make", (home) => writeFileSync(join(home, "skills"), "")],
+    ["a plugins folder it cannot make", (home) => writeFileSync(join(home, "plugins"), "")],
+  ];
+  for (const [label, stop] of STOPS) {
+    // A box that was the default community's, or whose file was lost, as the install finds it.
+    for (const old of ['{"version":1,"cron_failed":[]}', "{", null]) {
+      const run = install([`--community-name=${COMMUNITY}`], false, null, (home) => {
+        stop(home);
+        if (old === null) return;
+        mkdirSync(join(home, "av-events"));
+        writeFileSync(join(home, "av-events", "install-status.json"), old);
+      });
+      const status = JSON.parse(readFileSync(join(run.home, "av-events", "install-status.json"), "utf8"));
+      expect({ label, old, failed: run.code !== 0, name: status.community_name }).toEqual({ label, old, failed: true, name: COMMUNITY });
+    }
+  }
 }, 120_000);
+
+test("install.ts writes the status file only with the names in the same write", () => {
+  const source = readFileSync(join(REPO, "install", "install.ts"), "utf8");
+  const writes = source.split("\n").filter((line) => line.includes("writeInstallStatus(") && !line.startsWith("import"));
+  expect(writes).toHaveLength(3);
+  for (const line of writes) expect(line).toContain(", new Date(), names);");
+});
 
 test("no community name, or the default's own: every text is the shipped one, byte for byte, and no network words", () => {
   for (const flags of [[], ["--community-name=Agent Village"], ["--agent-name=Kai"]]) {

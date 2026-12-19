@@ -9,8 +9,12 @@ community (no id set) sends what it sent before, byte for byte.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
+import types
 import urllib.parse
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -22,6 +26,7 @@ NETWORK = "3f1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
 OTHER = "7b8c9d0e-1f2a-4b3c-9d4e-5f6a7b8c9d0e"
 COMMUNITY = "Harbor Commons"
 DIRECT = ["mcp__index__create_intent", "index_create_intent", "create_intent"]
+JOIN = ["index_join_network", "join_network", "mcp__index__join_network"]
 SHARE = ["index_add_intent_to_network", "add_intent_to_network", "mcp__index__add_intent_to_network"]
 #: A status file that is there and does not say whose box this is.
 BROKEN = [b"", b"{", b"[]", b"null", b'{"community_name": null}', b'{"community_name": ""}', b'{"community_name": "a<b"}', b'{"community_name": 7}']
@@ -146,9 +151,8 @@ def test_an_env_file_that_cannot_be_read_is_no_id(home, index, mod):
 def test_direct_create_is_refused_unless_it_names_the_network(home, index, plugin, monkeypatch, tool):
     own_box(home)
     monkeypatch.setenv("AV_INDEX_NETWORK_ID", NETWORK)
-    for ids in ([NETWORK], [NETWORK.upper()]):
-        assert pre_tool_call(plugin, tool, {"description": TEXT, "networkIds": ids}) is None
-    refused = [{}, {"networkIds": None}, {"networkIds": []}, {"networkIds": [OTHER]}, {"networkIds": [NETWORK, OTHER]},
+    assert pre_tool_call(plugin, tool, {"description": TEXT, "networkIds": [NETWORK]}) is None
+    refused = [{}, {"networkIds": [NETWORK.upper()]}, {"networkIds": [f" {NETWORK}"]}, {"networkIds": None}, {"networkIds": []}, {"networkIds": [OTHER]}, {"networkIds": [NETWORK, OTHER]},
                {"networkIds": [OTHER, NETWORK]}, {"networkIds": NETWORK}, {"networkIds": f'["{NETWORK}"]'}, {"networkIds": [None]}]
     for extra in refused:
         got = pre_tool_call(plugin, tool, {"description": TEXT, **extra})
@@ -176,7 +180,7 @@ def test_default_community_and_other_tools_are_not_touched(home, index, plugin, 
             assert pre_tool_call(plugin, tool, args) is None
     own_box(home)
     for tool in ("mcp__index__update_intent", "mcp__index__list_intents", "index_update_intent", "mcp__other__create_intent",
-                 "record_intention", "mcp__index__index_create_intent", "mcp__other__add_intent_to_network", "index_list_intent_networks"):
+                 "record_intention", "mcp__index__index_create_intent", "mcp__other__add_intent_to_network", "index_list_intent_networks", "mcp__other__join_network"):
         assert pre_tool_call(plugin, tool, {"description": TEXT}) is None
 
 
@@ -198,9 +202,10 @@ def test_the_refusal_stands_with_telemetry_off_and_when_the_check_fails(home, in
 # ---- An existing intent shared into another network -------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("tool", SHARE)
-def test_sharing_an_intent_into_another_network_is_refused(home, index, plugin, monkeypatch, tool):
-    """The approval gate is no cover: the call's class runs without asking unless the resident changed the setting."""
+@pytest.mark.parametrize("tool", SHARE + JOIN)
+def test_sharing_into_or_joining_another_network_is_refused(home, index, plugin, monkeypatch, tool):
+    """The approval gate is no cover: the call's class runs without asking unless the resident changed the setting (an
+    MCP join is not sent to the gate at all). Index's MCP join takes an invite and no id, so it can never name this one."""
     args = {"intentId": INTENT, "networkId": OTHER}
     assert pre_tool_call(plugin, tool, args) is None  # the default community: as before
     own_box(home)
@@ -211,9 +216,8 @@ def test_sharing_an_intent_into_another_network_is_refused(home, index, plugin, 
             got = pre_tool_call(plugin, tool, {**args, "networkId": network})
             assert got["action"] == "block" and code in got["message"]
     monkeypatch.setenv("AV_INDEX_NETWORK_ID", NETWORK)
-    for network in (NETWORK, f" {NETWORK.upper()} "):
-        assert pre_tool_call(plugin, tool, {**args, "networkId": network}) is None
-    for bad in (args, {"intentId": INTENT}, {**args, "networkId": [NETWORK]}, {**args, "networkId": None}, None, "x"):
+    assert pre_tool_call(plugin, tool, {**args, "networkId": NETWORK}) is None
+    for bad in (args, {"intentId": INTENT}, {"invite": "https://index.network/l/abc"}, {**args, "networkId": NETWORK.upper()}, {**args, "networkId": [NETWORK]}, {**args, "networkId": None}, None, "x"):
         got = pre_tool_call(plugin, tool, bad)
         assert got["action"] == "block" and COMMUNITY in got["message"] and OTHER not in got["message"]
 
@@ -231,6 +235,56 @@ def test_an_update_that_names_networks_must_name_only_this_one(home, index, plug
     assert pre_tool_call(plugin, tool, {**plain, "networkIds": [NETWORK]}) is None
     for extra in ({"networkIds": [OTHER]}, {"networkIds": [NETWORK, OTHER]}, {"networkIds": []}):
         assert pre_tool_call(plugin, tool, {**plain, **extra})["action"] == "block"
+
+
+# ---- What the plugin Index ships does with the fields this guard reads ------------------------------------------------
+
+
+@pytest.fixture()
+def index_plugin_tools(av, monkeypatch):
+    """Index's own `tools.py` at the commit a box installs, with its two package imports stood in for: every request a
+    handler makes is recorded, none is sent. The commit is read from expected_plugins.json, so a new one is checked too."""
+    root = os.environ.get("AV_INDEX_PLUGIN_TEST_DIR", "").strip()
+    if not root or not (Path(root) / "tools.py").is_file():
+        pytest.skip("AV_INDEX_PLUGIN_TEST_DIR names no Index plugin checkout (CI sets it)")
+    ref = json.loads((av.PLUGIN_DIR.parent / "av-approval" / "expected_plugins.json").read_text(encoding="utf-8"))["index"]["ref"]
+    head = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True, check=False).stdout.strip()
+    assert head == ref, f"the Index plugin checkout is at {head}, not the {ref} a box installs"
+    sent: list[tuple[str, str, Any]] = []
+    transport = types.SimpleNamespace(request_rest=lambda method, path, body=None: sent.append((method, path, body)) or {"intentId": INTENT})
+    package = "index_plugin_under_test"
+    for name, values in {
+        package: {"__path__": []},
+        f"{package}.env_transport": {"TransportError": type("TransportError", (Exception,), {}), "upsert_index_env": None},
+        f"{package}.transport": {"get_transport": lambda: transport, "reset_transport": None, "set_transport_for_tests": None},
+    }.items():
+        module = types.ModuleType(name)
+        module.__dict__.update(values)
+        monkeypatch.setitem(sys.modules, name, module)
+    tools = types.ModuleType(f"{package}.tools")
+    tools.__package__ = package
+    exec(compile((Path(root) / "tools.py").read_text(encoding="utf-8"), "index tools.py", "exec"), tools.__dict__)
+    return tools, sent
+
+
+def test_a_call_the_guard_lets_through_names_the_network_in_indexs_request(index_plugin_tools, home, index, plugin, monkeypatch):
+    """The guard reads what the agent sent; this holds that the plugin sends it on, and that its update names none."""
+    tools, sent = index_plugin_tools
+    own_box(home)
+    monkeypatch.setenv("AV_INDEX_NETWORK_ID", NETWORK)
+    for tool, args, request in (
+        ("index_create_intent", {"description": TEXT, "networkIds": [NETWORK]}, ("POST", "/intents", {"description": TEXT, "networkIds": [NETWORK]})),
+        ("index_add_intent_to_network", {"intentId": INTENT, "networkId": NETWORK}, ("POST", f"/intents/{INTENT}/networks", {"networkId": NETWORK})),
+        ("index_join_network", {"networkId": NETWORK}, ("POST", f"/networks/{NETWORK}/join", {})),
+        ("index_update_intent", {"intentId": INTENT, "description": TEXT}, ("PATCH", f"/intents/{INTENT}", {"description": TEXT})),
+    ):
+        assert pre_tool_call(plugin, tool, args) is None, tool
+        sent.clear()
+        getattr(tools, tool)(dict(args))
+        assert sent == [request], tool
+    sent.clear()
+    tools.index_update_intent({"intentId": INTENT, "description": TEXT, "networkIds": [OTHER]})
+    assert sent == [("PATCH", f"/intents/{INTENT}", {"description": TEXT})]
 
 
 # ---- A status file that does not say whose box this is ---------------------------------------------------------------

@@ -28,9 +28,17 @@ export function cronFailedLine(count: number): string {
   return `agentvillage-install: cron_failed=${count}`;
 }
 
-/** Write the status file atomically (temp file and rename), mode 0600, its directory 0700. */
-export function writeInstallStatus(home: string, cronFailed: string[], at: Date = new Date()): InstallStatus {
-  const status: InstallStatus = { version: INSTALL_STATUS_VERSION, at: at.toISOString(), cron_failed: [...cronFailed] };
+/**
+ * Write the status file atomically (temp file and rename), mode 0600, its directory 0700. `names`: the names this
+ * install was given, in the same write, so the file never stands without them (a file with no community name is the
+ * default community's); each field only when it was given, as recordBoxNamesStatus writes them.
+ */
+export function writeInstallStatus(
+  home: string, cronFailed: string[], at: Date = new Date(), names: { community: string | null; agent: string | null } = { community: null, agent: null },
+): InstallStatus {
+  const status: InstallStatus & { community_name?: string; agent_name?: string } = { version: INSTALL_STATUS_VERSION, at: at.toISOString(), cron_failed: [...cronFailed] };
+  if (names.community !== null) status.community_name = names.community;
+  if (names.agent !== null) status.agent_name = names.agent;
   const path = installStatusPath(home);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = `${path}.${process.pid}.tmp`;
@@ -221,10 +229,9 @@ export function recordNoTelegramStatus(home: string): boolean {
 }
 
 /**
- * Set `community_name` and `agent_name` in this run's status file, each only when this install was given it
- * (`--community-name`, `--agent-name`, checked by box_place.ts before anything was staged), as
- * `recordIndexSkippedStatus` sets its field; every install writes the file afresh, so one without a flag leaves the
- * field out. The welcome gate's script and the name gate read them (skills/agent-profile/scripts/box-community.ts).
+ * Set `community_name` and `agent_name` in the status file the last install left, each only when this install was given
+ * it (`--community-name`, `--agent-name`, checked by box_place.ts), before the first step of an install for a community
+ * of its own; every install writes the file afresh with its own names, so one without a flag leaves the field out. The welcome gate's script and the name gate read them (skills/agent-profile/scripts/box-community.ts).
  * Nothing to record: nothing written. A missing or unreadable file is left alone.
  *
  * @returns Whether the fields were written (true when there was nothing to write).

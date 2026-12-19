@@ -23,8 +23,8 @@
  *     (docs/deployment.md "Another community's Index network"). Not set there: one line,
  *     `agentvillage-install: index_network_unset`, and the skill says to create no intent. On any box, a value that is
  *     not a UUID stops the run before any step, `agentvillage-install: index_network_invalid`, exit 1
- *   - a community name of its own (`--community-name`) that is not in the status file at the end of the run:
- *     `agentvillage-install: community_name_not_recorded`, no gateway restart, exit 1
+ *   - a community name of its own (`--community-name`) is recorded in the status file before any step; when it cannot
+ *     be, `agentvillage-install: community_name_not_recorded`, nothing installed, exit 1
  *   - retired skill bundles (`RETIRED_SKILL_DIRS`, e.g. `geo-esmeralda`) → removed from `$HERMES_HOME/skills/`
  *   - `terminal.cwd` in config.yaml → `$HERMES_HOME`
  *   - `model.default` from `$HERMES_HOME/.env` `HERMES_MODEL` when config.yaml names no model (`configureModelFromEnv`;
@@ -177,7 +177,7 @@ import { recordRelaySlashAccessStatus, relaySlashAccessFailedLine } from "./inst
 import { modelAllowFailedLine, recordModelAllowStatus } from "./install_status";
 import { recordBoxNamesStatus, recordIndexSkippedStatus, recordNoTelegramStatus, recordTelegramConflictPatchStatus } from "./install_status";
 import { type BoxNames, BoxNameInvalid, boxNameInvalidLine, boxNamesFromArgs, NO_NAMES, noTelegramStaging, ownCommunity, placeAgentsMd } from "./box_place";
-import { communityFeaturesOff, recordedNames } from "../skills/agent-profile/scripts/box-community";
+import { communityFeaturesOff } from "../skills/agent-profile/scripts/box-community";
 import {
   patchHermesTelegramConflict,
   TELEGRAM_CONFLICT_PATCH_OK,
@@ -444,14 +444,27 @@ function main(): void {
     return;
   }
 
+  // A community of its own is recorded before any step, so whatever fails below the box's status file says whose it is
+  // (a file with no name is the default community's box). What is already there is kept; a file that is missing or
+  // cannot be read is written new.
+  if (ownCommunity(names.community)) {
+    try {
+      if (!recordBoxNamesStatus(hermesHome(), names)) writeInstallStatus(hermesHome(), [], new Date(), names);
+    } catch {
+      console.log("agentvillage-install: community_name_not_recorded");
+      console.error("error: the community's name could not be recorded in av-events/install-status.json; nothing installed");
+      process.exitCode = 1;
+      return;
+    }
+  }
+
   // SEC-6 fix round 2: a config.yaml the installer cannot parse (a duplicate key: PyYAML keeps the
   // last value, which could ungate) would crash the first config step before the slash gate is
   // written. Record it and stop here, fail closed.
   const parseFailed = configParseFailure();
   if (parseFailed) {
     try {
-      writeInstallStatus(hermesHome(), []);
-      recordBoxNamesStatus(hermesHome(), names); // the file is written afresh: without it the box would forget whose it is
+      writeInstallStatus(hermesHome(), [], new Date(), names);
       recordSlashAccessStatus(hermesHome(), parseFailed);
       recordRelaySlashAccessStatus(hermesHome(), parseFailed);
       recordModelAllowStatus(hermesHome(), parseFailed);
@@ -582,16 +595,11 @@ function main(): void {
   } else {
     cronFailures = installIndex(ownCommunity(names.community));
   }
+  // With the box's names, for the welcome gate and the name gate (box-community.ts); a run without a flag leaves its field out.
   try {
-    writeInstallStatus(hermesHome(), cronFailures);
+    writeInstallStatus(hermesHome(), cronFailures, new Date(), names);
   } catch {
     console.warn("  warning: could not write av-events/install-status.json");
-  }
-  // The box's names for the welcome gate and the name gate (box-community.ts); a run without a flag leaves its field out.
-  try {
-    if (!recordBoxNamesStatus(hermesHome(), names)) throw new Error("status");
-  } catch {
-    console.warn("  warning: could not record the box's names in av-events/install-status.json");
   }
   // --no-telegram that took effect: the mark the welcome reads (box-community.ts stagedWithoutTelegram); a run without it leaves it out.
   if (staging.noTelegram === true) {
@@ -660,13 +668,6 @@ function main(): void {
     postVillageAudit.reasons.push("audit-status-write-failed");
   }
   console.log(`agentvillage-install: post_village_policy=${JSON.stringify(postVillageAudit)}`);
-  // A box of a community of its own whose status file does not hold its name would read as the default community's.
-  if (ownCommunity(names.community) && recordedNames(hermesHome()).community !== names.community) {
-    console.log("agentvillage-install: community_name_not_recorded");
-    console.error("error: the community's name could not be recorded in av-events/install-status.json; gateway not restarted");
-    process.exitCode = 1;
-    return;
-  }
   if (postVillageAudit.status === "unverified") {
     console.error("error: covered post-village job state is unverified; gateway not restarted; inspect the fixed audit reasons");
     process.exitCode = 1;
