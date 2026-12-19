@@ -36,7 +36,7 @@ from . import _user_md_gate
 from . import _village_visible
 from ._consent import TOOL_NAME as CONSENT_TOOL_NAME
 from ._consent import register_consent_tool
-from ._record_intention import HUMAN_PLATFORMS, register_record_intention_tool
+from ._record_intention import HUMAN_PLATFORMS, is_human_platform, register_record_intention_tool
 from ._core import (
     env_flag_on,
     PLUGIN_VERSION,
@@ -869,7 +869,8 @@ def _is_cron_session(collector: Collector, session_id: Optional[str]) -> bool:
 
 
 #: `session.source` values where a person speaks to the agent (R10's platforms; cli, tui and
-#: desktop arrive as `desktop`).
+#: desktop arrive as `desktop`). A relayed `line` chat counts too, only where the relay fronts it
+#: (`is_human_platform`, read at each call).
 CHAT_SOURCES = HUMAN_PLATFORMS | {"desktop"}
 
 
@@ -888,7 +889,8 @@ def _origin(collector: Collector, session_id: Optional[str], task_id: Any, cron:
         job = cron_job_id_from(root, task_id)
         return "memory_signal_sync" if _inference_run.is_memory_signal_job(collector.config.home, job) else "other"
     state = collector.peek_session(root)
-    return "chat" if state is not None and state.source in CHAT_SOURCES else "other"
+    chat = state is not None and (state.source in CHAT_SOURCES or is_human_platform(state.source))
+    return "chat" if chat else "other"
 
 
 def _capture_intentions(collector: Collector, kwargs: dict) -> None:

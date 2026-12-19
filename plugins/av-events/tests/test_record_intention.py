@@ -1682,6 +1682,118 @@ def test_r10_other_platforms_are_held_unknown(plugin, index, on, platform):
     assert out["source"] == "ambient" and out["publish_refused"] == "held_unknown"
 
 
+# LINE through the relay: human only on a box whose relay fronts it (GATEWAY_RELAY_PLATFORMS names `line`).
+
+#: The human platforms as they stood before LINE: the off proof compares every platform against this copy.
+MAIN_HUMAN_PLATFORMS = frozenset({
+    "telegram", "discord", "whatsapp", "whatsapp_cloud", "slack", "signal", "mattermost",
+    "matrix", "email", "sms", "dingtalk", "feishu", "wecom", "weixin", "bluebubbles",
+    "qqbot", "yuanbao", "cli", "tui", "desktop",
+})
+SEEN_PLATFORMS = sorted(MAIN_HUMAN_PLATFORMS | {
+    "line", "LINE", "relay", "web", "api_server", "webhook", "msgraph_webhook", "wecom_callback", "local",
+    "homeassistant", "batch", "acp", "curator", "some_plugin_platform", "",
+})
+RELAY_OFF = [None, "", "web", " web ", "web,discord", "discord", "LINE", "web,LINE", "web line", "weblines", "web;line",
+             "web,line_x", "web,xline"]
+RELAY_ON = ["web,line", "line,web", " web , line ", "web,line,", "line", "web,discord,line"]
+
+
+def _relay_platforms(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("GATEWAY_RELAY_PLATFORMS", raising=False)
+    else:
+        monkeypatch.setenv("GATEWAY_RELAY_PLATFORMS", value)
+
+
+def _held_on(ri, platform: str) -> Optional[str]:
+    sid = f"s-{platform or 'blank'}-{uuid.uuid4().hex[:8]}"
+    ri.note_platform(sid, platform)
+    return ri.held_reason(sid)
+
+
+def test_line_is_not_in_the_fixed_human_list(ri):
+    assert ri.HUMAN_PLATFORMS == MAIN_HUMAN_PLATFORMS
+    assert "line" not in ri.HUMAN_PLATFORMS and "relay" not in ri.HUMAN_PLATFORMS
+    assert ri.RELAY_HUMAN_PLATFORMS == frozenset({"line"})
+
+
+@pytest.mark.parametrize("value", RELAY_OFF)
+def test_line_off_every_platform_is_held_as_at_main(ri, monkeypatch, value):
+    """The off proof: with the relay naming no `line` (unset, web only, or a near miss), every platform's
+    answer is what it was before LINE."""
+    _relay_platforms(monkeypatch, value)
+    got = {p: _held_on(ri, p) for p in SEEN_PLATFORMS}
+    want = {p: (None if p.strip().lower() in MAIN_HUMAN_PLATFORMS and p.strip() else "unknown") for p in SEEN_PLATFORMS}
+    assert got == want
+    assert got["line"] == "unknown"
+    assert all(ri.is_human_platform(p) is (p in MAIN_HUMAN_PLATFORMS) for p in SEEN_PLATFORMS)
+
+
+@pytest.mark.parametrize("value", RELAY_ON)
+def test_line_on_only_line_joins_the_human_platforms(ri, monkeypatch, value):
+    _relay_platforms(monkeypatch, value)
+    got = {p: _held_on(ri, p) for p in SEEN_PLATFORMS}
+    want = {p: (None if (p.strip().lower() in MAIN_HUMAN_PLATFORMS and p.strip()) or p.lower() == "line" else "unknown")
+            for p in SEEN_PLATFORMS}
+    assert got == want
+    # The generic relay (the web chat) and every machine-facing platform stay held.
+    assert [got["relay"], got["web"], got["api_server"], got["webhook"], got[""]] == ["unknown"] * 5
+    assert ri.is_human_platform("line") is True and ri.is_human_platform("relay") is False
+
+
+@pytest.mark.parametrize("value", ["web,relay", "web,relay,api_server,webhook", "relay", "web,some_plugin_platform,line"])
+def test_a_relay_list_never_makes_another_platform_human(ri, monkeypatch, value):
+    """Only `line` is human behind the relay list: naming the generic relay, a machine platform or a plugin
+    platform there changes nothing for them."""
+    _relay_platforms(monkeypatch, value)
+    for platform in ["relay", "web", "api_server", "webhook", "some_plugin_platform"]:
+        assert _held_on(ri, platform) == "unknown", platform
+
+
+@pytest.mark.parametrize("value,expected", [("web,line", None), ("web", "held_unknown"), (None, "held_unknown")])
+def test_line_session_publishes_only_when_the_relay_fronts_line(plugin, index, on, monkeypatch, value, expected):
+    _relay_platforms(monkeypatch, value)
+    ctx = ToolFireCtx()
+    plugin.register(ctx)
+    ctx.fire("on_session_start", session_id="s-line", model="m", platform="line")
+    out = _run(ctx, {"text": TEXT, "source": "message"}, "s-line")
+    assert out.get("publish_refused") == expected
+    assert out["published"] is (expected is None)
+    assert [c["name"] for c in index.tool_calls()] == (["create_intent"] if expected is None else [])
+
+
+@pytest.mark.parametrize("value,expected", [("web,line", None), ("web", "held_unknown")])
+def test_a_subagent_of_a_line_session_inherits_its_allowance(plugin, index, on, monkeypatch, value, expected):
+    _relay_platforms(monkeypatch, value)
+    ctx = ToolFireCtx()
+    plugin.register(ctx)
+    ctx.fire("on_session_start", session_id="root", model="m", platform="line")
+    ctx.fire("on_session_start", session_id="kid", model="m", platform="subagent")
+    _delegate(ctx, "root", "kid")
+    assert _run(ctx, {"text": TEXT, "source": "message"}, "kid").get("publish_refused") == expected
+
+
+def test_the_relay_list_is_read_at_every_call(ri, monkeypatch):
+    sid = "s-line-switch"
+    ri.note_platform(sid, "line")
+    _relay_platforms(monkeypatch, "web,line")
+    assert ri.held_reason(sid) is None
+    _relay_platforms(monkeypatch, "web")
+    assert ri.held_reason(sid) == "unknown"
+    _relay_platforms(monkeypatch, None)
+    assert ri.held_reason(sid) == "unknown"
+
+
+def test_a_line_cron_run_is_still_cron(ri, monkeypatch):
+    _relay_platforms(monkeypatch, "web,line")
+    ri.note_platform("cron_job_1_20261219", "line")
+    assert ri.held_reason("cron_job_1_20261219") == "cron"
+    ri.note_platform("s-line-then-cron", "cron")
+    ri.note_platform("s-line-then-cron", "line")
+    assert ri.held_reason("s-line-then-cron") == "cron"
+
+
 def test_r10_cron_is_held_cron(plugin, index, on):
     ctx = ToolFireCtx()
     plugin.register(ctx)

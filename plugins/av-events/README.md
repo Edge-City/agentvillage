@@ -1871,7 +1871,7 @@ one is never proposed again). Other cron jobs and chat sessions are not affected
 
 **`origin` on `intention.captured`** (additive, nullable in the contract): `memory_signal_sync` for
 a capture in that job's session, `chat` for a session on a human platform (`HUMAN_PLATFORMS`,
-`desktop`), `other` for anything else. From the session lineage, never from the model or the
+`desktop`, and a relayed `line` chat only where `GATEWAY_RELAY_PLATFORMS` names `line`), `other` for anything else. From the session lineage, never from the model or the
 tool's result. `context_goal` is reserved for the Context-goal path when it is built.
 
 **`intention.inference_run@1`.** When the cron tail reports a terminal execution of that job

@@ -83,7 +83,9 @@ degraded session, so turning telemetry off, disabling a telemetry hook or an
 unload never loosens the gate. R10 makes it an allowlist: an explicit source
 may publish only from a session (or the root of its delegation chain) seen on a
 human-facing platform (`HUMAN_PLATFORMS`: the gateway's chat platforms plus
-`cli`, `tui`, `desktop`). A `cron_` id or `platform=cron` anywhere in the chain
+`cli`, `tui`, `desktop`; and `line` only on a box whose relay fronts it,
+`GATEWAY_RELAY_PLATFORMS`, see `RELAY_HUMAN_PLATFORMS`). A `cron_` id or
+`platform=cron` anywhere in the chain
 is `cron`; everything else (`api_server`, `webhook`, `batch`, `acp`, `curator`,
 an empty platform, a plugin platform, a session never seen, a subagent of
 unknown ancestry) is `unknown`. Either way the capture is held as ambient.
@@ -917,6 +919,30 @@ HUMAN_PLATFORMS = frozenset({
     "qqbot", "yuanbao", "cli", "tui", "desktop",
 })
 
+#: Platforms a person speaks on only where the relay connector fronts them: human
+#: on a box whose `GATEWAY_RELAY_PLATFORMS` (the control plane's derived value,
+#: which Hermes reads for the same list, gateway/relay/__init__.py) names them,
+#: held everywhere else. Hermes files a relayed LINE chat under its own `line`
+#: platform (a bundled plugin name, gateway/config.py `Platform._missing_`), not
+#: the generic `relay`, which stays held: the web chat is unchanged.
+RELAY_HUMAN_PLATFORMS = frozenset({"line"})
+RELAY_PLATFORMS_ENV = "GATEWAY_RELAY_PLATFORMS"
+
+
+def relay_fronted_platforms() -> frozenset:
+    """The names in `GATEWAY_RELAY_PLATFORMS`, comma separated and stripped as Hermes reads them, read now."""
+    raw = os.environ.get(RELAY_PLATFORMS_ENV, "")
+    return frozenset(name.strip() for name in raw.split(",") if name.strip())
+
+
+def is_human_platform(platform: Any) -> bool:
+    """`platform` (any case) is one where a person speaks to the agent on this box: `HUMAN_PLATFORMS`, or a
+    `RELAY_HUMAN_PLATFORMS` member the relay fronts here. Fails closed."""
+    name = str(platform or "").strip().lower()
+    if name in HUMAN_PLATFORMS:
+        return True
+    return name in RELAY_HUMAN_PLATFORMS and name in relay_fronted_platforms()
+
 _LINEAGE_LOCK = threading.Lock()
 _PLATFORMS: "OrderedDict[str, str]" = OrderedDict()
 _PARENTS: "OrderedDict[str, str]" = OrderedDict()
@@ -1032,7 +1058,7 @@ def held_reason(session_id: Optional[str]) -> Optional[str]:
     """None when the session may publish; `cron` or `unknown` when it may not.
 
     Fails closed: only a session (or the root of its delegation chain) seen on a
-    platform in `HUMAN_PLATFORMS` may publish. A subagent inherits its root's
+    platform `is_human_platform` accepts (read now) may publish. A subagent inherits its root's
     allowance; a cron run anywhere in the chain is `cron`.
     """
     current = str(session_id or "").strip()
@@ -1049,7 +1075,7 @@ def held_reason(session_id: Optional[str]) -> Optional[str]:
             if parent is not None:
                 current = parent
                 continue
-            return None if platform in HUMAN_PLATFORMS else "unknown"
+            return None if platform and is_human_platform(platform) else "unknown"
     return "unknown"
 
 
@@ -2186,6 +2212,7 @@ __all__ = [
     "api_origin",
     "held_reason",
     "index_request",
+    "is_human_platform",
     "make_handler",
     "map_path",
     "mirror_update",
