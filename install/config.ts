@@ -821,6 +821,41 @@ export function configureRelaySlashAccess(): string | null {
   return configurePlatformSlashAccess("relay");
 }
 
+/** The relay platform name a LINE chat arrives under (the control plane's, and Hermes's bundled plugin platform's). */
+export const RELAY_LINE_PLATFORM = "line";
+
+/**
+ * True when this box's relay fronts LINE chats: `GATEWAY_RELAY_URL` is set and `GATEWAY_RELAY_PLATFORMS` names `line`
+ * as one of its comma-separated names (stripped, case kept, as Hermes splits it: gateway/relay/__init__.py
+ * `relay_platform_identities`). Both are read from `env`, the install's process environment (the control plane's
+ * host exec; never a `.env` line), as `configureRelayHomeChannel` reads them. The control plane writes `web,line`
+ * only for a community with LINE on; `web`, as before, otherwise.
+ */
+export function relayFrontsLine(env: NodeJS.ProcessEnv = process.env): boolean {
+  if ((env.GATEWAY_RELAY_URL ?? "").trim() === "") return false;
+  return (env.GATEWAY_RELAY_PLATFORMS ?? "").split(",").map((name) => name.trim()).includes(RELAY_LINE_PLATFORM);
+}
+
+/**
+ * The web chat's slash gate for a LINE chat, on a box whose relay fronts LINE (`relayFrontsLine`). Hermes v2026.9.24
+ * knows `line` as a platform of its own (gateway/config.py `Platform._missing_`: a bundled plugin platform's name), so a
+ * relayed LINE chat is not filed under the generic `relay` and does not read `platforms.relay.extra`: it reads
+ * `platforms.line.extra` (gateway/slash_access.py `policy_for_source`), and with no block there every slash command
+ * would be open in it. Writes the same four keys with the same values as `configureRelaySlashAccess`, by the same
+ * machinery (competing blocks: a root `line:` block, `gateway.line`, `gateway.platforms.line`), and fails loud the
+ * same way. No `enabled` key and no credential is written: Hermes's own LINE adapter enables only with
+ * `LINE_CHANNEL_ACCESS_TOKEN` and `LINE_CHANNEL_SECRET` (plugins/platforms/line `is_connected`), which no box has.
+ *
+ * Off (the relay fronts no LINE chat): writes nothing, prints nothing, returns null. A block written while LINE was on
+ * is left in place when it goes off: it gates a chat that no longer arrives.
+ *
+ * @returns null when the gate is configured or not wanted, else why it is not.
+ */
+export function configureLineSlashAccess(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!relayFrontsLine(env)) return null;
+  return configurePlatformSlashAccess(RELAY_LINE_PLATFORM);
+}
+
 /**
  * The web chat's id as Hermes sees it: the control plane's relay delivers every web chat message with `chat_id` "1"
  * (control plane src/relay-web.js CHAT_ID, passed to core.deliver and on to the box as the inbound frame's
@@ -908,6 +943,7 @@ export function configureRelayHomeChannel(env: NodeJS.ProcessEnv = process.env):
 const SLASH_PLATFORM_WORDS = {
   telegram: { step: "slash access", open: "residents can run /model", who: "residents" },
   relay: { step: "web chat slash access", open: "a web chat can run /model", who: "a web chat" },
+  line: { step: "LINE chat slash access", open: "a LINE chat can run /model", who: "a LINE chat" },
 } as const;
 
 /** `configureSlashAccess` for one platform: the four keys under `platforms.<platform>.extra`. */
