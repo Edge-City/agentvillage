@@ -726,13 +726,15 @@ export const SLASH_ACCESS_KEYS = [
   "allow_admin_from", "group_allow_admin_from", "user_allowed_commands", "group_user_allowed_commands",
 ] as const;
 
-/** The values `configureSlashAccess` writes under `platforms.telegram.extra` (and `configureRelaySlashAccess` under `platforms.relay.extra`). */
-export function slashAccessKeys(): Record<(typeof SLASH_ACCESS_KEYS)[number], string[]> {
+/** The values `configureSlashAccess` writes under `platforms.telegram.extra` (and `configureRelaySlashAccess` under
+ * `platforms.relay.extra`). `leftOut` names resident commands a platform does not get (a LINE chat: `LINE_SLASH_LEFT_OUT`). */
+export function slashAccessKeys(leftOut: readonly string[] = []): Record<(typeof SLASH_ACCESS_KEYS)[number], string[]> {
+  const commands = RESIDENT_SLASH_COMMANDS.filter((name) => !leftOut.includes(name));
   return {
     allow_admin_from: [SLASH_NO_ADMIN],
     group_allow_admin_from: [SLASH_NO_ADMIN],
-    user_allowed_commands: [...RESIDENT_SLASH_COMMANDS],
-    group_user_allowed_commands: [...RESIDENT_SLASH_COMMANDS],
+    user_allowed_commands: [...commands],
+    group_user_allowed_commands: [...commands],
   };
 }
 
@@ -825,6 +827,15 @@ export function configureRelaySlashAccess(): string | null {
 export const RELAY_LINE_PLATFORM = "line";
 
 /**
+ * Resident commands a LINE chat does not get. `/verbose` cycles the chat's own tool progress mode
+ * (`display.platforms.line.tool_progress`, Hermes v2026.9.24 gateway/slash_commands.py `_handle_verbose_command`) from the
+ * installer's `off` to `new`, after which every tool call is a LINE message of its own until the installer runs again. It
+ * is the only resident command that turns progress, streaming or commentary back on in a chat: the other display
+ * writers among them are `/busy` (how a message sent mid-turn is taken) and `/footer` (a line on the final reply).
+ */
+export const LINE_SLASH_LEFT_OUT: readonly string[] = Object.freeze(["verbose"]);
+
+/**
  * True when this box's relay fronts LINE chats: `GATEWAY_RELAY_URL` is set and `GATEWAY_RELAY_PLATFORMS` names `line`
  * as one of its comma-separated names (stripped, case kept, as Hermes splits it: gateway/relay/__init__.py
  * `relay_platform_identities`). Both are read from `env`, the install's process environment (the control plane's
@@ -841,7 +852,8 @@ export function relayFrontsLine(env: NodeJS.ProcessEnv = process.env): boolean {
  * knows `line` as a platform of its own (gateway/config.py `Platform._missing_`: a bundled plugin platform's name), so a
  * relayed LINE chat is not filed under the generic `relay` and does not read `platforms.relay.extra`: it reads
  * `platforms.line.extra` (gateway/slash_access.py `policy_for_source`), and with no block there every slash command
- * would be open in it. Writes the same four keys with the same values as `configureRelaySlashAccess`, by the same
+ * would be open in it. Writes the same four keys as `configureRelaySlashAccess`, with the same values less the commands
+ * in `LINE_SLASH_LEFT_OUT` (`/verbose`), by the same
  * machinery (competing blocks: a root `line:` block, `gateway.line`, `gateway.platforms.line`), and fails loud the
  * same way. No `enabled` key and no credential is written: Hermes's own LINE adapter enables only with
  * `LINE_CHANNEL_ACCESS_TOKEN` and `LINE_CHANNEL_SECRET` (plugins/platforms/line `is_connected`), which no box has.
@@ -1006,13 +1018,13 @@ function configurePlatformSlashAccess(platform: keyof typeof SLASH_PLATFORM_WORD
     if (why) return fail(why);
   }
 
-  const want = slashAccessKeys();
+  const want = slashAccessKeys(platform === RELAY_LINE_PLATFORM ? LINE_SLASH_LEFT_OUT : []);
   const next: Record<string, unknown> = { ...rawBlock, extra: { ...rawExtra, ...want } };
   for (const key of SLASH_ACCESS_KEYS) if (key in rawBlock) next[key] = want[key];
   doc.platforms = { ...rawPlatforms, [platform]: next };
   if (JSON.stringify(doc) !== before) writeConfig(doc);
   for (const path of removed) console.log(`→ ${words.step}: removed ${path} (Hermes would read it over platforms.${platform})`);
-  console.log(`→ ${words.step}: ${words.who} may run ${RESIDENT_SLASH_COMMANDS.length} commands; /model and config commands are admin-only`);
+  console.log(`→ ${words.step}: ${words.who} may run ${want.user_allowed_commands.length} commands; /model and config commands are admin-only`);
   return null;
 }
 

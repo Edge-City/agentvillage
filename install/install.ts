@@ -45,7 +45,8 @@
  *     When it cannot be written the run records `relay_slash_access_failed`, prints
  *     `agentvillage-install: relay_slash_access_failed=<why>` and exits non-zero after every other step
  *   - LINE chat slash access and display, only when `GATEWAY_RELAY_URL` is set and `GATEWAY_RELAY_PLATFORMS` names
- *     `line`: the web chat's four slash keys under `platforms.line.extra` and its display keys, streaming off, under
+ *     `line`: the web chat's four slash keys, less `/verbose` (`LINE_SLASH_LEFT_OUT`), under `platforms.line.extra` and its
+ *     display keys, streaming off, under
  *     `display.platforms.line`, where Hermes reads a relayed LINE chat's (`configureLineSlashAccess`,
  *     `configureLineDisplay`); no `enabled` key, so Hermes's own LINE adapter never starts. A failed gate is recorded
  *     and reported as `relay_slash_access_failed`. Otherwise nothing is written or printed

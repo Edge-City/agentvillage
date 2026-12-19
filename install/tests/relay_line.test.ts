@@ -19,6 +19,7 @@ import {
   configureLineSlashAccess,
   configureRelayHomeChannel,
   configureRelaySlashAccess,
+  LINE_SLASH_LEFT_OUT,
   relayFrontsLine,
   RELAY_WEB_CHAT_ID,
   RESIDENT_SLASH_COMMANDS,
@@ -95,11 +96,13 @@ const BEFORE = [
   "",
 ].join("\n");
 
+/** The web chat's list less /verbose: in a LINE chat it would turn tool progress back on, a message per tool call. */
+const LINE_COMMANDS = RESIDENT_SLASH_COMMANDS.filter((name) => name !== "verbose");
 const GATE = {
   allow_admin_from: [SLASH_NO_ADMIN],
   group_allow_admin_from: [SLASH_NO_ADMIN],
-  user_allowed_commands: [...RESIDENT_SLASH_COMMANDS],
-  group_user_allowed_commands: [...RESIDENT_SLASH_COMMANDS],
+  user_allowed_commands: LINE_COMMANDS,
+  group_user_allowed_commands: LINE_COMMANDS,
 };
 const LINE_APPLIED = {
   show_reasoning: false,
@@ -154,7 +157,7 @@ test("on: platforms.line.extra carries the web chat's slash gate; no enabled key
     expect(doc.platforms.line).toEqual({ extra: GATE });
     expect(doc.platforms.telegram).toEqual({ extra: { drop_pending_on_cold_boot: false } });
     expect(doc.display).toEqual({ platforms: { relay: { streaming: true } } });
-    expect(lines()).toEqual([`→ LINE chat slash access: a LINE chat may run ${RESIDENT_SLASH_COMMANDS.length} commands; /model and config commands are admin-only`]);
+    expect(lines()).toEqual([`→ LINE chat slash access: a LINE chat may run ${LINE_COMMANDS.length} commands; /model and config commands are admin-only`]);
     // Idempotent: a second run rewrites nothing.
     const once = readFileSync(path, "utf8");
     configureLineSlashAccess(env);
@@ -162,12 +165,35 @@ test("on: platforms.line.extra carries the web chat's slash gate; no enabled key
   }
 });
 
-test("on: the gate is the web chat's, key for key", () => {
+test("on: the gate is the web chat's less the commands that turn progress or streaming back on", () => {
   const path = box("{}\n");
   configureRelaySlashAccess();
   configureLineSlashAccess(ON[0]);
   const doc = read(path);
-  expect(doc.platforms.line.extra).toEqual(doc.platforms.relay.extra);
+  const web = doc.platforms.relay.extra;
+  const line = doc.platforms.line.extra;
+  // The web chat's list is unchanged: every resident command, /verbose included.
+  expect(web.user_allowed_commands).toEqual([...RESIDENT_SLASH_COMMANDS]);
+  expect(web.group_user_allowed_commands).toEqual([...RESIDENT_SLASH_COMMANDS]);
+  expect(web.user_allowed_commands).toContain("verbose");
+  // LINE's: the same admin lists, and the web chat's commands in order less the left-out ones.
+  expect(LINE_SLASH_LEFT_OUT).toEqual(["verbose"]);
+  expect(line.allow_admin_from).toEqual(web.allow_admin_from);
+  expect(line.group_allow_admin_from).toEqual(web.group_allow_admin_from);
+  for (const key of ["user_allowed_commands", "group_user_allowed_commands"]) {
+    expect(line[key]).toEqual(web[key].filter((name: string) => !LINE_SLASH_LEFT_OUT.includes(name)));
+    expect(line[key]).not.toContain("verbose");
+    expect(line[key]).toHaveLength(RESIDENT_SLASH_COMMANDS.length - 1);
+  }
+});
+
+test("on: no command left in LINE's list writes a display setting (Hermes v2026.9.24 gateway/slash_commands.py)", () => {
+  // The gateway's display writers: /verbose (display.platforms.<p>.tool_progress, the per-chat progress mode),
+  // /busy (display.busy_input_mode, how a message sent mid-turn is taken) and /footer (display.runtime_footer, a
+  // line on the final reply). Only /verbose turns progress, streaming or commentary back on in the chat.
+  const turnsProgressOn = ["verbose", "reasoning", "voice", "stream", "streaming"];
+  for (const name of turnsProgressOn) expect(LINE_COMMANDS).not.toContain(name);
+  expect(LINE_COMMANDS).toEqual(expect.arrayContaining(["busy", "footer"]));
 });
 
 test("on: a hand-set value is overwritten and the competing blocks lose the four keys (Hermes reads them over platforms.line)", () => {
