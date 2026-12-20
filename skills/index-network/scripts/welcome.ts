@@ -23,6 +23,12 @@ import { postVillageRuntimeAllowed as postVillageAllowed } from "./post-village-
  *   - no key, Index unreachable or an answer it cannot read: the welcome
  *     without the list, saying it cannot load the intents right now.
  *
+ * Its fixed words are Japanese when the resident's language is Japanese
+ * (agent-profile's fixedWordsLanguage: `preferences.language` of
+ * av-profile.json), and English in every other case; the intent titles are
+ * the resident's own in both. What the agent matches on is never translated:
+ * WELCOME_ALREADY_SENT, REFUSED_SEEDS and the `--draft` trailer.
+ *
  * DATA-412 / DATA-416: the seed. When no welcome was sent yet (the welcome
  * marker below, read in both modes), that read succeeds and lists no active
  * intent, the resident selected intentions at signup (`## Selected
@@ -146,7 +152,7 @@ import { existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSyn
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
-import { agentName, readProfile } from "../../agent-profile/scripts/profile";
+import { agentName, fixedWordsLanguage, readProfile } from "../../agent-profile/scripts/profile";
 import { DEFAULT_COMMUNITY_NAME, communityFeaturesOff, communityName, defaultAgentName, stagedWithoutTelegram } from "../../agent-profile/scripts/box-community";
 import {
   type DirectCreate,
@@ -167,6 +173,7 @@ import { type ContextTags, contextHolds, contextTagsState } from "./context-tags
 import { DEFAULT_CONNECTIONS_URL, cleanTitle, connectionsUrl, cronScanHit, cutAtWord, envOrDotenv } from "./proactive-text";
 import { type GuardHit, QUESTION_MAX, questionGuardHit } from "./question-guard";
 import { type HeldLock, acquireStateLock, tryAcquireLock } from "./state-lock";
+import { JAPANESE_WORDS, type WelcomeWords } from "./welcome-words";
 
 /**
  * The installer's status file, relative to `$HERMES_HOME` (install/install_status.ts installStatusPath). An install
@@ -1125,12 +1132,14 @@ export function welcomeName(home: string): string {
  * whether its community has no EdgeOS features (`AV_COMMUNITY_FEATURES_OFF=1` with no EdgeOS key: no Skylight
  * line), and whether the box was staged without Telegram (`--no-telegram` at install, box-community.ts
  * stagedWithoutTelegram: no Telegram voice-note line; absent, today's words). All from box-community.ts; never from this run's arguments or
- * environment names of their own.
+ * environment names of their own. `language`: the language of the welcome's fixed words, only when it is not English
+ * (agent-profile's fixedWordsLanguage).
  */
 export interface Place {
   community: string;
   featuresOff: boolean;
   noTelegram?: boolean;
+  language?: "ja";
 }
 export const TODAYS_PLACE: Place = { community: DEFAULT_COMMUNITY_NAME, featuresOff: false };
 
@@ -1140,8 +1149,44 @@ export const TELEGRAM_VOICE_NOTES = "You can also send me Telegram voice notes."
 export function welcomePlace(home: string): Place {
   const place: Place = { community: communityName(home), featuresOff: communityFeaturesOff(home) };
   if (stagedWithoutTelegram(home)) place.noTelegram = true;
+  const language = fixedWordsLanguage(home);
+  if (language) place.language = language;
   return place;
 }
+
+/** The welcome's own words (WelcomeWords). */
+const ENGLISH_WORDS: WelcomeWords = {
+  title: (community) => `Welcome to ${community} ☀️`,
+  intro: (name, community) => `I'm ${name}, your personal agent in ${community}. It's a pleasure to meet you.`,
+  asks: [
+    "What can you ask me?",
+    "• Help me follow up with someone I met.",
+    "• Help me find people for what I want to do now.",
+  ],
+  voiceNotes: TELEGRAM_VOICE_NOTES,
+  onboarding: "To complete your onboarding",
+  explore: (community, url) => `Explore the ${community} app: ${url}`,
+  steps: [
+    "1) Rolodex: browse people and track who you've met.",
+    "2) Send someone a gold star to show gratitude (three per day).",
+  ],
+  skylight: "3) Skylight: make an avatar for me in the virtual village.",
+  intents: "Your intents",
+  unreachable: "I can't load your intents right now. Tell me what you're looking for, and I'll still help you find relevant people and events.",
+  context: CONTEXT_COPY,
+  questions: {
+    lead: "You don't have an active intent yet. To help me find the right people and events, answer any of these:",
+    items: CONTEXT_QUESTIONS,
+    close: "I'll turn your answers into intents for you to confirm.",
+  },
+  threeOf: "Here are three of them:",
+  seededLead: (mode, n) => (n === 1 ? SEEDED_COPY_ONE : SEEDED_COPY)[mode].lead,
+  seededClose: (mode, n) => (n === 1 ? SEEDED_COPY_ONE : SEEDED_COPY)[mode].close,
+  stayPaused: (n) => `${n === 1 ? "This intent" : "These intents"} will stay paused until you tell me to publish ${n === 1 ? "it" : "them"}.`,
+  stillCurrent: (n, close) => `${n === 1 ? "Is this intent" : "Which of these are"} still current for you? ${close}`,
+  change: "Tell me if you'd like to add, change, or pause an intent.",
+  closing: "I'm here to help with what matters to you now.",
+};
 
 /**
  * The listed titles cut so that together they take at most `budget`
@@ -1195,55 +1240,40 @@ function composeWelcome(
   name: string, read: IntentsRead, intentsUrl: string, listed: string[], context = false, withoutIndex = false,
   place: Place = TODAYS_PLACE,
 ): string {
-  const intro = `I'm ${name}, your personal agent in ${place.community}. It's a pleasure to meet you.`;
-  const questions = [
-    "What can you ask me?",
-    "• Help me follow up with someone I met.",
-    "• Help me find people for what I want to do now.",
-    // A box that offers no Telegram: no voice-note line (the last of the block, so nothing else moves).
-    ...(place.noTelegram === true ? [] : [TELEGRAM_VOICE_NOTES]),
-  ].join("\n");
+  const words = place.language === "ja" ? JAPANESE_WORDS : ENGLISH_WORDS;
+  // A box that offers no Telegram: no voice-note line (the last of the block, so nothing else moves).
+  const questions = [...words.asks, ...(place.noTelegram === true ? [] : [words.voiceNotes])].join("\n");
   const appHomeUrl = new URL("/", intentsUrl).href;
   const onboarding = [
-    "To complete your onboarding",
-    `Explore the ${place.community} app: ${appHomeUrl}`,
+    words.onboarding,
+    words.explore(place.community, appHomeUrl),
     "",
-    "1) Rolodex: browse people and track who you've met.",
-    "2) Send someone a gold star to show gratitude (three per day).",
+    ...words.steps,
     // A community with no EdgeOS features: no Skylight line (the last item, so the numbering stands).
-    ...(place.featuresOff ? [] : ["3) Skylight: make an avatar for me in the virtual village."]),
+    ...(place.featuresOff ? [] : [words.skylight]),
   ].join("\n");
-  const parts = [`Welcome to ${place.community} ☀️`, intro, questions, onboarding];
+  const parts = [words.title(place.community), words.intro(name, place.community), questions, onboarding];
+  const list = listed.map((t) => `- ${t}`);
+  const n = listed.length;
   if (withoutIndex) {
     // A box with no Index server (`--skip-index`): no intents part.
   } else if (read.kind === "unreachable") {
-    parts.push(
-      "Your intents\nI can't load your intents right now. Tell me what you're looking for, and I'll still help you find relevant people and events.",
-    );
+    parts.push([words.intents, words.unreachable].join("\n"));
   } else if (read.titles.length === 0 && context) {
-    parts.push(["Your intents", CONTEXT_COPY.lead].join("\n"), CONTEXT_COPY.close);
+    parts.push([words.intents, words.context.lead].join("\n"), words.context.close);
   } else if (read.titles.length === 0) {
-    parts.push(
-      ["Your intents", "You don't have an active intent yet. To help me find the right people and events, answer any of these:", "", ...CONTEXT_QUESTIONS.map((q) => `- ${q}`)].join("\n"),
-      "I'll turn your answers into intents for you to confirm.",
-    );
+    parts.push([words.intents, words.questions.lead, "", ...words.questions.items.map((q) => `- ${q}`)].join("\n"), words.questions.close);
   } else if (read.seeded) {
-    const copy = (listed.length === 1 ? SEEDED_COPY_ONE : SEEDED_COPY)[read.seeded];
+    const close = words.seededClose(read.seeded, n);
     parts.push(
-      ["Your intents", copy.lead, "", ...listed.map((t) => `- ${t}`)].join("\n"),
-      read.seeded === "paused"
-        ? `${listed.length === 1 ? "This intent" : "These intents"} will stay paused until you tell me to publish ${listed.length === 1 ? "it" : "them"}.`
-        : `${listed.length === 1 ? "Is this intent" : "Which of these are"} still current for you? ${copy.close}`,
-      ...(read.seeded === "paused" ? [copy.close] : []),
+      [words.intents, words.seededLead(read.seeded, n), "", ...list].join("\n"),
+      ...(read.seeded === "paused" ? [words.stayPaused(n), close] : [words.stillCurrent(n, close)]),
     );
   } else {
-    const lead = read.titles.length > MAX_LISTED ? "Your intents\nHere are three of them:" : "Your intents";
-    parts.push(
-      [lead, "", ...listed.map((t) => `- ${t}`)].join("\n"),
-      `${listed.length === 1 ? "Is this intent" : "Which of these are"} still current for you? Tell me if you'd like to add, change, or pause an intent.`,
-    );
+    const lead = read.titles.length > MAX_LISTED ? [words.intents, words.threeOf] : [words.intents];
+    parts.push([...lead, "", ...list].join("\n"), words.stillCurrent(n, words.change));
   }
-  parts.push("I'm here to help with what matters to you now.");
+  parts.push(words.closing);
   return parts.join("\n\n");
 }
 
