@@ -23,6 +23,7 @@ from typing import Any, Callable, Optional
 
 from . import _approval, _approvals_reminder, _edgeos, _edgeos_guard, _inference_run, _intent_approval, _outcome_ask, _share_vote, _terminal_args
 from . import _index_network, _setting_guard
+from . import _line_cron
 from ._ask_village import register_ask_village_tool
 from ._ask_odin import register_ask_odin_tool
 from ._search_village import register_search_village_tool
@@ -36,7 +37,7 @@ from . import _user_md_gate
 from . import _village_visible
 from ._consent import TOOL_NAME as CONSENT_TOOL_NAME
 from ._consent import register_consent_tool
-from ._record_intention import HUMAN_PLATFORMS, register_record_intention_tool
+from ._record_intention import HUMAN_PLATFORMS, is_human_platform, register_record_intention_tool
 from ._core import (
     env_flag_on,
     PLUGIN_VERSION,
@@ -869,7 +870,8 @@ def _is_cron_session(collector: Collector, session_id: Optional[str]) -> bool:
 
 
 #: `session.source` values where a person speaks to the agent (R10's platforms; cli, tui and
-#: desktop arrive as `desktop`).
+#: desktop arrive as `desktop`). A relayed `line` chat counts too, only where the relay fronts it
+#: (`is_human_platform`, read at each call).
 CHAT_SOURCES = HUMAN_PLATFORMS | {"desktop"}
 
 
@@ -888,7 +890,8 @@ def _origin(collector: Collector, session_id: Optional[str], task_id: Any, cron:
         job = cron_job_id_from(root, task_id)
         return "memory_signal_sync" if _inference_run.is_memory_signal_job(collector.config.home, job) else "other"
     state = collector.peek_session(root)
-    return "chat" if state is not None and state.source in CHAT_SOURCES else "other"
+    chat = state is not None and (state.source in CHAT_SOURCES or is_human_platform(state.source))
+    return "chat" if chat else "other"
 
 
 def _capture_intentions(collector: Collector, kwargs: dict) -> None:
@@ -1216,7 +1219,9 @@ def with_terminal_args_fix(telemetry: Callable) -> Callable:
 
     The counter (`guarded`) returns None today; if it ever returns a directive,
     that directive wins and the fix adds nothing. Otherwise the fix may return
-    one `modify` directive for a foreground `terminal` call (`_terminal_args`).
+    one `modify` directive for a foreground `terminal` call (`_terminal_args`). Before it, a
+    `cronjob_manage` create or update made in a relayed LINE chat may get one `modify` directive that
+    sends the job's output to the web chat (`_line_cron`); the two never meet on one call.
 
     The fix sits outside `guarded` on purpose: it is not telemetry. It runs
     with `AV_EVENTS_ENABLED=0`, with no token, with `pre_tool_call` in
@@ -1268,6 +1273,15 @@ def with_terminal_args_fix(telemetry: Callable) -> Callable:
             return network_block
         if result is not None:
             return result
+        # LINE CRON (`_line_cron`): a job made in a relayed LINE chat delivers to the web chat, only where the
+        # relay fronts LINE. Cron tool calls only, so it never meets the terminal fix below.
+        line_cron = _line_cron.safe_directive(kwargs.get("tool_name"), kwargs.get("args"))
+        if line_cron is not None:
+            try:
+                logger.info("av-events: line_cron set %s to the web chat", ",".join(line_cron["args"]))
+            except BaseException:  # noqa: BLE001 - a log line must not cost the directive
+                pass
+            return line_cron
         fix = _terminal_args.safe_directive(kwargs.get("tool_name"), kwargs.get("args"))
         if fix is not None:
             try:
