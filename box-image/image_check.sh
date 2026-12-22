@@ -16,8 +16,9 @@
 # `image_check result=FAILED <n> failed, <m> ok`. Exit 0, 1 if any check failed, 2 on a bad call.
 #
 # What this cannot show (box-image/README.md, "CI"): the store's pin (a bind mount, which needs CAP_SYS_ADMIN and a
-# provisioned store), approvald's bind and the approval hook, the uid drop under a real gateway start, and a stop
-# inside the host's limit with the flushes. Those need Fly.
+# provisioned store), approvald's bind and a call through its socket (`agent_home` runs the hook itself, on a store of
+# its own), the uid drop under a real gateway start, and a stop inside the host's limit with the flushes. Those need
+# Fly.
 set -euo pipefail
 
 usage() {
@@ -412,6 +413,22 @@ else
   failed hygiene "${got:-no output}: $(err_tail)"
 fi
 
+# ---- approvald and the agent's home --------------------------------------------------------------------------------
+
+# In one container, as root, laid out with the image's own code (agent_home_check.py says what it holds): approvald's
+# real hook judges the agent's own files as the agent's, still guards ~/.ssh, ~/.bashrc, another user's home and its
+# own store, and guards everything again when the agent closes its home. Its lines, the classes of each call, are
+# shown whatever the answer.
+if in_image -i --user 0:0 --workdir / --entrypoint /usr/bin/python3 "$image" -I - \
+  <"$here/agent_home_check.py" >"$work/agent_home" 2>"$work/err" \
+  && [ "$(tail -n 1 "$work/agent_home")" = agent_home=ok ]; then
+  sed 's/^/  /' "$work/agent_home"
+  ok agent_home
+else
+  sed 's/^/  /' "$work/agent_home"
+  failed agent_home "$(grep '^wrong ' "$work/agent_home" | tr '\n' ';' || true) $(err_tail)"
+fi
+
 # ---- THE START: the supervisor's first run ---------------------------------------------------------------------------
 
 # Its state, or "gone".
@@ -509,16 +526,17 @@ else
     failed start_pidfile "$PID_FILE cannot be read (missing?): $(err_tail)"
   fi
 
-  # The fresh volume's top, root's 0755 when mounted, is hermes's and 0700 after the start, owner and mode in one
-  # read, and the supervisor says it handed it over (ensure_home): so the check passes on the hand-over itself, not
-  # on a directory the image already had.
-  if got=$(docker exec -u 0 "$cid" /usr/bin/stat -c '%U %a' /home/hermes 2>"$work/err"); then
-    if [ "$got" != "hermes 700" ]; then
-      failed start_home "/home/hermes is '$got' (owner and mode; want 'hermes 700')"
+  # The fresh volume's top, root's 0755 when mounted, is hermes's after the start, closed to everyone but approvald's
+  # group, which may only pass through (0710: open_home); owner, group and mode in one read, and the supervisor says
+  # it handed it over (ensure_home): so the check passes on the hand-over itself, not on a directory the image
+  # already had.
+  if got=$(docker exec -u 0 "$cid" /usr/bin/stat -c '%U %G %a' /home/hermes 2>"$work/err"); then
+    if [ "$got" != "hermes approvald 710" ]; then
+      failed start_home "/home/hermes is '$got' (owner, group and mode; want 'hermes approvald 710')"
     else
       case "$(stderr_of "$cid")" in
         *"$HOME_LINE"*) ok start_home ;;
-        *) failed start_home "/home/hermes is 'hermes 700' but the supervisor's stderr has no '$HOME_LINE'" ;;
+        *) failed start_home "/home/hermes is 'hermes approvald 710' but the supervisor's stderr has no '$HOME_LINE'" ;;
       esac
     fi
   else

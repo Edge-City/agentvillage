@@ -156,9 +156,9 @@ def test_the_shell_hooks_patch_is_judged_by_its_own_success_line():
     assert args.rstrip().endswith("echo shell_hooks_patch=applied")
 
 
-def test_the_bytecode_step_is_strict_on_hermes_own_packages_and_both_patched_files():
+def test_the_bytecode_step_is_strict_on_hermes_own_packages_and_the_patched_files():
     _, args = the_run("-m compileall")
-    strict = '$py -I -m compileall -q -j 0 "$root/agent" "$root/gateway" "$root/hermes_cli" "$root/agent/shell_hooks.py" "$adapter"'
+    strict = '$py -I -m compileall -q -j 0 "$root/agent" "$root/gateway" "$root/hermes_cli" "$root/agent/shell_hooks.py" "$root/hermes_constants.py" "$adapter"'
     assert strict + " || { echo hermes_bytecode=compile-failed; exit 1; }" in args
 
 

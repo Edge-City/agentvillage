@@ -136,7 +136,8 @@ def test_the_image_sets_hermes_home_under_the_home_after_the_home_is_made():
     sup = load_supervisor()
     assert sup.HERMES_DIR == ".hermes"
     lines = [line.strip() for line in (BOX / "Dockerfile").read_text().splitlines() if not line.lstrip().startswith("#")]
-    assert [line for line in lines if "HERMES_HOME" in line] == ["ENV HERMES_HOME=/home/hermes/.hermes"]
+    assert [line for line in lines if "HERMES_HOME" in line] == [
+        "ENV HERMES_HOME=/home/hermes/.hermes", f"ENV HERMES_HOME_MODE={sup.GATEWAY_CONSTANTS['HERMES_HOME_MODE']}"]
     body = "\n".join(lines)
     assert body.index("usermod -d /home/hermes hermes") < body.index("ENV HERMES_HOME=") < body.index("ENTRYPOINT")
     # The supervisor's own paths under Hermes's data folder agree with it.
@@ -168,7 +169,7 @@ def test_a_missing_home_is_created_closed_and_owned_by_the_user(tmp_path):
         world.wait_err("av-box: hold reason=store-missing")
         st = os.lstat(home)
         assert stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()
-        assert stat.S_IMODE(st.st_mode) == 0o700
+        assert stat.S_IMODE(st.st_mode) == 0o710  # approvald's group may pass through (open_home), no one else
         assert os.listdir(home) == []  # HOLD makes nothing in it
         world.provision()
         world.signal(signal.SIGUSR1)
@@ -246,6 +247,101 @@ def test_a_home_the_user_already_owns_is_left_as_it_is_its_mode_too(tmp_path, mo
     monkeypatch.setattr(sup.os, "fchmod", lambda *a: calls.append(a))
     assert sup.ensure_home(str(home), os.getuid(), os.getgid()) == "kept"
     assert calls == [] and stat.S_IMODE(os.lstat(home).st_mode) == mode
+
+
+@pytest.mark.parametrize("mode, want", [(0o700, 0o710), (0o755, 0o715), (0o770, 0o710), (0o2700, 0o710), (0o500, 0o510)])
+def test_approvald_gets_search_on_the_home_and_nothing_else(tmp_path, monkeypatch, mode, want):
+    """The home's group becomes approvald's and the group's bits exactly x; the other bits stay. The top directory
+    only, through a descriptor; nothing inside it changes."""
+    sup = load_supervisor(tmp_path)
+    home = a_home(tmp_path)
+    home.mkdir()
+    (home / ".hermes").mkdir(mode=0o700)
+    (home / "note").write_text("kept")
+    (home / "link").symlink_to(tmp_path)
+    before = snapshot(home)
+    os.chmod(home, mode)
+    seen = []
+
+    def fchown(fd, uid, gid):
+        assert os.path.samestat(os.fstat(fd), os.lstat(home))
+        seen.append((uid, gid, stat.S_IMODE(os.fstat(fd).st_mode) & 0o070))
+
+    monkeypatch.setattr(sup.os, "fchown", fchown)
+    for name in ("chown", "lchown", "chmod", "lchmod"):
+        monkeypatch.setattr(sup.os, name, lambda *a, _name=name, **k: seen.append((_name, a)), raising=False)
+    assert sup.open_home(str(home), os.getuid(), OTHER_GID) is True
+    assert seen == [(-1, OTHER_GID, 0)]  # the group changes while its bits are empty
+    assert stat.S_IMODE(os.lstat(home).st_mode) == want
+    os.chmod(home, 0o700)
+    assert snapshot(home) == before
+
+
+def test_a_home_already_open_to_approvald_is_left_alone(tmp_path, monkeypatch):
+    sup = load_supervisor(tmp_path)
+    home = a_home(tmp_path)
+    home.mkdir()
+    os.chmod(home, 0o710)
+    calls = []
+    monkeypatch.setattr(sup.os, "fchown", lambda *a: calls.append(a))
+    monkeypatch.setattr(sup.os, "fchmod", lambda *a: calls.append(a))
+    assert sup.open_home(str(home), os.getuid(), os.lstat(home).st_gid) is False and calls == []
+
+
+@pytest.mark.parametrize("kind", ["a link to a directory", "a dangling link", "a file", "root's or another's"])
+def test_a_home_that_is_not_the_users_own_directory_is_not_opened(tmp_path, monkeypatch, kind):
+    sup = load_supervisor(tmp_path)
+    uid = os.getuid()
+    if kind == "root's or another's":
+        home = a_home(tmp_path)
+        home.mkdir(mode=0o700)
+        uid = OTHER_UID
+    else:
+        home, _target = linked(tmp_path, kind)
+    calls = []
+    monkeypatch.setattr(sup.os, "fchown", lambda *a: calls.append(a))
+    monkeypatch.setattr(sup.os, "fchmod", lambda *a: calls.append(a))
+    with pytest.raises((OSError, ValueError)):
+        sup.open_home(str(home), uid, OTHER_GID)
+    assert calls == []
+
+
+def test_the_agents_home_is_opened_to_approvalds_group_at_each_start(tmp_path):
+    """The stand-in box, whose approvald is this user: its group on the home, search only, on a home that was already
+    there; and the daemon's own HOME is still the store's pin, never this home."""
+    home = a_home(tmp_path)
+    home.mkdir(mode=0o700)
+    done, _report = finished(start(tmp_path, "/root"))
+    assert done.returncode == 0, done.stderr
+    assert stat.S_IMODE(os.lstat(home).st_mode) == 0o710
+    assert f"[supervisor] home {home}: search given to " in done.stderr
+    sup = load_supervisor()
+    assert sup.approvald_env()["HOME"] == sup.STORE_PIN and not sup.STORE_PIN.startswith("/home")
+    source = SUPERVISOR.read_text()
+    assert source.index("home_state = ensure_home(") < source.index("            share_home(user)\n")
+
+
+@pytest.mark.parametrize("fails", ["the change", "no approvald user"])
+def test_a_home_that_cannot_be_opened_to_approvald_never_stops_the_start(tmp_path, monkeypatch, capsys, fails):
+    """approvald then guards the whole home, as before; the ready check names a missing user itself."""
+    sup = load_supervisor(tmp_path)
+    home = a_home(tmp_path)
+    home.mkdir(mode=0o700)
+
+    def refuse(*_a):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(sup.os, "fchown", refuse)
+    me = types.SimpleNamespace(pw_dir=str(home), pw_uid=os.getuid(), pw_gid=OTHER_GID)
+    if fails == "no approvald user":
+        monkeypatch.setattr(sup, "APPROVALD_USER", "av-no-such-approvald")
+    else:
+        monkeypatch.setattr(sup, "approvald_entry", lambda: me)
+    sup.share_home(me)
+    said = capsys.readouterr().err
+    assert said == ("" if fails == "no approvald user" else
+                    f"[supervisor] home {home}: no search for approvald: [Errno 1] Operation not permitted\n")
+    assert stat.S_IMODE(os.lstat(home).st_mode) == 0o700
 
 
 def as_owned_by_someone_else(monkeypatch, sup, path):

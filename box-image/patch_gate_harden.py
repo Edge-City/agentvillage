@@ -77,6 +77,9 @@ REFUSED_ALWAYS = (
     # The marker the supervisor sets as a constant: the gateway runs under an external supervisor, so the home stays
     # the one it was given (hermes_cli/main.py _under_gateway_supervisor; gateway/restart.py).
     "HERMES_GATEWAY_EXTERNAL_SUPERVISOR",
+    # The mode of the runtime home's folders, the supervisor's constant too (hermes_constants.py
+    # apply_secure_dir_policy).
+    "HERMES_HOME_MODE",
     # glibc's dynamic loader and the code or data it loads (the LD_ family by prefix, below).
     "GCONV_PATH", "GLIBC_TUNABLES", "LOCPATH",
     # sh (dash) and bash: what a shell reads or runs as it starts (exported functions by prefix, below).

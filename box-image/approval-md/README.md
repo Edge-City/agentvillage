@@ -22,23 +22,23 @@ and `tests/test_image_build.py` holds this record to the pins.
 The test reads these lines. Change them only when the lock is made again.
 
 ```
-approval-md: 0.4.10
-tarball: https://registry.npmjs.org/approval-md/-/approval-md-0.4.10.tgz
-tarball-integrity: sha512-L4sJ35nrBsc3bjeTKAT7YF+aprt7KIbsjscyaG/psN1iAhcJ9p+3IWlhHtAqt4hwLezpbrK+Eq2AgFZfxmeq7A==
+approval-md: 0.4.12
+tarball: https://registry.npmjs.org/approval-md/-/approval-md-0.4.12.tgz
+tarball-integrity: sha512-U2Vt14DP7SsdTLjNMqSynuwh7j0Li//7V9aal6Ildjiy+qiutlaFLH/aurPLPii0Aa/7Bu94S+piqumErVQcJw==
 seed-repo: https://github.com/approval-md/approval.md
-seed-tag: v0.4.10
-seed-commit: eb879416f8d30e00fe2c9ca42575f9478d5ad926
-seed-lock-sha256: 4019cc5b9c6676905957a1016ba9b8304dbba137e0e31c109818950fc8807760
-lock-sha256: 6de9b0bf557565cbd6f83eedaf58776eb12e6fc21501e7a7bb60d1e65abd6f81
+seed-tag: v0.4.12
+seed-commit: afdc8461af0990a1b7bfdfdcf5e11fe7f70d0a81
+seed-lock-sha256: 0674491cbb32647bb8f9742117a4f183bdf58b99bb172b389465a23321df7cf2
+lock-sha256: 4818ee80164c85d56d8e74d5a9fa3af8e26985e92e80a4bc08fe4a8ee6687a9b
 npm: 10.9.9
 npm-from: node-v22.23.3-linux-x64.tar.xz (NODE_VERSION and NODE_SHA256 in pins.env)
 npm-run-by: node v26.8.2, darwin arm64 (the lock is the same on any platform)
-made: 2026-12-08
+made: 2026-12-22
 ```
 
 - **The seed:**
   - `seed-commit` is the tag's commit. It equals the `gitHead` in the published tarball's `package.json`.
-  - `seed-lock-sha256` is the sha256 of `package-lock.json` at that commit, as `git show v0.4.8:package-lock.json`
+  - `seed-lock-sha256` is the sha256 of `package-lock.json` at that commit, as `git show v0.4.12:package-lock.json`
     prints it.
 - **Every entry checked against the registry, on the day the lock was made:** the version exists, its
   `dist.integrity` equals the lock's, its `dist.tarball` equals the lock's `resolved`, and the tarball answers 200.

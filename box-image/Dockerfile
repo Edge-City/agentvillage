@@ -93,7 +93,8 @@ RUN set -eu; \
 # or copied from /opt/data, which stays as the base left it and is no one's home. /home/hermes is hermes's and 0700,
 # what useradd -m makes on Debian trixie (HOME_MODE 0700), the base's distribution and, by the control plane's
 # notes, Railway's. On Fly the control plane mounts the box's volume directly at /home/hermes, hiding this
-# directory; the supervisor hands a fresh, root-owned mount's top directory to hermes at each start (ensure_home).
+# directory; the supervisor hands a fresh, root-owned mount's top directory to hermes at each start (ensure_home) and
+# then gives approvald's group search on it, nothing more (open_home).
 RUN set -eu; \
     id -u hermes >/dev/null 2>&1 || useradd --create-home --home-dir /home/hermes --shell /bin/bash hermes; \
     [ "$(getent passwd hermes | cut -d: -f6)" = /home/hermes ] || usermod -d /home/hermes hermes; \
@@ -106,6 +107,10 @@ RUN set -eu; \
 # `$HOME/.hermes/.env` the control plane's setEnv writes. The supervisor gives its own child this value whatever the
 # host says; this line is for the processes it does not start (the control plane's host exec).
 ENV HERMES_HOME=/home/hermes/.hermes
+# The mode Hermes gives that folder and the ones it keeps in it: 0701, so approvald, which the home above lets
+# through, can look up a path the agent writes to, and lists nothing. The supervisor gives its own child the same
+# value (GATEWAY_CONSTANTS); this line is for the host execs, which would otherwise close the folder again.
+ENV HERMES_HOME_MODE=0701
 
 # The programs the control plane's host exec runs (`runuser -u hermes -- bash ...` as the agent, `bash` as root),
 # and /bin/sh, which the supervisor starts approvald's loop with: each must be on the base, and the file it
@@ -181,11 +186,19 @@ RUN set -eu; \
     [ "$out" = gate_harden_patch=applied ] || { echo gate_harden_patch=not-applied; exit 1; }; \
     echo gate_harden_patch=checked
 
-# Bytecode, after both patches, as root: /opt/hermes is root's, so hermes could never write __pycache__ there, and
+# The home mode patch (box-image/patch_home_mode.py): a credential save closed the Hermes home to 0700 whatever
+# HERMES_HOME_MODE (above) says; now the home keeps the setting's mode there too. Prints home_mode_patch=<word>; the
+# build passes only on `applied`. hermes_constants.py is found as the shell_hooks step finds the checkout.
+COPY --chown=root:root --chmod=0644 box-image/patch_home_mode.py /opt/av-box/build/patch_home_mode.py
+RUN set -eu; \
+    root="$(/opt/hermes/.venv/bin/python -I -c 'import os, hermes_cli; print(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))))')"; \
+    /usr/bin/python3 -I /opt/av-box/build/patch_home_mode.py "$root/hermes_constants.py"
+
+# Bytecode, after the patches, as root: /opt/hermes is root's, so hermes could never write __pycache__ there, and
 # uv installs no bytecode (on Railway a cold first start compiled ~2,000 modules and took over two minutes). Two
 # passes. The first is the control plane's, as lenient as its checkpoint build: the whole checkout and Hermes's
 # venv, node_modules skipped, a file that does not compile (test fixtures, code for another Python) only noted. The
-# second is strict: Hermes's own packages (agent, gateway, hermes_cli) and both patched files must compile, or the
+# second is strict: Hermes's own packages (agent, gateway, hermes_cli) and the patched files must compile, or the
 # build fails.
 RUN set -eu; \
     py=/opt/hermes/.venv/bin/python; \
@@ -195,7 +208,7 @@ RUN set -eu; \
     $py -I -m compileall -q -j 0 -x '/node_modules/' "$root" "$prefix" >/dev/null 2>&1 \
       || echo "hermes_bytecode: some files outside Hermes's own packages do not compile (as on Railway)" >&2; \
     for pkg in agent gateway hermes_cli; do [ -d "$root/$pkg" ] || { echo "hermes_bytecode=no-package $pkg"; exit 1; }; done; \
-    $py -I -m compileall -q -j 0 "$root/agent" "$root/gateway" "$root/hermes_cli" "$root/agent/shell_hooks.py" "$adapter" \
+    $py -I -m compileall -q -j 0 "$root/agent" "$root/gateway" "$root/hermes_cli" "$root/agent/shell_hooks.py" "$root/hermes_constants.py" "$adapter" \
       || { echo hermes_bytecode=compile-failed; exit 1; }; \
     echo hermes_bytecode=compiled
 

@@ -20,6 +20,8 @@ the overlay install, and no build job or installer reads this folder.
 | `fly_proxy.py` | The suspend-only proxy for Fly's machine socket: the supervisor's third child, as root. It passes one request, this machine's suspend, and refuses every other (below). Standard library only. |
 | `hermes-env.names` | The named list: the only variables Hermes may see (box agent design 2.1). |
 | `patch_telegram_conflict.py` | The Telegram conflict patch (upstream's v0.23.1 fix, carried early), applied to the base's Hermes by the build, as root (below). |
+| `patch_home_mode.py` | The home mode patch: a credential save keeps the mode `HERMES_HOME_MODE` gives the Hermes home. Applied to the base's Hermes by the build, as root (Home, below). |
+| `agent_home_check.py` | What approvald makes of the agent's own files, checked in the finished image by `image_check.sh`. Not in the image. |
 | `patch_gate_harden.py` | The gate hardening patch, behind `AV_GATE_HARDEN`, applied to the base's Hermes by the build, as root, sha256 pinned (below). |
 
 ## The image
@@ -74,6 +76,7 @@ whatever the image put there):
 |---|---|---|
 | Hermes | the base image | `HERMES_IMAGE_REPO` and `HERMES_IMAGE_DIGEST` (the image index that the release tag `v2026.9.24` named on Docker Hub when it was read, 3 Dec 2026; a tag can move, the digest cannot); passed as the build argument `HERMES_IMAGE`, with no default, which the build refuses unless it is exactly those two joined by `@` |
 | Two Hermes patches | the base's Hermes checkout (`/opt/hermes`), root's | the Telegram conflict patch (`patch_telegram_conflict.py`, build passes on `applied` or `upstream-fixed`) and the shell_hooks fail-closed patch (`vendor/hermes-shell-hooks-fail-closed.py`, sha256 pinned, build passes only on its `shell_hooks_patch applied` line) |
+| The home mode patch | `hermes_constants.py` in the same checkout | `patch_home_mode.py`, build passes only on `home_mode_patch=applied` |
 | Bytecode | the same checkout and Hermes's venv | `compileall` at build, after both patches; `hermes` cannot write `__pycache__` there |
 | Bun | `/opt/av-box/bin/bun` | `BUN_VERSION`, `BUN_SHA256` (the x64 zip) |
 | The overlay | `/opt/av-box/overlay`, read-only for `hermes`, with its `node_modules` from `bun.lock` | the commit being built, recorded in `/opt/av-box/OVERLAY_REF`; an image is built from a release tag |
@@ -260,7 +263,7 @@ launcher) and the **Hermes gateway**. In order, at each start:
  Hermes gets a fresh environment holding the names in `hermes-env.names` that the host
   env sets, and nothing else but the supervisor's constants (`GATEWAY_CONSTANTS`:
   `HERMES_GATEWAY_EXTERNAL_SUPERVISOR=1`, so the home stays the one the supervisor gives and a profile pointer file
-  in it is not followed). It is `env -i` plus the list, done through exec's own environment, so no
+  in it is not followed; and `HERMES_HOME_MODE=0701`, see Home). It is `env -i` plus the list, done through exec's own environment, so no
   value is written into a command line. `PATH` gets a default when the host sets none. `HOME` is not on
   the list (see Home). `AV_COMMUNITY_TIMEZONE` and `AV_SLEEP_MODE` are on the list beside 25 of the design note's 26 names (all
   but `HOME`): the community's zone is harmless and is read from the environment or `$HERMES_HOME/.env`, and the
@@ -295,6 +298,22 @@ launcher) and the **Hermes gateway**. In order, at each start:
     is set to 0700 and given to `hermes` (a fresh volume's top is root's 0755, which would leave the home open
     to every user; nothing inside is touched, no recursion); owned by `hermes`, it is left as it is, its mode
     too.
+  - **approvald may pass through the home, and nothing more** (`open_home`, right after that, at every start, on a
+    fresh volume and on one that was already the agent's). approvald judges where a write lands, and from
+    approval-md 0.4.12 its launcher names the agent's home (`APPROVAL_AGENT_HOME`), so the agent's own notes and
+    skill scripts are not "another user's home". It does that only for a path it can look up: search (x) on every
+    folder on the way. So the home's group becomes approvald's, with exactly x (0710): approvald's user and no one
+    else; no listing, no write, no ownership. `.hermes` is 0701 (`HERMES_HOME_MODE`, Hermes's own setting for "pass
+    through, no listing", a constant in the gateway's environment and the image's `ENV` for host execs); "others"
+    there are only those the home lets in. Hermes set that folder back to 0700 at every save of `auth.json`;
+    `patch_home_mode.py` makes that save keep the setting. approvald's own `HOME`, store and settings stay outside
+    this home.
+  - What that opens: a folder the agent makes with the usual umask (0755) can also be listed, and a file it makes
+    0644 read, by approvald. `.env`, `auth.json` and the approval token are 0600 and stay closed.
+  - What stays guarded: any path through a folder approvald cannot pass (`~/.ssh`, and every 0700 folder: the
+    ones the control plane or a memory restore makes 0700 too), `~/.bashrc` and the other start-up files, a link
+    that leads out of the home, another user's home. The agent can close its home or `.hermes` again; every write
+    in it then asks, until the next start.
   - It refuses to start (exit 78) when the home is a link, is not a directory, is owned by anyone else, or is
     reached through a directory that someone other than root could change. Every directory from `/` down is
     opened from the one above without following a link, and the home is checked and changed through one
@@ -571,8 +590,8 @@ approvald's exact argv and environment, readiness and a stale endpoint, each fai
 window with a clock the test steps), the stop order with deaf children, and the settings. The B1 tests hold the
 names-only environment, the exit code, the exit on each signal (with a child that flushes and with one that
 ignores the signal), the refusals, the home (`test_home.py`, with the user faked as this uid and a home in the test's folder; the
-hand-over of a root-owned home is called directly with `os.fchown` recorded and its `os.fchmod` to 0700 real), and that the source has no
-listener. `test_telegram_patch.py` holds the build step (it exists, root's, before anything drops to `hermes`, its failure fails the build) and runs the script on the Hermes excerpts in `install/tests/fixtures/` for each word, `upstream-fixed` (v0.23.1) included. `test_entrypoint.py` holds the ENTRYPOINT to an absolute interpreter with `-I`, and runs the supervisor with `-I` beside a planted module that it must not import. The home tests point the supervisor's `WALK_ROOT` (where the check of the directories above the home
+hand-over of a root-owned home and its opening to approvald's group are called directly with `os.fchown` recorded and their `os.fchmod` real), and that the source has no
+listener. `test_telegram_patch.py` holds the build step (it exists, root's, before anything drops to `hermes`, its failure fails the build) and runs the script on the Hermes excerpts in `install/tests/fixtures/` for each word, `upstream-fixed` (v0.23.1) included. `test_home_mode_patch.py` holds the home mode patch's build step and runs it on `secure_parent_dir` as v2026.9.24 has it. `test_entrypoint.py` holds the ENTRYPOINT to an absolute interpreter with `-I`, and runs the supervisor with `-I` beside a planted module that it must not import. The home tests point the supervisor's `WALK_ROOT` (where the check of the directories above the home
 starts; the literal `"/"` in the image, set by no env variable) at their own folder, so they pass wherever pytest's
 temp folder lives: CI's `/tmp` is 1777, which the walk from `/` refuses, and one test holds exactly that.
 `test_fly_proxy.py` runs the real `fly_proxy.py` as a subprocess (its socket on descriptor 3) in front of a fake of
@@ -585,7 +604,7 @@ supervisor, the child killed while running and in HOLD, and every way out. Unix 
 100 bytes, so those tests make their folders under a short temp prefix, not pytest's `tmp_path`.
 
 `test_image_build.py` reads the Dockerfile as text: the steps in order (the record, the user, runuser and bash,
-both patches before the bytecode, the packages, Bun, Node before approval-md (Node's links guarded so a base's Node is
+the patches before the bytecode, the packages, Bun, Node before approval-md (Node's links guarded so a base's Node is
 kept, approval-md under `/opt/node` by its own npm, the wrapper naming `/opt/node/bin/node` with no `env`), the
 approvald user at uid 10001, the
 launcher, the capability check, the overlay and `OVERLAY_REF`, hygiene last, `STOPSIGNAL` and the unchanged
@@ -718,6 +737,12 @@ patches fitting and the shell_hooks patch's probe, better-sqlite3 compiling, app
   install and every `install_approval.ts --check` (build step 2 above).
 - `hygiene`: the build's last step again in the finished image, the same line
   (`image_hygiene.py check /opt/av-box/build/baseline.json --hermes-patched`; a test holds the two equal).
+- `agent_home`: `agent_home_check.py`, as root in one container, lays a box out with the image's own code (the
+  supervisor's home, Hermes's own set-up and credential save, the launcher's names) and puts calls to the real
+  `approval hook hermes` as `approvald`: two skill scripts, notes and a memory file are not `files.write.guarded`;
+  `~/.ssh`, `~/.bashrc` and another user's home still are; approvald's policy and log are refused outright; closing
+  the home or `.hermes` brings the guard back. approvald can list neither folder nor read `.env` or `auth.json`, and git run by approvald in the
+  agent's repository runs nothing that repository names. Each call's classes are printed.
 - **The start**, the supervisor's first real run, as the control plane would start a fresh box, with no capability
   added: the community pair set to test values of the right shape, `AV_SLEEP_MODE=1`,
   `AV_COMMUNITY_JOBS=daily_digest`, and an empty anonymous volume at `/home/hermes` that Docker does not fill
@@ -729,8 +754,8 @@ patches fitting and the shell_hooks patch's probe, better-sqlite3 compiling, app
   exactly the bytes the supervisor writes for those values), `start_pidfile` (`/run/av-supervisor.pid` is `root`'s
   and 0644, owner and mode in one read, and holds the pid of the one process whose `/proc/<pid>/cmdline` is the
   entry point, `/usr/bin/python3 -I /opt/av-box/supervisor.py`: found through `/proc`, not assumed to be 1, and
-  exactly one such process), `start_home` (`/home/hermes` is `hermes`'s and
-  0700, owner and mode in one read, and the supervisor's stderr has `home /home/hermes: handed over`: the
+  exactly one such process), `start_home` (`/home/hermes` is `hermes`'s, its group
+  approvald's, and 0710, all in one read, and the supervisor's stderr has `home /home/hermes: handed over`: the
   hand-over itself, not a directory the image already had),
   `start_agent_env_on_volume` (as the control plane's host exec becomes the agent, `HOME` is `/home/hermes`,
   `HERMES_HOME` is `/home/hermes/.hermes` and the home's mount point is `/home/hermes`, the volume: the pinned
@@ -768,7 +793,7 @@ on a bad call.
 The CI job above now builds this Dockerfile on the pinned base for linux/amd64 and runs `image_check.sh` on the
 result on every run, so two kinds of item are shown each time it is green.
 
-- **The build itself**: every build step's own check passes on the real base (both patches fitting and the
+- **The build itself**: every build step's own check passes on the real base (the patches fitting and the
   shell_hooks patch's probe, the strict bytecode pass, the distribution packages, Bun and
   `bun install --frozen-lockfile --production`, Node, approval-md's lock, integrity, `npm ci` and
   better-sqlite3's native build, approval-md's help naming every launcher flag, the `.dockerignore` allowlist as
@@ -779,9 +804,10 @@ result on every run, so two kinds of item are shown each time it is green.
   `hermes_cannot_write`, `bun_as_hermes`, `installer_import_as_hermes`, `hermes_not_managed`, `hygiene`; and the
   supervisor's first start on an empty volume, which reaches HOLD and goes no further: `start_hold`, `start_running`,
   `start_community_file`, `start_policy_file`, `start_pidfile` (in HOLD, where the go signal is read),
-  `start_home` (on Docker's empty volume, `hermes` 0700 after the
+  `start_home` (on Docker's empty volume, `hermes` and 0710 after the
   hand-over), `start_agent_env_on_volume`, `start_no_listener` (in HOLD, where only the supervisor runs),
   `start_stop` (a stop in HOLD, exit 130), `start_without_community`.
+  `agent_home` runs before that start, in a container of its own (what approvald makes of the agent's files).
 
 What it does not show still needs a real host (Fly): **the store's pin** (a bind mount as root with
 `CAP_SYS_ADMIN` on a provisioned store), **approvald's bind** of its socket and the hook against it, **the uid
@@ -820,7 +846,7 @@ Each item below says which of the two it is, or what is still open.
 - The allowlist as the real builder reads it (`!box-image/<file>` letting a file back in under a folder `*` left
   out): shown by the build, whose `COPY` of such a file fails otherwise.
 - The home on the real base: `getent passwd hermes` gives `/home/hermes` (`user_hermes`), and an empty volume
-  mounted there is `hermes`'s and 0700 after the first start (`start_home`). That a fresh Fly volume's top has
+  mounted there is `hermes`'s and 0710 after the first start (`start_home`). That a fresh Fly volume's top has
   the same shape as Docker's empty volume (root's 0755) is not shown; neither is a volume with contents (the
   CI volume is empty; the tests here hold that nothing inside is touched).
 - The job policy as root: `/opt/av-box/post-village-policy.json` root's, 0644, exactly the bytes the supervisor

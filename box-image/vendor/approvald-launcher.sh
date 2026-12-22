@@ -279,6 +279,12 @@ command -v approval >/dev/null 2>&1 || die "approval is not on PATH ($PATH)"
 
 export APPROVAL_DAEMON_ID="$APPROVAL_TENANT"
 export APPROVAL_HERMES_HOME=/home/hermes/.hermes
+# The agent's home, the folder that holds APPROVAL_HERMES_HOME (approval-md 0.4.12;
+# an older one ignores the name). The daemon runs as its own user with HOME at its
+# store, so without this every path in the agent's home is another user's home and
+# each write there asks. It names a place to judge paths by, and only where this user
+# can look the path up: HOME stays the store, and no setting is read from there.
+export APPROVAL_AGENT_HOME="${APPROVAL_HERMES_HOME%/.hermes}"
 
 # DATA-259: the EdgeOS relay's secret moves into an unexported variable before
 # any child starts, so only the relay (below) is ever handed it.
