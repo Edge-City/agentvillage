@@ -76,7 +76,7 @@ whatever the image put there):
 | Hermes | the base image | `HERMES_IMAGE_REPO` and `HERMES_IMAGE_DIGEST` (the image index that the release tag `v2026.9.24` named on Docker Hub when it was read, 3 Dec 2026; a tag can move, the digest cannot); passed as the build argument `HERMES_IMAGE`, with no default, which the build refuses unless it is exactly those two joined by `@` |
 | Two Hermes patches | the base's Hermes checkout (`/opt/hermes`), root's | the Telegram conflict patch (`patch_telegram_conflict.py`, build passes on `applied` or `upstream-fixed`) and the shell_hooks fail-closed patch (`vendor/hermes-shell-hooks-fail-closed.py`, sha256 pinned, build passes only on its `shell_hooks_patch applied` line) |
 | Bytecode | the same checkout and Hermes's venv | `compileall` at build, after both patches; `hermes` cannot write `__pycache__` there |
-| Bun | `/opt/av-box/bin/bun` | `BUN_VERSION`, `BUN_SHA256` (the x64 zip) |
+| Bun | `/opt/av-box/bin/bun`; linked as `/usr/local/bin/bun`, where the agent's own commands (`bun skills/...`) and the scheduled jobs' shims find it: the agent's terminal is a login shell, whose PATH is `/etc/profile`'s | `BUN_VERSION`, `BUN_SHA256` (the x64 zip) |
 | The overlay | `/opt/av-box/overlay`, read-only for `hermes`, with its `node_modules` from `bun.lock` | the commit being built, recorded in `/opt/av-box/OVERLAY_REF`; an image is built from a release tag |
 | Node | `/opt/node`; linked as `/usr/local/bin/node`, `npm`, `npx` only for a name the base does not have (a Node the base ships is never replaced or repointed) | `NODE_VERSION`, `NODE_SHA256` (the x64 tarball) |
 | approval-md | `/opt/node/lib/node_modules/approval-md` (where `npm install -g --prefix /opt/node` put it), its dependencies in its own `node_modules` from the lock, by `npm ci` with no install script; better-sqlite3 built by the build's own node-gyp call; CLI `/usr/local/bin/approval`, a root-owned wrapper that runs `/opt/node/bin/node` on the package's bin script by absolute path, whatever PATH says (and npm's link `/opt/node/bin/approval`, as before) | `APPROVAL_MD_VERSION`, `APPROVAL_MD_INTEGRITY` (the tarball's sha512), `APPROVAL_MD_LOCK_SHA256` (the lock's sha256; every package in the lock has a sha512) |
@@ -728,7 +728,8 @@ patches fitting and the shell_hooks patch's probe, better-sqlite3 compiling, app
 - `hermes_cannot_write`: as `hermes`, a new file fails in `/opt/av-box` (and its `bin`, `overlay` and
   `overlay/install`), `/opt/approvald` (and `bin`), `/opt/node` (and `bin`), `/opt/hermes` and the two patched
   files' folders, while one in its own home works (so the failures are the folders', not a broken `touch`).
-- `bun_as_hermes`: Bun runs as `hermes`. `installer_import_as_hermes`: the installer has no help and no dry run
+- `bun_as_hermes`: Bun runs as `hermes`. `bun_on_agent_path`: and by its bare name in a login shell with an empty
+  environment, the shell the agent's terminal is. `installer_import_as_hermes`: the installer has no help and no dry run
   (every run installs), so the cheapest run that changes nothing stands in: as `hermes`, from
   `/opt/av-box/overlay`, with no network, `bun --no-env-file install/config.ts`, a module of constants and imports
   only, which loads `yaml` from the build's `node_modules` and the overlay's own modules: the tree the control
@@ -796,7 +797,8 @@ result on every run, so two kinds of item are shown each time it is green.
 - **The checks it names**, in a container with no network: `pins`, `overlay_ref`, `overlay_installer`,
   `overlay_read_only`, `user_hermes`, `user_approvald` (uid 10001), `users_differ`, `bun_version`,
   `node_version`, `approval_version` (as `approvald`), `launcher`, `shell_hooks_patch`, `telegram_patch`,
-  `hermes_cannot_write`, `bun_as_hermes`, `installer_import_as_hermes`, `hermes_not_managed`, `hygiene`; and the
+  `hermes_cannot_write`, `bun_as_hermes`, `bun_on_agent_path`, `installer_import_as_hermes`, `hermes_not_managed`,
+  `hygiene`; and the
   supervisor's first start on an empty volume, which reaches HOLD and goes no further: `start_hold`, `start_running`,
   `start_community_file`, `start_policy_file`, `start_pidfile` (in HOLD, where the go signal is read),
   `start_home` (on Docker's empty volume, `hermes` 0700 after the

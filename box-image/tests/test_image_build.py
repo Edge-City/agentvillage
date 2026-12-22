@@ -402,6 +402,24 @@ def test_bun_is_where_the_control_plane_runs_it():
     assert "/opt/av-box/bin/bun" in readme and "/opt/av-box/overlay" in readme
 
 
+def test_bun_is_on_the_agents_own_path():
+    """The agent's terminal is a login shell: /etc/profile sets PATH, so only a name in /usr/local/bin is found."""
+    _, bun = the_run("bun-linux-x64.zip")
+    link = "ln -s /opt/av-box/bin/bun /usr/local/bin/bun;"
+    refused = "[ ! -e /usr/local/bin/bun ] && [ ! -L /usr/local/bin/bun ] || { echo bun_install=path-name-taken; exit 1; };"
+    by_name = "/usr/sbin/runuser -u hermes -- env -i HOME=/home/hermes /bin/bash -lc 'bun --version'"
+    assert bun.index(refused) < bun.index(link) < bun.index(by_name) < bun.index("echo bun_install=installed")
+    # The agent's instructions and the jobs' shims rely on it: by name, or at that path.
+    agents = (BOX.parent / "workspace" / "AGENTS.md").read_text()
+    assert "run `bun skills/agent-profile/scripts/profile.ts`" in agents
+    assert "`bun skills/index-network/scripts/welcome.ts`" in agents
+    shims = sorted((BOX.parent / "skills").glob("*/scripts/shims/*.sh"))
+    assert shims
+    for shim in shims:
+        if "BUN=" in shim.read_text():
+            assert '"/usr/local/bin/bun"' in shim.read_text(), shim.name
+
+
 def test_the_overlay_ref_is_required_and_written_from_the_argument():
     found = steps()
     arg = found.index(("ARG", "OVERLAY_REF"))
