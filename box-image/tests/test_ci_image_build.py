@@ -291,6 +291,7 @@ CHECKS = ["pins", "overlay_ref", "overlay_installer", "overlay_read_only", "user
           "hermes_not_managed", "hygiene",
           "start_hold", "start_running", "start_community_file", "start_policy_file", "start_pidfile", "start_home",
           "start_agent_env_on_volume", "start_no_listener", "start_stop", "start_without_community"]
+CHECKS.insert(CHECKS.index("start_hold"), "agent_home")
 
 
 #: THE START's checks: all but the second start's, in the order they print.
@@ -686,6 +687,14 @@ def inside(user, workdir, rest):
     if (entry == "/usr/bin/python3" and user == "0:0" and rest == ["-I", "/opt/av-box/build/image_hygiene.py",
             "check", "/opt/av-box/build/baseline.json", "--hermes-patched"]):
         out("image_hygiene=dirty\n" if "hygiene" in faults else "image_hygiene=clean\n", 1 if "hygiene" in faults else 0)
+    if entry == "/usr/bin/python3" and user == "0:0" and rest == ["-I", "-"]:
+        if sys.stdin.read() != open(os.environ["FAKE_AGENT_HOME_PY"]).read():
+            fail(1, "fake docker: another program than agent_home_check.py")
+        if "agent_home_stops" in faults:
+            fail(1, "approval init failed (1)")
+        bad = "agent_home" in faults
+        out("plain a note: files.write\n" + ("wrong plain a note: files.write.guarded\nagent_home=FAILED\n" if bad
+                                              else "agent_home=ok\n"), 1 if bad else 0)
     fail(127, "fake docker: no such command in the image: %r" % ([entry] + rest))
 
 
@@ -693,7 +702,7 @@ def run(argv):
     opts, env, flags, i = {}, {}, set(), 0
     while argv[i].startswith("-"):
         option = argv[i]
-        if option in ("--rm", "-d"):
+        if option in ("--rm", "-d", "-i"):
             flags.add(option)
             i += 1
             continue
@@ -804,8 +813,10 @@ def main():
             if want.get(rest[4]) == rest[5] and broken.get(rest[4]) not in faults:
                 out("ok\n")
             out("mode 664, not 644\n")
-        if rest == ["/usr/bin/stat", "-c", "%U %a", "/home/hermes"]:
-            out("%s %s\n" % ("root" if "home_owner" in faults else "hermes", "755" if "home_mode" in faults else "700"))
+        if rest == ["/usr/bin/stat", "-c", "%U %G %a", "/home/hermes"]:
+            out("%s %s %s\n" % ("root" if "home_owner" in faults else "hermes",
+                                "hermes" if "home_group" in faults else "approvald",
+                                "755" if "home_mode" in faults else "700" if "home_group" in faults else "710"))
         if rest[:8] == ["runuser", "-u", "hermes", "--", "bash", "--noprofile", "--norc", "-c"] and len(rest) == 9:
             assert rest[8] == 'printf "%s\\n%s\\n%s\\n" "$HOME" "$HERMES_HOME" "$(stat -c %m "$HOME")"', rest
             home = "/opt/data" if "passwd_home" in faults else "/home/hermes"
@@ -862,6 +873,7 @@ def fake(tmp_path):
         "FAKE_SHELL_HOOKS_MARKER": shell_hooks.MARKER,
         "FAKE_TELEGRAM_MARKER": telegram.PATCH_MARKER,
         "FAKE_LISTEN_PY": LISTEN_PY,
+        "FAKE_AGENT_HOME_PY": str(BOX / "agent_home_check.py"),
         "FAKE_COMMUNITY_JSON": supervisor.write_community(
             {"AV_COMMUNITY_AUDIENCE_ID": "agentvillage/imagecheck", "AV_COMMUNITY_SHARE_LABEL": "Image check"},
             tmp_path / "community.json").rstrip("\n"),
@@ -947,6 +959,8 @@ FAULTS = [
     ("etc_hermes", {"hermes_not_managed"}),  # the base's /etc/hermes left in the image
     ("managed_dir", {"hermes_not_managed"}),  # no /etc/hermes, but Hermes still answers a managed scope
     ("hygiene", {"hygiene"}),
+    ("agent_home", {"agent_home"}),  # approvald still guards one of the agent's own files
+    ("agent_home_stops", {"agent_home"}),  # the program ends before it answers
     ("hold_word", {"start_hold"}),  # up, but never the HOLD line: the wait runs out (30 s)
     # Says HOLD, then is gone: not running, and every docker exec into it and its stop's exit code go with it.
     ("hold_then_exit", set(START_CHECKS) - {"start_hold"}),
@@ -959,6 +973,7 @@ FAULTS = [
     ("pidfile_two", {"start_pidfile"}),  # two processes run the entry point: which one is meant cannot be told
     ("home_owner", {"start_home"}),  # the hand-over did not happen: root's
     ("home_mode", {"start_home"}),  # handed over with its mode kept: 0755
+    ("home_group", {"start_home"}),  # handed over and closed, but approvald cannot pass through
     ("home_kept", {"start_home"}),  # right owner and mode, but no hand-over said: not the path this check names
     ("hermes_home", {"start_agent_env_on_volume"}),  # the pinned base's own ENV, were it left
     ("passwd_home", {"start_agent_env_on_volume"}),
@@ -1018,7 +1033,8 @@ def test_the_home_line_is_the_supervisors():
     text = (BOX / "supervisor.py").read_text()
     assert 'print(f"[supervisor] {message}", file=sys.stderr, flush=True)' in text
     assert 'log(f"home {user.pw_dir}: {home_state}")' in text and 'return "made" if made else "handed over"' in text
-    assert supervisor.HOME_MODE == 0o700 and oct(supervisor.HOME_MODE)[2:] == "700"
+    assert oct(supervisor.HOME_MODE | supervisor.HOME_SEARCH)[2:] == "710"
+    assert "want 'hermes approvald 710'" in CHECK.read_text()
 
 
 def test_every_check_prints_exactly_one_line_even_when_the_start_cannot_run(fake):

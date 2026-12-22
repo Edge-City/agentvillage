@@ -1467,7 +1467,7 @@ def _installed(trees, tmp_path, hardened=True):
 
 
 #: What the supervisor sets in the gateway's environment as constants (box-image/supervisor.py).
-SUPERVISOR_SETS = {"HERMES_GATEWAY_EXTERNAL_SUPERVISOR": "1"}
+SUPERVISOR_SETS = {"HERMES_GATEWAY_EXTERNAL_SUPERVISOR": "1", "HERMES_HOME_MODE": "0701"}
 
 
 # ---- the backstop's own recheck after a forced pass (plugins/av-approval), on a real runtime -------------------------

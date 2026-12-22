@@ -42,7 +42,9 @@ It owns two children, started in this order: approvald (the approval daemon's la
     graces plus 2 s must fit in the host's stop timeout (AV_BOX_STOP_TIMEOUT_S, default 30 s), or it refuses (78).
   - Before the one-time checks pass, the home: the user's passwd home (/home/hermes in the image), never the host
     env's HOME, made sure to be a real directory the user owns (ensure_home): the control plane mounts the box's
-    volume directly on it, so a fresh one is root's. A link, not a directory or someone else's: exit 78.
+    volume directly on it, so a fresh one is root's. A link, not a directory or someone else's: exit 78. Then
+    approvald's group gets search (x) on that one directory, nothing more (open_home): it judges the paths the agent
+    writes to, and one it cannot look up it treats as another user's home.
   - The community record (AV_COMMUNITY_AUDIENCE_ID and AV_COMMUNITY_SHARE_LABEL from the host env, never passed on)
     goes to a root-owned file the plugins read and the agent cannot write (write_community). Without both: 78.
   - The community's job list (AV_COMMUNITY_JOBS from the host env, never passed on) goes to a root-owned policy
@@ -170,9 +172,17 @@ HERMES_DIR = ".hermes"
 #: gateway/restart.py): the gateway runs under this supervisor from its first line, so its home is the HERMES_HOME
 #: given here and never one a profile pointer file in the home names. The gate hardening patch refuses the name from
 #: every env file and config value.
-GATEWAY_CONSTANTS = {"HERMES_GATEWAY_EXTERNAL_SUPERVISOR": "1"}
+#: HERMES_HOME_MODE=0701 (Hermes v2026.9.24, hermes_constants.py apply_secure_dir_policy): the mode Hermes gives its
+#: home and the folders it keeps in it, "pass through, no listing" for others. Others are approvald only: the home
+#: above is closed to everyone but the agent and approvald's group (open_home). Unset, Hermes closes .hermes to 0700
+#: and approvald can look up nothing the agent writes there. The Dockerfile sets it for host execs too, and
+#: patch_home_mode.py makes Hermes's credential saves keep it.
+GATEWAY_CONSTANTS = {"HERMES_GATEWAY_EXTERNAL_SUPERVISOR": "1", "HERMES_HOME_MODE": "0701"}
 #: A home made or handed over here: useradd -m's on Debian trixie, the base's distribution (Railway's, by cp notes).
 HOME_MODE = 0o700
+#: What open_home adds to the home for approvald's group: search (x), so it can look up a path whose name it was
+#: given. No listing (r) and no write (w), and what it may do with what it finds is each file's own mode.
+HOME_SEARCH = 0o010
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 #: A file opened for a look (fstat) or a short read: no link followed, and a fifo the agent planted never blocks.
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -552,6 +562,49 @@ def ensure_home(home, uid, gid):
             os.close(top)
     finally:
         os.close(fd)
+
+
+def open_home(home, uid, gid):
+    """Let approvald look up paths in the agent's home: the home's group becomes approvald's (`gid`) and the group's
+    bits exactly HOME_SEARCH; the owner's and everyone else's bits stay. Only this one directory, reached and changed
+    as ensure_home does it (which ran just before). True when something changed.
+
+    approvald judges the paths the agent writes to (APPROVAL_AGENT_HOME, set by its launcher). On a home it cannot
+    pass through, every path is "another user's home" and every write there asks. Its own HOME and store are
+    elsewhere (approvald_env), and it reads no setting from this home. The agent is not in approvald's group, so it
+    can take this away (chmod, chgrp) and gains nothing by it: the writes ask again, until the next start."""
+    fd, name = _open_parent(home, "the home")
+    try:
+        top = _open_dir(name, fd, f"the home {home}")
+        try:
+            st = os.fstat(top)
+            if st.st_uid != uid:
+                raise ValueError(f"the home {home} is owned by uid {st.st_uid}, not the user's {uid}")
+            rest = stat.S_IMODE(st.st_mode) & 0o707
+            if st.st_gid == gid and stat.S_IMODE(st.st_mode) == rest | HOME_SEARCH:
+                return False
+            os.fchmod(top, rest)  # no group bits while the group changes
+            os.fchown(top, -1, gid)
+            os.fchmod(top, rest | HOME_SEARCH)
+            return True
+        finally:
+            os.close(top)
+    finally:
+        os.close(fd)
+
+
+def share_home(user):
+    """open_home for approvald's group. Never a refusal to start: without it approvald judges as it always did, and
+    every write in the home asks. A box with no approvald user is the ready check's to refuse, and to name."""
+    try:
+        group = approvald_entry().pw_gid
+    except ValueError:
+        return
+    try:
+        if open_home(user.pw_dir, user.pw_uid, group):
+            log(f"home {user.pw_dir}: search given to {APPROVALD_USER}'s group")
+    except (OSError, ValueError) as err:
+        log(f"home {user.pw_dir}: no search for {APPROVALD_USER}: {err}")
 
 
 def drop_to(user, who="Hermes"):
@@ -1402,6 +1455,7 @@ def supervise(events, argv):
             home_state = ensure_home(user.pw_dir, user.pw_uid, user.pw_gid)
             if home_state != "kept":
                 log(f"home {user.pw_dir}: {home_state}")
+            share_home(user)
     except (OSError, ValueError) as err:
         log(f"refused to start: {err}")
         return EX_CONFIG

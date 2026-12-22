@@ -1,7 +1,7 @@
 """`tool.call` `block_rule` / `block_class`: which approval rule refused a blocked call, ids only.
 
 The forms below are approval.md's own (approval-md `src/cli/hook.ts` and
-`src/core/policy-match.ts` at v0.4.8, unchanged at v0.4.9 and v0.4.10), with made-up
+`src/core/policy-match.ts` at v0.4.8, unchanged at v0.4.9, v0.4.10 and v0.4.12), with made-up
 commands. v0.4.10 adds no deny code and no deny site; the one new refusal it
 writes to a Hermes agent is a new detail under `hook-unclassified` (an
 environment assignment in front of a reader, `src/core/command-class.ts`
@@ -44,7 +44,7 @@ CLASS_PATTERN = re.compile(r"^(?:[a-z][a-z0-9_.-]{0,63}|hook-gate-refused:[a-z0-
 
 #: approval.md `HOOK_DENY_CODES` at v0.4.8 (22), `hook-deadline` from v0.4.9, and `hook-interrupted`
 #: (the hook's signal refusal) and v0.4.9's `hook-window-guarded-write`, both written outside that list.
-#: The same 23 list members and the same two outside it at v0.4.10.
+#: The same 23 list members and the same two outside it at v0.4.10 and v0.4.12.
 HOOK_CODES = (
     "hook-unclassified",
     "hook-class-human-only",
@@ -74,7 +74,7 @@ HOOK_CODES = (
 
 # ---------------------------------------------------------------------------
 # The gate's source, verbatim (approval-md, the public approval.md project, at tag v0.4.8; the same
-# bytes at v0.4.9 and v0.4.10, except `SRC_ASSIGNMENT`, which is new at v0.4.10). CI reads only this
+# bytes at v0.4.9, v0.4.10 and v0.4.12, except `SRC_ASSIGNMENT`, new at v0.4.10). CI reads only this
 # copy, never a gate checkout, so it cannot see a new gate's
 # wording by itself: `test_the_repos_gate_pins_are_versions_these_lines_were_checked_at` goes red when
 # a pin moves to a version not in `CHECKED_AT`, and stays red until these lines are re-checked against
@@ -85,7 +85,7 @@ HOOK_CODES = (
 #: AV_APPROVAL_MD_CORE_DIR tests below, run on a checkout at each tag). When a pin moves, re-check the
 #: refusal forms against that version's source (run this file with AV_APPROVAL_MD_CORE_DIR naming a
 #: checkout at the new tag, with its dependencies and bun), then add the version here.
-CHECKED_AT = ("0.4.8", "0.4.9", "0.4.10")
+CHECKED_AT = ("0.4.8", "0.4.9", "0.4.10", "0.4.12")
 
 #: src/cli/hook.ts, `deny()`: every Hermes refusal is `{action: "block", message: "<code>: <detail>"}`.
 SRC_DENY = 'streams.out(decision("deny", `${code}: ${detail}`, harness));'

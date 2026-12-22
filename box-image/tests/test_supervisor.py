@@ -171,13 +171,13 @@ def test_an_unset_name_is_not_invented(tmp_path):
 
 
 #: Set by the supervisor in the gateway's environment whatever the host env says (supervisor.GATEWAY_CONSTANTS).
-GATEWAY_CONSTANTS = {"HERMES_GATEWAY_EXTERNAL_SUPERVISOR": "1"}
+GATEWAY_CONSTANTS = {"HERMES_GATEWAY_EXTERNAL_SUPERVISOR": "1", "HERMES_HOME_MODE": "0701"}
 
 
 def test_the_gateway_is_marked_supervised_from_its_first_line_whatever_the_host_env_says(tmp_path):
     """The marker that makes Hermes keep the home the supervisor gives it (a profile pointer file in the home is not
     followed): a constant in the gateway's environment, never the host's value, never from the named list."""
-    for host in ({}, {"HERMES_GATEWAY_EXTERNAL_SUPERVISOR": "0"}):
+    for host in ({}, {"HERMES_GATEWAY_EXTERNAL_SUPERVISOR": "0", "HERMES_HOME_MODE": "0777"}):
         proc = run_supervisor(tmp_path, PRINT_ENV, host)
         out, err = proc.communicate(timeout=20)
         assert proc.returncode == 0, err
