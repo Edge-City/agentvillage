@@ -287,8 +287,8 @@ def test_no_event_value_is_written_into_a_shell_line():
 
 CHECKS = ["pins", "overlay_ref", "overlay_installer", "overlay_read_only", "user_hermes", "user_approvald",
           "users_differ", "bun_version", "node_version", "approval_version", "launcher", "shell_hooks_patch",
-          "telegram_patch", "hermes_cannot_write", "bun_as_hermes", "installer_import_as_hermes", "hermes_not_managed",
-          "hygiene",
+          "telegram_patch", "hermes_cannot_write", "bun_as_hermes", "bun_on_agent_path", "installer_import_as_hermes",
+          "hermes_not_managed", "hygiene",
           "start_hold", "start_running", "start_community_file", "start_policy_file", "start_pidfile", "start_home",
           "start_agent_env_on_volume", "start_no_listener", "start_stop", "start_without_community"]
 CHECKS.insert(CHECKS.index("start_hold"), "agent_home")
@@ -624,6 +624,10 @@ def inside(user, workdir, rest):
         if user == "hermes" and "bun_as_hermes" in faults:
             fail(126, "permission denied")
         out(("1.0.0" if user == "0:0" and "bun" in faults else pins["BUN_VERSION"]) + "\n")
+    if entry == "/usr/bin/env" and rest == ["-i", "HOME=/home/hermes", "/bin/bash", "-lc", "bun --version"]:
+        if user != "hermes" or "bun_not_on_path" in faults:
+            fail(127, "/bin/bash: line 1: bun: command not found")
+        out(pins["BUN_VERSION"] + "\n")
     if entry == "/opt/av-box/bin/bun" and rest == ["--no-env-file", "install/config.ts"]:
         if user == "hermes" and workdir == "/opt/av-box/overlay" and "installer" not in faults:
             sys.exit(0)
@@ -950,6 +954,7 @@ FAULTS = [
     ("patched_files", {"shell_hooks_patch", "telegram_patch", "hermes_cannot_write"}),
     ("writable", {"hermes_cannot_write"}),
     ("bun_as_hermes", {"bun_as_hermes"}),
+    ("bun_not_on_path", {"bun_on_agent_path"}),  # Bun is in the image, but the agent's shell does not find it by name
     ("installer", {"installer_import_as_hermes"}),
     ("etc_hermes", {"hermes_not_managed"}),  # the base's /etc/hermes left in the image
     ("managed_dir", {"hermes_not_managed"}),  # no /etc/hermes, but Hermes still answers a managed scope

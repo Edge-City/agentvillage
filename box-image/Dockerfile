@@ -194,6 +194,15 @@ RUN set -eu; \
     root="$(/opt/hermes/.venv/bin/python -I -c 'import os, hermes_cli; print(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))))')"; \
     /usr/bin/python3 -I /opt/av-box/build/patch_home_mode.py "$root/hermes_constants.py"
 
+# The relay freeze patch (box-image/patch_relay_freeze.py says why): a box the control plane suspended with its relay
+# web socket open drops that socket within a second of waking and dials again, instead of waiting 71 to 101 s for the
+# keepalive to find it dead. One file, gateway/relay/ws_transport.py, found as the steps above find the checkout; it
+# acts only while a relay socket is open. The build passes on `relay_freeze_patch=applied` alone.
+COPY --chown=root:root --chmod=0644 box-image/patch_relay_freeze.py /opt/av-box/build/patch_relay_freeze.py
+RUN set -eu; \
+    root="$(/opt/hermes/.venv/bin/python -I -c 'import os, hermes_cli; print(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))))')"; \
+    /usr/bin/python3 -I /opt/av-box/build/patch_relay_freeze.py "$root/gateway/relay/ws_transport.py"
+
 # Bytecode, after the patches, as root: /opt/hermes is root's, so hermes could never write __pycache__ there, and
 # uv installs no bytecode (on Railway a cold first start compiled ~2,000 modules and took over two minutes). Two
 # passes. The first is the control plane's, as lenient as its checkpoint build: the whole checkout and Hermes's
@@ -232,6 +241,11 @@ RUN set -eu; \
 # runs `/opt/av-box/bin/bun` from the read-only checkout below. The release's bun-linux-x64.zip from GitHub, the
 # URL the control plane's checkpoint build uses, refused unless its sha256 is BUN_SHA256 (nothing the server sends
 # is trusted for its own hash), unpacked by the root interpreter's zipfile (no unzip package). x86_64 only.
+# And linked at /usr/local/bin/bun, root's: the agent's own commands say `bun` (workspace/AGENTS.md: the first-message
+# gates and every skill script), and so do the scheduled jobs' shell shims, which look on PATH and at
+# /usr/local/bin/bun. The agent's terminal is a login shell, whose /etc/profile sets PATH to
+# /usr/local/bin:/usr/bin:/bin:..., so /opt/av-box/bin is never on it. The step ends by running `bun` by name in that
+# shell, as hermes. A base that already has a /usr/local/bin/bun is refused, never replaced.
 RUN set -eu; \
     /usr/bin/python3 -I /opt/av-box/build/check_pins.py /opt/av-box/pins.env >&2; \
     . /opt/av-box/pins.env; \
@@ -246,6 +260,10 @@ RUN set -eu; \
     rm -rf "$d"; \
     got="$(/opt/av-box/bin/bun --version)" || { echo bun_install=not-runnable; exit 1; }; \
     [ "$got" = "$BUN_VERSION" ] || { echo bun_install=version-mismatch; exit 1; }; \
+    [ ! -e /usr/local/bin/bun ] && [ ! -L /usr/local/bin/bun ] || { echo bun_install=path-name-taken; exit 1; }; \
+    ln -s /opt/av-box/bin/bun /usr/local/bin/bun; \
+    got="$(/usr/sbin/runuser -u hermes -- env -i HOME=/home/hermes /bin/bash -lc 'bun --version')" || { echo bun_install=not-on-agent-path; exit 1; }; \
+    [ "$got" = "$BUN_VERSION" ] || { echo bun_install=other-bun-on-agent-path; exit 1; }; \
     echo bun_install=installed
 
 # Node for approval-md, as the control plane's checkpoint build installs it (nodeInstallCmd): exactly NODE_VERSION

@@ -23,6 +23,7 @@ the overlay install, and no build job or installer reads this folder.
 | `patch_home_mode.py` | The home mode patch: a credential save keeps the mode `HERMES_HOME_MODE` gives the Hermes home. Applied to the base's Hermes by the build, as root (Home, below). |
 | `agent_home_check.py` | What approvald makes of the agent's own files, checked in the finished image by `image_check.sh`. Not in the image. |
 | `patch_gate_harden.py` | The gate hardening patch, behind `AV_GATE_HARDEN`, applied to the base's Hermes by the build, as root, sha256 pinned (below). |
+| `patch_relay_freeze.py` | The relay freeze patch (a suspended box dials the relay again at once on waking), applied to the base's Hermes by the build, as root (below). |
 
 ## The image
 
@@ -78,7 +79,7 @@ whatever the image put there):
 | Two Hermes patches | the base's Hermes checkout (`/opt/hermes`), root's | the Telegram conflict patch (`patch_telegram_conflict.py`, build passes on `applied` or `upstream-fixed`) and the shell_hooks fail-closed patch (`vendor/hermes-shell-hooks-fail-closed.py`, sha256 pinned, build passes only on its `shell_hooks_patch applied` line) |
 | The home mode patch | `hermes_constants.py` in the same checkout | `patch_home_mode.py`, build passes only on `home_mode_patch=applied` |
 | Bytecode | the same checkout and Hermes's venv | `compileall` at build, after both patches; `hermes` cannot write `__pycache__` there |
-| Bun | `/opt/av-box/bin/bun` | `BUN_VERSION`, `BUN_SHA256` (the x64 zip) |
+| Bun | `/opt/av-box/bin/bun`; linked as `/usr/local/bin/bun`, where the agent's own commands (`bun skills/...`) and the scheduled jobs' shims find it: the agent's terminal is a login shell, whose PATH is `/etc/profile`'s | `BUN_VERSION`, `BUN_SHA256` (the x64 zip) |
 | The overlay | `/opt/av-box/overlay`, read-only for `hermes`, with its `node_modules` from `bun.lock` | the commit being built, recorded in `/opt/av-box/OVERLAY_REF`; an image is built from a release tag |
 | Node | `/opt/node`; linked as `/usr/local/bin/node`, `npm`, `npx` only for a name the base does not have (a Node the base ships is never replaced or repointed) | `NODE_VERSION`, `NODE_SHA256` (the x64 tarball) |
 | approval-md | `/opt/node/lib/node_modules/approval-md` (where `npm install -g --prefix /opt/node` put it), its dependencies in its own `node_modules` from the lock, by `npm ci` with no install script; better-sqlite3 built by the build's own node-gyp call; CLI `/usr/local/bin/approval`, a root-owned wrapper that runs `/opt/node/bin/node` on the package's bin script by absolute path, whatever PATH says (and npm's link `/opt/node/bin/approval`, as before) | `APPROVAL_MD_VERSION`, `APPROVAL_MD_INTEGRITY` (the tarball's sha512), `APPROVAL_MD_LOCK_SHA256` (the lock's sha256; every package in the lock has a sha512) |
@@ -133,7 +134,7 @@ build on anything unexpected. In order:
 4. `exec_programs`: `/usr/sbin/runuser`, `/bin/bash` (the control plane's host exec runs `runuser -u hermes --
    bash`) and `/bin/sh` (approvald's loop) are on the base, and each resolved file and every folder above it is
    root's and not writable by group or other.
-5. `telegram_conflict_patch`, then `shell_hooks_patch`, then `gate_harden_patch`, all as root, against the checkout
+5. `telegram_conflict_patch`, then `shell_hooks_patch`, then `gate_harden_patch`, then `relay_freeze_patch`, all as root, against the checkout
    Hermes's own Python finds (the folder above `hermes_cli`).
 6. `hermes_bytecode`: a lenient pass over the whole checkout and venv (as the control plane's checkpoint build,
    which ignores files that do not compile, such as test fixtures), then a strict pass: Hermes's `agent`,
@@ -575,6 +576,25 @@ doubled anchor, a base already patched, a foreign patch, a missing file, a faile
 not see the promised behaviour fails it. `box-image/tests/test_gate_harden_patch.py` holds the rest (its Hermes-backed
 half needs the pinned checkout).
 
+## The relay freeze patch (build step)
+
+**The fault.** The control plane suspends a quiet box from outside, with its relay web socket open, and the relay drops
+that socket while the box is frozen. Nothing tells the box. Resumed, Hermes keeps the dead socket until its keepalive
+gives up: what was left of the 30 s ping interval, the 60 s pong timeout, the web socket library's 10 s close timeout and
+the 1 s reconnect backoff, so 71 to 101 s. The message that woke the box waits all that time. Hermes's own self-sleep
+closes the socket first and has no such wait, but it arms only with `GATEWAY_RELAY_WAKE_URL` set.
+
+**The patch.** While a relay socket is open, one task reads the wall clock and the monotonic clock once a second. A
+suspend stops the second and not the first, so when they part by over 2 s the box was frozen: the task aborts the socket,
+and Hermes's own reconnect supervisor dials after its usual 1 s. So the box dials about 2 s after waking. A stalled
+gateway moves both clocks alike and is never taken for a freeze; the wall clock set forward by over 2 s on an awake box
+costs one reconnect. No switch: a box with no relay never runs it.
+
+`patch_relay_freeze.py` edits one file, `gateway/relay/ws_transport.py` (two anchors, owner and mode kept). **The build
+passes only on `relay_freeze_patch=applied`**: a moved or doubled anchor, a base already patched, a foreign patch, a
+missing file, or a failed compile or write fails it. It is in the image only, so a box gets it when it is created from, or
+rolled to, an image built with it. `box-image/tests/test_relay_freeze_patch.py` holds it.
+
 ## Tests
 
 ```
@@ -727,7 +747,8 @@ patches fitting and the shell_hooks patch's probe, better-sqlite3 compiling, app
 - `hermes_cannot_write`: as `hermes`, a new file fails in `/opt/av-box` (and its `bin`, `overlay` and
   `overlay/install`), `/opt/approvald` (and `bin`), `/opt/node` (and `bin`), `/opt/hermes` and the two patched
   files' folders, while one in its own home works (so the failures are the folders', not a broken `touch`).
-- `bun_as_hermes`: Bun runs as `hermes`. `installer_import_as_hermes`: the installer has no help and no dry run
+- `bun_as_hermes`: Bun runs as `hermes`. `bun_on_agent_path`: and by its bare name in a login shell with an empty
+  environment, the shell the agent's terminal is. `installer_import_as_hermes`: the installer has no help and no dry run
   (every run installs), so the cheapest run that changes nothing stands in: as `hermes`, from
   `/opt/av-box/overlay`, with no network, `bun --no-env-file install/config.ts`, a module of constants and imports
   only, which loads `yaml` from the build's `node_modules` and the overlay's own modules: the tree the control
@@ -801,7 +822,8 @@ result on every run, so two kinds of item are shown each time it is green.
 - **The checks it names**, in a container with no network: `pins`, `overlay_ref`, `overlay_installer`,
   `overlay_read_only`, `user_hermes`, `user_approvald` (uid 10001), `users_differ`, `bun_version`,
   `node_version`, `approval_version` (as `approvald`), `launcher`, `shell_hooks_patch`, `telegram_patch`,
-  `hermes_cannot_write`, `bun_as_hermes`, `installer_import_as_hermes`, `hermes_not_managed`, `hygiene`; and the
+  `hermes_cannot_write`, `bun_as_hermes`, `bun_on_agent_path`, `installer_import_as_hermes`, `hermes_not_managed`,
+  `hygiene`; and the
   supervisor's first start on an empty volume, which reaches HOLD and goes no further: `start_hold`, `start_running`,
   `start_community_file`, `start_policy_file`, `start_pidfile` (in HOLD, where the go signal is read),
   `start_home` (on Docker's empty volume, `hermes` and 0710 after the

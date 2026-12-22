@@ -31,6 +31,7 @@
 !box-image/patch_telegram_conflict.py
 !box-image/patch_gate_harden.py
 !box-image/patch_home_mode.py
+!box-image/patch_relay_freeze.py
 !box-image/vendor/hermes-shell-hooks-fail-closed.py
 !box-image/vendor/approvald-launcher.sh
 !box-image/approval-md/package-lock.json
