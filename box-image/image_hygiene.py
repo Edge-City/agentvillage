@@ -32,7 +32,7 @@ stderr line per finding (`dirty <kind> <path>`), exit 1:
   owner, writable, setid-installed, dangling-link
                 in every tree this build installs (/opt/av-box, /opt/approvald, /opt/node with approval-md in
                 it, the /usr/local/bin/approval wrapper, the patched Hermes files) and in whatever is at
-                /usr/local/bin/node, npm and npx (the build's link or the base's own; absent is fine): not root's,
+                /usr/local/bin/node, npm, npx and bun (the build's link or the base's own; absent is fine): not root's,
                 writable by group or other, setuid or setgid, or a link that leads nowhere; and in every folder
                 above each one, and above each fully resolved target: not root's or writable by group or other.
                 A link is judged by what it points at, and its own owner too.
@@ -61,10 +61,10 @@ TOKEN_TREES = ["/opt/av-box", "/opt/approvald"]
 #: approval-md is installed under /opt/node; /usr/local/bin/approval is the wrapper the build writes (required).
 INSTALLED_TREES = ["/opt/av-box", "/opt/approvald", "/opt/node"]
 INSTALLED_PATHS = ["/usr/local/bin/approval"]
-#: Whatever is at these names, linked by this build into /opt/node or kept from the base: present, judged with every
-#: link resolved (the entry, its fully resolved target and every folder on the way to it); absent, fine. A Node any
-#: user's PATH can reach is held to the installed trees' rule whoever put it there.
-RESOLVED_PATHS = ["/usr/local/bin/node", "/usr/local/bin/npm", "/usr/local/bin/npx"]
+#: Whatever is at these names, linked by this build into /opt/node or /opt/av-box/bin, or kept from the base: present,
+#: judged with every link resolved (the entry, its fully resolved target and every folder on the way to it); absent,
+#: fine. A Node or Bun any user's PATH can reach is held to the installed trees' rule whoever put it there.
+RESOLVED_PATHS = ["/usr/local/bin/node", "/usr/local/bin/npm", "/usr/local/bin/npx", "/usr/local/bin/bun"]
 SUDOERS = ["/etc/sudoers", "/etc/sudoers.d"]
 USERS = ("hermes", "approvald")
 PRIVILEGED_GROUPS = {"root", "sudo", "wheel", "adm", "disk", "shadow", "staff", "docker", "lxd", "kvm"}

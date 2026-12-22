@@ -384,6 +384,16 @@ else
   failed bun_as_hermes "bun --version as hermes gave '${got:-}': $(err_tail)"
 fi
 
+# The agent's own commands say `bun`, not its path (workspace/AGENTS.md's first-message gates, every skill script): run
+# it by name in the shell the agent's terminal is, a login shell as hermes, whose /etc/profile sets PATH. From an empty
+# environment, so a PATH the image or this container carries cannot stand in for it.
+if got=$(as_user hermes /usr/bin/env -i HOME=/home/hermes /bin/bash -lc 'bun --version' 2>"$work/err") \
+  && [ "$got" = "$(pin BUN_VERSION)" ]; then
+  ok bun_on_agent_path
+else
+  failed bun_on_agent_path "bun by name in a login shell as hermes gave '${got:-}': $(err_tail)"
+fi
+
 # The installer has no help and no dry run: every run of install/install.ts installs. The cheapest run that
 # changes nothing: Bun, as hermes, from the read-only checkout, with no network, runs install/config.ts as an entry
 # (constants and imports only: node:*, ./paths, ./sleep_switch, ../skills/.../community and the npm package yaml
