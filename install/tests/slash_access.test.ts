@@ -284,5 +284,5 @@ test("rc44: /village is a resident command, and av-display registers it", () => 
   const plugin = readFileSync(join(import.meta.dir, "..", "..", "plugins", "av-display", "__init__.py"), "utf8");
   expect(plugin).toContain('VILLAGE_COMMAND = "village"');
   // The description names the box's community (the name the installer recorded, else today's "What Agent Village can do").
-  expect(plugin).toContain("register_command(VILLAGE_COMMAND, village_command, description=village_description(community_name()))");
+  expect(plugin).toContain("register_command(VILLAGE_COMMAND, village_command, description=village_description(community_name(), japanese=in_japanese()))");
 });
