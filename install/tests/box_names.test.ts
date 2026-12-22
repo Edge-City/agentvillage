@@ -260,8 +260,9 @@ async function expectNamed(home: string, community: string, agent: string, flags
   const text = await welcomeOf(home);
   expect(text).toContain(`Welcome to ${community} ☀️`);
   expect(text).toContain(`I'm ${agent}, your personal agent in ${community}.`);
-  expect(text).toContain(`Explore the ${community} app: `);
-  if (community !== DEFAULT_COMMUNITY_NAME) expect(text).not.toContain("Agent Village");
+  // These boxes are told no app address (AV_APP_URL): only the default community's welcome links to Edge City's app.
+  expect(text.includes(`Explore the ${community} app: https://agents.edgecity.live/`)).toBe(community === DEFAULT_COMMUNITY_NAME);
+  if (community !== DEFAULT_COMMUNITY_NAME) expect(text).not.toMatch(/Agent Village|agents\.edgecity\.live|Explore/);
   expect(text).toContain(SKYLIGHT);
   expect(promptText({ status: "missing", profile: null, dropped: [] }, defaultAgentName(home)).split("\n")[0]).toBe(
     `Your name is ${agent}. The resident has not given you another name.`,
@@ -365,7 +366,7 @@ test("features off: no Skylight line in the welcome, no Mosaic line in AGENTS.md
     const text = await welcomeOf(home);
     expect(text).not.toContain("Skylight");
     const on = welcomeText(flags.length ? AGENT : "Edge", { kind: "unreachable", reason: "no_key" }, "https://agents.edgecity.live/intents-v2", false, true,
-      { community: flags.length ? COMMUNITY : "Agent Village", featuresOff: false, ...(flags.length ? { noRolodex: true } : {}) });
+      { community: flags.length ? COMMUNITY : "Agent Village", featuresOff: false, ...(flags.length ? { noRolodex: true, noApp: true } : {}) });
     expect(text).toBe(on.replace(`\n${SKYLIGHT}`, ""));
   }
   // A configured EdgeOS key wins: the features are on.

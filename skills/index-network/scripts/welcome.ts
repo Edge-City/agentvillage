@@ -1131,7 +1131,8 @@ export function welcomeName(home: string): string {
  * Where the box lives, for the welcome: its community's name (`--community-name` at install, else "Agent Village"),
  * whether its community has no EdgeOS features (`AV_COMMUNITY_FEATURES_OFF=1` with no EdgeOS key: no Skylight
  * line), whether the install left the Rolodex and Gold Stars out (box-community.ts skillsLeftOut: neither line), and
- * whether the box was staged without Telegram (`--no-telegram` at install, box-community.ts
+ * whether the box has no app address of its own (`noApp`: a community of its own whose links would open Edge City's app,
+ * `AV_APP_URL` unset: no link to it), and whether the box was staged without Telegram (`--no-telegram` at install, box-community.ts
  * stagedWithoutTelegram: no Telegram voice-note line; absent, today's words). All from box-community.ts; never from this run's arguments or
  * environment names of their own. `language`: the language of the welcome's fixed words, only when it is not English
  * (agent-profile's fixedWordsLanguage).
@@ -1141,6 +1142,7 @@ export interface Place {
   featuresOff: boolean;
   noTelegram?: boolean;
   noRolodex?: boolean;
+  noApp?: boolean;
   language?: "ja";
 }
 export const TODAYS_PLACE: Place = { community: DEFAULT_COMMUNITY_NAME, featuresOff: false };
@@ -1148,11 +1150,15 @@ export const TODAYS_PLACE: Place = { community: DEFAULT_COMMUNITY_NAME, features
 /** The welcome's one sentence that names Telegram, left out whole on a box that offers no Telegram. */
 export const TELEGRAM_VOICE_NOTES = "You can also send me Telegram voice notes.";
 
+/** Edge City's app. In two parts, so that the installer's address render (install/app_url.ts) never rewrites it. */
+const EDGE_CITY_APP_HOST = ["agents", "edgecity.live"].join(".");
+
 export function welcomePlace(home: string): Place {
   const place: Place = { community: communityName(home), featuresOff: communityFeaturesOff(home) };
   if (stagedWithoutTelegram(home)) place.noTelegram = true;
   const leftOut = skillsLeftOut(home);
   if (leftOut.has("rolodex") && leftOut.has("gold-stars")) place.noRolodex = true;
+  if (place.community !== DEFAULT_COMMUNITY_NAME && new URL(intentsPageUrl(home)).host === EDGE_CITY_APP_HOST) place.noApp = true;
   const language = fixedWordsLanguage(home);
   if (language) place.language = language;
   return place;
@@ -1167,6 +1173,7 @@ const ENGLISH_WORDS: WelcomeWords = {
     "• Help me follow up with someone I met.",
     "• Help me find people for what I want to do now.",
   ],
+  asksWithoutPeople: ["What can you ask me?", "• Help me with what matters to me now."],
   voiceNotes: TELEGRAM_VOICE_NOTES,
   onboarding: "To complete your onboarding",
   explore: (community, url) => `Explore the ${community} app: ${url}`,
@@ -1246,17 +1253,21 @@ function composeWelcome(
 ): string {
   const words = place.language === "ja" ? JAPANESE_WORDS : ENGLISH_WORDS;
   // A box that offers no Telegram: no voice-note line (the last of the block, so nothing else moves).
-  const questions = [...words.asks, ...(place.noTelegram === true ? [] : [words.voiceNotes])].join("\n");
+  // Neither Index nor a directory: no one to find or follow up with, so the one thing such an agent can do.
+  const asks = withoutIndex && place.noRolodex === true ? words.asksWithoutPeople : words.asks;
+  const questions = [...asks, ...(place.noTelegram === true ? [] : [words.voiceNotes])].join("\n");
   const appHomeUrl = new URL("/", intentsUrl).href;
   // Rolodex, gold stars and Skylight stand on one directory: a box that does without it has none of the three. A
   // community with no EdgeOS features: no Skylight line (the last item, so the numbering stands).
   const steps = place.noRolodex === true ? [] : [...words.steps, ...(place.featuresOff ? [] : [words.skylight])];
   const onboarding = [
     words.onboarding,
-    words.explore(place.community, appHomeUrl),
-    ...(steps.length ? ["", ...steps] : []),
-  ].join("\n");
-  const parts = [words.title(place.community), words.intro(name, place.community), questions, onboarding];
+    ...(place.noApp === true ? [] : [words.explore(place.community, appHomeUrl), ...(steps.length ? [""] : [])]),
+    ...steps,
+  ];
+  const parts = [words.title(place.community), words.intro(name, place.community), questions];
+  // Nothing under the heading: no heading.
+  if (onboarding.length > 1) parts.push(onboarding.join("\n"));
   const list = listed.map((t) => `- ${t}`);
   const n = listed.length;
   if (withoutIndex) {

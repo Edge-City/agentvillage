@@ -380,7 +380,9 @@ or skill the resident added stays), `AGENTS.md`, `SOUL.md` and the Index skill's
 files leave out the words about it, and `av-events/install-status.json` records
 the list as `skills_left_out`, which the welcome and `/village` read. A setting
 that arrives later brings its skill back at the next install. The default
-community's boxes are never asked.
+community's boxes are never asked. Neither the welcome nor `/village` links a
+community of its own to Edge City's app: with `AV_APP_URL` unset those lines are
+left out.
 
 Send any message in your chat to bring AgentVillage online. The profile and first signal are filled outside chat.
 

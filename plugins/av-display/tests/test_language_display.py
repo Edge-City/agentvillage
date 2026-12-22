@@ -61,7 +61,7 @@ def test_each_box_leaves_out_the_same_lines_in_both_languages(plugin, todays_box
             reply = plugin.village_command().split("\n")
             assert english[0] == "海辺工業大学, from here:" and reply[0] == "海辺工業大学でできること:"
             assert [japanese[line] for line in reply[1:]] == [place[line] for line in english[1:]]
-            assert len(reply) == 9 - 3 * features_off
+            assert len(reply) == 8 - 3 * features_off  # no line for Edge City's app
             assert ("t.me" in "\n".join(reply)) is telegram
 
 

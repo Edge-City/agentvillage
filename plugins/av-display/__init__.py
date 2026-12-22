@@ -101,7 +101,8 @@ plugin extends them once, at ``register()``:
   ``_core.telegram_offered``). A box with both, or any failure to read either,
   gets ``VILLAGE_TEXT`` as it is. On a box of a community of its own whose install left shared skills out (av-events
   ``_box_names.skills_left_out``) the reply leaves out Rolodex, Gold Stars and Decisions as well when they are not
-  there, and one line is added: the Context page. A resident whose language is Japanese (av-events
+  there, and one line is added: the Context page. A community of its own with no app address (``AV_APP_URL`` unset at
+  install) is given no line that links to Edge City's app. A resident whose language is Japanese (av-events
   ``_language.fixed_words_language``) gets the same lines in Japanese.
 
 * The first-contact note points at ``/village``, not ``/help`` (rc44). On the
@@ -415,7 +416,8 @@ def village_text(
     community features are off has no Intents, Ask the village or Calendar line; a box with no Telegram has the
     Approvals line without the approval bot and its link. `left_out`: the shared skills the install left out for a
     community of its own (skills_left_out): no line for one of them; without EdgeOS (`edgeos`), no Decisions line unless
-    the box can vote (`votes`), and the Context page's line, the one line ever added. With `japanese`, the same lines in Japanese (_VILLAGE_LINES_JA)."""
+    the box can vote (`votes`), and the Context page's line, the one line ever added. A community of its own is never
+    given a line that links to Edge City's app. With `japanese`, the same lines in Japanese (_VILLAGE_LINES_JA)."""
     lines = []
     without_edgeos = "edgeos" in left_out
     for line in _VILLAGE_LINES:
@@ -426,11 +428,16 @@ def village_text(
         if line == _APPROVALS_LINE and without_edgeos:
             lines.append(_CONTEXT_LINE)
         lines.append(_APPROVALS_LINE_NO_TELEGRAM if line == _APPROVALS_LINE and not telegram else line)
+    if community != DEFAULT_COMMUNITY_NAME:
+        # No app address of its own (`AV_APP_URL` unset at install): no link to Edge City's app.
+        lines = [line for line in lines if EDGE_CITY_APP_HOST not in line]
     if japanese:
         return "\n".join([f"{community}でできること:", *(_VILLAGE_LINES_JA[line] for line in lines)])
     return "\n".join([f"{community}, from here:", *lines])
 
 
+#: Edge City's app. In two parts, so that the installer's address render (install/app_url.ts) never rewrites it.
+EDGE_CITY_APP_HOST = ".".join(("agents", "edgecity.live"))
 _INTENTS_LINE = "\u2022 Intents: tell me what you want to do or who you want to meet; I find matches and introduce you."
 _ASK_THE_VILLAGE_LINE = "\u2022 Ask the village: ask what people in the group have said about a topic."
 _CALENDAR_LINE = "\u2022 Calendar: what's on, and your RSVPs."

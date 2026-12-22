@@ -47,20 +47,56 @@ test("English, word for word: the app's address and no list", () => {
   expect(welcomeText("Kai", NO_INDEX, URL_, false, true, { community: "Harbor Commons", featuresOff: true, noTelegram: true, noRolodex: true })).toBe([
     "Welcome to Harbor Commons ☀️", "",
     "I'm Kai, your personal agent in Harbor Commons. It's a pleasure to meet you.", "",
-    "What can you ask me?", "• Help me follow up with someone I met.", "• Help me find people for what I want to do now.", "",
+    "What can you ask me?", "• Help me with what matters to me now.", "",
     "To complete your onboarding", "Explore the Harbor Commons app: https://agents.edgecity.live/", "",
     "I'm here to help with what matters to you now.",
   ].join("\n"));
 });
 
-test("Japanese: the same two lines, and nothing else, are gone", () => {
+test("Japanese: the steps are gone, and one line stands for the two about people", () => {
   const place = { community: "海辺工業大学", featuresOff: true, noTelegram: true, language: "ja" } as const;
   const before = welcomeText("Kai", NO_INDEX, URL_, false, true, place);
   const after = welcomeText("Kai", NO_INDEX, URL_, false, true, { ...place, noRolodex: true });
   const steps = "\n\n1) Rolodex: 参加している人を見たり、会った人を記録したりできます。\n2) 感謝の気持ちを伝えたい人に、ゴールドスターを送れます（1日3つまで）。";
   expect(before.split(steps).length).toBe(2);
-  expect(after).toBe(before.replace(steps, ""));
+  const people = "• 前に会った人に連絡したいので、手伝ってください。\n• いまやりたいことに合う人を探してください。";
+  expect(before.split(people).length).toBe(2);
+  expect(after).toBe(before.replace(steps, "").replace(people, "• いまの私にとって大切なことを、手伝ってください。"));
   expect(after).not.toMatch(/Rolodex|ゴールドスター|Skylight/);
+});
+
+test("the two lines about people stay while the box has Index or a directory", () => {
+  const people = "• Help me follow up with someone I met.\n• Help me find people for what I want to do now.";
+  const own = { community: "Harbor Commons", featuresOff: true };
+  const index = { kind: "titles", titles: [] as string[] } as unknown as Parameters<typeof welcomeText>[1];
+  expect(welcomeText("Kai", index, URL_, false, false, { ...own, noRolodex: true })).toContain(people);
+  expect(welcomeText("Kai", NO_INDEX, URL_, false, true, own)).toContain(people);
+  expect(welcomeText("Kai", NO_INDEX, URL_, false, true, { ...own, noRolodex: true })).not.toMatch(/people|someone I met/);
+});
+
+test("a community of its own with no app address is not sent to Edge City's app", () => {
+  const home = (status: object) => box(JSON.stringify(status));
+  const saved = process.env.AV_CONNECTIONS_URL;
+  delete process.env.AV_CONNECTIONS_URL;
+  try {
+    expect(welcomePlace(home({ community_name: "Harbor Commons" })).noApp).toBe(true);
+    expect(welcomePlace(home({})).noApp).toBeUndefined();
+    expect(welcomePlace(home({ community_name: "Agent Village" })).noApp).toBeUndefined();
+    process.env.AV_CONNECTIONS_URL = "https://app.example.org/insights";
+    expect(welcomePlace(home({ community_name: "Harbor Commons" })).noApp).toBeUndefined();
+  } finally {
+    if (saved === undefined) delete process.env.AV_CONNECTIONS_URL;
+    else process.env.AV_CONNECTIONS_URL = saved;
+  }
+  const own = { community: "Harbor Commons", featuresOff: true, noTelegram: true, noApp: true };
+  // Nothing left under the heading: no heading. With the Rolodex there, the heading and its steps.
+  expect(welcomeText("Kai", NO_INDEX, URL_, false, true, { ...own, noRolodex: true })).toBe([
+    "Welcome to Harbor Commons ☀️", "",
+    "I'm Kai, your personal agent in Harbor Commons. It's a pleasure to meet you.", "",
+    "What can you ask me?", "• Help me with what matters to me now.", "",
+    "I'm here to help with what matters to you now.",
+  ].join("\n"));
+  expect(welcomeText("Kai", NO_INDEX, URL_, false, true, own)).toContain("\n\nTo complete your onboarding\n1) Rolodex: ");
 });
 
 test("every other box: both lines, and Skylight's where the community has it", () => {

@@ -316,6 +316,27 @@ test("another app's address: the words are left out there too", () => {
   }
 }, 120_000);
 
+test("the welcome and /village as staged: the community's own app when the box was given one, else no app link", () => {
+  for (const [app, own] of [["", true], ["https://app.example.org", true], ["", false]] as const) {
+    const home = temp();
+    const extra = { ...OFF, ...(app ? { AV_APP_URL: app } : {}) };
+    install(home, ["--skip-index", "--no-telegram", ...(own ? OWN : [])], extra);
+    const env = { ...process.env, HOME: home, HERMES_HOME: home, TELEGRAM_BOT_TOKEN: "", ...extra };
+    const village = Bun.spawnSync({
+      cmd: ["python3", "-c", `import importlib.util as u, sys
+s = u.spec_from_file_location("av_display", sys.argv[1], submodule_search_locations=[]); m = u.module_from_spec(s); s.loader.exec_module(m)
+sys.stdout.reconfigure(encoding="utf-8"); print(m.village_command())`, join(home, "plugins", "av-display", "__init__.py")], cwd: home, env, stdout: "pipe", stderr: "pipe",
+    });
+    const welcome = Bun.spawnSync({ cmd: [process.execPath, "--no-env-file", join(home, "skills/index-network/scripts/welcome.ts")], cwd: home, env, stdout: "pipe", stderr: "pipe" });
+    for (const [what, run, path] of [["/village", village, "/context"], ["welcome", welcome, "/"]] as const) {
+      const said = run.stdout.toString();
+      expect({ what, app, code: run.exitCode, err: run.exitCode ? run.stderr.toString() : "" }).toEqual({ what, app, code: 0, err: "" });
+      expect({ what, app, own, edgeCity: said.includes("edgecity.live") }).toEqual({ what, app, own, edgeCity: !own });
+      expect({ what, app, there: said.includes(`https://app.example.org${path}`) }).toEqual({ what, app, there: app !== "" });
+    }
+  }
+}, 120_000);
+
 // ---- What the removal may touch ------------------------------------------------------------------------------------
 
 test("a skill of the same name the resident made since the last install is theirs; a shipped copy is not", () => {
