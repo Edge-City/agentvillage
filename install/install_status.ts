@@ -31,14 +31,19 @@ export function cronFailedLine(count: number): string {
 /**
  * Write the status file atomically (temp file and rename), mode 0600, its directory 0700. `names`: the names this
  * install was given, in the same write, so the file never stands without them (a file with no community name is the
- * default community's); each field only when it was given, as recordBoxNamesStatus writes them.
+ * default community's); each field only when it was given, as recordBoxNamesStatus writes them. `skillsLeftOut`: the
+ * shared skills this box's own community does without (community_skills.ts skillsNotHere), in the same write too, as
+ * `skills_left_out`; none, no field. The welcome (box-community.ts skillsLeftOut) and `/village` (av-events
+ * `_box_names.skills_left_out`) read it. A run that stops before it has decided passes the list that was there.
  */
 export function writeInstallStatus(
   home: string, cronFailed: string[], at: Date = new Date(), names: { community: string | null; agent: string | null } = { community: null, agent: null },
+  skillsLeftOut: readonly string[] = [],
 ): InstallStatus {
-  const status: InstallStatus & { community_name?: string; agent_name?: string } = { version: INSTALL_STATUS_VERSION, at: at.toISOString(), cron_failed: [...cronFailed] };
+  const status: InstallStatus & { community_name?: string; agent_name?: string; skills_left_out?: string[] } = { version: INSTALL_STATUS_VERSION, at: at.toISOString(), cron_failed: [...cronFailed] };
   if (names.community !== null) status.community_name = names.community;
   if (names.agent !== null) status.agent_name = names.agent;
+  if (skillsLeftOut.length > 0) status.skills_left_out = [...skillsLeftOut];
   const path = installStatusPath(home);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = `${path}.${process.pid}.tmp`;
@@ -221,33 +226,6 @@ export function recordNoTelegramStatus(home: string): boolean {
     return false;
   }
   current.no_telegram = true;
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(current)}\n`, { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, path);
-  return true;
-}
-
-/**
- * Set `skills_left_out` in this run's status file, as `recordNoTelegramStatus` sets its field: the shared skills this
- * box's own community does without (community_skills.ts skillsNotHere). Every install writes the file afresh, so one
- * that left none out has no such field. The welcome (box-community.ts skillsLeftOut) and `/village` (av-events
- * `_box_names.skills_left_out`) read it, and the next install, to know which SKILL.md is not its own
- * (skill_copy.ts removeLeftOutSkills). A missing or unreadable file is left alone.
- *
- * @returns Whether the field was written.
- */
-export function recordSkillsLeftOutStatus(home: string, skills: readonly string[]): boolean {
-  const path = installStatusPath(home);
-  let current: Record<string, unknown>;
-  try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
-    current = parsed as Record<string, unknown>;
-  } catch {
-    return false;
-  }
-  current.skills_left_out = [...skills];
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(current)}\n`, { mode: 0o600 });
   chmodSync(tmp, 0o600);

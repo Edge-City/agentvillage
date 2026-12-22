@@ -375,8 +375,10 @@ at each install from what the box holds (`install/community_skills.ts`):
 | `agent-plaza` | no Turing Falls credentials and no Plaza packet setting or file |
 | `record-intention` | `--skip-index` and `AV_RECORD_INTENTION` not on |
 
-A copy an earlier install left is removed (only the files this repo ships; a file
-or skill the resident added stays), `AGENTS.md`, `SOUL.md` and the Index skill's
+A copy an earlier install left is removed: a file goes only when its content is a
+text this repo has shipped (`install/shipped_skill_texts.ts`; after a change to
+one of these skills run `bun scripts/shipped-skill-texts.ts`), so what the
+resident made or edited stays. `AGENTS.md`, `SOUL.md` and the Index skill's
 files leave out the words about it, and `av-events/install-status.json` records
 the list as `skills_left_out`, which the welcome and `/village` read. A setting
 that arrives later brings its skill back at the next install. The default

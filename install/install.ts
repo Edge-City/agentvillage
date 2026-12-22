@@ -184,9 +184,11 @@ import { recordPostVillageAuditStatus } from "./install_status";
 import { cronFailedLine, recordSlashAccessStatus, slashAccessFailedLine, writeInstallStatus } from "./install_status";
 import { recordRelaySlashAccessStatus, relaySlashAccessFailedLine } from "./install_status";
 import { modelAllowFailedLine, recordModelAllowStatus } from "./install_status";
-import { recordBoxNamesStatus, recordIndexSkippedStatus, recordNoTelegramStatus, recordSkillsLeftOutStatus, recordTelegramConflictPatchStatus } from "./install_status";
+import { recordBoxNamesStatus, recordIndexSkippedStatus, recordNoTelegramStatus, recordTelegramConflictPatchStatus } from "./install_status";
 import { type BoxNames, BoxNameInvalid, boxNameInvalidLine, boxNamesFromArgs, NO_NAMES, noTelegramStaging, ownCommunity, placeAgentsMd } from "./box_place";
-import { communityFeaturesOff, skillsLeftOut } from "../skills/agent-profile/scripts/box-community";
+import { communityFeaturesOff, recordedNames, skillsLeftOut } from "../skills/agent-profile/scripts/box-community";
+import { isShippedSkillFile } from "./shipped_skill";
+import { SHIPPED_SKILL_TEXTS } from "./shipped_skill_texts";
 import {
   patchHermesTelegramConflict,
   TELEGRAM_CONFLICT_PATCH_OK,
@@ -357,7 +359,7 @@ function copyPluginFiles(phase: "before-approval" | "after-approval"): void {
   if (copied > 0) console.log(`→ staged ${copied} plugin files into ${target}${phase === "after-approval" ? " (av-approval, after the approval step)" : ""}`);
 }
 
-function copySkillFiles(skipIndex = false, names: BoxNames = NO_NAMES, notHere: readonly ServiceSkill[] = []): void {
+function copySkillFiles(skipIndex = false, names: BoxNames = NO_NAMES, notHere: readonly ServiceSkill[] = [], before: BoxNames = NO_NAMES): void {
   const targetSkillsRoot = skillsDir();
   removeRetiredSkillDirs(targetSkillsRoot);
   // A community of its own (box_place.ts ownCommunity): not the default community's skills (paths.ts
@@ -367,7 +369,8 @@ function copySkillFiles(skipIndex = false, names: BoxNames = NO_NAMES, notHere: 
   // Nor, of the shared skills, those whose service this box does without (community_skills.ts skillsNotHere).
   const skills = skillNamesFor(own).filter((name) => entryOnly(name) || !(notHere as readonly string[]).includes(name));
   if (own) removeRetiredSkillDirs(targetSkillsRoot, DEFAULT_COMMUNITY_SKILLS, console.log, skills);
-  removeLeftOutSkills(SOURCE_SKILLS, targetSkillsRoot, notHere, ENTRY_ONLY_SKILLS, skillsLeftOut(hermesHome()));
+  removeLeftOutSkills(targetSkillsRoot, notHere, ENTRY_ONLY_SKILLS, Object.keys(SHIPPED_SKILL_TEXTS),
+    (file, bytes) => isShippedSkillFile(file, bytes, [names, before]));
   // --skip-index (skip_index.ts): the Index skill's SKILL.md is not staged, and a copy an earlier install left goes.
   if (skipIndex) removeSkillFiles(targetSkillsRoot, INDEX_SKILL_ENTRY_FILES);
   // The box's names in the skill files that name the community or the agent (box_place.ts STAGED_PHRASES).
@@ -461,6 +464,8 @@ function main(): void {
   // A community of its own is recorded before any step, so whatever fails below the box's status file says whose it is
   // (a file with no name is the default community's box). What is already there is kept; a file that is missing or
   // cannot be read is written new.
+  // The names the last install recorded, which its staged files carry (shipped_skill.ts).
+  const before = recordedNames(hermesHome());
   if (ownCommunity(names.community)) {
     try {
       if (!recordBoxNamesStatus(hermesHome(), names)) writeInstallStatus(hermesHome(), [], new Date(), names);
@@ -478,7 +483,8 @@ function main(): void {
   const parseFailed = configParseFailure();
   if (parseFailed) {
     try {
-      writeInstallStatus(hermesHome(), [], new Date(), names);
+      // Nothing was staged, so what the last install left out still is.
+      writeInstallStatus(hermesHome(), [], new Date(), names, ownCommunity(names.community) ? [...skillsLeftOut(hermesHome())] : []);
       recordSlashAccessStatus(hermesHome(), parseFailed);
       recordRelaySlashAccessStatus(hermesHome(), parseFailed);
       recordModelAllowStatus(hermesHome(), parseFailed);
@@ -540,7 +546,7 @@ function main(): void {
   removeRetiredFiles();
   copySoulFile(placed);
   copyWorkspaceFiles(wipeUser, app, skipIndex, placed, communityFeaturesOff(hermesHome()));
-  copySkillFiles(skipIndex, staging, notHere);
+  copySkillFiles(skipIndex, staging, notHere, before);
   copyPluginFiles("before-approval");
   setTerminalCwd();
   // A box the control plane's model step never reached (an image box's own flight): the turn model from .env HERMES_MODEL.
@@ -619,9 +625,9 @@ function main(): void {
   } else {
     cronFailures = installIndex(ownCommunity(names.community));
   }
-  // With the box's names, for the welcome gate and the name gate (box-community.ts); a run without a flag leaves its field out.
+  // With the skills left out, whose lines the welcome and /village leave out too, and the box's names, for the welcome gate and the name gate (box-community.ts); a run without a flag leaves its field out.
   try {
-    writeInstallStatus(hermesHome(), cronFailures, new Date(), names);
+    writeInstallStatus(hermesHome(), cronFailures, new Date(), names, notHere);
   } catch {
     console.warn("  warning: could not write av-events/install-status.json");
   }
@@ -631,14 +637,6 @@ function main(): void {
       if (!recordNoTelegramStatus(hermesHome())) throw new Error("status");
     } catch {
       console.warn("  warning: could not record no_telegram in av-events/install-status.json");
-    }
-  }
-  // The skills left out: the welcome and /village leave out their lines too; a run that left none out has no such field.
-  if (notHere.length > 0) {
-    try {
-      if (!recordSkillsLeftOutStatus(hermesHome(), notHere)) throw new Error("status");
-    } catch {
-      console.warn("  warning: could not record skills_left_out in av-events/install-status.json");
     }
   }
   // --skip-index: the welcome gate reads this mark (no Index call, no intents part); a run without the flag leaves it out.

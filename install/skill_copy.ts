@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-import { type AppUrl, appUrlSetting, renderAppUrl } from "./app_url";
+import { type AppUrl, appUrlSetting } from "./app_url";
 import { type BoxNames, copyPlaced, NO_NAMES } from "./box_place";
 import { EDGE_SKILL_NAMES, REPLACED_SKILL_DIRS, RETIRED_SKILL_DIRS } from "./paths";
 
@@ -157,61 +157,58 @@ export function removeRetiredSkillDirs(
   return removed;
 }
 
-/** Every file below `dir`, relative to it; a checkout's own tree, so no link is met. */
-function filesUnder(dir: string, prefix = ""): string[] {
-  return readdirSync(dir).sort().flatMap((name) =>
-    statSync(join(dir, name)).isDirectory() ? filesUnder(join(dir, name), `${prefix}${name}/`) : [`${prefix}${name}`]);
-}
-
 /**
  * Takes the skills this box does without (community_skills.ts skillsNotHere) out of `<targetSkillsRoot>/<name>/`, one
  * log line per skill, and returns the names removed. Unlike a retired skill (removeRetiredSkillDirs) one of these may
- * come back, so only the files this repo ships in the bundle go, then each directory left empty: a file the resident or
- * the agent put beside them stays. Of a skill in `entryOnly` just the SKILL.md goes; its scripts have other callers.
+ * come back, and a resident may make a skill of the same name meanwhile. So a file goes only when `isShipped` says its
+ * content is a text this repository shipped (shipped_skill.ts), then each directory left empty; everything else stays,
+ * whatever any record says. A skill whose SKILL.md is not such a text is left whole, with one line. Of a skill in
+ * `entryOnly` just the SKILL.md goes: its scripts have other callers. A link is neither followed nor removed.
  *
- * `already`: the skills the last install left out. A SKILL.md found there since is not that install's: unless its bytes
- * are the shipped ones (a mini-app stage wrote them), it is the resident's own skill of that name and is not touched.
- * A linked bundle directory is unlinked, never followed; a file behind any other link is left.
+ * `files`: the paths this repository ever shipped, `<name>/<path>` (the keys of SHIPPED_SKILL_TEXTS).
  */
 export function removeLeftOutSkills(
-  sourceSkillsRoot: string,
   targetSkillsRoot: string,
   names: readonly string[],
-  entryOnly: readonly string[] = [],
-  already: ReadonlySet<string> = new Set(),
-  app: AppUrl | null = appUrlSetting(),
+  entryOnly: readonly string[],
+  files: readonly string[],
+  isShipped: (file: string, bytes: Buffer) => boolean,
   log: (line: string) => void = console.log,
 ): string[] {
   const removed: string[] = [];
+  const kindOf = (path: string): "file" | "directory" | "other" | null => {
+    if (!presentOrDangling(path)) return null;
+    const stat = lstatSync(path);
+    return stat.isFile() ? "file" : stat.isDirectory() ? "directory" : "other";
+  };
   for (const name of names) {
-    const source = join(sourceSkillsRoot, name);
     const target = join(targetSkillsRoot, name);
-    if (!isPlainDirName(name) || !existsSync(source) || !presentOrDangling(target)) continue;
-    const entry = join(target, "SKILL.md");
-    if (already.has(name) && presentOrDangling(entry)) {
-      const shipped = readFileSync(join(source, "SKILL.md"));
-      const found = lstatSync(target).isDirectory() && lstatSync(entry).isFile() ? readFileSync(entry) : null;
-      if (!found || !(found.equals(shipped) || found.equals(renderAppUrl(shipped, app)))) continue;
+    if (!isPlainDirName(name) || kindOf(target) === null) continue;
+    const ours = (rel: string): boolean => {
+      const path = join(target, rel);
+      return kindOf(path) === "file" && isShipped(`${name}/${rel}`, readFileSync(path));
+    };
+    const entry = kindOf(join(target, "SKILL.md"));
+    if (kindOf(target) !== "directory" || (entry !== null && !ours("SKILL.md"))) {
+      log(`→ kept skill ${name} in ${targetSkillsRoot}: not a text this repository shipped`);
+      continue;
     }
     let gone = false;
-    if (!lstatSync(target).isDirectory()) {
-      rmSync(target, { force: true });
+    const directories = new Set<string>();
+    for (const file of files) {
+      if (!file.startsWith(`${name}/`)) continue;
+      const rel = file.slice(name.length + 1);
+      if (entryOnly.includes(name) && rel !== "SKILL.md") continue;
+      const parents = rel.split("/").slice(0, -1).map((_, i, parts) => join(target, ...parts.slice(0, i + 1)));
+      if (!parents.every((dir) => kindOf(dir) === "directory")) continue;
+      for (const dir of parents) directories.add(dir);
+      if (!ours(rel)) continue;
+      rmSync(join(target, rel), { force: true });
       gone = true;
-    } else {
-      const directories = new Set<string>();
-      for (const rel of entryOnly.includes(name) ? ["SKILL.md"] : filesUnder(source)) {
-        const parents = rel.split("/").slice(0, -1).map((_, i, parts) => join(target, ...parts.slice(0, i + 1)));
-        if (!parents.every((dir) => presentOrDangling(dir) && lstatSync(dir).isDirectory())) continue;
-        for (const dir of parents) directories.add(dir);
-        const path = join(target, rel);
-        if (!presentOrDangling(path) || lstatSync(path).isDirectory()) continue;
-        rmSync(path, { force: true });
-        gone = true;
-      }
-      if (!entryOnly.includes(name)) {
-        for (const dir of [...directories].sort((a, b) => b.length - a.length).concat(target)) {
-          if (readdirSync(dir).length === 0) rmdirSync(dir);
-        }
+    }
+    if (!entryOnly.includes(name)) {
+      for (const dir of [...directories].sort((a, b) => b.length - a.length).concat(target)) {
+        if (readdirSync(dir).length === 0) rmdirSync(dir);
       }
     }
     if (!gone) continue;

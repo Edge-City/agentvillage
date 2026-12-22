@@ -10,9 +10,12 @@ import { dirname, join, relative } from "node:path";
 
 import { afterEach, expect, test } from "bun:test";
 
-import { type LeftOut, leftOutPhrases, PLAZA_FILES, SERVICE_SKILLS, skillsNotHere } from "../community_skills";
-import { placeAgentsMd, placePhrases, stagedPhrasesFor } from "../box_place";
+import { digestsOf } from "../../scripts/shipped-skill-texts";
+import { ENTRY_ONLY_SKILLS, type LeftOut, leftOutPhrases, PLAZA_FILES, SERVICE_SKILLS, skillsNotHere } from "../community_skills";
+import { copyPlaced, placeAgentsMd, placePhrases, stagedPhrasesFor } from "../box_place";
 import { EDGE_SKILL_NAMES } from "../paths";
+import { isShippedSkillFile } from "../shipped_skill";
+import { SHIPPED_SKILL_TEXTS } from "../shipped_skill_texts";
 import { removeLeftOutSkills } from "../skill_copy";
 import { withoutIndexSkillLine, withoutIndexWelcome } from "../skip_index";
 import { skillsLeftOut } from "../../skills/agent-profile/scripts/box-community";
@@ -41,7 +44,17 @@ function put(path: string, text: string): void {
   writeFileSync(path, text);
 }
 
+/** Every file under `dir`, relative to it. */
+const filesUnder = (dir: string): string[] => readdirSync(dir).flatMap((name) =>
+  lstatSync(join(dir, name)).isDirectory() ? filesUnder(join(dir, name)).map((rel) => `${name}/${rel}`) : [name]);
+
 function install(home: string, flags: string[], extra: Record<string, string> = {}): string {
+  const run = runInstall(home, flags, extra);
+  expect({ code: run.code, err: run.code === 0 ? "" : run.stderr }).toEqual({ code: 0, err: "" });
+  return run.stdout;
+}
+
+function runInstall(home: string, flags: string[], extra: Record<string, string> = {}, bun: string[] = []): { code: number | null; stdout: string; stderr: string } {
   const fakeHermes = join(home, "fake-hermes");
   if (!existsSync(fakeHermes)) {
     writeFileSync(fakeHermes, "#!/bin/sh\nexit 127\n");
@@ -53,11 +66,10 @@ function install(home: string, flags: string[], extra: Record<string, string> = 
     "TELEGRAM_BOT_API_BASE", "TELEGRAM_BOT_TOKEN", "AV_COMMUNITY_TIMEZONE", "HERMES_TIMEZONE"]) delete env[key];
   Object.assign(env, { HOME: home, HERMES_HOME: home, HERMES_BIN: fakeHermes, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" }, extra);
   const run = Bun.spawnSync({
-    cmd: [process.execPath, "--no-env-file", join(REPO, "install", "install.ts"), "--no-restart", "--skip-crons", ...flags],
+    cmd: [process.execPath, "--no-env-file", ...bun, join(REPO, "install", "install.ts"), "--no-restart", "--skip-crons", ...flags],
     cwd: REPO, env, stdout: "pipe", stderr: "pipe",
   });
-  expect({ code: run.exitCode, err: run.exitCode === 0 ? "" : run.stderr.toString() }).toEqual({ code: 0, err: "" });
-  return run.stdout.toString();
+  return { code: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString() };
 }
 
 const listed = (home: string): string[] =>
@@ -272,8 +284,8 @@ test("no code outside the skills taken away whole reads one of their files", () 
   const pattern = new RegExp(`["'\`](?:[^"'\`\\s]*/)?(?:${whole.join("|")})/[^"'\`]*["'\`]`);
   const found = files.flatMap((path) => readFileSync(path, "utf8").split("\n")
     .filter((line) => !/^\s*(\*|\/\/|#)/.test(line) && pattern.test(line)).map((line) => `${relative(REPO, path)}: ${line.trim().slice(0, 100)}`));
-  // The words lists' own keys, never a read of the staged file.
-  expect(found.filter((line) => !line.startsWith("install/box_place.ts: \"skills/") && !line.startsWith("plugins/av-events/_skill_label.py: `python3 "))).toEqual([]);
+  // The keys of the words' and the texts' lists, never a read of the staged file.
+  expect(found.filter((line) => !line.startsWith("install/shipped_skill_texts.ts: \"") && !line.startsWith("install/box_place.ts: \"skills/") && !line.startsWith("plugins/av-events/_skill_label.py: `python3 "))).toEqual([]);
 });
 
 test("a re-install takes the skills away and leaves the resident's own; the keys, when they come, bring them back", () => {
@@ -337,37 +349,131 @@ sys.stdout.reconfigure(encoding="utf-8"); print(m.village_command())`, join(home
   }
 }, 120_000);
 
-// ---- What the removal may touch ------------------------------------------------------------------------------------
+// ---- What an install may take away: only a text this repository shipped --------------------------------------------
 
-test("a skill of the same name the resident made since the last install is theirs; a shipped copy is not", () => {
+const THEIRS = "---\nname: rolodex\ndescription: The people I met, by street.\n---\n\nMine.\n";
+const FLAGS = ["--skip-index", "--no-telegram", ...OWN];
+const theirsAt = (home: string) => join(home, "skills", "rolodex", "SKILL.md");
+const NAMED = { community: COMMUNITY, agent: "Kai" };
+
+test("every text shipped now is on the list; after a change to one: bun scripts/shipped-skill-texts.ts", () => {
+  for (const name of SERVICE_SKILLS) {
+    for (const file of ENTRY_ONLY_SKILLS.includes(name) ? ["SKILL.md"] : filesUnder(join(SKILLS, name))) {
+      const bytes = readFileSync(join(SKILLS, name, file));
+      for (const digest of digestsOf(`${name}/${file}`, bytes)) {
+        expect({ file: `${name}/${file}`, listed: SHIPPED_SKILL_TEXTS[`${name}/${file}`]?.includes(digest) ?? false }).toEqual({ file: `${name}/${file}`, listed: true });
+      }
+    }
+  }
+});
+
+test("a shipped text is known as staged for any name and address, and nothing else is", () => {
+  const app = { origin: "https://app.example.org:8443", host: "app.example.org:8443" };
+  for (const names of [NAMED, { community: "海辺工業大学", agent: null }, { community: null, agent: "Kai" }]) {
+    for (const file of Object.keys(SHIPPED_SKILL_TEXTS).filter((path) => existsSync(join(SKILLS, path)))) for (const address of [null, app]) {
+      const dir = temp();
+      copyPlaced(join(SKILLS, file), join(dir, "out"), address, { ...names, noTelegram: true });
+      const bytes = readFileSync(join(dir, "out"));
+      expect({ file, names, ours: isShippedSkillFile(file, bytes, [names]) }).toEqual({ file, names, ours: true });
+      expect({ file, ours: isShippedSkillFile(file, Buffer.concat([bytes, Buffer.from("one line of mine\n")]), [names]) }).toEqual({ file, ours: false });
+    }
+  }
+  expect(isShippedSkillFile("rolodex/SKILL.md", readFileSync(join(SKILLS, "skylight", "SKILL.md")), [NAMED])).toBe(false);
+  expect(isShippedSkillFile("rolodex/SKILL.md", Buffer.from(THEIRS), [NAMED])).toBe(false);
+  expect(isShippedSkillFile("sourdough/SKILL.md", Buffer.from(THEIRS), [NAMED])).toBe(false);
+});
+
+/** What may stand between the resident making their skill and the next ordinary install. */
+const BETWEEN: Record<string, (home: string) => void> = {
+  nothing: () => {},
+  "an install stopped by a config.yaml that does not parse": (home) => {
+    const config = join(home, "config.yaml");
+    const text = readFileSync(config, "utf8");
+    writeFileSync(config, "a: 1\na: [\n");
+    const run = runInstall(home, FLAGS, OFF);
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain("config.yaml could not be parsed");
+    // Nothing was staged: the welcome and /village still go by what the last install left out.
+    expect(status(home).skills_left_out).toEqual([...SERVICE_SKILLS]);
+    writeFileSync(config, text);
+  },
+  "an install ended right after its status write": (home) => {
+    const run = runInstall(home, FLAGS, { ...OFF, STOP_AFTER_STATUS: "1" }, ["--preload", join(import.meta.dir, "stop_after_status_preload.ts")]);
+    expect(run.code).toBe(9);
+    // One write holds the names and the list: no moment without either.
+    expect(status(home)).toMatchObject({ community_name: COMMUNITY, skills_left_out: [...SERVICE_SKILLS] });
+  },
+  "a status file without the list": (home) => {
+    const { skills_left_out: _, ...rest } = status(home);
+    writeFileSync(join(home, "av-events", "install-status.json"), JSON.stringify(rest));
+  },
+  "no status file": (home) => rmSync(join(home, "av-events", "install-status.json")),
+  "a status file that does not parse": (home) => writeFileSync(join(home, "av-events", "install-status.json"), "{"),
+};
+
+for (const [what, between] of Object.entries(BETWEEN)) {
+  test(`the resident's own skill named as one left out stays: ${what}`, () => {
+    const home = temp();
+    install(home, FLAGS, OFF);
+    put(theirsAt(home), THEIRS);
+    between(home);
+    expect(readFileSync(theirsAt(home), "utf8")).toBe(THEIRS);
+    for (let run = 0; run < 2; run++) {
+      const out = install(home, FLAGS, OFF);
+      expect(readFileSync(theirsAt(home), "utf8")).toBe(THEIRS);
+      expect(out).toContain(`→ kept skill rolodex in ${join(home, "skills")}: not a text this repository shipped`);
+      expect(out).not.toContain("→ removed skill");
+      expect(status(home).skills_left_out).toEqual([...SERVICE_SKILLS]);
+    }
+  }, 120_000);
+}
+
+test("a lost status file does not keep our own copies: a box with every skill still loses them", () => {
+  for (const lose of [BETWEEN["no status file"]!, BETWEEN["a status file that does not parse"]!]) {
+    const home = temp();
+    install(home, [...FLAGS], { ...EVERY_SERVICE, AV_APP_URL: "https://old.example.org" });
+    writeFileSync(join(home, ".env"), readFileSync(join(home, ".env"), "utf8").replace(/^EDGEOS_API_KEY=.*\n?/m, ""));
+    lose(home);
+    install(home, FLAGS, { ...OFF, AV_APP_URL: "https://new.example.org" });
+    expect(listed(home)).toEqual(["agent-profile", "token-usage-audit"]);
+  }
+}, 120_000);
+
+test("a box renamed since loses the copies that carry its old name", () => {
+  const home = temp();
+  install(home, FLAGS, EVERY_SERVICE);
+  writeFileSync(join(home, ".env"), readFileSync(join(home, ".env"), "utf8").replace(/^EDGEOS_API_KEY=.*\n?/m, ""));
+  install(home, ["--skip-index", "--no-telegram", "--community-name=Upper Harbor"], OFF);
+  expect(listed(home)).toEqual(["agent-profile", "token-usage-audit"]);
+}, 120_000);
+
+const take = (root: string, names: string[], entryOnly: string[] = [], lines: string[] = []) =>
+  removeLeftOutSkills(root, names, entryOnly, Object.keys(SHIPPED_SKILL_TEXTS), (file, bytes) => isShippedSkillFile(file, bytes, [NAMED]), (line) => lines.push(line));
+
+test("one file of ours the resident changed stays, and a skill whose SKILL.md is theirs is left whole", () => {
   const root = temp();
+  const copy = (file: string) => put(join(root, file), readFileSync(join(SKILLS, file), "utf8"));
+  for (const file of ["agent-plaza/SKILL.md", "agent-plaza/prompts/selfie.md", "agent-commons/scripts/search_forum.py", "edgeos/SKILL.md", "edgeos/scripts/events.ts"]) copy(file);
+  put(join(root, "agent-plaza/prompts/irl-photo-memory.md"), "my own prompt\n");
+  put(join(root, "agent-commons/SKILL.md"), "my own forum notes\n");
   const lines: string[] = [];
-  const run = (already: string[]) => removeLeftOutSkills(SKILLS, root, ["skylight", "edgeos"], ["edgeos"], new Set(already), null, (line) => lines.push(line));
-  put(join(root, "skylight", "SKILL.md"), "---\nname: skylight\n---\nthe resident's own\n");
-  expect(run(["skylight"])).toEqual([]);
-  expect(readFileSync(join(root, "skylight", "SKILL.md"), "utf8")).toContain("the resident's own");
-  writeFileSync(join(root, "skylight", "SKILL.md"), readFileSync(join(SKILLS, "skylight", "SKILL.md")));
-  expect(run(["skylight"])).toEqual(["skylight"]);
-  expect(existsSync(join(root, "skylight"))).toBe(false);
-  // Before a first such install the file is the last install's, whatever version it was.
-  put(join(root, "skylight", "SKILL.md"), "an older release's words\n");
-  put(join(root, "edgeos", "SKILL.md"), "an older release's words\n");
-  put(join(root, "edgeos", "scripts", "events.ts"), "kept\n");
-  expect(run([])).toEqual(["skylight", "edgeos"]);
-  expect(readFileSync(join(root, "edgeos", "scripts", "events.ts"), "utf8")).toBe("kept\n");
+  expect(take(root, ["agent-plaza", "agent-commons", "edgeos", "skylight"], ["edgeos"], lines)).toEqual(["agent-plaza", "edgeos"]);
+  expect(filesUnder(root).sort()).toEqual(["agent-commons/SKILL.md", "agent-commons/scripts/search_forum.py", "agent-plaza/prompts/irl-photo-memory.md", "edgeos/scripts/events.ts"]);
   expect(lines.length).toBe(3);
 });
 
-test("a link is never followed, and a name that is not one plain directory is not acted on", () => {
+test("a link is neither followed nor removed, and a name that is not one plain directory is not acted on", () => {
   const root = temp();
   const elsewhere = temp();
-  put(join(elsewhere, "SKILL.md"), "elsewhere\n");
-  put(join(elsewhere, "agent_plaza_selfie.py"), "elsewhere\n");
+  const copy = (file: string, to: string) => put(to, readFileSync(join(SKILLS, file), "utf8"));
+  copy("skylight/SKILL.md", join(elsewhere, "SKILL.md"));
+  copy("agent-plaza/scripts/agent_plaza_selfie.py", join(elsewhere, "agent_plaza_selfie.py"));
   symlinkSync(elsewhere, join(root, "skylight"));
-  put(join(root, "agent-plaza", "SKILL.md"), "x\n");
+  mkdirSync(join(root, "simocracy"));
+  symlinkSync(join(elsewhere, "SKILL.md"), join(root, "simocracy", "SKILL.md"));
+  copy("agent-plaza/SKILL.md", join(root, "agent-plaza", "SKILL.md"));
   symlinkSync(elsewhere, join(root, "agent-plaza", "scripts"));
-  expect(removeLeftOutSkills(SKILLS, root, ["skylight", "agent-plaza", "../skills", ""], [], new Set(), null, () => {})).toEqual(["skylight", "agent-plaza"]);
-  expect(existsSync(join(root, "skylight"))).toBe(false);
+  expect(take(root, ["skylight", "simocracy", "agent-plaza", "../skills", ""])).toEqual(["agent-plaza"]);
+  for (const link of ["skylight", "simocracy/SKILL.md", "agent-plaza/scripts"]) expect({ link, there: lstatSync(join(root, link)).isSymbolicLink() }).toEqual({ link, there: true });
   expect(readdirSync(elsewhere).sort()).toEqual(["SKILL.md", "agent_plaza_selfie.py"]);
-  expect(lstatSync(join(root, "agent-plaza", "scripts")).isSymbolicLink()).toBe(true);
 });
