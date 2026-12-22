@@ -1,0 +1,68 @@
+# Excerpt of hermes-agent v2026.9.24 (commit f97608f178d1ffeca59860195ab7da295f7c8e5f), gateway/relay/ws_transport.py, lines 12-19, 308-309, 414-466 (MIT, NousResearch):
+# the relay freeze patch's anchors for box-image/tests/test_relay_freeze_patch.py. The build checks the base's whole file.
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import uuid
+
+
+class WebSocketRelayTransport:
+    """RelayTransport over a WebSocket connection the gateway dials to the connector."""
+
+    async def _dial_and_start(self) -> None:
+        """Open the socket, start the reader, send hello(s). Used by connect() and
+        by the reconnect supervisor / fresh-token retry on a re-dial."""
+        self._descriptor_ready = asyncio.get_running_loop().create_future()
+        self._dial_generation += 1
+        # Fresh handshake generation: a reconnected connector re-sends one
+        # descriptor per hello, so stale descriptors must not survive.
+        self._descriptor = None
+        self._descriptors_by_platform = {}
+        # A successful (re-)dial ends any dormant state.
+        self._dormant = False
+        # WAN-friendly keepalive: the library default (20s pong deadline) produces
+        # spurious `1011 keepalive ping timeout` closes under transient latency /
+        # event-loop stalls; 60s tolerates them while detecting a dead link ~90s.
+        # happy_eyeballs_delay reaches loop.create_connection (default None = serial
+        # walk over AAAA then A): race IPv6/IPv4 so a blackholed IPv6 route costs
+        # 250 ms, not the connect timeout (#114265).
+        kwargs: Dict[str, Any] = {"ping_interval": 30, "ping_timeout": 60, "happy_eyeballs_delay": 0.25}
+        headers = self._upgrade_headers()
+        if headers:
+            kwargs["additional_headers"] = headers
+        self._ws = await websockets.connect(self._url, **kwargs)  # type: ignore[union-attr]
+        if self._auth_retry_pending:
+            # The upgrade was ACCEPTED, so this connection's freshly minted token
+            # reached an auth outcome: it is the fresh-token retry generation. A
+            # 4401 on it (after the descriptor) is the second strike. Stamped
+            # here, not before connect(), so a non-auth connect failure (network,
+            # timeout) leaves the marker for the dial that actually gets judged.
+            self._auth_retry_generation = self._dial_generation
+            self._auth_retry_pending = False
+        self._reader = asyncio.create_task(self._read_loop(), name="relay-ws-reader")
+        # One hello PER fronted identity; the connector accumulates them (first
+        # sets the session default). The FIRST descriptor resolves handshake().
+        for platform, bot_id in self._identities:
+            hello: Dict[str, Any] = {"type": "hello", "platform": platform, "botId": bot_id}
+            # Declare the slash-command set on the Discord hello so the connector
+            # (which holds the bot token) reconciles Discord's registration.
+            # Enrichment only — never blocks the handshake; a connector predating the
+            # field ignores it. Only Discord has an app-command registry.
+            if platform == "discord":
+                try:
+                    from gateway.relay.command_manifest import build_relay_command_manifest
+
+                    hello["command_manifest"] = build_relay_command_manifest()
+                except Exception:  # noqa: BLE001
+                    logger.debug("relay command manifest build failed", exc_info=True)
+            await self._send(hello)
+        # The reader that this dial installed may have died while the hellos were
+        # in flight (the reader does not arm a dialer while one is live — that is
+        # THIS dial's job). Report it as a failed dial so the caller re-dials;
+        # returning "connected" here would leave no dialer and a dead transport.
+        if self._reader.done():
+            raise ConnectionError("relay ws closed during hello")

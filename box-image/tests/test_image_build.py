@@ -67,6 +67,7 @@ ORDER = [
     ("runuser and bash", "for prog in /usr/sbin/runuser /bin/bash /bin/sh"),
     ("Telegram patch", "/opt/av-box/patch_telegram_conflict.py"),
     ("shell_hooks patch", "/opt/av-box/build/hermes-shell-hooks-fail-closed.py"),
+    ("relay freeze patch", "/opt/av-box/build/patch_relay_freeze.py"),
     ("bytecode", "-m compileall"),
     ("build packages", "apt-get install"),
     ("bun", "bun-linux-x64.zip"),
