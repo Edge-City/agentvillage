@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+import signal
 import sys
 import types
 from pathlib import Path
@@ -179,6 +180,40 @@ def test_a_welcome_script_that_fails_leaves_the_gates_to_the_agent_and_takes_her
     box.say("welcome.ts", **says)
     assert box.first_message() == [first.FIRST_MESSAGE_GATES_NOTE]
     assert box.runner.adapter.sent == []
+
+
+@pytest.mark.parametrize("script, limit", [("welcome.ts", "WELCOME_GATE_TIMEOUT_S"), ("profile.ts", "NAME_GATE_TIMEOUT_S")])
+def test_a_script_that_runs_past_its_limit_is_killed(first, box, monkeypatch, script, limit):
+    """The stand-in would run for 30 s. It must be gone while the event loop still runs, as the gateway's does."""
+    monkeypatch.setattr(first, limit, 0.5)
+    box.say(script, "too late to be used", wait=True)
+    started = {}
+    start = asyncio.create_subprocess_exec
+
+    async def recorded(bun, path, **options):
+        started[Path(path).name] = process = await start(bun, path, **options)
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", recorded)
+    notes = []
+
+    async def first_message():
+        await box.runner._hmwa_first_contact_notes(Source(), [], notes)
+        process = started[script]
+        try:
+            assert await asyncio.wait_for(process.wait(), 10) == -signal.SIGKILL
+        finally:
+            if process.returncode is None:
+                process.kill()
+        with pytest.raises(ProcessLookupError):
+            os.kill(process.pid, 0)
+
+    asyncio.run(first_message())
+    if script == "welcome.ts":  # nothing was sent: both gates are left to the agent
+        assert notes == [first.FIRST_MESSAGE_GATES_NOTE] and box.runner.adapter.sent == []
+    else:  # the welcome went out before it: only the name is missing
+        assert [text for _, text, _ in box.runner.adapter.sent] == [WELCOME]
+        assert len(notes) == 1 and "The name gate printed" not in notes[0]
 
 
 def test_no_bun_leaves_the_gates_to_the_agent(first, box, monkeypatch):
