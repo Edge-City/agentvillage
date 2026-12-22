@@ -573,13 +573,13 @@ function main(): void {
   setCompressionTrigger();
   // rc43 (ov#357 review flags): fail loud like the two steps above; recorded, the run exits non-zero at its end.
   const codeExecFailed = setCodeExecutionMode({ hermesPython: resolveHermesPython() });
-  // An image box of a community of its own whose Hermes finds no browser: its browser tool is not offered (browser.ts).
-  // Every other box: nothing asked, nothing written.
-  const browserOff = ownCommunity(names.community) && configureBrowser(resolveHermesPython());
   configureTelegramDisplay();
   configureRelayDisplay();
   // A relay that fronts LINE chats: display.platforms.line (off: nothing read, written or printed).
   configureLineDisplay();
+  // An image box of a community of its own whose Hermes finds no browser: its browser tool is not offered (browser.ts).
+  // Every other box: nothing asked, nothing written.
+  const browserOff = ownCommunity(names.community) && configureBrowser(resolveHermesPython());
   configureDashboardAuth();
   configureAvEvents();
   configureAvApproval();
