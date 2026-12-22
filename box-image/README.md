@@ -315,6 +315,12 @@ launcher) and the **Hermes gateway**. In order, at each start:
     ones the control plane or a memory restore makes 0700 too), `~/.bashrc` and the other start-up files, a link
     that leads out of the home, another user's home. The agent can close its home or `.hermes` again; every write
     in it then asks, until the next start.
+  - **Before a host moves to this image, look at two approval choices: "Schedule jobs" (`cron.manage`) and the skills one
+    (`skill.manage`).** They are asked at the agent's tools. With the home opened to approvald, a direct write to
+    `.hermes/cron/jobs.json` passes as one of the agent's ordinary files, and so, very likely, does one to a skill's own
+    files (that one was not tried). The defaults allow both, so nothing opens by itself. But a member who chose "Ask" or
+    "Never" there would have a choice the agent can walk round. So on such a host either the settings page shows the two as
+    fixed, or approval-md has a rule for those paths, as it has for `.hermes/scripts`, in the image it gets.
   - It refuses to start (exit 78) when the home is a link, is not a directory, is owned by anyone else, or is
     reached through a directory that someone other than root could change. Every directory from `/` down is
     opened from the one above without following a link, and the home is checked and changed through one
