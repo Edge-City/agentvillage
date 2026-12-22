@@ -19,6 +19,7 @@ import { INSTALL_STATUS_FILE as WELCOME_STATUS_FILE, TODAYS_PLACE, welcomeRun, w
 import { AGENTS_APP_PHRASES, AGENTS_MOSAIC_LINE, AGENTS_PHRASES, placeAgentsMd } from "../box_place";
 import { withoutIndexSkillLine, withoutIndexWelcome } from "../skip_index";
 import { installStatusPath, recordBoxNamesStatus, writeInstallStatus } from "../install_status";
+import { SERVICE_SKILLS } from "../community_skills";
 
 const REPO = join(import.meta.dir, "..", "..");
 const SHIPPED_AGENTS = join(REPO, "workspace", "AGENTS.md");
@@ -355,15 +356,16 @@ test("features off: no Skylight line in the welcome, no Mosaic line in AGENTS.md
     expect(install(home, flags).code).toBe(0);
     const staged = readFileSync(join(home, "AGENTS.md"), "utf8");
     expect(staged).not.toContain(AGENTS_MOSAIC_LINE);
-    const names = flags.length ? { community: COMMUNITY, agent: AGENT } : { community: null, agent: null };
-    // Words removed, none added: the staged file is today's less the Mosaic line (and the names placed).
+    // A community of its own also does without the skills whose service is not there (community_skills.test.ts).
+    const names = flags.length ? { community: COMMUNITY, agent: AGENT, leftOut: [...SERVICE_SKILLS, "index-network" as const] } : { community: null, agent: null };
+    // The staged file is today's less the Mosaic line (and the names placed).
     expect(staged).toBe(placeAgentsMd(withoutIndexWelcome(withoutIndexSkillLine(shipped())), names, true));
     expect(placeAgentsMd(shipped(), { community: null, agent: null }, true)).toBe(
       shipped().split("\n").filter((line) => !line.startsWith(AGENTS_MOSAIC_LINE)).join("\n"));
     const text = await welcomeOf(home);
     expect(text).not.toContain("Skylight");
     const on = welcomeText(flags.length ? AGENT : "Edge", { kind: "unreachable", reason: "no_key" }, "https://agents.edgecity.live/intents-v2", false, true,
-      { community: flags.length ? COMMUNITY : "Agent Village", featuresOff: false });
+      { community: flags.length ? COMMUNITY : "Agent Village", featuresOff: false, ...(flags.length ? { noRolodex: true } : {}) });
     expect(text).toBe(on.replace(`\n${SKYLIGHT}`, ""));
   }
   // A configured EdgeOS key wins: the features are on.
