@@ -21,6 +21,7 @@ the overlay install, and no build job or installer reads this folder.
 | `hermes-env.names` | The named list: the only variables Hermes may see (box agent design 2.1). |
 | `patch_telegram_conflict.py` | The Telegram conflict patch (upstream's v0.23.1 fix, carried early), applied to the base's Hermes by the build, as root (below). |
 | `patch_gate_harden.py` | The gate hardening patch, behind `AV_GATE_HARDEN`, applied to the base's Hermes by the build, as root, sha256 pinned (below). |
+| `patch_relay_freeze.py` | The relay freeze patch (a suspended box dials the relay again at once on waking), applied to the base's Hermes by the build, as root (below). |
 
 ## The image
 
@@ -130,7 +131,7 @@ build on anything unexpected. In order:
 4. `exec_programs`: `/usr/sbin/runuser`, `/bin/bash` (the control plane's host exec runs `runuser -u hermes --
    bash`) and `/bin/sh` (approvald's loop) are on the base, and each resolved file and every folder above it is
    root's and not writable by group or other.
-5. `telegram_conflict_patch`, then `shell_hooks_patch`, then `gate_harden_patch`, all as root, against the checkout
+5. `telegram_conflict_patch`, then `shell_hooks_patch`, then `gate_harden_patch`, then `relay_freeze_patch`, all as root, against the checkout
    Hermes's own Python finds (the folder above `hermes_cli`).
 6. `hermes_bytecode`: a lenient pass over the whole checkout and venv (as the control plane's checkpoint build,
    which ignores files that do not compile, such as test fixtures), then a strict pass: Hermes's `agent`,
@@ -555,6 +556,25 @@ against a temporary home, hardening on and off. **The build passes only on `gate
 doubled anchor, a base already patched, a foreign patch, a missing file, a failed compile or write, or a probe that did
 not see the promised behaviour fails it. `box-image/tests/test_gate_harden_patch.py` holds the rest (its Hermes-backed
 half needs the pinned checkout).
+
+## The relay freeze patch (build step)
+
+**The fault.** The control plane suspends a quiet box from outside, with its relay web socket open, and the relay drops
+that socket while the box is frozen. Nothing tells the box. Resumed, Hermes keeps the dead socket until its keepalive
+gives up: what was left of the 30 s ping interval, the 60 s pong timeout, the web socket library's 10 s close timeout and
+the 1 s reconnect backoff, so 71 to 101 s. The message that woke the box waits all that time. Hermes's own self-sleep
+closes the socket first and has no such wait, but it arms only with `GATEWAY_RELAY_WAKE_URL` set.
+
+**The patch.** While a relay socket is open, one task reads the wall clock and the monotonic clock once a second. A
+suspend stops the second and not the first, so when they part by over 2 s the box was frozen: the task aborts the socket,
+and Hermes's own reconnect supervisor dials after its usual 1 s. So the box dials about 2 s after waking. A stalled
+gateway moves both clocks alike and is never taken for a freeze; the wall clock set forward by over 2 s on an awake box
+costs one reconnect. No switch: a box with no relay never runs it.
+
+`patch_relay_freeze.py` edits one file, `gateway/relay/ws_transport.py` (two anchors, owner and mode kept). **The build
+passes only on `relay_freeze_patch=applied`**: a moved or doubled anchor, a base already patched, a foreign patch, a
+missing file, or a failed compile or write fails it. It is in the image only, so a box gets it when it is created from, or
+rolled to, an image built with it. `box-image/tests/test_relay_freeze_patch.py` holds it.
 
 ## Tests
 

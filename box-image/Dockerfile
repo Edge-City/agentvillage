@@ -181,6 +181,15 @@ RUN set -eu; \
     [ "$out" = gate_harden_patch=applied ] || { echo gate_harden_patch=not-applied; exit 1; }; \
     echo gate_harden_patch=checked
 
+# The relay freeze patch (box-image/patch_relay_freeze.py says why): a box the control plane suspended with its relay
+# web socket open drops that socket within a second of waking and dials again, instead of waiting 71 to 101 s for the
+# keepalive to find it dead. One file, gateway/relay/ws_transport.py, found as the steps above find the checkout; it
+# acts only while a relay socket is open. The build passes on `relay_freeze_patch=applied` alone.
+COPY --chown=root:root --chmod=0644 box-image/patch_relay_freeze.py /opt/av-box/build/patch_relay_freeze.py
+RUN set -eu; \
+    root="$(/opt/hermes/.venv/bin/python -I -c 'import os, hermes_cli; print(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))))')"; \
+    /usr/bin/python3 -I /opt/av-box/build/patch_relay_freeze.py "$root/gateway/relay/ws_transport.py"
+
 # Bytecode, after both patches, as root: /opt/hermes is root's, so hermes could never write __pycache__ there, and
 # uv installs no bytecode (on Railway a cold first start compiled ~2,000 modules and took over two minutes). Two
 # passes. The first is the control plane's, as lenient as its checkpoint build: the whole checkout and Hermes's
