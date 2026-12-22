@@ -115,6 +115,19 @@ plugin extends them once, at ``register()``:
   ``FIRST_CONTACT_REWRITES`` replaced; any other text, a list it cannot find,
   or any error leaves the notes as Hermes wrote them.
 
+* The first message ever in a private chat gets its welcome before the model is asked.
+  That note asks for an introduction in the agent's own words and an offer to build a
+  profile; workspace/AGENTS.md asks for the welcome script's text and nothing else; and
+  both of the gates' scripts were tool calls the member had to approve. So the same wrap,
+  on a box whose agent has the gates and only when Hermes has just added its note, runs
+  the two scripts itself (``bun``, in ``$HERMES_HOME``, with the environment Hermes gives
+  its own children), sends the welcome through the adapter the reply will use, and puts
+  one note in place of Hermes's: the gates are done, this is the agent's name, this is
+  the welcome they were sent, answer their message. The welcome script claims the welcome
+  before it prints it, so one that the control plane already sent is not sent again. A
+  send that fails hands the agent the text to begin its reply with; a script that fails
+  leaves the gates to the agent, with a note that no longer contradicts them.
+
 * The model-fallback notice reads plainly (HOT-RASOOL, 28 Oct). When the primary model fails and Hermes
   switches provider, it posts "⚠️ Model fallback: <model> via <provider> unavailable (<reason>); using
   <model> via <provider>." (agent/chat_completion_helpers.py:2103-2107) to the chat as a diagnostic status.
@@ -537,7 +550,8 @@ def point_at_village(note: Any) -> Any:
 
 
 def apply_first_contact_notes(run_turn_module: Any) -> bool:
-    """Wrap ``GatewayTurnMixin._hmwa_first_contact_notes`` so its notes name /village. Fail-open."""
+    """Wrap ``GatewayTurnMixin._hmwa_first_contact_notes``: its notes name /village, and in a private chat the welcome is
+    sent there and then, and the note says so. Fail-open."""
     mixin = getattr(run_turn_module, "GatewayTurnMixin", None)
     original = getattr(mixin, "_hmwa_first_contact_notes", None) if mixin is not None else None
     if not callable(original):
@@ -559,6 +573,10 @@ def apply_first_contact_notes(run_turn_module: Any) -> bool:
             try:
                 for i in range(before, len(notes)):
                     notes[i] = point_at_village(notes[i])
+                source = kwargs.get("source", args[0] if args else None)
+                from . import _first_message
+
+                await _first_message.own_first_message(self, source, notes, before)
             except Exception:  # noqa: BLE001 - fail open: Hermes's notes as written
                 logger.debug("av-display: first-contact note left as is", exc_info=True)
         return result
@@ -566,7 +584,7 @@ def apply_first_contact_notes(run_turn_module: Any) -> bool:
     setattr(_hmwa_first_contact_notes, _WRAPPED_MARK, True)
     _hmwa_first_contact_notes.__wrapped__ = original  # type: ignore[attr-defined]
     mixin._hmwa_first_contact_notes = _hmwa_first_contact_notes
-    logger.info("av-display: gateway.run_turn GatewayTurnMixin._hmwa_first_contact_notes wrapped (first-contact note names /village)")
+    logger.info("av-display: gateway.run_turn GatewayTurnMixin._hmwa_first_contact_notes wrapped (first-contact note names /village; the welcome is sent first)")
     return True
 
 
