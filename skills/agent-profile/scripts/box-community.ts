@@ -97,6 +97,19 @@ export function recordedNames(home: string): { community: string | null; agent: 
 }
 
 /**
+ * The shared skills the last install left out because this box's own community does not have what they need
+ * (`skills_left_out`, install/community_skills.ts). No field, no file or a list that is not names: none. Never throws.
+ */
+export function skillsLeftOut(home: string): ReadonlySet<string> {
+  try {
+    const names = readStatus(home).skills_left_out;
+    return new Set(Array.isArray(names) && names.every((name) => typeof name === "string") ? (names as string[]) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+/**
  * True when the status file is there and does not say whose box this is: it cannot be read, is not a JSON object, or
  * holds a community name the check refuses. No file, or one with no community name, is the default community's box:
  * false. For a reader that must not take the first for the second. Never throws (_box_names.py community_unknown).

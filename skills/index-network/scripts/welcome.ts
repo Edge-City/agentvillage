@@ -153,7 +153,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 import { agentName, fixedWordsLanguage, readProfile } from "../../agent-profile/scripts/profile";
-import { DEFAULT_COMMUNITY_NAME, communityFeaturesOff, communityName, defaultAgentName, stagedWithoutTelegram } from "../../agent-profile/scripts/box-community";
+import { DEFAULT_COMMUNITY_NAME, communityFeaturesOff, communityName, defaultAgentName, skillsLeftOut, stagedWithoutTelegram } from "../../agent-profile/scripts/box-community";
 import {
   type DirectCreate,
   type IndexMcpTarget,
@@ -1130,7 +1130,8 @@ export function welcomeName(home: string): string {
 /**
  * Where the box lives, for the welcome: its community's name (`--community-name` at install, else "Agent Village"),
  * whether its community has no EdgeOS features (`AV_COMMUNITY_FEATURES_OFF=1` with no EdgeOS key: no Skylight
- * line), and whether the box was staged without Telegram (`--no-telegram` at install, box-community.ts
+ * line), whether the install left the Rolodex and Gold Stars out (box-community.ts skillsLeftOut: neither line), and
+ * whether the box was staged without Telegram (`--no-telegram` at install, box-community.ts
  * stagedWithoutTelegram: no Telegram voice-note line; absent, today's words). All from box-community.ts; never from this run's arguments or
  * environment names of their own. `language`: the language of the welcome's fixed words, only when it is not English
  * (agent-profile's fixedWordsLanguage).
@@ -1139,6 +1140,7 @@ export interface Place {
   community: string;
   featuresOff: boolean;
   noTelegram?: boolean;
+  noRolodex?: boolean;
   language?: "ja";
 }
 export const TODAYS_PLACE: Place = { community: DEFAULT_COMMUNITY_NAME, featuresOff: false };
@@ -1149,6 +1151,8 @@ export const TELEGRAM_VOICE_NOTES = "You can also send me Telegram voice notes."
 export function welcomePlace(home: string): Place {
   const place: Place = { community: communityName(home), featuresOff: communityFeaturesOff(home) };
   if (stagedWithoutTelegram(home)) place.noTelegram = true;
+  const leftOut = skillsLeftOut(home);
+  if (leftOut.has("rolodex") && leftOut.has("gold-stars")) place.noRolodex = true;
   const language = fixedWordsLanguage(home);
   if (language) place.language = language;
   return place;
@@ -1244,13 +1248,13 @@ function composeWelcome(
   // A box that offers no Telegram: no voice-note line (the last of the block, so nothing else moves).
   const questions = [...words.asks, ...(place.noTelegram === true ? [] : [words.voiceNotes])].join("\n");
   const appHomeUrl = new URL("/", intentsUrl).href;
+  // Rolodex, gold stars and Skylight stand on one directory: a box that does without it has none of the three. A
+  // community with no EdgeOS features: no Skylight line (the last item, so the numbering stands).
+  const steps = place.noRolodex === true ? [] : [...words.steps, ...(place.featuresOff ? [] : [words.skylight])];
   const onboarding = [
     words.onboarding,
     words.explore(place.community, appHomeUrl),
-    "",
-    ...words.steps,
-    // A community with no EdgeOS features: no Skylight line (the last item, so the numbering stands).
-    ...(place.featuresOff ? [] : [words.skylight]),
+    ...(steps.length ? ["", ...steps] : []),
   ].join("\n");
   const parts = [words.title(place.community), words.intro(name, place.community), questions, onboarding];
   const list = listed.map((t) => `- ${t}`);

@@ -363,6 +363,25 @@ list. The bundle's other files stay, because `AGENTS.md` runs its welcome script
 and points every box at its `tools.md` rules. An install without the flag puts
 all three back as shipped.
 
+A box given a community of its own (`--community-name` with a name other than
+the default's) is also shown only the shared skills whose service it has, decided
+at each install from what the box holds (`install/community_skills.ts`):
+
+| Skill | Left out when |
+|---|---|
+| `edgeos` | `AV_COMMUNITY_FEATURES_OFF=1` and no `EDGEOS_API_KEY` (its scripts stay: other skills import them) |
+| `rolodex`, `gold-stars`, `skylight` | the same, unless the Gold Stars mini-app is installed (`mini-apps.json`) |
+| `simocracy`, `agent-commons` | no `EDGE_AGENT_CONTROL_PLANE_URL` or no `ADMIN_TOKEN` |
+| `agent-plaza` | no Turing Falls credentials and no Plaza packet setting or file |
+| `record-intention` | `--skip-index` and `AV_RECORD_INTENTION` not on |
+
+A copy an earlier install left is removed (only the files this repo ships; a file
+or skill the resident added stays), `AGENTS.md`, `SOUL.md` and the Index skill's
+files leave out the words about it, and `av-events/install-status.json` records
+the list as `skills_left_out`, which the welcome and `/village` read. A setting
+that arrives later brings its skill back at the next install. The default
+community's boxes are never asked.
+
 Send any message in your chat to bring AgentVillage online. The profile and first signal are filled outside chat.
 
 - **AgentVillage welcome** — runs on private-DM first message before any other reply/tool work, is owned by `workspace/AGENTS.md` "First-message gates", and is gated by the local durable marker `memory/welcome-state.json`. Hermes sessions can reset daily or after idle time, so the welcome must not key off session freshness. On the first message ever in a private chat the `av-display` plugin runs both of the gates' scripts itself and sends the welcome before the model is asked (`plugins/av-display/_first_message.py`), and tells the agent so; the agent runs the gates only when that did not work, and in later sessions. If the marker says `welcomeSent: true`, the agent skips the welcome and answers normally. Normal installer/update runs snapshot this marker, restore it if it is deleted, and repair clobbered content when the previous marker suppressed the welcome; only `--wipe-user` intentionally removes it. The text comes from `skills/index-network/scripts/welcome.ts` (DATA-357): up to three of the resident's active Index intents by title, else, when the resident told the app something at signup (`USER.md`'s setup sections), a line saying it read that and asking what to look for first (never the three questions again), else the app's three Context questions, else (no key or Index unreachable) a promise to catch up in the morning brief. It reads intents and, on the first welcome only, seeds up to three from the selections the resident made at signup (DATA-416), once per box; the script checks and claims the marker itself and prints `WELCOME_ALREADY_SENT` once a welcome went out. On the Telegram setup path the control plane sends the first greeting and writes the same marker.

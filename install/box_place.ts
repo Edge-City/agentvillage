@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 
 import { type AppUrl, copyRendered, renderAppUrlText } from "./app_url";
 import { readFlag } from "./args";
+import { type LeftOut, leftOutPhrases } from "./community_skills";
 import { DEFAULT_AGENT_NAME, DEFAULT_COMMUNITY_NAME, type NameProblem, nameProblem, telegramOffered, trimName } from "../skills/agent-profile/scripts/box-community";
 import { JAPANESE_LABELS, japaneseLabelLine, labelLine } from "../skills/index-network/scripts/message-labels";
 
@@ -41,6 +42,11 @@ export interface BoxNames {
    * for the Index skill's words. Absent: the box was not told it.
    */
   indexNetwork?: string;
+  /**
+   * Staging only: the shared skills a box's own community does without (community_skills.ts skillsNotHere, and the Index
+   * skill with `--skip-index`), whose words the standing instructions leave out. Absent: none.
+   */
+  leftOut?: readonly LeftOut[];
 }
 
 export class BoxNameInvalid extends Error {
@@ -146,6 +152,7 @@ export const AGENTS_MOSAIC_LINE = "- **Mosaic** — ";
  */
 export function placeAgentsMd(text: string, names: BoxNames, featuresOff: boolean): string {
   let out = placePhrases(text, [
+    ...(ownCommunity(names.community) ? leftOutPhrases()[AGENTS_KEY]! : []),
     ...AGENTS_PHRASES.map((phrase) => ({ today: phrase(DEFAULT_COMMUNITY_NAME, DEFAULT_AGENT_NAME), placed: phrase })),
     ...AGENTS_APP_PHRASES,
     ...(ownCommunity(names.community) ? ownCommunityPhrases()[AGENTS_KEY]! : []),
@@ -169,13 +176,16 @@ export interface StagedPhrase extends Phrase {
    * not fit an arbitrary name, or a line break that moves): the phrase is replaced only when the install was given the
    * name it uses. "no-telegram": replaced only on a box staged without Telegram (BoxNames.noTelegram), whatever its
    * names: `today` with words left out, or said of the app instead. "own-community": replaced only on a box given a community of its own
-   * (ownCommunity), never for the default's own name.
+   * (ownCommunity), never for the default's own name. "left-out": replaced only on such a box that does without every
+   * skill in `out` and has every one in `here` (BoxNames.leftOut, community_skills.ts).
    */
   uses?: PhraseUse;
+  out?: readonly LeftOut[];
+  here?: readonly LeftOut[];
 }
 
 /** When a phrase is replaced (StagedPhrase.uses). */
-export type PhraseUse = "community" | "agent" | "no-telegram" | "own-community";
+export type PhraseUse = "community" | "agent" | "no-telegram" | "own-community" | "left-out";
 
 /** Nothing to place: no names given and Telegram not staged out. Every file is then copied as before. */
 const nothingToPlace = (names: BoxNames): boolean => names.community === null && names.agent === null && names.noTelegram !== true;
@@ -184,15 +194,19 @@ const nothingToPlace = (names: BoxNames): boolean => names.community === null &&
  * `text` with each phrase's `today` replaced by `placed` for the box's names, in one pass, so a name written in is never
  * read again as another phrase. A name the install was not given is today's ("Agent Village", "Edge"); a rephrased
  * phrase (`uses`) is left as shipped unless its name was given; a "no-telegram" phrase only on a box staged without
- * Telegram; an "own-community" phrase only on a box given a community of its own. With no names and Telegram not
+ * Telegram; an "own-community" phrase only on a box given a community of its own; a "left-out" phrase only on such a
+ * box without the skills it speaks of. Of two phrases that start at the same place the first listed wins. With no names and Telegram not
  * staged out: `text` unchanged.
  */
-export function placePhrases(text: string, phrases: ReadonlyArray<Phrase & { uses?: PhraseUse }>, names: BoxNames): string {
+export function placePhrases(text: string, phrases: ReadonlyArray<Phrase & Pick<StagedPhrase, "uses" | "out" | "here">>, names: BoxNames): string {
   if (nothingToPlace(names)) return text;
   const named = names.community !== null || names.agent !== null;
   const community = names.community ?? DEFAULT_COMMUNITY_NAME;
   const agent = names.agent ?? DEFAULT_AGENT_NAME;
-  const live = phrases.filter((p) => p.uses === "no-telegram"
+  const without = new Set<LeftOut>(ownCommunity(names.community) ? names.leftOut : []);
+  const live = phrases.filter((p) => p.uses === "left-out"
+    ? !!p.out?.length && p.out.every((name) => without.has(name)) && !p.here?.some((name) => without.has(name))
+    : p.uses === "no-telegram"
     ? names.noTelegram === true
     : p.uses === "own-community"
       ? ownCommunity(names.community)
@@ -649,11 +663,11 @@ export function ownCommunityPhrases(): Readonly<Record<string, ReadonlyArray<Sta
 
 /**
  * The phrases of the file at `source` (an absolute path in this checkout), or undefined when it has none. With
- * `own` (a box given a community of its own, ownCommunity), the file's ownCommunityPhrases too.
+ * `own` (a box given a community of its own, ownCommunity), the file's leftOutPhrases and ownCommunityPhrases too.
  */
 export function stagedPhrasesFor(source: string, own = false): ReadonlyArray<StagedPhrase> | undefined {
   const key = relative(CHECKOUT, source);
-  const lists = [STAGED_PHRASES[key], NO_TELEGRAM_PHRASES[key], own && key !== AGENTS_KEY ? ownCommunityPhrases()[key] : undefined]
+  const lists = [own && key !== AGENTS_KEY ? leftOutPhrases()[key] : undefined, STAGED_PHRASES[key], NO_TELEGRAM_PHRASES[key], own && key !== AGENTS_KEY ? ownCommunityPhrases()[key] : undefined]
     .filter((list): list is ReadonlyArray<StagedPhrase> => list !== undefined);
   if (lists.length <= 1) return lists[0];
   return lists.flat();

@@ -1,7 +1,7 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-import { type AppUrl, appUrlSetting } from "./app_url";
+import { type AppUrl, appUrlSetting, renderAppUrl } from "./app_url";
 import { type BoxNames, copyPlaced, NO_NAMES } from "./box_place";
 import { EDGE_SKILL_NAMES, REPLACED_SKILL_DIRS, RETIRED_SKILL_DIRS } from "./paths";
 
@@ -153,6 +153,70 @@ export function removeRetiredSkillDirs(
     rmSync(target, { recursive: true, force: true });
     removed.push(name);
     log(`→ removed retired skill ${name} from ${targetSkillsRoot}`);
+  }
+  return removed;
+}
+
+/** Every file below `dir`, relative to it; a checkout's own tree, so no link is met. */
+function filesUnder(dir: string, prefix = ""): string[] {
+  return readdirSync(dir).sort().flatMap((name) =>
+    statSync(join(dir, name)).isDirectory() ? filesUnder(join(dir, name), `${prefix}${name}/`) : [`${prefix}${name}`]);
+}
+
+/**
+ * Takes the skills this box does without (community_skills.ts skillsNotHere) out of `<targetSkillsRoot>/<name>/`, one
+ * log line per skill, and returns the names removed. Unlike a retired skill (removeRetiredSkillDirs) one of these may
+ * come back, so only the files this repo ships in the bundle go, then each directory left empty: a file the resident or
+ * the agent put beside them stays. Of a skill in `entryOnly` just the SKILL.md goes; its scripts have other callers.
+ *
+ * `already`: the skills the last install left out. A SKILL.md found there since is not that install's: unless its bytes
+ * are the shipped ones (a mini-app stage wrote them), it is the resident's own skill of that name and is not touched.
+ * A linked bundle directory is unlinked, never followed; a file behind any other link is left.
+ */
+export function removeLeftOutSkills(
+  sourceSkillsRoot: string,
+  targetSkillsRoot: string,
+  names: readonly string[],
+  entryOnly: readonly string[] = [],
+  already: ReadonlySet<string> = new Set(),
+  app: AppUrl | null = appUrlSetting(),
+  log: (line: string) => void = console.log,
+): string[] {
+  const removed: string[] = [];
+  for (const name of names) {
+    const source = join(sourceSkillsRoot, name);
+    const target = join(targetSkillsRoot, name);
+    if (!isPlainDirName(name) || !existsSync(source) || !presentOrDangling(target)) continue;
+    const entry = join(target, "SKILL.md");
+    if (already.has(name) && presentOrDangling(entry)) {
+      const shipped = readFileSync(join(source, "SKILL.md"));
+      const found = lstatSync(target).isDirectory() && lstatSync(entry).isFile() ? readFileSync(entry) : null;
+      if (!found || !(found.equals(shipped) || found.equals(renderAppUrl(shipped, app)))) continue;
+    }
+    let gone = false;
+    if (!lstatSync(target).isDirectory()) {
+      rmSync(target, { force: true });
+      gone = true;
+    } else {
+      const directories = new Set<string>();
+      for (const rel of entryOnly.includes(name) ? ["SKILL.md"] : filesUnder(source)) {
+        const parents = rel.split("/").slice(0, -1).map((_, i, parts) => join(target, ...parts.slice(0, i + 1)));
+        if (!parents.every((dir) => presentOrDangling(dir) && lstatSync(dir).isDirectory())) continue;
+        for (const dir of parents) directories.add(dir);
+        const path = join(target, rel);
+        if (!presentOrDangling(path) || lstatSync(path).isDirectory()) continue;
+        rmSync(path, { force: true });
+        gone = true;
+      }
+      if (!entryOnly.includes(name)) {
+        for (const dir of [...directories].sort((a, b) => b.length - a.length).concat(target)) {
+          if (readdirSync(dir).length === 0) rmdirSync(dir);
+        }
+      }
+    }
+    if (!gone) continue;
+    removed.push(name);
+    log(`→ removed skill ${name} from ${targetSkillsRoot} (this community has no such service)`);
   }
   return removed;
 }

@@ -122,6 +122,17 @@ def community_unknown(home: Optional[str] = None) -> bool:
     return "community_name" in status and _clean(status["community_name"]) is None
 
 
+def skills_left_out(home: Optional[str] = None) -> frozenset:
+    """The shared skills the last install left out because this box's own community does not have what they need
+    (`skills_left_out`, install/community_skills.ts). No field, no file or a list that is not names: none. Never raises
+    (box-community.ts skillsLeftOut)."""
+    try:
+        names = _status(home).get("skills_left_out")
+    except Exception:  # noqa: BLE001 - missing or unreadable: none
+        return frozenset()
+    return frozenset(names) if isinstance(names, list) and all(isinstance(name, str) for name in names) else frozenset()
+
+
 def community_name(home: Optional[str] = None) -> str:
     """The community's name for this box: the recorded one, else "Agent Village". Never raises."""
     return recorded_names(home)[0] or DEFAULT_COMMUNITY_NAME
