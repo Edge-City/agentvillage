@@ -104,7 +104,7 @@ def test_the_fallback_notice_in_japanese_keeps_its_type_and_the_way_out(plugin, 
         assert plugin.resident_status(other) is other
 
 
-def test_the_command_list_keeps_its_english_line(plugin, todays_box):
+def test_the_command_list_has_the_language_of_the_start(plugin, todays_box):
     profile(todays_box, "ja")
     lines = {}
 
@@ -113,4 +113,4 @@ def test_the_command_list_keeps_its_english_line(plugin, todays_box):
             lines[name] = description
 
     assert plugin.register_village_command(Ctx())
-    assert lines == {"village": "What Agent Village can do"}
+    assert lines == {"village": "Agent Villageでできること"}

@@ -69,6 +69,8 @@
  *   - `context_file_max_chars: 48000` unless already 48000 or more (Hermes's dynamic 21,600 cap truncated AGENTS.md)
  *   - `compression.threshold: 0.75` unless already 0.75-1, and `compression.threshold_tokens: null` (RC42: compaction
  *     at 75% of the control plane's `model.context_length` pin at any window, the 1,000,000 pin included)
+ *   - `agent.disabled_toolsets` gets `browser` on an image box of a community of its own where Hermes has no browser it can
+ *     start, and loses it at the first install that finds one (`configureBrowser` in browser.ts; `browser_off` in the status file)
  *   - `code_execution.mode: strict` (RC42 CODE EXECUTION ON: `execute_code` is off the approval gate's list and
  *     works in a temp dir), read back by this parser and by Hermes's PyYAML; when it is not strict the run prints
  *     `agentvillage-install: code_execution_failed=<why>` and exits non-zero after every other step (rc43)
@@ -162,6 +164,7 @@ import {
 } from "./config";
 import { configureLineDisplay, configureRelayDisplay, configureTelegramDisplay } from "./display_defaults";
 import { configureAvDisplay, configureVillageMenu } from "./av_display";
+import { configureBrowser } from "./browser";
 import { configureAvGodconst } from "./av_godconst";
 import { configureAvVote } from "./av_vote";
 import { configureAvRate } from "./av_rate";
@@ -184,7 +187,7 @@ import { recordPostVillageAuditStatus } from "./install_status";
 import { cronFailedLine, recordSlashAccessStatus, slashAccessFailedLine, writeInstallStatus } from "./install_status";
 import { recordRelaySlashAccessStatus, relaySlashAccessFailedLine } from "./install_status";
 import { modelAllowFailedLine, recordModelAllowStatus } from "./install_status";
-import { recordBoxNamesStatus, recordIndexSkippedStatus, recordNoTelegramStatus, recordTelegramConflictPatchStatus } from "./install_status";
+import { recordBoxNamesStatus, recordBrowserOffStatus, recordIndexSkippedStatus, recordNoTelegramStatus, recordTelegramConflictPatchStatus } from "./install_status";
 import { type BoxNames, BoxNameInvalid, boxNameInvalidLine, boxNamesFromArgs, NO_NAMES, noTelegramStaging, ownCommunity, placeAgentsMd } from "./box_place";
 import { communityFeaturesOff, recordedNames, skillsLeftOut } from "../skills/agent-profile/scripts/box-community";
 import { isShippedSkillFile } from "./shipped_skill";
@@ -590,6 +593,9 @@ function main(): void {
   configureRelayDisplay();
   // A relay that fronts LINE chats: display.platforms.line (off: nothing read, written or printed).
   configureLineDisplay();
+  // An image box of a community of its own whose Hermes finds no browser: its browser tool is not offered (browser.ts).
+  // Every other box: nothing asked, nothing written.
+  const browserOff = ownCommunity(names.community) && configureBrowser(resolveHermesPython());
   configureDashboardAuth();
   configureAvEvents();
   configureAvApproval();
@@ -637,6 +643,14 @@ function main(): void {
       if (!recordNoTelegramStatus(hermesHome())) throw new Error("status");
     } catch {
       console.warn("  warning: could not record no_telegram in av-events/install-status.json");
+    }
+  }
+  // The next install takes the entry away only when this one wrote it (browser.ts).
+  if (browserOff) {
+    try {
+      if (!recordBrowserOffStatus(hermesHome())) throw new Error("status");
+    } catch {
+      console.warn("  warning: could not record browser_off in av-events/install-status.json");
     }
   }
   // --skip-index: the welcome gate reads this mark (no Index call, no intents part); a run without the flag leaves it out.

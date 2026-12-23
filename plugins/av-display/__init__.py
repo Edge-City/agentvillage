@@ -142,6 +142,11 @@ plugin extends them once, at ``register()``:
   becomes ``FALLBACK_TEXT`` (or ``FALLBACK_TEXT_JA``; same str subclass, so it stays a DiagnosticText); every
   other message, and any error in that check, goes through as given. The box log keeps the model, provider and reason.
 
+* Hermes's own fixed words follow the resident's language. Hermes v2026.9.24 has its slash commands' answers and a few
+  gateway lines in several languages (``locales/*.yaml``, ``agent/i18n.py``), chosen by ``display.language``, which no
+  box sets. ``apply_language`` wraps ``agent.i18n._config_language``: "ja" for a resident whose language is Japanese,
+  Hermes's own answer for everyone else. Lines Hermes has in no catalogue stay English.
+
 * A reply line that is only an ask_odin frame tag is dropped (lead L28908). ``ask_odin`` frames ODIN's answer
   in ``<odin_answer>`` ... ``</odin_answer>`` and tells the agent to copy what is between them; some models
   copied the tags into the chat too. The one hook this plugin registers, ``transform_llm_output``
@@ -152,7 +157,7 @@ plugin extends them once, at ``register()``:
 ``web_search`` and ``web_extract`` keep their preview (the query or URL is the
 useful part). Verbose mode, which a resident can pick with ``/verbose``, still
 shows the full arguments (on Telegram as Hermes's JSON line rather than a code
-block). Only the three tables and those four methods are touched, one command and one
+block). Only the three tables, those four methods and that one function are touched, one command and one
 hook registered; tool execution and compaction are not. A Hermes without either
 verb table, or with a table of an unexpected type, or without
 ``_PREVIEW_BUILDERS`` (the verbs are still added; only the stop line keeps the
@@ -396,9 +401,9 @@ def community_name() -> str:
         return DEFAULT_COMMUNITY_NAME
 
 
-def village_description(community: str) -> str:
-    """The command's line in Telegram's command menu and in /help."""
-    return f"What {community} can do"
+def village_description(community: str, japanese: bool = False) -> str:
+    """The command's line in Telegram's command menu and in /help. NOT YET READ BY A FLUENT READER in Japanese."""
+    return f"{community}でできること" if japanese else f"What {community} can do"
 
 
 #: Its line in Telegram's command menu and in /help (today's words; `register_village_command` names the box's).
@@ -567,7 +572,7 @@ def register_village_command(ctx: Any) -> bool:
     if not callable(register_command):
         logger.info("av-display: no register_command on the plugin context; /%s not registered", VILLAGE_COMMAND)
         return False
-    register_command(VILLAGE_COMMAND, village_command, description=village_description(community_name()))
+    register_command(VILLAGE_COMMAND, village_command, description=village_description(community_name(), japanese=in_japanese()))
     logger.info("av-display: registered /%s", VILLAGE_COMMAND)
     return True
 
@@ -734,8 +739,33 @@ def register_odin_tag_hook(ctx: Any) -> bool:
     return True
 
 
+# ── Hermes's own words (a slash command's answer, "waiting for the agent to finish") in the resident's language ────
+
+
+def apply_language(i18n_module: Any) -> bool:
+    """Wrap ``agent.i18n._config_language``: Japanese for a resident whose language is Japanese. Hermes keeps its fixed
+    words in ``locales/<lang>.yaml``, Japanese among them, and picks one from ``display.language`` of its config, which
+    it reads once; this answers from the resident's own setting at each use, so a change holds from the next message.
+    ``HERMES_LANGUAGE``, when set, still wins (``get_language`` reads it first). Anyone else: as before. Fail-open."""
+    original = getattr(i18n_module, "_config_language", None)
+    if not callable(original) or "ja" not in getattr(i18n_module, "SUPPORTED_LANGUAGES", ()):
+        logger.info("av-display: agent.i18n has no _config_language with Japanese; left as is")
+        return False
+    if getattr(original, _WRAPPED_MARK, False):
+        return True
+
+    def _config_language(*args: Any, **kwargs: Any) -> Any:
+        return "ja" if in_japanese() else original(*args, **kwargs)
+
+    setattr(_config_language, _WRAPPED_MARK, True)
+    _config_language.__wrapped__ = original  # type: ignore[attr-defined]
+    i18n_module._config_language = _config_language
+    logger.info("av-display: agent.i18n _config_language wrapped (Hermes's own words follow the resident's language)")
+    return True
+
+
 def register(ctx: Any) -> None:
-    """Hermes plugin entrypoint. No tools: three display tables, four methods, /village and one output hook."""
+    """Hermes plugin entrypoint. No tools: three display tables, four methods, one function, /village and one output hook."""
     try:
         register_village_command(ctx)
     except Exception:  # noqa: BLE001 - a command must never stop the gateway
@@ -750,6 +780,7 @@ def register(ctx: Any) -> None:
         ("gateway.run_turn", apply_hygiene_notices),
         ("gateway.run_turn", apply_first_contact_notes),
         ("agent.status_output", apply_fallback_notice),
+        ("agent.i18n", apply_language),
     ):
         try:
             module = importlib.import_module(name)

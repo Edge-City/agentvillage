@@ -234,6 +234,32 @@ export function recordNoTelegramStatus(home: string): boolean {
 }
 
 /**
+ * Set `browser_off: true` in this run's status file, as `recordNoTelegramStatus` sets its field: this box's browser tool
+ * is off by the installer's hand (browser.ts configureBrowser). Every install writes the file afresh, so one that has it
+ * on leaves the field out. The next install reads it, to take away only its own entry. A missing or unreadable file is
+ * left alone.
+ *
+ * @returns Whether the field was written.
+ */
+export function recordBrowserOffStatus(home: string): boolean {
+  const path = installStatusPath(home);
+  let current: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    current = parsed as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  current.browser_off = true;
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(current)}\n`, { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, path);
+  return true;
+}
+
+/**
  * Set `community_name` and `agent_name` in the status file the last install left, each only when this install was given
  * it (`--community-name`, `--agent-name`, checked by box_place.ts), before the first step of an install for a community
  * of its own; every install writes the file afresh with its own names, so one without a flag leaves the field out. The welcome gate's script and the name gate read them (skills/agent-profile/scripts/box-community.ts).
