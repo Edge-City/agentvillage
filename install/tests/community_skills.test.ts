@@ -44,8 +44,8 @@ function put(path: string, text: string): void {
   writeFileSync(path, text);
 }
 
-/** Every file under `dir`, relative to it. */
-const filesUnder = (dir: string): string[] => readdirSync(dir).flatMap((name) =>
+/** Every file under `dir`, relative to it; not Python's caches, which another test may leave in this checkout. */
+const filesUnder = (dir: string): string[] => (existsSync(dir) ? readdirSync(dir) : []).filter((name) => name !== "__pycache__").flatMap((name) =>
   lstatSync(join(dir, name)).isDirectory() ? filesUnder(join(dir, name)).map((rel) => `${name}/${rel}`) : [name]);
 
 function install(home: string, flags: string[], extra: Record<string, string> = {}): string {
@@ -304,7 +304,7 @@ test("a re-install takes the skills away and leaves the resident's own; the keys
   for (const name of SERVICE_SKILLS) expect(out).toContain(`→ removed skill ${name} from ${join(home, "skills")}`);
   for (const [path, text] of Object.entries(own)) expect({ path, text: readFileSync(join(home, path), "utf8") }).toEqual({ path, text });
   expect(readdirSync(join(home, "skills", "rolodex"))).toEqual(["my-notes.md"]);
-  expect(existsSync(join(home, "skills", "agent-plaza"))).toBe(false);
+  expect(filesUnder(join(home, "skills", "agent-plaza"))).toEqual([]);
   expect(existsSync(join(home, "skills", "edgeos", "scripts", "events.ts"))).toBe(true);
 
   // Again: nothing left to take away.
