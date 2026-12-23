@@ -93,13 +93,16 @@ plugin extends them once, at ``register()``:
   names ``village`` in ``platforms.telegram.extra.command_menu.priority``
   (install/av_display.ts ``configureVillageMenu``). Residents may run it:
   ``village`` is in install/config.ts ``RESIDENT_SLASH_COMMANDS``. The reply
-  only leaves words out for a box that lacks a feature: no Intents, Ask the
+  leaves words out for a box that lacks a feature: no Intents, Ask the
   village or Calendar line when the community's features are off (av-events
   ``_pray.box_credential``, the one Python read of the EdgeOS key and of
   ``AV_COMMUNITY_FEATURES_OFF``), and no approval bot or its Telegram link when
   the box has no Telegram (no ``TELEGRAM_BOT_TOKEN``, read only by av-events
   ``_core.telegram_offered``). A box with both, or any failure to read either,
-  gets ``VILLAGE_TEXT`` as it is. A resident whose language is Japanese (av-events
+  gets ``VILLAGE_TEXT`` as it is. On a box of a community of its own whose install left shared skills out (av-events
+  ``_box_names.skills_left_out``) the reply leaves out Rolodex, Gold Stars and Decisions as well when they are not
+  there, and one line is added: the Context page. A community of its own with no app address (``AV_APP_URL`` unset at
+  install) is given no line that links to Edge City's app. A resident whose language is Japanese (av-events
   ``_language.fixed_words_language``) gets the same lines in Japanese.
 
 * The first-contact note points at ``/village``, not ``/help`` (rc44). On the
@@ -410,21 +413,36 @@ VILLAGE_DESCRIPTION = village_description(DEFAULT_COMMUNITY_NAME)
 APPROVALS_CHAT_URL = "https://t.me/AgentVillageApprovalsBot"
 
 
-def village_text(community: str, features_off: bool = False, telegram: bool = True, japanese: bool = False) -> str:
+def village_text(
+    community: str, features_off: bool = False, telegram: bool = True, japanese: bool = False,
+    left_out: FrozenSet[str] = frozenset(), votes: bool = True,
+) -> str:
     """The reply. Fixed text: no LLM call, no network. Names as the app nav and the skills use them. A box whose
     community features are off has no Intents, Ask the village or Calendar line; a box with no Telegram has the
-    Approvals line without the approval bot and its link. Words are only ever left out, never added. With
-    `japanese`, the same lines in Japanese (_VILLAGE_LINES_JA)."""
+    Approvals line without the approval bot and its link. `left_out`: the shared skills the install left out for a
+    community of its own (skills_left_out): no line for one of them; without EdgeOS (`edgeos`), no Decisions line unless
+    the box can vote (`votes`), and the Context page's line, the one line ever added. A community of its own is never
+    given a line that links to Edge City's app. With `japanese`, the same lines in Japanese (_VILLAGE_LINES_JA)."""
     lines = []
+    without_edgeos = "edgeos" in left_out
     for line in _VILLAGE_LINES:
         if line in _FEATURES_OFF_LINES and features_off:
             continue
+        if _SKILL_OF_LINE.get(line) in left_out or (line == _DECISIONS_LINE and without_edgeos and not votes):
+            continue
+        if line == _APPROVALS_LINE and without_edgeos:
+            lines.append(_CONTEXT_LINE)
         lines.append(_APPROVALS_LINE_NO_TELEGRAM if line == _APPROVALS_LINE and not telegram else line)
+    if community != DEFAULT_COMMUNITY_NAME:
+        # No app address of its own (`AV_APP_URL` unset at install): no link to Edge City's app.
+        lines = [line for line in lines if EDGE_CITY_APP_HOST not in line]
     if japanese:
         return "\n".join([f"{community}でできること:", *(_VILLAGE_LINES_JA[line] for line in lines)])
     return "\n".join([f"{community}, from here:", *lines])
 
 
+#: Edge City's app. In two parts, so that the installer's address render (install/app_url.ts) never rewrites it.
+EDGE_CITY_APP_HOST = ".".join(("agents", "edgecity.live"))
 _INTENTS_LINE = "\u2022 Intents: tell me what you want to do or who you want to meet; I find matches and introduce you."
 _ASK_THE_VILLAGE_LINE = "\u2022 Ask the village: ask what people in the group have said about a topic."
 _CALENDAR_LINE = "\u2022 Calendar: what's on, and your RSVPs."
@@ -438,6 +456,11 @@ _APPROVALS_LINE_NO_TELEGRAM = "\u2022 Approvals: I check with you before I act f
 _ROLODEX_LINE = "\u2022 Rolodex: ask me who someone is, or mark someone as met."
 _DECISIONS_LINE = "\u2022 Decisions: vote on the village's questions when a vote is open."
 _GOLD_STARS_LINE = "\u2022 Gold Stars: thank someone (you approve each one first)."
+#: The one line a box is given and not only left without: what its resident has when there is no village directory, group
+#: or calendar. Its words are pending approval.
+_CONTEXT_LINE = "\u2022 Context: see and change what I know about you: https://agents.edgecity.live/context"
+#: The lines that are the front of one shared skill.
+_SKILL_OF_LINE = {_ROLODEX_LINE: "rolodex", _GOLD_STARS_LINE: "gold-stars"}
 _WEB_APP_LINE = "More in the web app: https://agents.edgecity.live"
 _VILLAGE_LINES = (
     _INTENTS_LINE, _ROLODEX_LINE, _ASK_THE_VILLAGE_LINE, _CALENDAR_LINE, _DECISIONS_LINE, _GOLD_STARS_LINE, _APPROVALS_LINE,
@@ -456,6 +479,7 @@ _VILLAGE_LINES_JA = {
         "\u2022 許可: あなたの代わりに何かをする前に、許可用ボットで確認します。許可用ボットのチャットを開く: " + APPROVALS_CHAT_URL
     ),
     _APPROVALS_LINE_NO_TELEGRAM: "\u2022 許可: あなたの代わりに何かをする前に、あなたに確認します。",
+    _CONTEXT_LINE: "\u2022 コンテキスト: 私があなたについて知っていることを、見たり変えたりできます: https://agents.edgecity.live/context",
     _WEB_APP_LINE: "くわしくはWebアプリで: https://agents.edgecity.live",
 }
 #: The reply with today's words (`village_command` names the box's community and leaves out what it lacks).
@@ -503,6 +527,26 @@ def telegram_offered() -> bool:
         return True
 
 
+def skills_left_out() -> FrozenSet[str]:
+    """The shared skills the last install left out, for a community of its own only: av-events' one read,
+    `_box_names.skills_left_out`. Any failure: none. Never raises."""
+    reader = _box_names_reader()
+    try:
+        return frozenset() if reader is None or community_name() == DEFAULT_COMMUNITY_NAME else reader.skills_left_out()
+    except Exception:  # noqa: BLE001
+        return frozenset()
+
+
+def votes_offered() -> bool:
+    """Whether this box can take a vote: one of the two switches the control plane writes for it, `AV_VILLAGE_VOTE`
+    (av-events `_share_vote`) or `AV_GODCONST_BALLOT` (av-godconst). Any failure: True. Never raises."""
+    core = _av_events_module("_core")
+    try:
+        return core is None or any(core.env_flag_on(name) for name in ("AV_VILLAGE_VOTE", "AV_GODCONST_BALLOT"))
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def in_japanese() -> bool:
     """Whether the resident's language is Japanese: av-events' one read, `_language.fixed_words_language`
     (`av-profile.json`), at each use. Any failure: False. Never raises."""
@@ -516,7 +560,10 @@ def in_japanese() -> bool:
 def village_command(raw_args: str = "") -> str:
     """The ``/village`` handler: the same fixed text whatever follows the command, naming the box's community, leaving
     out what the box does not have, in the resident's language."""
-    return village_text(community_name(), features_off=community_features_off(), telegram=telegram_offered(), japanese=in_japanese())
+    return village_text(
+        community_name(), features_off=community_features_off(), telegram=telegram_offered(), japanese=in_japanese(),
+        left_out=skills_left_out(), votes=votes_offered(),
+    )
 
 
 def register_village_command(ctx: Any) -> bool:

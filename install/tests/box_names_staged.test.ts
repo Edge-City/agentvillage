@@ -17,6 +17,7 @@ import {
   stagedPhrasesFor,
 } from "../box_place";
 import { copyRendered } from "../app_url";
+import { EVERY_SERVICE } from "./service_env";
 
 const REPO = join(import.meta.dir, "..", "..");
 const COMMUNITY = "Harbor Commons";
@@ -46,7 +47,8 @@ function install(home: string, flags: string[], skipIndex = true): { code: numbe
   const env: Record<string, string | undefined> = { ...process.env };
   for (const key of [...VARS, "AV_APPROVAL_ENABLED", "AV_RECALL_ENABLED", "AV_PROFILE", "AV_MORALMOD_ARM", "AV_SLEEP_MODE",
     "TELEGRAM_BOT_API_BASE", "AV_ELICIT_ENABLED"]) delete env[key];
-  Object.assign(env, { HOME: home, HERMES_HOME: home, HERMES_BIN: fakeHermes });
+  // Every service there, so the names are read in every file (community_skills.test.ts holds a box without them).
+  Object.assign(env, { HOME: home, HERMES_HOME: home, HERMES_BIN: fakeHermes }, EVERY_SERVICE);
   const run = Bun.spawnSync({
     cmd: [process.execPath, join(REPO, "install", "install.ts"), "--no-restart", "--skip-crons",
       ...(skipIndex ? ["--skip-index"] : ["--index-api-key", "ix_box_names_staged_test"]), ...flags],

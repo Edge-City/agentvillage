@@ -168,7 +168,8 @@ import { configureBrowser } from "./browser";
 import { configureAvGodconst } from "./av_godconst";
 import { configureAvVote } from "./av_vote";
 import { configureAvRate } from "./av_rate";
-import { copySkillBundles, removeRetiredSkillDirs, removeSkillFiles } from "./skill_copy";
+import { copySkillBundles, removeLeftOutSkills, removeRetiredSkillDirs, removeSkillFiles } from "./skill_copy";
+import { ENTRY_ONLY_SKILLS, type ServiceSkill, skillsNotHere } from "./community_skills";
 import { INDEX_SKILL_ENTRY_FILES, skipIndexRun, withoutIndexSkillLine, withoutIndexWelcome } from "./skip_index";
 import { hermesBin, hermesExecEnv, hermesRunner } from "./hermes_cli";
 import {
@@ -188,7 +189,9 @@ import { recordRelaySlashAccessStatus, relaySlashAccessFailedLine } from "./inst
 import { modelAllowFailedLine, recordModelAllowStatus } from "./install_status";
 import { recordBoxNamesStatus, recordIndexSkippedStatus, recordNoTelegramStatus, recordTelegramConflictPatchStatus } from "./install_status";
 import { type BoxNames, BoxNameInvalid, boxNameInvalidLine, boxNamesFromArgs, NO_NAMES, noTelegramStaging, ownCommunity, placeAgentsMd } from "./box_place";
-import { communityFeaturesOff } from "../skills/agent-profile/scripts/box-community";
+import { communityFeaturesOff, recordedNames, skillsLeftOut } from "../skills/agent-profile/scripts/box-community";
+import { isShippedSkillFile } from "./shipped_skill";
+import { SHIPPED_SKILL_TEXTS } from "./shipped_skill_texts";
 import {
   patchHermesTelegramConflict,
   TELEGRAM_CONFLICT_PATCH_OK,
@@ -359,21 +362,27 @@ function copyPluginFiles(phase: "before-approval" | "after-approval"): void {
   if (copied > 0) console.log(`→ staged ${copied} plugin files into ${target}${phase === "after-approval" ? " (av-approval, after the approval step)" : ""}`);
 }
 
-function copySkillFiles(skipIndex = false, names: BoxNames = NO_NAMES): void {
+function copySkillFiles(skipIndex = false, names: BoxNames = NO_NAMES, notHere: readonly ServiceSkill[] = [], before: BoxNames = NO_NAMES): void {
   const targetSkillsRoot = skillsDir();
   removeRetiredSkillDirs(targetSkillsRoot);
   // A community of its own (box_place.ts ownCommunity): not the default community's skills (paths.ts
   // DEFAULT_COMMUNITY_SKILLS), and a copy an earlier install left goes. Otherwise every bundle, as before.
   const own = ownCommunity(names.community);
-  const skills = skillNamesFor(own);
+  const entryOnly = (name: string): boolean => (ENTRY_ONLY_SKILLS as readonly string[]).includes(name);
+  // Nor, of the shared skills, those whose service this box does without (community_skills.ts skillsNotHere).
+  const skills = skillNamesFor(own).filter((name) => entryOnly(name) || !(notHere as readonly string[]).includes(name));
   if (own) removeRetiredSkillDirs(targetSkillsRoot, DEFAULT_COMMUNITY_SKILLS, console.log, skills);
+  removeLeftOutSkills(targetSkillsRoot, notHere, ENTRY_ONLY_SKILLS, Object.keys(SHIPPED_SKILL_TEXTS),
+    (file, bytes) => isShippedSkillFile(file, bytes, [names, before]));
   // --skip-index (skip_index.ts): the Index skill's SKILL.md is not staged, and a copy an earlier install left goes.
   if (skipIndex) removeSkillFiles(targetSkillsRoot, INDEX_SKILL_ENTRY_FILES);
   // The box's names in the skill files that name the community or the agent (box_place.ts STAGED_PHRASES).
-  const copied = copySkillBundles(SOURCE_SKILLS, targetSkillsRoot, skills, undefined, skipIndex ? INDEX_SKILL_ENTRY_FILES : [], names);
+  const leaveOut = [...(skipIndex ? INDEX_SKILL_ENTRY_FILES : []), ...notHere.filter(entryOnly).map((name) => `${name}/SKILL.md`)];
+  const copied = copySkillBundles(SOURCE_SKILLS, targetSkillsRoot, skills, undefined, leaveOut, names);
   if (copied > 0) {
     console.log(`→ staged ${copied} files into ${targetSkillsRoot}/{${skills.join(",")}}${skipIndex ? ` (--skip-index: not ${INDEX_SKILL_ENTRY_FILES.join(", ")})` : ""}`);
   }
+  if (notHere.length > 0) console.log(`→ skills this community has no service for: not listed (${notHere.join(", ")})`);
 }
 
 /**
@@ -458,6 +467,8 @@ function main(): void {
   // A community of its own is recorded before any step, so whatever fails below the box's status file says whose it is
   // (a file with no name is the default community's box). What is already there is kept; a file that is missing or
   // cannot be read is written new.
+  // The names the last install recorded, which its staged files carry (shipped_skill.ts).
+  const before = recordedNames(hermesHome());
   if (ownCommunity(names.community)) {
     try {
       if (!recordBoxNamesStatus(hermesHome(), names)) writeInstallStatus(hermesHome(), [], new Date(), names);
@@ -475,7 +486,8 @@ function main(): void {
   const parseFailed = configParseFailure();
   if (parseFailed) {
     try {
-      writeInstallStatus(hermesHome(), [], new Date(), names);
+      // Nothing was staged, so what the last install left out still is.
+      writeInstallStatus(hermesHome(), [], new Date(), names, ownCommunity(names.community) ? [...skillsLeftOut(hermesHome())] : []);
       recordSlashAccessStatus(hermesHome(), parseFailed);
       recordRelaySlashAccessStatus(hermesHome(), parseFailed);
       recordModelAllowStatus(hermesHome(), parseFailed);
@@ -525,15 +537,19 @@ function main(): void {
   const skipIndex = skipIndexRun();
   // --no-telegram with no bot token on the box (box_place.ts noTelegramStaging): the staged skills leave out the
   // approvals bot's Telegram link. Without the flag, or with a token, every staged file is as before.
-  const placing: BoxNames = network.id === null ? names : { ...names, indexNetwork: network.id };
+  // A community of its own: the shared skills whose service this box does without, and their words (community_skills.ts).
+  const notHere = resident ? skillsNotHere({ home: hermesHome(), ownCommunity: ownCommunity(names.community), skipIndex }) : [];
+  const placed: BoxNames = resident && ownCommunity(names.community)
+    ? { ...names, leftOut: skipIndex ? [...notHere, "index-network"] : notHere } : names;
+  const placing: BoxNames = network.id === null ? placed : { ...placed, indexNetwork: network.id };
   const staging: BoxNames = noTelegramStaging(hermesHome()) ? { ...placing, noTelegram: true } : placing;
   // Not told it, on a box of a community of its own with Index: the box creates no intent until it is (and reinstalled).
   if (network.code !== null && !skipIndex) console.log(indexNetworkLine(network.code));
   removeLegacyWorkspaceEdge();
   removeRetiredFiles();
-  copySoulFile(names);
-  copyWorkspaceFiles(wipeUser, app, skipIndex, names, communityFeaturesOff(hermesHome()));
-  copySkillFiles(skipIndex, staging);
+  copySoulFile(placed);
+  copyWorkspaceFiles(wipeUser, app, skipIndex, placed, communityFeaturesOff(hermesHome()));
+  copySkillFiles(skipIndex, staging, notHere, before);
   copyPluginFiles("before-approval");
   setTerminalCwd();
   // A box the control plane's model step never reached (an image box's own flight): the turn model from .env HERMES_MODEL.
@@ -615,9 +631,9 @@ function main(): void {
   } else {
     cronFailures = installIndex(ownCommunity(names.community));
   }
-  // With the box's names, for the welcome gate and the name gate (box-community.ts); a run without a flag leaves its field out.
+  // With the skills left out, whose lines the welcome and /village leave out too, and the box's names, for the welcome gate and the name gate (box-community.ts); a run without a flag leaves its field out.
   try {
-    writeInstallStatus(hermesHome(), cronFailures, new Date(), names);
+    writeInstallStatus(hermesHome(), cronFailures, new Date(), names, notHere);
   } catch {
     console.warn("  warning: could not write av-events/install-status.json");
   }

@@ -13,6 +13,7 @@ import { afterEach, expect, test } from "bun:test";
 import YAML from "yaml";
 
 import { EDGE_SKILL_NAMES } from "../paths";
+import { EVERY_SERVICE } from "./service_env";
 import { INDEX_SKILL_ENTRY_FILES, withoutIndexSkillLine, withoutIndexWelcome } from "../skip_index";
 
 const REPO = join(import.meta.dir, "..", "..");
@@ -51,7 +52,7 @@ function install(
   }
   const env: Record<string, string | undefined> = { ...process.env };
   for (const key of VARS) delete env[key];
-  Object.assign(env, { HOME: home, HERMES_HOME: home, HERMES_BIN: fakeHermes }, extraEnv);
+  Object.assign(env, { HOME: home, HERMES_HOME: home, HERMES_BIN: fakeHermes }, EVERY_SERVICE, extraEnv);
   const run = Bun.spawnSync({
     cmd: [process.execPath, join(REPO, "install", "install.ts"), "--no-restart", "--skip-crons",
       ...(skipIndex ? ["--skip-index"] : ["--index-api-key", "ix_box_community_context_test"]), ...flags],

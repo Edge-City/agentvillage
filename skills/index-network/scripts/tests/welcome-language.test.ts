@@ -97,10 +97,10 @@ describe("English: the recorded bytes", () => {
   test("welcomePlace names no language unless it is Japanese", () => {
     for (const [label, doc] of NOT_JAPANESE) {
       writeProfile(doc);
-      expect({ label, place: welcomePlace(home) }).toEqual({ label, place: { community: "Harbor Commons", featuresOff: false } });
+      expect({ label, place: welcomePlace(home) }).toEqual({ label, place: { community: "Harbor Commons", featuresOff: false, noApp: true } });
     }
     writeProfile(profileWith("ja"));
-    expect(welcomePlace(home)).toEqual({ community: "Harbor Commons", featuresOff: false, language: "ja" });
+    expect(welcomePlace(home)).toEqual({ community: "Harbor Commons", featuresOff: false, noApp: true, language: "ja" });
   });
 });
 

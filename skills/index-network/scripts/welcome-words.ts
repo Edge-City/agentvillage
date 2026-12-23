@@ -10,6 +10,8 @@ export interface WelcomeWords {
   intro: (name: string, community: string) => string;
   /** The block on what the resident can ask, without the voice-note line. */
   asks: readonly string[];
+  /** The same block on a box with neither Index nor a directory of people: the closing's own words as a request. */
+  asksWithoutPeople: readonly string[];
   /** The one sentence that names Telegram, left out on a box that offers none. */
   voiceNotes: string;
   onboarding: string;
@@ -49,6 +51,7 @@ export const JAPANESE_WORDS: WelcomeWords = {
     "• 前に会った人に連絡したいので、手伝ってください。",
     "• いまやりたいことに合う人を探してください。",
   ],
+  asksWithoutPeople: ["私に頼めること", "• いまの私にとって大切なことを、手伝ってください。"],
   voiceNotes: "Telegramのボイスメッセージを送ることもできます。",
   onboarding: "はじめにやること",
   explore: (community, url) => `${community}のアプリを見てみてください: ${url}`,

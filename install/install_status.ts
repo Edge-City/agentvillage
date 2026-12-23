@@ -31,14 +31,19 @@ export function cronFailedLine(count: number): string {
 /**
  * Write the status file atomically (temp file and rename), mode 0600, its directory 0700. `names`: the names this
  * install was given, in the same write, so the file never stands without them (a file with no community name is the
- * default community's); each field only when it was given, as recordBoxNamesStatus writes them.
+ * default community's); each field only when it was given, as recordBoxNamesStatus writes them. `skillsLeftOut`: the
+ * shared skills this box's own community does without (community_skills.ts skillsNotHere), in the same write too, as
+ * `skills_left_out`; none, no field. The welcome (box-community.ts skillsLeftOut) and `/village` (av-events
+ * `_box_names.skills_left_out`) read it. A run that stops before it has decided passes the list that was there.
  */
 export function writeInstallStatus(
   home: string, cronFailed: string[], at: Date = new Date(), names: { community: string | null; agent: string | null } = { community: null, agent: null },
+  skillsLeftOut: readonly string[] = [],
 ): InstallStatus {
-  const status: InstallStatus & { community_name?: string; agent_name?: string } = { version: INSTALL_STATUS_VERSION, at: at.toISOString(), cron_failed: [...cronFailed] };
+  const status: InstallStatus & { community_name?: string; agent_name?: string; skills_left_out?: string[] } = { version: INSTALL_STATUS_VERSION, at: at.toISOString(), cron_failed: [...cronFailed] };
   if (names.community !== null) status.community_name = names.community;
   if (names.agent !== null) status.agent_name = names.agent;
+  if (skillsLeftOut.length > 0) status.skills_left_out = [...skillsLeftOut];
   const path = installStatusPath(home);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   // The one field that says what is still so in config.yaml, not how this run went (recordBrowserOffStatus).

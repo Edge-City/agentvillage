@@ -141,28 +141,29 @@ def test_features_off_and_no_telegram(plugin, monkeypatch):
     )
 
 
-def test_a_named_community_with_both(plugin, monkeypatch, todays_box):
+def test_a_named_community_with_both(app_plugin, monkeypatch, todays_box):
+    plugin, app = app_plugin, lambda text: text.replace("agents.edgecity.live", "app.example.org")
     (todays_box / "av-events").mkdir()
     (todays_box / "av-events" / "install-status.json").write_text(
         json.dumps({"version": 1, "community_name": "Harbor Commons", "agent_name": "Kai"}), encoding="utf-8")
-    assert plugin.village_command() == TODAY.replace("Agent Village, from here:", "Harbor Commons, from here:")
+    assert plugin.village_command() == app(TODAY.replace("Agent Village, from here:", "Harbor Commons, from here:"))
     features_off(monkeypatch)
     no_telegram(monkeypatch)
     text = plugin.village_command()
-    assert text == without(TODAY, *FEATURES_OFF).replace(APPROVALS, APPROVALS_NO_TELEGRAM).replace(
-        "Agent Village, from here:", "Harbor Commons, from here:")
+    assert text == app(without(TODAY, *FEATURES_OFF).replace(APPROVALS, APPROVALS_NO_TELEGRAM).replace(
+        "Agent Village, from here:", "Harbor Commons, from here:"))
     assert text == (
         "Harbor Commons, from here:\n"
         "• Rolodex: ask me who someone is, or mark someone as met.\n"
         "• Decisions: vote on the village's questions when a vote is open.\n"
         "• Gold Stars: thank someone (you approve each one first).\n"
         "• Approvals: I check with you before I act for you.\n"
-        "More in the web app: https://agents.edgecity.live"
+        "More in the web app: https://app.example.org"
     )
     features_on = monkeypatch.delenv
     features_on("AV_COMMUNITY_FEATURES_OFF")
-    assert plugin.village_command() == TODAY.replace(APPROVALS, APPROVALS_NO_TELEGRAM).replace(
-        "Agent Village, from here:", "Harbor Commons, from here:")
+    assert plugin.village_command() == app(TODAY.replace(APPROVALS, APPROVALS_NO_TELEGRAM).replace(
+        "Agent Village, from here:", "Harbor Commons, from here:"))
     assert "Agent Village" not in text
     # The command's description and the first-contact note keep #699's words: they hold no Intents or Telegram word.
     ctx = CommandCtx()
