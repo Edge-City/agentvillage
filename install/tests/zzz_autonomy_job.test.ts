@@ -24,7 +24,7 @@ function box() {
   mkdirSync(join(home,"hermes_cli"));
   writeFileSync(join(home,"hermes_cli/main.py"),"# bound fake\n");
   writeFileSync(hermes,`#!/usr/bin/env bash\nunset PYTHONPATH\nunset PYTHONHOME\nexec "${python}" "${join(home,"hermes_cli/main.py")}" "$@"\n`);
-  writeFileSync(python,`#!/usr/bin/env bash\nif [ "$1" = "-c" ]; then\n shift 2\n exec "${process.execPath}" "${join(import.meta.dir,"fake_hermes_job_python.ts")}" "$@"\nfi\nshift\nexec "${process.execPath}" "${join(import.meta.dir,"fake_hermes.ts")}" "$@"\n`);
+  writeFileSync(python,`#!/usr/bin/env bash\nif [ "$1 $2" = "-I -c" ]; then\n shift 3\n exec "${process.execPath}" "${join(import.meta.dir,"fake_hermes_job_python.ts")}" "$@"\nfi\nshift\nexec "${process.execPath}" "${join(import.meta.dir,"fake_hermes.ts")}" "$@"\n`);
   chmodSync(hermes,0o755);chmodSync(python,0o755);
   writeFileSync(join(home,"village-bridge.json"),JSON.stringify({origin:"https://agents.edgecity.live",token,
     expiresAt:"2099-01-01T00:00:00Z"}));
@@ -218,7 +218,7 @@ test("any of the five phases stay unchanged; unsupported schedules fail paused w
   const id=jobs()[0].id;
   // Count the fake Hermes job-API calls (python -c JOB_API); the hermes CLI probe is not one.
   const calls=join(home,"job-api-calls");
-  writeFileSync(join(home,"venv/bin/python"),`#!/usr/bin/env bash\nif [ "$1" = "-c" ]; then\n echo call >> "${calls}"\n shift 2\n exec "${process.execPath}" "${join(import.meta.dir,"fake_hermes_job_python.ts")}" "$@"\nfi\nshift\nexec "${process.execPath}" "${join(import.meta.dir,"fake_hermes.ts")}" "$@"\n`);
+  writeFileSync(join(home,"venv/bin/python"),`#!/usr/bin/env bash\nif [ "$1 $2" = "-I -c" ]; then\n echo call >> "${calls}"\n shift 3\n exec "${process.execPath}" "${join(import.meta.dir,"fake_hermes_job_python.ts")}" "$@"\nfi\nshift\nexec "${process.execPath}" "${join(import.meta.dir,"fake_hermes.ts")}" "$@"\n`);
   const count=()=>existsSync(calls)?readFileSync(calls,"utf8").split("\n").filter(Boolean).length:0;
   const store=join(home,"cron/jobs.json");
   const setExpr=(expr:unknown)=>{

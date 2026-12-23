@@ -74,11 +74,15 @@ function candidatePythonBins(): string[] {
   ].filter(Boolean);
 }
 
-/** A Hermes source file's path as Hermes's own Python reports it (`script` prints it), or null. */
+/**
+ * A Hermes source file's path as Hermes's own Python reports it (`script` prints it), or null. Isolated and from `/`, so no
+ * file in the current folder or a user folder is imported in Hermes's place.
+ */
 function locateHermesFile(script: string): string | null {
   for (const python of candidatePythonBins()) {
     try {
-      const out = execFileSync(python, ["-c", script], {
+      const out = execFileSync(python, ["-I", "-c", script], {
+        cwd: "/",
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
         env: hermesExecEnv(),

@@ -41,11 +41,22 @@ export function writeInstallStatus(
   if (names.agent !== null) status.agent_name = names.agent;
   const path = installStatusPath(home);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  // The one field that says what is still so in config.yaml, not how this run went (recordBrowserOffStatus).
+  if (browserOffRecorded(path)) (status as InstallStatus & { browser_off?: true }).browser_off = true;
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(status)}\n`, { mode: 0o600 });
   chmodSync(tmp, 0o600);
   renameSync(tmp, path);
   return status;
+}
+
+/** Whether the status file at `path` says the browser tool is off by the installer's hand. */
+export function browserOffRecorded(path: string): boolean {
+  try {
+    return (JSON.parse(readFileSync(path, "utf8")) as { browser_off?: unknown } | null)?.browser_off === true;
+  } catch {
+    return false;
+  }
 }
 
 /** The one stdout line printed when the slash access step failed (SEC-6 fix round 1, S3). */
@@ -229,14 +240,13 @@ export function recordNoTelegramStatus(home: string): boolean {
 }
 
 /**
- * Set `browser_off: true` in this run's status file, as `recordNoTelegramStatus` sets its field: this box's browser tool
- * is off by the installer's hand (browser.ts configureBrowser). Every install writes the file afresh, so one that has it
- * on leaves the field out. The next install reads it, to take away only its own entry. A missing or unreadable file is
- * left alone.
+ * Set `browser_off: true` in the status file, or take it out: this box's browser tool is off by the installer's hand
+ * (browser.ts configureBrowser, the one caller, beside the change itself). `writeInstallStatus` carries it over, so it
+ * stands until configureBrowser takes it out. A missing or unreadable file is left alone.
  *
  * @returns Whether the field was written.
  */
-export function recordBrowserOffStatus(home: string): boolean {
+export function recordBrowserOffStatus(home: string, off: boolean): boolean {
   const path = installStatusPath(home);
   let current: Record<string, unknown>;
   try {
@@ -246,7 +256,8 @@ export function recordBrowserOffStatus(home: string): boolean {
   } catch {
     return false;
   }
-  current.browser_off = true;
+  if (off) current.browser_off = true;
+  else delete current.browser_off;
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(current)}\n`, { mode: 0o600 });
   chmodSync(tmp, 0o600);
