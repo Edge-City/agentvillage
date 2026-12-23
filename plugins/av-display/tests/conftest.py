@@ -18,7 +18,7 @@ PLUGIN_DIR = Path(__file__).resolve().parents[1]
 MODULE_NAME = "hermes_plugins.av_display"
 
 
-def load_plugin():
+def load_plugin(source=PLUGIN_DIR):
     parent = MODULE_NAME.rsplit(".", 1)[0]
     if parent not in sys.modules:
         namespace = types.ModuleType(parent)
@@ -27,7 +27,7 @@ def load_plugin():
         sys.modules[parent] = namespace
     sys.modules.pop(MODULE_NAME, None)
     spec = importlib.util.spec_from_file_location(
-        MODULE_NAME, PLUGIN_DIR / "__init__.py", submodule_search_locations=[str(PLUGIN_DIR)]
+        MODULE_NAME, source / "__init__.py", submodule_search_locations=[str(source)]
     )
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -51,6 +51,18 @@ def todays_box(tmp_path, monkeypatch):
 @pytest.fixture
 def plugin():
     return load_plugin()
+
+
+@pytest.fixture
+def app_plugin(tmp_path_factory):
+    """The plugin as a box with an app address of its own holds it: staged with that address (install/app_url.ts)."""
+    plugins = tmp_path_factory.mktemp("rendered") / "plugins"
+    for name in ("av-display", "av-events"):
+        (plugins / name).mkdir(parents=True)
+        for path in (PLUGIN_DIR.parent / name).glob("*.py"):
+            text = path.read_text(encoding="utf-8").replace("agents.edgecity.live", "app.example.org")
+            (plugins / name / path.name).write_text(text, encoding="utf-8")
+    return load_plugin(plugins / "av-display")
 
 
 @pytest.fixture

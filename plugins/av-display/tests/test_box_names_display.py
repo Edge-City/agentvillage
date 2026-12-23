@@ -47,7 +47,8 @@ def test_a_recorded_name_is_named(plugin, home):
     text = plugin.village_command("anything")
     assert text == plugin.village_text(COMMUNITY)
     assert text.startswith("Harbor Commons, from here:\n")
-    assert text.split("\n")[1:] == plugin.VILLAGE_TEXT.split("\n")[1:]
+    # Every line but the last: Edge City's app is not this community's (test_village_community_skills.py).
+    assert text.split("\n")[1:] == plugin.VILLAGE_TEXT.split("\n")[1:-1]
     assert "Agent Village" not in text
     ctx = CommandCtx()
     assert plugin.register_village_command(ctx)

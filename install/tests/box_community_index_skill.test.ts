@@ -175,7 +175,7 @@ test("install.ts writes the status file only with the names in the same write", 
   const source = readFileSync(join(REPO, "install", "install.ts"), "utf8");
   const writes = source.split("\n").filter((line) => line.includes("writeInstallStatus(") && !line.startsWith("import"));
   expect(writes).toHaveLength(3);
-  for (const line of writes) expect(line).toContain(", new Date(), names);");
+  for (const line of writes) expect(line).toContain(", new Date(), names");
 });
 
 test("no community name, or the default's own: every text is the shipped one, byte for byte, and no network words", () => {
