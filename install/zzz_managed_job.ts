@@ -158,8 +158,9 @@ export function jobApi(python: string, home: string, request: Record<string, unk
   const env = { ...hermesExecEnv(), HERMES_HOME: home };
   delete env.PYTHONPATH;
   delete env.PYTHONHOME;
-  execFileSync(python, ["-c", JOB_API], {
-    env, input: JSON.stringify(request),
+  // Isolated and from `/`: nothing in the current folder is imported in the place of a module it names.
+  execFileSync(python, ["-I", "-c", JOB_API], {
+    cwd: "/", env, input: JSON.stringify(request),
     stdio: ["pipe", "ignore", "ignore"], timeout: 30_000,
   });
 }

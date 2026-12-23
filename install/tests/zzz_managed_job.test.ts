@@ -36,7 +36,7 @@ function fakeBox() {
   chmodSync(bin, 0o755);
   writeFileSync(join(home, "bin", "python"), "#!/usr/bin/env bash\nexit 99\n");
   chmodSync(join(home, "bin", "python"), 0o755);
-  writeFileSync(python, `#!/usr/bin/env bash\nif [ "$1" = "-c" ]; then\n  shift 2\n  exec "${process.execPath}" "${fakeJobPython}" "$@"\nfi\nshift\nexec "${process.execPath}" "${fake}" "$@"\n`);
+  writeFileSync(python, `#!/usr/bin/env bash\nif [ "$1 $2" = "-I -c" ]; then\n  shift 3\n  exec "${process.execPath}" "${fakeJobPython}" "$@"\nfi\nshift\nexec "${process.execPath}" "${fake}" "$@"\n`);
   chmodSync(python, 0o755);
   process.env.HERMES_HOME = home;
   process.env.HERMES_BIN = bin;
@@ -747,8 +747,8 @@ test("S4-r (lead L17296): every job API call finds the job's shim on disk, and a
   const { home, stage, jobs } = fakeBox();
   // The fake job API refuses to run unless the shim (the marker that goes last) is already on disk.
   const python = join(home, "venv", "bin", "python");
-  const guarded = readFileSync(python, "utf8").replace('if [ "$1" = "-c" ]; then\n',
-    `if [ "$1" = "-c" ]; then\n  [ -f "$HERMES_HOME/scripts/${ZZZ_JOB_SCRIPT}" ] || exit 7\n  printf 'called\\n' >> "$HERMES_HOME/guarded-job-api-calls"\n`);
+  const guarded = readFileSync(python, "utf8").replace('if [ "$1 $2" = "-I -c" ]; then\n',
+    `if [ "$1 $2" = "-I -c" ]; then\n  [ -f "$HERMES_HOME/scripts/${ZZZ_JOB_SCRIPT}" ] || exit 7\n  printf 'called\\n' >> "$HERMES_HOME/guarded-job-api-calls"\n`);
   expect(guarded).toContain("|| exit 7");
   writeFileSync(python, guarded);
   expect(stage(projection).status).toBe(0);

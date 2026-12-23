@@ -65,7 +65,7 @@ function box(src: string) {
   mkdirSync(join(home, "venv/bin"), { recursive: true }); mkdirSync(join(home, "bin")); mkdirSync(join(home, "hermes_cli"));
   writeFileSync(join(home, "hermes_cli/main.py"), "# bound fake\n");
   writeFileSync(hermes, `#!/usr/bin/env bash\nunset PYTHONPATH\nunset PYTHONHOME\nexec "${python}" "${join(home, "hermes_cli/main.py")}" "$@"\n`);
-  writeFileSync(python, `#!/usr/bin/env bash\nif [ "$1" = "-c" ]; then\n shift 2\n exec "${process.execPath}" "${join(import.meta.dir, "fake_hermes_job_python.ts")}" "$@"\nfi\nshift\nexec "${process.execPath}" "${join(import.meta.dir, "fake_hermes.ts")}" "$@"\n`);
+  writeFileSync(python, `#!/usr/bin/env bash\nif [ "$1 $2" = "-I -c" ]; then\n shift 3\n exec "${process.execPath}" "${join(import.meta.dir, "fake_hermes_job_python.ts")}" "$@"\nfi\nshift\nexec "${process.execPath}" "${join(import.meta.dir, "fake_hermes.ts")}" "$@"\n`);
   chmodSync(hermes, 0o755); chmodSync(python, 0o755);
   writeFileSync(join(home, "village-bridge.json"), JSON.stringify({ origin: "https://agents.edgecity.live", token, expiresAt: "2099-01-01T00:00:00Z" }));
   const stage = (apps: readonly unknown[], args: string[] = []) => spawnSync(process.execPath,

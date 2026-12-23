@@ -187,7 +187,7 @@ import { recordPostVillageAuditStatus } from "./install_status";
 import { cronFailedLine, recordSlashAccessStatus, slashAccessFailedLine, writeInstallStatus } from "./install_status";
 import { recordRelaySlashAccessStatus, relaySlashAccessFailedLine } from "./install_status";
 import { modelAllowFailedLine, recordModelAllowStatus } from "./install_status";
-import { recordBoxNamesStatus, recordBrowserOffStatus, recordIndexSkippedStatus, recordNoTelegramStatus, recordTelegramConflictPatchStatus } from "./install_status";
+import { recordBoxNamesStatus, recordIndexSkippedStatus, recordNoTelegramStatus, recordTelegramConflictPatchStatus } from "./install_status";
 import { type BoxNames, BoxNameInvalid, boxNameInvalidLine, boxNamesFromArgs, NO_NAMES, noTelegramStaging, ownCommunity, placeAgentsMd } from "./box_place";
 import { communityFeaturesOff, recordedNames, skillsLeftOut } from "../skills/agent-profile/scripts/box-community";
 import { isShippedSkillFile } from "./shipped_skill";
@@ -595,7 +595,7 @@ function main(): void {
   configureLineDisplay();
   // An image box of a community of its own whose Hermes finds no browser: its browser tool is not offered (browser.ts).
   // Every other box: nothing asked, nothing written.
-  const browserOff = ownCommunity(names.community) && configureBrowser(resolveHermesPython());
+  if (ownCommunity(names.community)) configureBrowser(resolveHermesPython());
   configureDashboardAuth();
   configureAvEvents();
   configureAvApproval();
@@ -643,14 +643,6 @@ function main(): void {
       if (!recordNoTelegramStatus(hermesHome())) throw new Error("status");
     } catch {
       console.warn("  warning: could not record no_telegram in av-events/install-status.json");
-    }
-  }
-  // The next install takes the entry away only when this one wrote it (browser.ts).
-  if (browserOff) {
-    try {
-      if (!recordBrowserOffStatus(hermesHome())) throw new Error("status");
-    } catch {
-      console.warn("  warning: could not record browser_off in av-events/install-status.json");
     }
   }
   // --skip-index: the welcome gate reads this mark (no Index call, no intents part); a run without the flag leaves it out.
