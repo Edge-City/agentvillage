@@ -3,8 +3,8 @@
  * says to write in Japanese when the trigger gives `language` (box_place.ts PROMPT_LANGUAGE_LINE; the trigger's half:
  * skills/index-network/scripts/tests/proactive-language.test.ts) and the Japanese last line beside the English one,
  * which the Index skill's tools.md explains, and AGENTS.md says the same of the two fixed texts
- * the agent sends by itself. Less those words each text is what such a box was staged with before; a box of the
- * default community is staged with none of them.
+ * the agent sends by itself. Less those words, and with the platform's name as it was (box_platform_name.test.ts), each
+ * text is what such a box was staged with before; a box of the default community is staged with none of them.
  */
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
@@ -12,6 +12,7 @@ import { join } from "node:path";
 
 import { expect, test } from "bun:test";
 
+import { DEFAULT_PLATFORM_NAME, OWN_COMMUNITY_PLATFORM_NAME } from "../../skills/agent-profile/scripts/box-community";
 import { promptText } from "../../skills/agent-profile/scripts/profile";
 import { JAPANESE_LABELS, japaneseLabelLine, labelLine, MESSAGE_LABELS, type MessageLabel, normalizeLabel } from "../../skills/index-network/scripts/message-labels";
 import { cronScanHit } from "../../skills/index-network/scripts/proactive-text";
@@ -49,6 +50,8 @@ const LAST_LINES: Readonly<Record<string, readonly [keyof typeof JAPANESE_LABELS
   "opportunity-drop.md": ["Extra introduction drops", "（「追加の紹介」のメッセージです。停止や管理は、私に頼むことができます）"],
   "pending-alert.md": ["Pending opportunity", "（「返事待ちの紹介」のメッセージです。停止や管理は、私に頼むことができます）"],
 };
+/** `text` with the platform called as it was when the digests here were taken. */
+const platformBefore = (text: string): string => text.replaceAll(OWN_COMMUNITY_PLATFORM_NAME, DEFAULT_PLATFORM_NAME);
 const lastLineBlock = (japanese: string): string => "When the Script Output's `language` is `ja`, the line is this one instead, exactly as written:\n\n"
   + `${japanese}\n\nWhen there is no \`language\`, it is this one:\n\n`;
 
@@ -61,7 +64,7 @@ test("a community of its own: the line once, before what to write, the Japanese 
       const [label, japanese] = LAST_LINES[file]!;
       const block = lastLineBlock(japanese);
       expect({ file, noTelegram, n: count(text, `${PROMPT_LANGUAGE_LINE}\n\n# What to write\n`) }).toEqual({ file, noTelegram, n: 1 });
-      expect({ file, noTelegram, sha: sha256(text.replace(`${PROMPT_LANGUAGE_LINE}\n\n`, "").replace(block, "").trimEnd()) }).toEqual({ file, noTelegram, sha: before[i]! });
+      expect({ file, noTelegram, sha: sha256(platformBefore(text).replace(`${PROMPT_LANGUAGE_LINE}\n\n`, "").replace(block, "").trimEnd()) }).toEqual({ file, noTelegram, sha: before[i]! });
       // Both last lines, each a line of its own after "# Last line", the English one at the end as it always was.
       expect({ file, noTelegram, n: count(text, japanese), tail: text.trimEnd().endsWith(`leave this line out.\n\n${block}${labelLine(label)}`) }).toEqual({ file, noTelegram, n: 1, tail: true });
       // Hermes scans the prompt together with the Script Output before every run.
@@ -91,7 +94,7 @@ test("tools.md of a community of its own explains the last line in both language
     expect(pairs.map(([name, label]) => [label, name])).toEqual(Object.entries(JAPANESE_LABELS));
     for (const [name, label] of pairs) expect({ name, label: normalizeLabel(name) }).toEqual({ name, label: label as MessageLabel });
     expect(Object.keys(MESSAGE_LABELS).filter((label) => !(label in JAPANESE_LABELS))).toEqual(["Usage report"]);
-    expect({ kind, sha: sha256(text.replace(said[0], "")) }).toEqual({ kind, sha });
+    expect({ kind, sha: sha256(platformBefore(text).replace(said[0], "")) }).toEqual({ kind, sha });
   }
   for (const names of [NO_NAMES, { community: "Agent Village", agent: "Kai" }]) {
     expect(placePhrases(shipped(rel), stagedPhrasesFor(join(REPO, rel), ownCommunity(names.community))!, names)).not.toMatch(/Japanese|\p{Script=Hiragana}/u);
