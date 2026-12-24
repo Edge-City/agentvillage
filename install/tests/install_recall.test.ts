@@ -52,6 +52,18 @@ test("recallChoice: only 1|true|yes|on is on, blank or unset is no choice, anyth
   }
 });
 
+test("the skill calls the platform by the name the box has for it; no name is the shipped text", () => {
+  const home = tenant();
+  process.env.AV_RECALL_ENABLED = "1";
+  const shipped = readFileSync(join(SOURCE_SKILLS, "recall", "SKILL.md"), "utf8");
+  const staged = () => readFileSync(join(home, "skills", "recall", "SKILL.md"), "utf8");
+  installRecall(SOURCE_SKILLS, { community: "Harbor Commons", agent: null });
+  expect(staged()).toBe(shipped.replace("for AgentVillage Hermes installs.", "for Convene Hermes installs."));
+  expect(staged()).not.toBe(shipped);
+  installRecall(SOURCE_SKILLS);
+  expect(staged()).toBe(shipped);
+});
+
 test("recallChoice falls back to $HERMES_HOME/.env when the variable is absent from the environment", () => {
   const home = tenant();
   delete process.env.AV_RECALL_ENABLED;
@@ -182,6 +194,6 @@ test("an opt-in failure never aborts the core install", () => {
 
 test("install.ts calls the guarded opt-in step, not the throwing one", () => {
   const source = readFileSync(join(import.meta.dir, "..", "install.ts"), "utf8");
-  expect(source).toContain("safeInstallRecall(SOURCE_SKILLS)");
+  expect(source).toContain("safeInstallRecall(SOURCE_SKILLS, staging)");
   expect(source).not.toMatch(/\binstallRecall\(/);
 });

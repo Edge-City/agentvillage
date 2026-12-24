@@ -11,7 +11,7 @@ import { expect, test } from "bun:test";
 import { DEFAULT_AGENT_NAME, DEFAULT_COMMUNITY_NAME } from "../../skills/agent-profile/scripts/box-community";
 import {
   AGENTS_APP_PHRASES, AGENTS_PHRASES, COMMUNITY_CONTEXT_MARKERS, COMMUNITY_CONTEXT_TEMPLATE, COMMUNITY_SLOT,
-  communityContextWords, NO_NAMES, ownCommunity, ownCommunityPhrases, placeAgentsMd, placePhrases, stagedPhrasesFor,
+  communityContextWords, NO_NAMES, ownCommunity, ownCommunityPhrases, placeAgentsMd, placePhrases, PLATFORM_PHRASES, stagedPhrasesFor,
   STAGED_PHRASES,
 } from "../box_place";
 import { DEFAULT_COMMUNITY_SKILLS, EDGE_SKILL_NAMES, skillNamesFor } from "../paths";
@@ -67,8 +67,13 @@ test("a template that is not the two marked parts is refused", () => {
 
 test("each place occurs exactly once in its shipped file and starts on its line", () => {
   const table = ownCommunityPhrases();
-  // The Index skill's files: box_community_index_skill.test.ts holds which.
-  expect(Object.keys(table).filter((key) => !key.startsWith("skills/index-network/")).sort()).toEqual(["workspace/AGENTS.md", "workspace/SOUL.md"]);
+  // The Index skill's files: box_community_index_skill.test.ts holds which. The other skills' only name the platform.
+  const others = Object.keys(table).filter((key) => !key.startsWith("skills/index-network/"));
+  expect(others.filter((key) => !(key in PLATFORM_PHRASES)).sort()).toEqual(["workspace/AGENTS.md", "workspace/SOUL.md"]);
+  expect(others.filter((key) => key in PLATFORM_PHRASES).sort()).toEqual([
+    "skills/agent-plaza/SKILL.md", "skills/agent-plaza/prompts/selfie.md", "skills/edgeos/SKILL.md", "skills/recall/SKILL.md",
+    "skills/record-intention/SKILL.md", "skills/token-usage-audit/SKILL.md",
+  ]);
   for (const [key, list] of Object.entries(table)) {
     const text = shipped(key);
     for (const p of list) {

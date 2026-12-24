@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib
 import importlib
+import importlib.util
 import json
 import logging
 import os
@@ -448,6 +449,34 @@ def telegram_offered() -> bool:
         return importlib.import_module("hermes_plugins.av_events._core").telegram_offered() is not False
     except Exception:  # noqa: BLE001 - today's words
         return True
+
+
+_BOX_NAMES = None
+
+
+def platform_words(text):
+    """`text`, one of this plugin's own instructions, with the platform called by this box's name for it: av-events' one
+    reader of the box's names (`plugins/av-events/_box_names.py`, beside this plugin's directory), loaded by path, once.
+    No reader, or any failure: `text` unchanged (today's words). Never raises."""
+    global _BOX_NAMES
+    try:
+        if _BOX_NAMES is None:
+            path = Path(__file__).resolve().parent.parent / "av-events" / "_box_names.py"
+            spec = importlib.util.spec_from_file_location("village_bridge_box_names", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            _BOX_NAMES = module
+        return _BOX_NAMES.platform_words(text)
+    except Exception:  # noqa: BLE001 - today's words
+        return text
+
+
+def platform_answer(answer):
+    """`answer` with its `instruction`, always this plugin's own words, given `platform_words`; every other field, an
+    app's own data among them, as it was."""
+    if not isinstance(answer, dict) or not isinstance(answer.get("instruction"), str):
+        return answer
+    return {**answer, "instruction": platform_words(answer["instruction"])}
 
 
 def community_unavailable():

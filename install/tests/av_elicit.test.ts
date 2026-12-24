@@ -204,8 +204,8 @@ test("install.ts runs the step once, resident only, after av-vote, the /village 
   const at = (s: string) => body.indexOf(s);
   expect(at("if (resident) configureAvVote();")).toBeGreaterThan(-1);
   expect(at("if (resident) configureAvVote();")).toBeLessThan(at("  configureVillageMenu();"));
-  expect(at("  configureVillageMenu();")).toBeLessThan(at("  safeInstallRecall(SOURCE_SKILLS);"));
-  expect(at("  safeInstallRecall(SOURCE_SKILLS);")).toBeLessThan(at("  if (resident) safeConfigureAvElicit();"));
+  expect(at("  configureVillageMenu();")).toBeLessThan(at("  safeInstallRecall(SOURCE_SKILLS, staging);"));
+  expect(at("  safeInstallRecall(SOURCE_SKILLS, staging);")).toBeLessThan(at("  if (resident) safeConfigureAvElicit();"));
   // Before the memory provider step, which keeps every other memory key (the cap set here included).
   expect(at("  if (resident) safeConfigureAvElicit();")).toBeLessThan(at("  safeConfigureVillageMemory();"));
 });

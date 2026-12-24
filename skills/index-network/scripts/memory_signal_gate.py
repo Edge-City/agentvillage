@@ -466,19 +466,33 @@ def atomic_write_json(path: Path, data: Any, *, mode: Optional[int] = None) -> N
 
 
 def plugin_core(home: Path):
-    """The av-events plugin's `_core` module, loaded by path (it is standard library only): the ONE
-    switch reader (`env_flag_on`) and the ONE declined-text key (`loose_key`), so the gate and the
-    plugin can never read a switch or a text differently. The installed plugin under
-    `$HERMES_HOME/plugins/av-events/` first, else the repository's (tests). None without either."""
+    """The av-events plugin's `_core` module: the ONE switch reader (`env_flag_on`) and the ONE
+    declined-text key (`loose_key`), so the gate and the plugin can never read a switch or a text
+    differently. None when the plugin is not there."""
+    return plugin_module(home, "_core")
+
+
+def platform_words(text: str, home: Path) -> str:
+    """`text`, this script's own words, with the platform's name on this box (av-events' `_box_names`).
+    Unchanged when the plugin is not there or cannot be read."""
+    try:
+        return plugin_module(home, "_box_names").platform_words(text, str(home))
+    except Exception:  # noqa: BLE001 - the words as shipped
+        return text
+
+
+def plugin_module(home: Path, name: str):
+    """The av-events plugin's module `name`, loaded by path (standard library only). The installed plugin
+    under `$HERMES_HOME/plugins/av-events/` first, else the repository's (tests). None without either."""
     import importlib.util
 
     here = Path(os.path.abspath(__file__))
-    candidates = [home / "plugins" / "av-events" / "_core.py"]
+    candidates = [home / "plugins" / "av-events" / f"{name}.py"]
     if len(here.parents) > 3:
-        candidates.append(here.parents[3] / "plugins" / "av-events" / "_core.py")
+        candidates.append(here.parents[3] / "plugins" / "av-events" / f"{name}.py")
     for path in candidates:
         if path.is_file():
-            spec = importlib.util.spec_from_file_location("agentvillage_av_events_core", path)
+            spec = importlib.util.spec_from_file_location(f"agentvillage_av_events{name}", path)
             if spec is None or spec.loader is None:
                 continue
             module = importlib.util.module_from_spec(spec)
@@ -1562,7 +1576,7 @@ def main(argv: list[str]) -> int:
         emit({**NO_REPLY, "reason": "gate_failed", "error": exc.__class__.__name__})
         return 0
     if payload.get("wakeAgent") and not args.json_only:
-        print("# AgentVillage memory signal gate")
+        print(platform_words("# AgentVillage memory signal gate", home))
         print("")
         print("The resident has new material since the last memory-signal sync. Read inputsFile below with the file tool.")
         print("")

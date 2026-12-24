@@ -39,6 +39,7 @@ from collections import OrderedDict
 from datetime import datetime
 from typing import Any, Optional
 
+from . import _box_names
 from ._core import hermes_home
 
 #: The control plane's file, relative to `$HERMES_HOME`.
@@ -139,7 +140,8 @@ def unstarted(record: Any, now: float) -> bool:
 
 
 def reminder_for(session_id: str, *, now: Optional[float] = None, home: Optional[str] = None) -> Optional[str]:
-    """`REMINDER` the first time a session asks while the file says unstarted;
+    """`REMINDER`, with the platform's name on this box (`_box_names`), the
+    first time a session asks while the file says unstarted;
     None otherwise, and None for every later ask in that session."""
     sid = str(session_id or "").strip()
     if not sid:
@@ -156,7 +158,7 @@ def reminder_for(session_id: str, *, now: Optional[float] = None, home: Optional
         _REMINDED[sid] = None
         while len(_REMINDED) > MAX_REMINDED:
             _REMINDED.popitem(last=False)
-    return REMINDER
+    return _box_names.platform_words(REMINDER, home)
 
 
 def compose(result: Any, reminder: str) -> Any:

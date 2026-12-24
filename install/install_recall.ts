@@ -23,6 +23,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:
 import { join } from "node:path";
 
 import { configureRecall, recallChoice, setRecallPluginEnabled } from "./config";
+import { type BoxNames, NO_NAMES } from "./box_place";
 import { hermesHome, skillsDir } from "./paths";
 import { copyPluginTree } from "./plugin_copy";
 
@@ -33,7 +34,8 @@ export const RECALL_EPOCH_FILE = "epoch";
 /** Opt-in steps that failed in this process. Logged as a count; never fatal. */
 export let recallInstallFailures = 0;
 
-export function installRecall(sourceSkills: string): void {
+/** `names`: the box's names, for the skill's words (box_place.ts); none by default. */
+export function installRecall(sourceSkills: string, names: BoxNames = NO_NAMES): void {
   const choice = recallChoice();
   configureRecall();
   if (choice === null) return;
@@ -46,7 +48,7 @@ export function installRecall(sourceSkills: string): void {
       return;
     }
     // copyPluginTree skips `tests/` (and caches), so fixtures never reach a sandbox.
-    const copied = copyPluginTree(source, target);
+    const copied = copyPluginTree(source, target, undefined, names);
     console.log(`→ staged ${copied} recall skill files into ${target}`);
     return;
   }
@@ -62,9 +64,9 @@ export function installRecall(sourceSkills: string): void {
  * `installRecall`, but an opt-in failure can never abort the core install:
  * the error is counted and logged, and the installer carries on.
  */
-export function safeInstallRecall(sourceSkills: string): boolean {
+export function safeInstallRecall(sourceSkills: string, names: BoxNames = NO_NAMES): boolean {
   try {
-    installRecall(sourceSkills);
+    installRecall(sourceSkills, names);
     return true;
   } catch (err) {
     recallInstallFailures++;

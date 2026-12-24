@@ -23,7 +23,7 @@ from pathlib import Path
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 from urllib.error import HTTPError
 from urllib.parse import unquote, urlsplit
-from ._mini_apps import (installed, authorize_send, gate_verified, READ_OPERATIONS, WRITE_OPERATIONS, APP_SCOPED_OPERATIONS, APPROVE_IN_BOT, instruction_for_box,
+from ._mini_apps import (installed, authorize_send, gate_verified, READ_OPERATIONS, WRITE_OPERATIONS, APP_SCOPED_OPERATIONS, APPROVE_IN_BOT, instruction_for_box, platform_answer, platform_words,
                          community_unavailable,
                          ZZZBOT, ZZZ_OPERATIONS, ZZZ_POST_WRITES, ZZZ_TEAM_WRITE_OPERATIONS, ZZZ_OWNER_WRITE_OPERATIONS, ZZZ_TEAM_BORROWS, DS_OPERATIONS, DS_WRITE_OPERATIONS,
                          KISMET_OPERATIONS, KISMET_WRITE_OPERATIONS, LIBRARY_OPERATIONS, FAVORLOOP_OPERATIONS, FAVORLOOP_WRITE_OPERATIONS,
@@ -1205,7 +1205,7 @@ def handle(args, **kwargs):
         if not re.fullmatch(r"avb_[A-Za-z0-9_-]{43}", config.get("token", "")):
             raise ValueError("invalid_configuration")
         if datetime.fromisoformat(config["expiresAt"].replace("Z", "+00:00")) <= datetime.now(timezone.utc):
-            return json.dumps({"error": "sign_in_expired", "signInUrl": SIGNIN, "instruction": "Sign in to Agent Village again; the paired agent updates automatically. Never ask for codes or credentials in chat."})
+            return json.dumps({"error": "sign_in_expired", "signInUrl": SIGNIN, "instruction": platform_words("Sign in to Agent Village again; the paired agent updates automatically. Never ask for codes or credentials in chat.")})
         if generic is not None:
             if _carries_kismet_link(args):
                 return json.dumps(kismet_link_refusal(op))  # a generic app's prepare / card op is a write too
@@ -1277,21 +1277,21 @@ def handle(args, **kwargs):
                 payload = kismet_payload(op, args, context)
             except KismetRefused as refused:
                 # Before anything is built or sent (ov#412): the closed invalid_arguments, naming what the op accepts.
-                raise _InvalidArguments(op, KISMET_IDENTITY if refused.identity else None) from None
+                raise _InvalidArguments(op, platform_words(KISMET_IDENTITY) if refused.identity else None) from None
         elif op in LIBRARY_OPERATIONS:
             # Reads only (1.0.0, CD-44): no gate, no turnId. Checked before anything is built or sent.
             try:
                 payload = library_payload(op, args)
             except LibraryRefused as refused:
                 return json.dumps({"error": "invalid_library_arguments",
-                                   "instruction": LIBRARY_IDENTITY if refused.identity else LIBRARY_INVALID})
+                                   "instruction": platform_words(LIBRARY_IDENTITY) if refused.identity else LIBRARY_INVALID})
         elif op in FAVORLOOP_OPERATIONS:
             # Checked before anything is built or sent: the manifest's inputs exactly, and no key naming a resident.
             try:
                 payload = favorloop_payload(op, args, context)
             except FavorLoopRefused as refused:
                 return json.dumps({"error": "invalid_favorloop_arguments",
-                                   "instruction": FAVORLOOP_IDENTITY if refused.identity else FAVORLOOP_INVALID})
+                                   "instruction": platform_words(FAVORLOOP_IDENTITY) if refused.identity else FAVORLOOP_INVALID})
         elif op in ECV_OPERATIONS:
             # Checked before anything is built or sent: the manifest's inputs exactly, and no key naming a resident.
             try:
@@ -1300,7 +1300,7 @@ def handle(args, **kwargs):
                 if refused.cursor:
                     return json.dumps({"error": "eci_volunteers_invalid_cursor", "instruction": ECV_INVALID_CURSOR})
                 return json.dumps({"error": "invalid_ecv_arguments",
-                                   "instruction": ECV_IDENTITY if refused.identity else ECV_INVALID})
+                                   "instruction": platform_words(ECV_IDENTITY) if refused.identity else ECV_INVALID})
         elif op == "slopfolio.prepare":
             allowed = {"operation", "draftId", "paste", "artifactUrl", "medium", "fixes"}
             paste = args.get("paste")
@@ -1647,16 +1647,16 @@ def handle(args, **kwargs):
             return json.dumps(answer, ensure_ascii=False)
         elif op in LIBRARY_OPERATIONS:
             # Edge Library's answer as untrusted data (offsets kept), or the plugin's own error text; never raw bodies.
-            return json.dumps(library_answer(op, result, library_scrubbed), ensure_ascii=False)
+            return json.dumps(platform_answer(library_answer(op, result, library_scrubbed)), ensure_ascii=False)
         elif op in FAVORLOOP_OPERATIONS:
             # Favor Loop's answer as untrusted data (its text first), or the plugin's own error text; never raw bodies.
-            return json.dumps(favorloop_answer(op, result, scrubbed_tree), ensure_ascii=False)
+            return json.dumps(platform_answer(favorloop_answer(op, result, scrubbed_tree)), ensure_ascii=False)
         elif op in ECV_OPERATIONS:
             # ECV's answer as untrusted data (its text first), or the plugin's own error text; never raw bodies.
             answer = ecv_answer(op, result, scrubbed_tree)
             if op == "eci-volunteers.propose" and "data" in answer:
                 ecv_remember_proposed(home, answer, context, config)  # the code a later confirm may send
-            return json.dumps(answer, ensure_ascii=False)
+            return json.dumps(platform_answer(answer), ensure_ascii=False)
         elif op in ("slopfolio.prepare", "slopfolio.status"):
             result = scrubbed_tree(result)
             code = result.get("error") if isinstance(result, dict) else None

@@ -317,6 +317,33 @@ class ECVTest(unittest.TestCase):
         self.propose()
         self.assertFalse((folder / (hashlib.sha256(CODE.encode()).hexdigest() + '.json')).exists())
 
+    # ---- the platform's own name -------------------------------------------------------------------------------
+    def test_an_instruction_names_the_platform_and_the_apps_own_words_stay(self):
+        said = 'av-test: Agent Village asks you to wait'
+        ask = {'operation': 'eci-volunteers.guide', 'arguments': {'telegram_user_id': '42'}}
+        with self.gate():
+            refused = self.call(ask)
+        self.assertEqual(refused['instruction'], ecv.ECV_IDENTITY)
+        self.assertIn('Agent Village', ecv.ECV_IDENTITY)
+        today = {'error': 'x', 'instruction': 'Sign in to Agent Village again.', 'text': said}
+        self.assertEqual(mini.platform_answer(today), today)
+        (self.home / 'av-events').mkdir(exist_ok=True)
+        (self.home / 'av-events' / 'install-status.json').write_text(json.dumps({'community_name': 'Harbor Commons'}))
+        with self.gate():
+            self.assertEqual(self.call(ask)['instruction'], ecv.ECV_IDENTITY.replace('Agent Village', 'Convene'))
+        self.assertEqual(mini.platform_answer(today), {**today, 'instruction': 'Sign in to Convene again.'})
+        self.assertEqual(mini.platform_answer({'kind': 'mini-app', 'result': {'text': said}}), {'kind': 'mini-app', 'result': {'text': said}})
+        # Every fixed instruction that names the platform, for each app it is given for.
+        for module, answer, identity in (('_library', 'library_answer', 'LIBRARY_IDENTITY'), ('_favorloop', 'favorloop_answer', 'FAVORLOOP_IDENTITY'),
+                                         ('_ecv', 'ecv_answer', 'ECV_IDENTITY'), ('_kismet', None, 'KISMET_IDENTITY')):
+            words = sys.modules[f'village_bridge.{module}']
+            self.assertNotIn('Agent Village', mini.platform_words(getattr(words, identity)))
+            self.assertIn('Convene', mini.platform_words(getattr(words, identity)))
+            if answer is not None:
+                given = getattr(words, answer)('x', {'error': 'mini_app_upstream_refused'}, lambda text: text)
+                self.assertIn('did not accept this request from Agent Village', given['instruction'])
+                self.assertIn('did not accept this request from Convene', mini.platform_answer(given)['instruction'])
+
     # ---- inputs ------------------------------------------------------------------------------------------------
     def test_any_key_naming_a_resident_is_refused_at_any_depth(self):
         cases = [('eci-volunteers.initialize', {'telegram_user_id': '42'}), ('eci-volunteers.my_shifts', {'username': 'av_test'}),

@@ -10,7 +10,9 @@ import { join } from "node:path";
 
 import { afterAll, expect, test } from "bun:test";
 
-import { INSTALL_STATUS_FILE, nameProblem, recordedNames } from "../../skills/agent-profile/scripts/box-community";
+import {
+  INSTALL_STATUS_FILE, nameProblem, OWN_COMMUNITY_PLATFORM_NAME, platformName, platformWords, recordedNames,
+} from "../../skills/agent-profile/scripts/box-community";
 
 const REPO = join(import.meta.dir, "..", "..");
 const READER = join(REPO, "plugins", "av-events", "_box_names.py");
@@ -58,6 +60,12 @@ const FILES: [string, Buffer | null][] = [
   ["big number", Buffer.from("{\"community_name\": \"Harbor Commons\", \"n\": 1e400}")],
 ];
 
+/** Sentences for the platform's words: both spellings, and names that only start like it. */
+const TEXTS = [
+  "Sign in to Agent Village again.", "# AgentVillage memory signal gate", "the user's agent in Agent Village: Agent Village",
+  "https://t.me/AgentVillageApprovalsBot", "an Agent Villager", "agent village", "Agent  Village", "Agent Village's app", "",
+];
+
 const RUNNER = `
 import importlib.util, json, os, sys
 spec = importlib.util.spec_from_file_location("box_names_parity", sys.argv[1])
@@ -66,7 +74,9 @@ data = json.load(open(sys.argv[2], encoding="utf-8"))
 out = {"names": [m.name_problem(n) for n in data["names"]],
        "files": [list(m.recorded_names(h)) for h in data["homes"]],
        "community": [m.community_name(h) for h in data["homes"]],
-       "agent": [m.default_agent_name(h) for h in data["homes"]]}
+       "agent": [m.default_agent_name(h) for h in data["homes"]],
+       "platform": [m.platform_name(h) for h in data["homes"]],
+       "words": [[m.platform_words(t, h) for t in data["texts"]] for h in data["homes"]]}
 open(sys.argv[3], "w", encoding="utf-8").write(json.dumps(out, ensure_ascii=True))
 `;
 
@@ -77,11 +87,12 @@ test("the Python reader answers every vector as the TypeScript reader does", () 
     if (bytes !== null) writeFileSync(join(home, INSTALL_STATUS_FILE), bytes);
     return { label, home };
   });
-  writeFileSync(join(work, "in.json"), JSON.stringify({ names: NAMES, homes: homes.map((h) => h.home) }));
+  writeFileSync(join(work, "in.json"), JSON.stringify({ names: NAMES, texts: TEXTS, homes: homes.map((h) => h.home) }));
   const run = Bun.spawnSync(["python3", "-I", "-c", RUNNER, READER, join(work, "in.json"), join(work, "out.json")], { stdout: "pipe", stderr: "pipe" });
   expect({ code: run.exitCode, stderr: run.stderr.toString() }).toEqual({ code: 0, stderr: "" });
   const py = JSON.parse(readFileSync(join(work, "out.json"), "utf8")) as {
     names: (string | null)[]; files: [string | null, string | null][]; community: string[]; agent: string[];
+    platform: string[]; words: string[][];
   };
   NAMES.forEach((name, i) => expect({ name, python: py.names[i] }).toEqual({ name, python: nameProblem(name) }));
   homes.forEach(({ label, home }, i) => {
@@ -89,7 +100,15 @@ test("the Python reader answers every vector as the TypeScript reader does", () 
     expect({ label, python: py.files[i] }).toEqual({ label, python: [ts.community, ts.agent] });
     expect({ label, python: py.community[i] }).toEqual({ label, python: ts.community ?? "Agent Village" });
     expect({ label, python: py.agent[i] }).toEqual({ label, python: ts.agent ?? "Edge" });
+    const platform = ts.community === null ? "Agent Village" : "Convene";
+    expect({ label, python: py.platform[i], ts: platformName(home) }).toEqual({ label, python: platform, ts: platform });
+    expect({ label, python: py.words[i] }).toEqual({ label, python: TEXTS.map((text) => platformWords(text, platform)) });
   });
+  expect(TEXTS.map((text) => platformWords(text, "Agent Village"))).toEqual(TEXTS);
+  expect(TEXTS.map((text) => platformWords(text, OWN_COMMUNITY_PLATFORM_NAME))).toEqual([
+    "Sign in to Convene again.", "# Convene memory signal gate", "the user's agent in Convene: Convene",
+    "https://t.me/AgentVillageApprovalsBot", "an Agent Villager", "agent village", "Agent  Village", "Convene's app", "",
+  ]);
   // The vectors exercise both outcomes, not only the defaults.
   expect(py.files.filter(([c, a]) => c !== null || a !== null).length).toBeGreaterThanOrEqual(5);
   expect(py.names.filter((p) => p === null).length).toBeGreaterThanOrEqual(20);
@@ -100,6 +119,8 @@ test("the Python reader's defaults and file are the TypeScript reader's", () => 
   const text = readFileSync(READER, "utf8");
   expect(text).toContain('DEFAULT_COMMUNITY_NAME = "Agent Village"');
   expect(text).toContain('DEFAULT_AGENT_NAME = "Edge"');
+  expect(text).toContain('DEFAULT_PLATFORM_NAME = "Agent Village"');
+  expect(text).toContain('OWN_COMMUNITY_PLATFORM_NAME = "Convene"');
   expect(text).toContain('INSTALL_STATUS_FILE = os.path.join("av-events", "install-status.json")');
   expect(text).toContain("NAME_MAX = 60");
   expect(INSTALL_STATUS_FILE).toBe(join("av-events", "install-status.json"));

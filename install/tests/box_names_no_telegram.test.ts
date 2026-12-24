@@ -149,7 +149,7 @@ test("copyPlaced: no Telegram cut only when asked; the file keeps its mode; any 
   const dir = temp("box-no-telegram-copy-");
   const record = join(REPO, RECORD);
   copyPlaced(record, join(dir, "a.md"), null, NO_NAMES);
-  copyPlaced(record, join(dir, "b.md"), null, { community: "Harbor Commons", agent: "Kai" });
+  copyPlaced(record, join(dir, "b.md"), null, { community: "Agent Village", agent: "Kai" });
   copyRendered(record, join(dir, "c.md"), null);
   for (const f of ["a.md", "b.md", "c.md"]) expect({ f, same: readFileSync(join(dir, f)).equals(readFileSync(record)) }).toEqual({ f, same: true });
   copyPlaced(record, join(dir, "d.md"), null, NO_TELEGRAM);

@@ -28,8 +28,8 @@ quoting and multi-line curls read the same as one-liners.
 Fail closed, narrowly: if the matcher itself raises, the call is refused only when the raw text
 still contains one of the two endpoint paths; otherwise it goes through and one warning is logged.
 Kill switch `AV_EDGEOS_CURL_GUARD` (default on; `0`, `false`, `no`, `off` turn it off), read from
-the process environment on every call, like `AV_TERMINAL_ARGS_FIX`. No I/O beyond that dict read;
-the log line never carries the command.
+the process environment on every call, like `AV_TERMINAL_ARGS_FIX`. No I/O beyond that dict read,
+and the box's names for a refusal's own words (`refusal`); the log line never carries the command.
 """
 
 from __future__ import annotations
@@ -39,6 +39,7 @@ import os
 import re
 from typing import Any, Mapping, Optional
 
+from . import _box_names
 from ._core import DISABLED_VALUES
 
 logger = logging.getLogger("av-events")
@@ -60,6 +61,17 @@ REFUSAL = (
     "or `bun skills/edgeos/scripts/profile.ts` for their own profile, and follow "
     "skills/edgeos/SKILL.md §8 and §9 for what its output and exit code mean."
 )
+
+
+def refusal(environ: Optional[Mapping[str, str]] = None) -> str:
+    """REFUSAL with the platform's name on the box at `$HERMES_HOME` (`environ`'s, else the process's; `_box_names`).
+    Never raises."""
+    try:
+        home = (os.environ if environ is None else environ).get("HERMES_HOME") or None
+        return _box_names.platform_words(REFUSAL, home)
+    except Exception:  # noqa: BLE001 - the refusal must always be given
+        return REFUSAL
+
 
 _ENDPOINT = re.compile(
     r"(?:/api/v1)?/(?:humans/me|applications/my/directory)(?=$|[/?#\s;&|)\\,}+`<>.])", re.IGNORECASE)
@@ -143,7 +155,7 @@ def matches(tool_name: Any, args: Any) -> bool:
 def directive(tool_name: Any, args: Any) -> Optional[dict]:
     """The block directive for a matching call, else None."""
     if matches(tool_name, args):
-        return {"action": "block", "message": REFUSAL}
+        return {"action": "block", "message": refusal()}
     return None
 
 
@@ -171,11 +183,11 @@ def safe_directive(tool_name: Any, args: Any, environ: Optional[Mapping[str, str
         pass
     try:
         hit = (matcher or matches)(tool_name, args)
-        return {"action": "block", "message": REFUSAL} if hit else None
+        return {"action": "block", "message": refusal(environ)} if hit else None
     except BaseException:  # noqa: BLE001 - see docstring
         try:
             if _raw_has_endpoint(tool_name, args):
-                return {"action": "block", "message": REFUSAL}
+                return {"action": "block", "message": refusal(environ)}
         except BaseException:  # noqa: BLE001
             pass
         try:
@@ -185,5 +197,5 @@ def safe_directive(tool_name: Any, args: Any, environ: Optional[Mapping[str, str
         return None
 
 
-__all__ = ["SWITCH", "TOOL_FIELDS", "ENDPOINT_PATHS", "REFUSAL", "switch_on", "normalised", "matches",
+__all__ = ["SWITCH", "TOOL_FIELDS", "ENDPOINT_PATHS", "REFUSAL", "refusal", "switch_on", "normalised", "matches",
            "directive", "safe_directive"]

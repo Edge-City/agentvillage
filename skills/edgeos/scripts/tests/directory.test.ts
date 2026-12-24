@@ -7,7 +7,7 @@
  *   bun test skills/edgeos/scripts/tests/directory.test.ts
  */
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -595,6 +595,17 @@ describe("exit 4: the resident's sign-in to the app has lapsed (DATA-454b)", () 
     expect(r.err).toBe(`${LINE} (cp 403 not_connected; direct answered 403) via=direct\n`);
     expect(r.err).not.toContain("API keys are restricted");
     expect(everything(r)).not.toContain(KEY);
+  });
+
+  test("a box with a community of its own: the app has the platform's name there; the address is unchanged", async () => {
+    const env = connected();
+    mkdirSync(join(env.HERMES_HOME!, "av-events"), { recursive: true });
+    const status = join(env.HERMES_HOME!, "av-events", "install-status.json");
+    for (const [name, line] of [["Harbor Commons", LINE.replace("Agent Village", "Convene")], ["Agent Village", LINE], ["a/b", LINE]] as const) {
+      writeFileSync(status, JSON.stringify({ community_name: name }));
+      const r = await run([], env, stubBoth([403, LAPSED], [403, RESTRICTED]).impl);
+      expect([r.code, r.err]).toEqual([EXIT_SIGNIN, `${line} (cp 403 not_connected; direct answered 403) via=direct\n`]);
+    }
   });
 
   test("cp 403 not_connected with no direct call possible (no popup): exit 4 via=cp", async () => {

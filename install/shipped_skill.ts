@@ -3,12 +3,13 @@
  *
  * The answer rests on the file's content alone, never on a record of an earlier install, which can be lost: its sha256
  * is one of SHIPPED_SKILL_TEXTS once what the staging wrote into it is undone, that is the app's address (app_url.ts)
- * and the box's names (box_place.ts STAGED_PHRASES). Anything else, an edited copy of ours too, is not ours to remove.
+ * and the box's names (box_place.ts STAGED_PHRASES, and PLATFORM_PHRASES on a box of a community of its own). Anything
+ * else, an edited copy of ours too, is not ours to remove.
  */
 import { createHash } from "node:crypto";
 
 import { DEFAULT_APP_HOST } from "./app_url";
-import { type BoxNames, STAGED_PHRASES } from "./box_place";
+import { type BoxNames, ownCommunity, PLATFORM_PHRASES, STAGED_PHRASES } from "./box_place";
 import { DEFAULT_AGENT_NAME, DEFAULT_COMMUNITY_NAME } from "../skills/agent-profile/scripts/box-community";
 import { SHIPPED_SKILL_TEXTS } from "./shipped_skill_texts";
 
@@ -16,7 +17,8 @@ type Names = Pick<BoxNames, "community" | "agent">;
 
 /** `text` with each staged phrase of `file` that carries `names` put back to its shipped words. */
 function withoutNames(file: string, text: string, names: Names): string {
-  for (const phrase of STAGED_PHRASES[`skills/${file}`] ?? []) {
+  const phrases = [...(STAGED_PHRASES[`skills/${file}`] ?? []), ...(ownCommunity(names.community) ? PLATFORM_PHRASES[`skills/${file}`] ?? [] : [])];
+  for (const phrase of phrases) {
     text = text.split(phrase.placed(names.community ?? DEFAULT_COMMUNITY_NAME, names.agent ?? DEFAULT_AGENT_NAME)).join(phrase.today);
   }
   return text;
