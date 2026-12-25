@@ -62,7 +62,7 @@ export const NICKNAME_LOOSE_MARK = /(?:^|[^\p{L}\p{M}\p{Nd}])\p{M}/u;
 export const NICKNAME_STACKED_MARKS = /\p{M}{4,}/u;
 export const NICKNAME_WORD_BREAK = /[ '\u2019-]+/u;
 export const NICKNAME_SCRIPTS = [/\p{Script=Latin}/u, /\p{Script=Cyrillic}/u, /\p{Script=Greek}/u] as const;
-export const RESERVED_NICKNAMES = ["system", "operator", "admin", "administrator", "edge city", "edge city team", "agent village", "agent village team"] as const;
+export const RESERVED_NICKNAMES = ["system", "operator", "admin", "administrator", "edge city", "edge city team", "agent village", "agent village team", "convene", "convene team"] as const;
 /** Cyrillic and Greek lower-case letters that read as a Latin one (after NFKC and lower case). */
 export const LOOKALIKES: Readonly<Record<string, string>> = {
   "\u0430": "a", "\u0432": "b", "\u0435": "e", "\u0451": "e", "\u0456": "i", "\u0457": "i", "\u0458": "j", "\u043A": "k", "\u043C": "m",

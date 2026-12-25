@@ -67,7 +67,7 @@ const FIRST_PARTY = deepFreeze({
 const RESERVED_IDS = Object.freeze(['mini-app', 'mini-apps', 'rolodex', 'skylight', 'zzz', 'village', 'marketplace', 'approval',
   'agent-commons', 'agent-plaza', 'agent-profile', 'edgeos', 'hooks', 'index-network', 'recall', 'record-intention', 'simocracy',
   'token-usage-audit', 'moralmod', 'odin', 'index']);
-const RESERVED_ID_FAMILY = /^(?:av|agentvillage|agent-village|mini-app|mini-apps|staff|admin|edge|edgecity|edge-city|core|cp|platform|system)(?:-|$)/;
+const RESERVED_ID_FAMILY = /^(?:av|agentvillage|agent-village|convene|mini-app|mini-apps|staff|admin|edge|edgecity|edge-city|core|cp|platform|system)(?:-|$)/;
 const reservedId = id => RESERVED_IDS.includes(id) || RESERVED_ID_FAMILY.test(id) ||
   Object.entries(FIRST_PARTY).some(([owner, grant]) => owner !== id && (grant.prefixes || []).includes(id));
 const DEFAULTS = Object.freeze({ maxRequestBytes: 4096, maxResponseBytes: 262144, timeoutMs: 25000, framing: 'data' });
