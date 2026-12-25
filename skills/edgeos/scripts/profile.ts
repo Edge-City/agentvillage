@@ -162,11 +162,11 @@ export async function run(argv: string[], env: Env = process.env, fetchImpl: typ
   // The direct path: EdgeOS's own /humans/me, the key sent only over https to the EdgeOS host.
   const edgeos = directBase(setting("EDGEOS_API_BASE", env));
   if (!edgeos) {
-    if (lapsed) return signinLapsed("profile", cpWhy, "cp");
+    if (lapsed) return signinLapsed("profile", cpWhy, "cp", env);
     return notConnected(`${cpWhy}; EDGEOS_API_BASE is not ${DEFAULT_BASE}, so no direct call via=${cpCalled ? "cp" : "none"}`);
   }
   const direct = await attempt(`${edgeos}/humans/me`, key, fetchImpl, timeoutMs, projectProfile, "a profile");
-  if (lapsed && direct.kind !== "ok") return signinLapsed("profile", `${cpWhy}; direct ${direct.why}`, "direct");
+  if (lapsed && direct.kind !== "ok") return signinLapsed("profile", `${cpWhy}; direct ${direct.why}`, "direct", env);
   return finish(direct, "direct", parsed.json, cpWhy);
 }
 

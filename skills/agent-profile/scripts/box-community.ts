@@ -15,6 +15,13 @@ import { edgeosCredential } from "../../edgeos/scripts/events";
 
 export const DEFAULT_COMMUNITY_NAME = "Agent Village";
 export const DEFAULT_AGENT_NAME = "Edge";
+/**
+ * What the platform itself is called, where a text means the platform and not the community: "Agent Village" on a box
+ * with the default community's name, "Convene" on a box whose community has a name of its own (platformName). Neither
+ * is ever a community's name. The Python twin: plugins/av-events/_box_names.py.
+ */
+export const DEFAULT_PLATFORM_NAME = "Agent Village";
+export const OWN_COMMUNITY_PLATFORM_NAME = "Convene";
 /** Characters (code points) a name has at most, after its outer spaces are trimmed. */
 export const NAME_MAX = 60;
 /** The installer's status file, relative to `$HERMES_HOME` (install/install_status.ts installStatusPath). */
@@ -126,6 +133,22 @@ export function communityUnknown(home: string): boolean {
 /** The community's name for this box: the recorded one, else "Agent Village". Never throws. */
 export function communityName(home: string): string {
   return recordedNames(home).community ?? DEFAULT_COMMUNITY_NAME;
+}
+
+/**
+ * The platform's name for this box, decided from its community's name alone: "Agent Village" when that is the default
+ * (no name recorded, a refused one, or the default's own), else "Convene". Never throws.
+ */
+export function platformName(home: string): string {
+  return communityName(home) === DEFAULT_COMMUNITY_NAME ? DEFAULT_PLATFORM_NAME : OWN_COMMUNITY_PLATFORM_NAME;
+}
+
+/**
+ * `text`, one of this repository's own sentences, with the platform called `name` ("Agent Village" or "AgentVillage" in
+ * the shipped words). For the default name: `text` unchanged. Never for a text that came from anywhere else.
+ */
+export function platformWords(text: string, name: string): string {
+  return name === DEFAULT_PLATFORM_NAME ? text : text.replace(/\bAgent ?Village\b/g, () => name);
 }
 
 /** The agent's default name for this box (the resident's nickname for it still wins): the recorded one, else "Edge". */

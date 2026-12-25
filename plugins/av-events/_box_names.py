@@ -20,11 +20,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import unicodedata
 from typing import Any, Optional, Tuple
 
 DEFAULT_COMMUNITY_NAME = "Agent Village"
 DEFAULT_AGENT_NAME = "Edge"
+#: What the platform itself is called, where a text means the platform and not the community (`platform_name`;
+#: box-community.ts DEFAULT_PLATFORM_NAME, OWN_COMMUNITY_PLATFORM_NAME). Neither is ever a community's name.
+DEFAULT_PLATFORM_NAME = "Agent Village"
+OWN_COMMUNITY_PLATFORM_NAME = "Convene"
 #: Characters (code points) a name has at most, after its outer spaces are trimmed (box-community.ts NAME_MAX).
 NAME_MAX = 60
 #: The installer's status file, relative to `$HERMES_HOME` (box-community.ts INSTALL_STATUS_FILE).
@@ -138,12 +143,31 @@ def community_name(home: Optional[str] = None) -> str:
     return recorded_names(home)[0] or DEFAULT_COMMUNITY_NAME
 
 
+def platform_name(home: Optional[str] = None) -> str:
+    """The platform's name for this box, decided from its community's name alone: "Agent Village" when that is the
+    default (no name recorded, a refused one, or the default's own), else "Convene". Never raises (box-community.ts
+    platformName)."""
+    return DEFAULT_PLATFORM_NAME if community_name(home) == DEFAULT_COMMUNITY_NAME else OWN_COMMUNITY_PLATFORM_NAME
+
+
+_PLATFORM = re.compile(r"\bAgent ?Village\b", re.ASCII)
+
+
+def platform_words(text: str, home: Optional[str] = None) -> str:
+    """`text`, one of this repository's own sentences, with the platform called by this box's name for it. A box with
+    the default community's name: `text` unchanged. Never for a text that came from anywhere else. Never raises
+    (box-community.ts platformWords)."""
+    name = platform_name(home)
+    return text if name == DEFAULT_PLATFORM_NAME else _PLATFORM.sub(lambda _match: name, text)
+
+
 def default_agent_name(home: Optional[str] = None) -> str:
     """The agent's default name for this box, else "Edge". Never raises."""
     return recorded_names(home)[1] or DEFAULT_AGENT_NAME
 
 
 __all__ = [
-    "DEFAULT_AGENT_NAME", "DEFAULT_COMMUNITY_NAME", "INSTALL_STATUS_FILE", "NAME_MAX", "community_name",
-    "community_unknown", "default_agent_name", "hermes_home", "name_problem", "recorded_names", "trim_name",
+    "DEFAULT_AGENT_NAME", "DEFAULT_COMMUNITY_NAME", "DEFAULT_PLATFORM_NAME", "INSTALL_STATUS_FILE", "NAME_MAX",
+    "OWN_COMMUNITY_PLATFORM_NAME", "community_name", "community_unknown", "default_agent_name", "hermes_home",
+    "name_problem", "platform_name", "platform_words", "recorded_names", "trim_name",
 ]

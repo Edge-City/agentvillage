@@ -50,7 +50,8 @@
  * DATA-454b: profile.ts (the resident's own /humans/me) reuses `attempt`, the host pins, the exit
  * codes and the exit 4 line from here.
  */
-import { DEFAULT_BASE, apiBase, edgeosCredential, setting } from "./events";
+import { platformName, platformWords } from "../../agent-profile/scripts/box-community";
+import { DEFAULT_BASE, apiBase, edgeosCredential, hermesHome, setting } from "./events";
 
 export const MAX_Q = 120;
 export const MAX_SKIP = 5000;
@@ -369,13 +370,15 @@ export function directUrl(base: string, popup: string, args: Args): string {
 
 /**
  * Exit 4: the control plane said the resident's sign-in to the app has lapsed, and the direct path did
- * not answer either. `detail` names what each path answered (codes only); `via` the last path called.
+ * not answer either. `detail` names what each path answered (codes only); `via` the last path called. The app is named
+ * as this box names the platform (`env`'s Hermes home, box-community.ts platformName).
  */
-export function signinLapsed(script: "directory" | "profile", detail: string, via: Via): Result {
+export function signinLapsed(script: "directory" | "profile", detail: string, via: Via, env: Env): Result {
   return {
     code: EXIT_SIGNIN,
     out: "",
-    err: `${script}: sign-in lapsed: ask the person to sign in to the Agent Village app once at ${SIGNIN_URL}, ` +
+    err: platformWords(`${script}: sign-in lapsed: ask the person to sign in to the Agent Village app once at `, platformName(hermesHome(env))) +
+      `${SIGNIN_URL}, ` +
       `then try again (${detail}) via=${via}\n`,
   };
 }
@@ -448,11 +451,11 @@ export async function run(argv: string[], env: Env = process.env, fetchImpl: typ
   const edgeos = directBase(setting("EDGEOS_API_BASE", env));
   const popup = parsed.popup || (UUID.test(popupDefault) ? popupDefault.toLowerCase() : "");
   const via = cpCalled ? "cp" : "none";
-  if (lapsed && (!edgeos || !popup)) return signinLapsed("directory", cpWhy, "cp");
+  if (lapsed && (!edgeos || !popup)) return signinLapsed("directory", cpWhy, "cp", env);
   if (!edgeos) return notConnected(`${cpWhy}; EDGEOS_API_BASE is not ${DEFAULT_BASE}, so no direct call via=${via}`);
   if (!popup) return notConnected(`${cpWhy}; AV_POPUP_ID is not set, so no direct call via=${via}`);
   const direct = await attempt(directUrl(edgeos, popup, parsed), key, fetchImpl, timeoutMs, project, "a directory listing");
-  if (lapsed && direct.kind !== "ok") return signinLapsed("directory", `${cpWhy}; direct ${direct.why}`, "direct");
+  if (lapsed && direct.kind !== "ok") return signinLapsed("directory", `${cpWhy}; direct ${direct.why}`, "direct", env);
   return finish(direct, "direct", parsed, cpWhy);
 }
 

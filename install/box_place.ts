@@ -7,7 +7,9 @@
  *
  * A community name other than the default's (ownCommunity) also stages the template workspace/community/context.md in
  * place of the default community's context, and not that community's own skill (ownCommunityPhrases,
- * install/paths.ts DEFAULT_COMMUNITY_SKILLS).
+ * install/paths.ts DEFAULT_COMMUNITY_SKILLS). On such a box the platform is called by its own name too, "Convene"
+ * (box-community.ts platformName), where a skill or a job prompt means the platform and not the community
+ * (PLATFORM_PHRASES). The default community's boxes keep every shipped word.
  *
  * Each flag is optional and independent. Absent: today's words. The supported form is one argument,
  * `--community-name=<value>` (the split form `--community-name <value>` is read too, as every flag of this installer
@@ -21,7 +23,9 @@ import { fileURLToPath } from "node:url";
 import { type AppUrl, copyRendered, renderAppUrlText } from "./app_url";
 import { readFlag } from "./args";
 import { type LeftOut, leftOutPhrases } from "./community_skills";
-import { DEFAULT_AGENT_NAME, DEFAULT_COMMUNITY_NAME, type NameProblem, nameProblem, telegramOffered, trimName } from "../skills/agent-profile/scripts/box-community";
+import {
+  DEFAULT_AGENT_NAME, DEFAULT_COMMUNITY_NAME, type NameProblem, nameProblem, OWN_COMMUNITY_PLATFORM_NAME, platformWords, telegramOffered, trimName,
+} from "../skills/agent-profile/scripts/box-community";
 import { JAPANESE_LABELS, japaneseLabelLine, labelLine } from "../skills/index-network/scripts/message-labels";
 
 export const COMMUNITY_NAME_FLAG = "--community-name";
@@ -220,10 +224,9 @@ export function placePhrases(text: string, phrases: ReadonlyArray<Phrase & Pick<
 /**
  * Every other staged file that names the community or gives the agent's default name where the agent reads or says it,
  * keyed by its path in this checkout, each place one exact phrase on its line. Not here, on purpose: a literal another
- * module matches byte for byte (the context tags header), a byte-pinned file (the Index job prompts,
- * post-village-runnable-pins.json), a file the box never stages or reaches (mini-app skills, the Index exemplars),
- * "Edge" as Edge City or as the overlay's own name, "the Agent Village control plane" and "AgentVillage Hermes
- * installs" where they name the operator to the model only, and the research programme.
+ * module matches byte for byte (the context tags header), a mini-app skill (one text for every box, its bytes pinned by
+ * the app's manifest), "Edge" as Edge City or as the overlay's own name, the platform's own name (PLATFORM_PHRASES: the
+ * job prompts, the Index and EdgeOS skills, "AgentVillage Hermes installs"), and the research programme.
  */
 export const STAGED_PHRASES: Readonly<Record<string, ReadonlyArray<StagedPhrase>>> = {
   "workspace/SOUL.md": [
@@ -377,11 +380,11 @@ export const NO_TELEGRAM_PHRASES: Readonly<Record<string, ReadonlyArray<StagedPh
       today: "- **Telegram:** Markdown on; `https://t.me/{handle}?text={uri-encoded-message}` pre-fills drafts.\n",
     },
   ],
-  // The same sentence four times: each phrase ends in the card below it.
-  "skills/index-network/exemplars.md": ([[26, "a link", "Maya"], [50, "the link", "Priya"], [66, "the link", "Ashish"], [84, "a link", "Adam"]] as const)
-    .map(([line, link, name]) => ({
-      line, uses: "no-telegram" as const, placed: () => `${link} opens Agent Village, where one tap accepts.\n> - [${name}]`,
-      today: `${link} opens Agent Village, where one tap accepts and lets you message them.\n> - [${name}]`,
+  // The same sentence four times: each phrase ends in the card below it. Its start, which names the platform, is
+  // PLATFORM_PHRASES' on a box with a community of its own.
+  "skills/index-network/exemplars.md": ([[26, "Maya"], [50, "Priya"], [66, "Ashish"], [84, "Adam"]] as const)
+    .map(([line, name]) => ({
+      line, uses: "no-telegram" as const, placed: () => `.\n> - [${name}]`, today: ` and lets you message them.\n> - [${name}]`,
     })),
   "skills/index-network/prompts/ask-questions.md": [
     {
@@ -525,6 +528,77 @@ const promptLastLine = (line: number, label: keyof typeof JAPANESE_LABELS): OwnC
 /** On the two fixed English texts AGENTS.md has the agent send itself: the resident's language. */
 const IN_JAPANESE = "in Japanese if the name gate gives their language as `ja`";
 
+/** One line of a shipped file that names the platform, as a box with a community of its own is staged with it. */
+const platformPhrase = (line: number, today: string): OwnCommunityPhrase => ({
+  line, uses: "own-community", today, placed: () => platformWords(today, OWN_COMMUNITY_PLATFORM_NAME),
+});
+const PROMPT_AGENT = "the user's agent in Agent Village";
+
+/**
+ * Keyed by file: each place a job prompt or a skill the box stages names the platform (not the community) with the
+ * fixed words "Agent Village", as one exact phrase of the shipped file. On a box given a community of its own the
+ * platform is "Convene" there (box-community.ts platformName), written as a fixed word and never as a variable, so each
+ * prompt keeps one digest for every such box. Part of ownCommunityPhrases.
+ *
+ * Not here, on purpose: the context tags header (`tools.md`, a literal the app writes and the plugins match), the
+ * approvals bot's address, the approval policy template, and the mini-app skills, whose bytes their manifests pin.
+ */
+export const PLATFORM_PHRASES: Readonly<Record<string, ReadonlyArray<OwnCommunityPhrase>>> = {
+  "skills/agent-plaza/prompts/selfie.md": [platformPhrase(1, PROMPT_AGENT)],
+  [`${INDEX_SKILL}/prompts/ask-questions.md`]: [platformPhrase(1, PROMPT_AGENT), platformPhrase(11, "Opening it opens Agent Village,")],
+  [`${INDEX_SKILL}/prompts/brief.md`]: [
+    platformPhrase(1, PROMPT_AGENT),
+    platformPhrase(11, "the Connections line and the Agent Village line stay"),
+    platformPhrase(22, "One line: `Agent Village: ` followed by"),
+    platformPhrase(41, "the greeting, the `Agent Village: ` line,"),
+  ],
+  [`${INDEX_SKILL}/prompts/memory-signals.md`]: [platformPhrase(1, PROMPT_AGENT)],
+  [`${INDEX_SKILL}/prompts/negotiation-summary.md`]: [platformPhrase(1, PROMPT_AGENT), platformPhrase(22, "Opening it opens Agent Village,")],
+  [`${INDEX_SKILL}/prompts/opportunity-drop.md`]: [platformPhrase(1, PROMPT_AGENT), platformPhrase(13, "Opening that link opens Agent Village,")],
+  [`${INDEX_SKILL}/prompts/pending-alert.md`]: [platformPhrase(1, PROMPT_AGENT)],
+  [`${INDEX_SKILL}/exemplars.md`]: [
+    platformPhrase(3, "Canonical user-facing renderings for Agent Village's people-finding flows."),
+    platformPhrase(9, "gives the Agent Village front page once, on one `Agent Village:` line"),
+    // The sentence and the last line repeat, so each phrase starts at the words before them that do not.
+    platformPhrase(25, "**3 conversations await you**\n> Tapping a link opens Agent Village,"),
+    platformPhrase(32, "Know anyone, make intro\n>\n> Agent Village: "),
+    platformPhrase(47, "fits this user.}\n>\n> **1 conversation awaits you**\n> Tapping the link opens Agent Village,"),
+    platformPhrase(51, "[message Priya]({acceptUrl}).\n>\n> Agent Village: "),
+    platformPhrase(63, "need to know today:\n>\n> **1 conversation awaits you**\n> Tapping the link opens Agent Village,"),
+    platformPhrase(69, "Current event availability is not confirmed.\n>\n> Agent Village: "),
+    platformPhrase(83, "**2 conversations await you**\n> Tapping a link opens Agent Village,"),
+  ],
+  [`${INDEX_SKILL}/tools.md`]: [
+    platformPhrase(25, "Opening a message link opens Agent Village,"),
+    platformPhrase(125, "Opening it opens Agent Village,"),
+  ],
+  "skills/edgeos/SKILL.md": [
+    platformPhrase(3, "Edge City profile through the Agent Village control plane (the app reads"),
+    platformPhrase(9, "scripts send it to the Agent Village control plane only)"),
+    platformPhrase(11, "required_for: directory, own profile (the Agent Village control plane)"),
+    platformPhrase(37, "Each sends your key to the Agent Village control plane,"),
+    platformPhrase(38, "Edge City sign-in in the Agent Village app has lapsed. Say: \"I can't reach your Edge City details right now "
+      + "because your sign-in to the Agent Village app has lapsed."),
+    platformPhrase(49, "the directory script (§9) send it to the Agent Village control plane,"),
+    platformPhrase(184, "## 8. Your own profile (`portal:profile:read`; through the Agent Village control plane;"),
+    platformPhrase(186, "own profile comes through the Agent Village control plane, which has the Agent Village app read it"),
+    platformPhrase(201, "**Exit 4** means the person's sign-in to the Agent Village app has lapsed: follow §0 (ask"),
+    platformPhrase(203, "## 9. Attendee directory (`portal:directory:read`; through the Agent Village control plane)"),
+    platformPhrase(205, "The directory comes through the Agent Village control plane, which has the Agent Village app read it"),
+    platformPhrase(219, "**Exit 4** means the person's sign-in to the Agent Village app has lapsed: follow §0. "),
+  ],
+  "skills/agent-plaza/SKILL.md": [
+    platformPhrase(3, "follow-up guidance for AgentVillage Hermes installs."),
+    platformPhrase(13, "Default AgentVillage installs do not start"),
+  ],
+  "skills/recall/SKILL.md": [platformPhrase(3, "over your own memory for AgentVillage Hermes installs.")],
+  "skills/record-intention/SKILL.md": [platformPhrase(3, "for intentions in AgentVillage Hermes installs.")],
+  "skills/token-usage-audit/SKILL.md": [
+    platformPhrase(3, "token usage audit for AgentVillage Hermes installs."),
+    platformPhrase(22, "the AgentVillage installer creates one Hermes cron:"),
+  ],
+};
+
 /**
  * Keyed by file: on a box given a community of its own (ownCommunity), each place a staged standing instruction, the
  * Index skill or one of its job prompts describes the default community (its event in India, its dates, its god agent
@@ -532,12 +606,12 @@ const IN_JAPANESE = "in Japanese if the name gate gives their language as `ja`";
  * itself replaced by the template's words (communityContextWords), the rest left out (`placed` is `today` with words
  * removed and none added) or said of the box's own community. Such a community's members may have a language set, so
  * the fixed words the agent sends by itself, and the job prompts, also say when to use it (IN_JAPANESE,
- * PROMPT_LANGUAGE_LINE, promptLastLine). Built on first use, so a box given no community name reads neither the
+ * PROMPT_LANGUAGE_LINE, promptLastLine). The platform's own name comes with them (PLATFORM_PHRASES). Built on first use, so a box given no community name reads neither the
  * template nor anything else here. box_community_context.test.ts, box_community_words.test.ts, box_community_index_skill.test.ts and
  * box_community_language.test.ts hold each phrase.
  */
 export function ownCommunityPhrases(): Readonly<Record<string, ReadonlyArray<StagedPhrase & { uses: "own-community" }>>> {
-  ownPhrases ??= {
+  ownPhrases ??= withPlatform({
     [AGENTS_KEY]: [
       { line: 34, uses: "own-community", today: defaultCommunityContext(), placed: (c) => communityContextWords(c).agents },
       {
@@ -657,8 +731,16 @@ export function ownCommunityPhrases(): Readonly<Record<string, ReadonlyArray<Sta
     [`${INDEX_SKILL}/prompts/negotiation-summary.md`]: [PROMPT_EVENT, promptLanguage(9), promptLastLine(46, "Conversation update")],
     [`${INDEX_SKILL}/prompts/opportunity-drop.md`]: [PROMPT_EVENT, promptLanguage(9), promptLastLine(33, "Extra introduction drops")],
     [`${INDEX_SKILL}/prompts/pending-alert.md`]: [PROMPT_EVENT, promptLanguage(9), promptLastLine(33, "Pending opportunity")],
-  };
+  });
   return ownPhrases;
+}
+
+type OwnCommunityTable = Readonly<Record<string, ReadonlyArray<OwnCommunityPhrase>>>;
+
+/** `table` with PLATFORM_PHRASES after each file's own rows, and the files only they are about. */
+function withPlatform(table: OwnCommunityTable): OwnCommunityTable {
+  const files = [...new Set([...Object.keys(table), ...Object.keys(PLATFORM_PHRASES)])];
+  return Object.fromEntries(files.map((file) => [file, [...(table[file] ?? []), ...(PLATFORM_PHRASES[file] ?? [])]]));
 }
 
 /**

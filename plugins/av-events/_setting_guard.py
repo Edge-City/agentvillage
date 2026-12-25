@@ -1171,6 +1171,18 @@ MAX_SHORT = 4096
 REFUSAL_TOO_LONG = ("Refused by Agent Village: this call is too long to check against the operator's post-village "
                     "setting (over 256 KB of command or code, or over 4 KB in a path, name or id). Split it into "
                     "smaller calls.")
+
+
+def refusal_too_long(environ: Optional[Mapping[str, str]] = None) -> str:
+    """REFUSAL_TOO_LONG with the platform's name on the box at `$HERMES_HOME` (`environ`'s, else the process's;
+    `_box_names`). Never raises."""
+    try:
+        home = (os.environ if environ is None else environ).get("HERMES_HOME") or None
+        return _box_names.platform_words(REFUSAL_TOO_LONG, home)
+    except Exception:  # noqa: BLE001 - the refusal must always be given
+        return REFUSAL_TOO_LONG
+
+
 #: The content fields of the structured tools (Hermes v0.21.5: write_file `content`, patch `old_string`/`new_string`/
 #: V4A `patch`, skill_manage `content`/`file_content`/`old_string`/`new_string`, cronjob_manage `prompt`).
 _BODY_KEYS = frozenset({"content", "file_content", "old_string", "new_string", "patch", "prompt"})
@@ -1236,7 +1248,7 @@ def _size_directive(tool_name: Any, args: Any, environ: Mapping[str, str]) -> An
     if tool_name in ("terminal", "process_manage", "execute_code"):
         text = args.get("code") if tool_name == "execute_code" else _command_text(tool_name, args)
         if isinstance(text, str) and len(text) > MAX_TEXT:
-            return {"action": "block", "message": REFUSAL_TOO_LONG}
+            return {"action": "block", "message": refusal_too_long(environ)}
         return None
     if tool_name not in ARG_TOOLS:
         return None
@@ -1244,11 +1256,11 @@ def _size_directive(tool_name: Any, args: Any, environ: Mapping[str, str]) -> An
     try:
         reduced = _sized(args, "", bodies)
     except _TooLong:
-        return {"action": "block", "message": REFUSAL_TOO_LONG}
+        return {"action": "block", "message": refusal_too_long(environ)}
     if not bodies:
         return None
     if _content_decides(tool_name, reduced, environ):
-        return {"action": "block", "message": REFUSAL_TOO_LONG}
+        return {"action": "block", "message": refusal_too_long(environ)}
     if any(_pieces_hit(body) or _allow_shape(flat(body)) for body in bodies):
         return {"action": "block", "message": refusal(environ)}
     return reduced, bodies

@@ -65,13 +65,14 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
 
-from . import _miniapp_epoch
+from . import _box_names, _miniapp_epoch
 from ._core import hermes_home
 from ._village_visible import VISIBLE_TOOLS
 
 logger = logging.getLogger("av-events")
 
-#: Labels the note as not the resident's words (Hermes appends plugin context raw), as DATA-444 does.
+#: Labels the note as not the resident's words (Hermes appends plugin context raw), as DATA-444 does. Given with the
+#: platform's name on this box (`_label`).
 LABEL = "[Agent Village note, not from the resident] "
 #: Product's words (CLAIMS L30672).
 UPDATED = "{app} was updated: {summary}."
@@ -111,12 +112,19 @@ _HEADING = re.compile(r"#[ \t]+(.+?)[ \t\r]*")
 _FENCE = re.compile(r"[ \t]{0,3}(```|~~~)")
 #: The label's words with anything but letters between them (hyphens, look-alike spaces), after NFKC.
 _LABEL_WORDS = re.compile(r"agent[\W_]*village[\W_]*note|not[\W_]*from[\W_]*the[\W_]*resident", re.IGNORECASE)
+#: The same for the label of a box whose platform has the other name; taken out only there.
+_OWN_LABEL_WORDS = re.compile(rf"(?<![^\W_]){_box_names.OWN_COMMUNITY_PLATFORM_NAME}[\W_]*note(?![^\W_])", re.IGNORECASE)
+
+
+def _label(home: Optional[Path] = None) -> str:
+    """LABEL with the platform's name on the box at `home` (the process's when None)."""
+    return _box_names.platform_words(LABEL, str(home) if home is not None else hermes_home())
 
 
 # ---- what the SKILL.md says --------------------------------------------------------------------
 
 
-def _clean(text: Any, cap: int) -> str:
+def _clean(text: Any, cap: int, home: Optional[Path] = None) -> str:
     """One line of author text: no control or format characters, no `[` / `]`, none of the note's
     label words, single spaces, at most `cap` characters (cut at a word, with an ellipsis), no closing
     punctuation (the sentence adds its own full stop)."""
@@ -126,6 +134,8 @@ def _clean(text: Any, cap: int) -> str:
     text = unicodedata.normalize("NFKC", text)
     kept = "".join(" " if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") else ch for ch in text)
     kept = _LABEL_WORDS.sub(" ", kept.replace("[", " ").replace("]", " "))
+    if _label(home) != LABEL:
+        kept = _OWN_LABEL_WORDS.sub(" ", kept)
     line = " ".join(kept.split())
     if len(line) > cap:
         line = line[:cap].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
@@ -183,20 +193,20 @@ def app_line(app_id: str, info: dict, home: Optional[Path] = None, *, trusted: b
         if not trusted:
             return app_id, NO_SUMMARY, False
         fields, body = _miniapp_epoch.front_matter(text)
-        display = _clean(fields.get("display_name"), MAX_NAME_CHARS) or _clean(heading(body), MAX_NAME_CHARS) or app_id
+        display = _clean(fields.get("display_name"), MAX_NAME_CHARS, home) or _clean(heading(body), MAX_NAME_CHARS, home) or app_id
         bound = fields.get("update_note_for") == info.get("version") and isinstance(info.get("version"), str)
-        note = _clean(fields.get("update_note"), MAX_SUMMARY_CHARS) if bound and fresh_note else ""
-        summary = note or _clean(_first_sentence(fields.get("description") or ""), MAX_SUMMARY_CHARS) or NO_SUMMARY
+        note = _clean(fields.get("update_note"), MAX_SUMMARY_CHARS, home) if bound and fresh_note else ""
+        summary = note or _clean(_first_sentence(fields.get("description") or ""), MAX_SUMMARY_CHARS, home) or NO_SUMMARY
         return display, summary, bool(note)
     return None
 
 
-def render(lines: List[Tuple[str, str]]) -> str:
+def render(lines: List[Tuple[str, str]], home: Optional[Path] = None) -> str:
     """The note for (display name, summary) pairs, in order."""
     names = [name for name, _ in lines]
     joined = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
     sentences = " ".join(UPDATED.format(app=name, summary=summary) for name, summary in lines)
-    return f"{LABEL}{sentences} {CLOSING.format(apps=joined)}"
+    return f"{_label(home)}{sentences} {CLOSING.format(apps=joined)}"
 
 
 def note_for(old_stamp: str, home: Optional[Path] = None, *, swapped: bool = False) -> Optional[Tuple[str, str]]:
@@ -228,13 +238,13 @@ def note_for(old_stamp: str, home: Optional[Path] = None, *, swapped: bool = Fal
             return None
         chosen = [app_id for app_id, line in lines.items() if line[2]]
         if not chosen:
-            return (current, LABEL + UNNAMED) if lines else None
+            return (current, _label(root) + UNNAMED) if lines else None
     else:
         chosen = [app_id for app_id in lines if not isinstance(before.get(app_id), dict)
                   or before[app_id].get("d") != apps[app_id]["digest"]]
     if not chosen:
         return None
-    return current, render([lines[app_id][:2] for app_id in chosen])
+    return current, render([lines[app_id][:2] for app_id in chosen], root)
 
 
 # ---- the turn ----------------------------------------------------------------------------------
