@@ -23,10 +23,10 @@ import { REVIEWED_MINI_APPS, validateProjection } from "../../install/install_mi
 // Nothing on a box reads these files yet (no skill, plugin or installer step): data only, no roll.
 //   bun test scripts/tests/mini-app-manifests.test.ts
 
-const MODULE_SHA256 = "a91cdab00f3067a3c14381ecb427e49d5e292504bf0befc337edb291b5b7c537";
+const MODULE_SHA256 = "2a04f23ee277477dbe477535d11708622df821b05ba7195e63993c11ead6691e";
 const SCHEMA_SHA256 = "13de632e759feb71a02694b9a10335b2662ab6e5d27393927623fab0757f8a92";
-const PINS_SHA256 = "6b05818658bf4773cc0ac43851e9c6aa8e8be46744e4630a84453ffe99da5a88";
-// STAFF MARK 3-REPO (v2.1.17, lead L24457): the ids FIRST_PARTY grants `staff` (ov#411 Gold Stars; For Kicks and Mosaic).
+const PINS_SHA256 = "4cc110f726b9fb9592dc5d9d80dfbef36a0dd2679d49aa4430c901eaa115d63b";
+// The ids FIRST_PARTY grants `staff` (ov#411 Gold Stars; For Kicks and Mosaic).
 const STAFF_GRANTED = ["gold-stars", "forkicks", "mosaic"];
 const REPO = join(import.meta.dir, "..", "..");
 const DIR = join(REPO, "mini-apps");
@@ -100,7 +100,7 @@ describe("the shared files", () => {
 describe("mini-apps/: the published catalog", () => {
   test("catalog.json is a valid index, in the order the cp serves, and mini-apps/ holds only reviewed catalog files", () => {
     expect(m.checkSchema(index, m.INDEX_SCHEMA)).toEqual([]);
-    expect(index.apps).toEqual(["gold-stars", "dizko", "zzzbot", "slopfolio", "forkicks", "mosaic"]);
+    expect(index.apps).toEqual(["gold-stars", "dizko", "zzzbot", "slopfolio", "forkicks", "mosaic", "dreamstarter", "kismet", "library", "favorloop", "eci-volunteers"]);
     expect(treeViolations(DIR, index.apps)).toEqual([]);
   });
 
@@ -216,6 +216,23 @@ describe("mini-apps/: the published catalog", () => {
     }
   });
 
+  test("a platform family is its first word whole: both names of the platform, and no word that only has one inside", () => {
+    const named = (id: string) => {
+      const x = manifest("forkicks");
+      const own = (name: string) => name.replace(/^forkicks\./, `${id}.`);
+      x.id = id;
+      delete x.staff;
+      x.service.auth.secretRef = `MINI_APP_${id.toUpperCase().replace(/-/g, "_")}_TOKEN`;
+      for (const op of x.operations) { op.name = own(op.name); if (op.approval) op.approval.prepare = own(op.approval.prepare); }
+      x.skills = [{ ...x.skills[0], name: id, path: `skills/${id}/SKILL.md` }];
+      return reasons(m.validateManifest(x));
+    };
+    for (const id of ["agentvillage", "agentvillage-tools", "agent-village", "agent-village-tools", "convene", "convene-tools"])
+      expect([id, named(id)]).toEqual([id, ["/id reserved"]]);
+    for (const id of ["convener", "conveners-circle", "convened", "reconvene", "reconvene-tuesdays", "we-convene-on-fridays"])
+      expect([id, named(id)]).toEqual([id, []]);
+  });
+
   // review-b N3: JSON.parse keeps the last of two equal keys, so a diff can show one value and serve
   // another. One serialization per document closes that: a duplicate key is never canonical.
   test("every manifest and catalog.json is in canonical form (so a duplicate key cannot hide in a diff)", () => {
@@ -309,7 +326,7 @@ describe("the validator: secretRef, baseUrl hosts, nesting depth", () => {
       if (m.checkSchema(x).length) { expect([url, want]).not.toEqual([url, null]); continue; }
       expect([url, reasons(m.validateManifest(x))]).toEqual([url, want ? [`/service/baseUrl ${want}`] : []]);
     }
-    expect(index.apps.filter((id: string) => manifest(id).service.baseUrl).length).toBe(3);
+    expect(index.apps.filter((id: string) => manifest(id).service.baseUrl).length).toBe(8); // ov#556: Favor Loop is the seventh; ov#450: Edge City Volunteers the eighth
   });
 
   test("N2: deep nesting is a dropped manifest with a code, never a throw; the catalog serves the rest", () => {
@@ -323,7 +340,7 @@ describe("the validator: secretRef, baseUrl hosts, nesting depth", () => {
     const byId = Object.fromEntries(index.apps.map((id: string) => [id, manifest(id)]));
     byId.dizko = deep(20000);
     const built = m.buildCatalog(index, byId);
-    expect(built.manifests.map((x: { id: string }) => x.id)).toEqual(["gold-stars", "zzzbot", "slopfolio", "forkicks", "mosaic"]);
+    expect(built.manifests.map((x: { id: string }) => x.id)).toEqual(["gold-stars", "zzzbot", "slopfolio", "forkicks", "mosaic", "dreamstarter", "kismet", "library", "favorloop", "eci-volunteers"]);
     expect(built.dropped).toEqual([{ id: "dizko", code: m.CODE, errors: [{ path: "/operations/0/input", reason: "too_large" }] }]);
   });
 
@@ -342,7 +359,7 @@ describe("the validator: secretRef, baseUrl hosts, nesting depth", () => {
     const byId: Record<string, any> = Object.fromEntries(index.apps.map((id: string) => [id, manifest(id)]));
     Object.defineProperty(byId.zzzbot, "name", { enumerable: true, get() { throw new RangeError("Maximum call stack size exceeded"); } });
     const built = m.buildCatalog(index, byId);
-    expect(built.manifests.map((x: { id: string }) => x.id)).toEqual(["gold-stars", "dizko", "slopfolio", "forkicks", "mosaic"]);
+    expect(built.manifests.map((x: { id: string }) => x.id)).toEqual(["gold-stars", "dizko", "slopfolio", "forkicks", "mosaic", "dreamstarter", "kismet", "library", "favorloop", "eci-volunteers"]);
     expect(built.dropped).toEqual([{ id: "zzzbot", code: m.CODE, errors: [{ path: "/", reason: "unvalidatable" }] }]);
   });
 });

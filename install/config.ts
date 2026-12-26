@@ -4,6 +4,8 @@ import { join } from "node:path";
 import YAML from "yaml";
 
 import { hermesHome } from "./paths";
+import { SLEEP_MODE_ENV, TRUTHY, dotenvFileValue, dotenvValue, sleepModeOn } from "./sleep_switch";
+import { COMMUNITY_TIMEZONE_VAR, DEFAULT_COMMUNITY_TIMEZONE, communityTimeZone, communityTimeZoneRaw, refusedCommunityTimeZone } from "../skills/index-network/scripts/community";
 
 const DEFAULT_MODEL_MAX_TOKENS = 4096;
 
@@ -159,15 +161,68 @@ export function capModelMaxTokens(): void {
 }
 
 /**
+ * The turn model in config.yaml when config.yaml names none: `model.default` from the `HERMES_MODEL` line of
+ * `$HERMES_HOME/.env` (last assignment wins, as python-dotenv reads it), the value the control plane writes there for
+ * the tenant's model (tenants.js tenantEnv; on a Fly box flyBoxEnv's `.env`).
+ *
+ * Why: Hermes v2026.9.24's messaging gateway reads the turn model from config.yaml only (gateway/run.py:2919
+ * `_resolve_gateway_model`: `model` as a string, else `model.default`, else `model.model`, else ""); it never reads
+ * HERMES_MODEL. On Railway the control plane's model step writes `model.default` after the install (tenants.js
+ * applyModelStep); a box that never gets that step (the Fly flight) calls the provider with model "" on every turn,
+ * fails, and answers on the fallback route (`configureModelFallback`). Cron already falls back to HERMES_MODEL from
+ * the environment (cron/scheduler.py:1590), so `cron.model` is not written here.
+ *
+ * Never overwrites a model: a non-empty `model` string, or a `model.default` / `model.model` that is a non-empty
+ * string or any other non-null value, is left as is. Every other `model` key (`max_tokens`, `context_length`, ...) is
+ * kept. No HERMES_MODEL line, or a blank one, leaves the file as it is, with a warning. A value holding a control
+ * character is refused with a warning. The file is left alone, with a warning, when its top level is not a mapping or
+ * holds a YAML merge key, or when `model` holds one or is not a string or a mapping. The value is never echoed onto
+ * stdout. Idempotent: once written, the next run finds the model set and writes nothing.
+ */
+export function configureModelFromEnv(): void {
+  const skip = (why: string): void => console.log(`→ warning: ${why}; left model.default unset`);
+  const doc: unknown = readConfig();
+  if (!isMapping(doc)) return skip("the top level of config.yaml is not a mapping");
+  if ("<<" in doc) return skip(`YAML merge key "<<" at the top of config.yaml`);
+  const raw = doc.model;
+  const named = (v: unknown): boolean => (typeof v === "string" ? v.trim() !== "" : v !== undefined && v !== null);
+  if (typeof raw === "string" && raw.trim() !== "") {
+    console.log("→ config.yaml names a model; left as is");
+    return;
+  }
+  if (raw !== undefined && raw !== null && typeof raw !== "string" && !isMapping(raw)) {
+    return skip(`model is a ${Array.isArray(raw) ? "list" : typeof raw}, not a mapping`);
+  }
+  if (isMapping(raw)) {
+    if ("<<" in raw) return skip(`YAML merge key "<<" under model`);
+    if (named(raw.default) || named(raw.model)) {
+      console.log("→ config.yaml names a model; left as is");
+      return;
+    }
+  }
+  const value = dotenvFileValue("HERMES_MODEL")?.trim() ?? "";
+  if (value === "") {
+    return skip("config.yaml names no model and $HERMES_HOME/.env has no HERMES_MODEL line (every turn falls back)");
+  }
+  if (/[\u0000-\u001f\u007f]/.test(value)) return skip("$HERMES_HOME/.env HERMES_MODEL holds a control character");
+  doc.model = { ...(isMapping(raw) ? raw : {}), default: value };
+  writeConfig(doc);
+  console.log("→ set model.default from $HERMES_HOME/.env HERMES_MODEL (config.yaml named no model; the gateway reads only config.yaml)");
+}
+
+/**
  * LLM-429: make sure top-level `fallback_providers` holds `{provider: openrouter, model:
- * openai/gpt-6-luna}` (`FALLBACK_PROVIDER` / `FALLBACK_MODEL`), so the first upstream 429 on the
- * primary model answers that turn on luna with no wait instead of up to two Retry-After waits
- * and a dropped turn. Paths are per Hermes v2026.9.24 (0.21.5):
+ * openai/gpt-6-luna}` (`FALLBACK_PROVIDER` / `FALLBACK_MODEL`), so an error on the primary model
+ * that Hermes marks for fallback (an upstream 429 is the common one, not the only one) answers that
+ * turn on luna with no wait instead of up to two Retry-After waits and a dropped turn; and that
+ * `agent.reasoning_overrides["openai/gpt-6-luna"]` is `false`, so luna turns run with reasoning off.
+ * Paths are per Hermes v2026.9.24 (0.21.5):
  *
  * - Shape: what `hermes fallback add` appends, `{provider, model}` (hermes_cli/fallback_cmd.py:37-47,
  *   :189-191). No `api_key` or `base_url`: the openrouter route reads `OPENROUTER_API_KEY`, which
  *   the control plane already puts in the box's env (agent/auxiliary_client.py:2309-2317).
- * - When it fires: an OpenRouter "Provider returned error" 429 is `upstream_rate_limit`
+ * - When it fires: on any error Hermes marks for fallback, not only a 429. The common one: an
+ *   OpenRouter "Provider returned error" 429 is `upstream_rate_limit`
  *   (agent/error_classifier.py:1050-1054); the eager-fallback step switches on that first error,
  *   before the retry wait (agent/turn_recovery.py:1826-1842, called at agent/turn_api_error.py:161;
  *   the wait is :391-398). The primary comes back on the first turn after the cooldown
@@ -175,10 +230,26 @@ export function capModelMaxTokens(): void {
  * - Primary already luna: written anyway. Hermes skips a chain entry that is the backend that just
  *   failed (agent/chat_completion_helpers.py:1914-1926), and this step runs before the control
  *   plane's model step (tenants.js applyModelStep after INSTALL_CMD), so the installer cannot know
- *   the tenant's model; a per-tenant model change (PUT /tenants/:id/model) never reruns it.
+ *   the tenant's model; a per-tenant model change (PUT /tenants/:id/model) never reruns it (what
+ *   that leaves for the reasoning override: `ensureFallbackReasoningOff`, ov#514 N2).
  * - The control plane's `hermes config set model` / `cron.model` rewrite single keys of the raw
  *   file and keep this one (hermes_cli/config.py:3532-3578; bare `model` goes to `model.default`,
  *   :3401-3410); this step rewrites only `fallback_providers`.
+ *
+ * - Reasoning off on luna (HOT-RASOOL, CLAIMS L26001): a luna turn with reasoning on stores luna's
+ *   encrypted reasoning items in the session history; every later call to the primary model through
+ *   OpenRouter then answers HTTP 400 ("encrypted reasoning ... from multiple providers"), which
+ *   falls back to luna again, self-sustaining. On fallback activation Hermes re-resolves reasoning
+ *   for the fallback model from config.yaml (agent/chat_completion_helpers.py:1956-1967 ->
+ *   hermes_constants.resolve_reasoning_config :1415-1438): the per-model override wins over
+ *   `agent.reasoning_effort`, YAML `false` parses to `{enabled: false}` (:1303-1325), and the
+ *   OpenRouter wire then sends `reasoning: {enabled: false, effort: "none"}`
+ *   (agent/transports/chat_completions.py:528), so a luna turn stores no reasoning items. The
+ *   config is loaded at fallback time (no restart), and the primary model's reasoning is untouched,
+ *   so the override is inert when no fallback fires. Sessions already poisoned still need /new.
+ *   Other overrides and other `agent` keys are kept; a luna override with another value becomes
+ *   `false` (a pin). `agent` or `agent.reasoning_overrides` that is not a mapping, or holds a YAML
+ *   merge key, is left alone with a warning.
  *
  * An entry with the same provider and model (case and spaces aside, other keys ignored, like
  * Hermes's own duplicate check, fallback_cmd.py:186) counts as present. Entries a human added are
@@ -186,8 +257,9 @@ export function capModelMaxTokens(): void {
  * legacy one-entry shape Hermes also reads, hermes_cli/fallback_config.py:77-78) becomes a list
  * with that mapping first. The file is left alone, with a warning, when its top level is not a
  * mapping or holds a YAML merge key, or when `fallback_providers` is something else (a string, a
- * number). A config value is never echoed onto stdout. Idempotent: when luna is present the file
- * is not rewritten. The gateway re-reads the chain before each turn, no restart needed
+ * number). A config value is never echoed onto stdout. Idempotent: when luna is present and its
+ * override is already `false` the file is not rewritten. The gateway re-reads the chain before
+ * each turn, no restart needed
  * (gateway/run_config_loaders.py:516-553).
  */
 export function configureModelFallback(): void {
@@ -213,18 +285,125 @@ export function configureModelFallback(): void {
   }
   const same = (value: unknown, want: string): boolean =>
     typeof value === "string" && value.trim().toLowerCase() === want.toLowerCase();
-  if (entries.some((entry) => isMapping(entry) && same(entry.provider, FALLBACK_PROVIDER) && same(entry.model, FALLBACK_MODEL))) {
+  const hasLuna = entries.some(
+    (entry) => isMapping(entry) && same(entry.provider, FALLBACK_PROVIDER) && same(entry.model, FALLBACK_MODEL),
+  );
+  if (hasLuna) {
     console.log(`→ ${key} already has ${route}; left as is`);
-    return;
-  }
-  doc[key] = [...entries, { provider: FALLBACK_PROVIDER, model: FALLBACK_MODEL }];
-  writeConfig(doc);
-  if (entries.length === 0) {
-    console.log(`→ set ${key}: [${route}] (an upstream 429 on the primary model answers that turn on luna, no wait; LLM-429)`);
   } else {
-    const n = entries.length;
-    console.log(`→ added ${route} to ${key} after ${n} existing ${n === 1 ? "entry" : "entries"}`);
+    doc[key] = [...entries, { provider: FALLBACK_PROVIDER, model: FALLBACK_MODEL }];
+    if (entries.length === 0) {
+      console.log(`→ set ${key}: [${route}] (an upstream 429 on the primary model answers that turn on luna, no wait; LLM-429)`);
+    } else {
+      const n = entries.length;
+      console.log(`→ added ${route} to ${key} after ${n} existing ${n === 1 ? "entry" : "entries"}`);
+    }
   }
+  const reasoningChanged = ensureFallbackReasoningOff(doc);
+  if (!hasLuna || reasoningChanged) writeConfig(doc);
+}
+
+/**
+ * HOT-RASOOL (CLAIMS L26001): `agent.reasoning_overrides[FALLBACK_MODEL] = false` on `doc`, keeping
+ * every other `agent` key and every other override. Returns true when `doc` changed; false when the
+ * override was already `false`, when luna is the box's PRIMARY model and there was no `false` to
+ * remove (below) (the override is per model,
+ * not per fallback: it would turn reasoning off for every turn, and a luna-primary box has no
+ * mixed-provider history to poison; review-b ov#514 S1), or when a non-mapping (or merge-keyed)
+ * `agent` / `reasoning_overrides` was left alone with a warning. "Luna is the primary" means EITHER
+ * model source names luna (ov#514 N1), because Hermes v2026.9.24 reads both, on different paths:
+ *
+ * - config.yaml `model` (a string, or `model.default`, else `model.model`): the messaging gateway
+ *   (Telegram) reads only this, "single source of truth" (gateway/run.py:2919-2927
+ *   `_resolve_gateway_model`, used per turn at gateway/run_turn.py:187); cron takes `cron.model`,
+ *   else this, ahead of the env (cron/scheduler.py:1590, :1606-1614).
+ * - `HERMES_MODEL` in `$HERMES_HOME/.env` (last assignment wins): the dashboard's app chat seeds a
+ *   new session from it ahead of config.yaml (tui_gateway/server.py:1409-1417).
+ *
+ * The control plane writes both from one value (tenants.js applyModelStep), so they normally agree;
+ * when they do not, a box with luna on either path is treated as luna-primary. The log line names
+ * the source(s).
+ *
+ * On a luna-primary box an override that is exactly `false` is REMOVED (returns true), whoever set
+ * it: it would turn reasoning off on every turn (the override is per model), the same capability
+ * limit whether this step or a human wrote it. Any other luna value (true, an effort string, a
+ * mapping) is left alone, as is a non-mapping or merge-keyed block; `reasoning_overrides` itself
+ * is dropped only when the luna key was its last entry, and every other `agent` key is kept.
+ *
+ * Model switch after a run (ov#514 N2): the overlay has no step on the per-tenant model change.
+ * PUT /tenants/:id/model runs the control plane's own commands (the .env HERMES_MODEL line and
+ * `hermes config set model` / `cron.model`, tenants.js applyModelStep) and restarts the gateway;
+ * the installer is not rerun. So a box switched to a luna primary AFTER this step wrote the
+ * override keeps `reasoning_overrides[luna]: false` (reasoning off on every turn) until the next
+ * roll reruns this step, which removes it; closing that gap at switch time is a control-plane
+ * model-step change. A box switched FROM luna gets the override back on the next roll. See
+ * `configureModelFallback`.
+ */
+function ensureFallbackReasoningOff(doc: Record<string, unknown>): boolean {
+  const path = "agent.reasoning_overrides";
+  const byHand = `set ${path}[${FALLBACK_MODEL}]: false by hand`;
+  const kind = (value: unknown): string => (Array.isArray(value) ? "list" : typeof value);
+  const isLuna = (model: string | undefined): boolean =>
+    model !== undefined && model.trim().toLowerCase() === FALLBACK_MODEL.toLowerCase();
+  const { env, config } = primaryModels(doc);
+  const lunaSources = [
+    ...(isLuna(env) ? ["$HERMES_HOME/.env HERMES_MODEL"] : []),
+    ...(isLuna(config) ? ["config.yaml model"] : []),
+  ];
+  if (lunaSources.length > 0) {
+    const sources = lunaSources.join(" and ");
+    const lunaAgent = doc.agent;
+    const lunaOverrides = isMapping(lunaAgent) && !("<<" in lunaAgent) ? lunaAgent.reasoning_overrides : undefined;
+    if (isMapping(lunaOverrides) && !("<<" in lunaOverrides) && lunaOverrides[FALLBACK_MODEL] === false) {
+      const { [FALLBACK_MODEL]: _removed, ...rest } = lunaOverrides;
+      const nextAgent: Record<string, unknown> = { ...lunaAgent };
+      if (Object.keys(rest).length > 0) nextAgent.reasoning_overrides = rest;
+      else delete nextAgent.reasoning_overrides;
+      doc.agent = nextAgent;
+      console.log(`→ removed luna reasoning override (luna is primary: ${sources})`);
+      return true;
+    }
+    console.log(
+      `→ primary model is ${FALLBACK_MODEL} (${sources}); left ${path}[${FALLBACK_MODEL}] unset (nothing mixed to poison; HOT-RASOOL L26001)`,
+    );
+    return false;
+  }
+  const agent = doc.agent;
+  if (agent !== undefined && agent !== null && !isMapping(agent)) {
+    console.log(`→ warning: agent is a ${kind(agent)}, not a mapping; left ${path} unset (${byHand})`);
+    return false;
+  }
+  const overrides = isMapping(agent) ? agent.reasoning_overrides : undefined;
+  if (overrides !== undefined && overrides !== null && !isMapping(overrides)) {
+    console.log(`→ warning: ${path} is a ${kind(overrides)}, not a mapping; left as is (${byHand})`);
+    return false;
+  }
+  if ((isMapping(agent) && "<<" in agent) || (isMapping(overrides) && "<<" in overrides)) {
+    console.log(`→ warning: YAML merge key "<<" in agent or ${path}; left as is (${byHand})`);
+    return false;
+  }
+  if (isMapping(overrides) && overrides[FALLBACK_MODEL] === false) return false;
+  doc.agent = {
+    ...(isMapping(agent) ? agent : {}),
+    reasoning_overrides: { ...(isMapping(overrides) ? overrides : {}), [FALLBACK_MODEL]: false },
+  };
+  console.log(`→ set ${path}[${FALLBACK_MODEL}]: false (luna turns store no encrypted reasoning; HOT-RASOOL L26001)`);
+  return true;
+}
+
+/**
+ * The box's primary model from each source Hermes reads (see `ensureFallbackReasoningOff`):
+ * `env` = `HERMES_MODEL` from `$HERMES_HOME/.env` (last assignment wins, as python-dotenv does);
+ * `config` = config.yaml `model` as a string, else its `default`, else its `model` key when a
+ * mapping (gateway/run.py:2919-2927). Each is `undefined` when it names no model.
+ */
+function primaryModels(doc: Record<string, unknown>): { env: string | undefined; config: string | undefined } {
+  const named = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v : undefined);
+  const env = named(dotenvFileValue("HERMES_MODEL"));
+  const model = doc.model;
+  let config = named(model);
+  if (config === undefined && isMapping(model)) config = named(model.default) ?? named(model.model);
+  return { env, config };
 }
 
 /**
@@ -273,6 +452,26 @@ export function configureHostedGateway(): void {
   console.log("→ hosted gateway: pairing mode, approvals off, no telegram restart pings, message timestamps on");
 }
 
+/**
+ * `value` with its YAML merge key folded in as PyYAML merges it (constructor.py
+ * `flatten_mapping`): the mapping's own keys win, then each merged mapping in
+ * list order, each folded first. A new mapping; `value` and the merged ones are
+ * not changed. Null when `<<` holds anything but a mapping or a list of
+ * mappings (PyYAML refuses such a file).
+ */
+export function foldYamlMerges(value: Record<string, unknown>): Record<string, unknown> | null {
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) if (key !== "<<") out[key] = item;
+  if (!("<<" in value)) return out;
+  const sources = Array.isArray(value["<<"]) ? value["<<"] : [value["<<"]];
+  for (const source of sources) {
+    const plain = isMapping(source) ? foldYamlMerges(source) : null;
+    if (!plain) return null;
+    for (const [key, item] of Object.entries(plain)) if (!(key in out)) out[key] = item;
+  }
+  return out;
+}
+
 /** Hermes `platforms.telegram.extra` key that decides whether a cold start discards the backlog. */
 export const TELEGRAM_COLD_BOOT_KEY = "drop_pending_on_cold_boot";
 
@@ -297,19 +496,42 @@ function isMapping(value: unknown): value is Record<string, unknown> {
  * Hermes (PyYAML) merges it, so the presence check cannot see a merged-in value
  * and an explicit `extra` written beside a merge would replace the merged one in
  * Hermes. Idempotent: when nothing changes the file is not rewritten.
+ *
+ * v3 sleep mode (`sleep`, `AV_SLEEP_MODE` by default): the box is stopped most
+ * of the day and the message that woke it is pending at the cold start, so the
+ * key is forced `false`, over a hand-set value too (under `extra` and the
+ * promoted copy), and in a top-level `telegram:` block, which Hermes reads
+ * first. A YAML merge key on that path (the top level, `telegram`,
+ * `platforms`, `platforms.telegram` and their `extra`) is first folded into
+ * plain keys as PyYAML merges it (foldYamlMerges), so a value merged in is
+ * forced too and nothing else Hermes reads changes; a `<<` PyYAML could not
+ * merge (not a mapping) is left with the warning. No router `base_url` is
+ * written: Hermes keeps polling Telegram itself.
  */
-export function keepTelegramBacklogOnColdBoot(): void {
-  const doc: unknown = readConfig();
+export function keepTelegramBacklogOnColdBoot(sleep: boolean = sleepModeOn()): void {
+  const read: unknown = readConfig();
   const skip = (why: string): void =>
     console.log(`→ warning: ${why}; left ${TELEGRAM_COLD_BOOT_KEY} unset`);
-  if (!isMapping(doc)) return skip("the top level of config.yaml is not a mapping");
+  if (!isMapping(read)) return skip("the top level of config.yaml is not a mapping");
+  // Under sleep mode a `<<` on the path is folded in (a new mapping, so an anchor's other users keep theirs).
+  let folded = false;
+  const fold = (value: Record<string, unknown>): Record<string, unknown> | null => {
+    if (!sleep || !("<<" in value)) return value;
+    const plain = foldYamlMerges(value);
+    if (plain) folded = true;
+    return plain;
+  };
+  const doc = fold(read);
+  if (!doc) return skip(`YAML merge key "<<" at the top of config.yaml that is not a mapping`);
 
   // Each level may be absent or null (treated as empty); anything else must be a plain mapping.
   const section = (parent: Record<string, unknown>, key: string, path: string): Record<string, unknown> | string => {
     const value = parent[key] ?? {};
     if (!isMapping(value)) return `${path} is not a mapping`;
-    if ("<<" in value) return `YAML merge key "<<" under ${path}; set it by hand if wanted`;
-    return value;
+    const plain = fold(value);
+    if (!plain || "<<" in plain) return `YAML merge key "<<" under ${path}; set it by hand if wanted`;
+    if (plain !== value) parent[key] = plain;
+    return plain;
   };
   const rawPlatforms = section(doc, "platforms", "platforms");
   if (typeof rawPlatforms === "string") return skip(rawPlatforms);
@@ -318,15 +540,83 @@ export function keepTelegramBacklogOnColdBoot(): void {
   const rawExtra = section(rawTelegram, "extra", "platforms.telegram.extra");
   if (typeof rawExtra === "string") return skip(rawExtra);
 
-  if (TELEGRAM_COLD_BOOT_KEY in rawExtra || TELEGRAM_COLD_BOOT_KEY in rawTelegram) {
-    console.log(`→ telegram ${TELEGRAM_COLD_BOOT_KEY} already set; left as is`);
-    return;
+  const key = TELEGRAM_COLD_BOOT_KEY;
+  // A top-level `telegram:` block is what Hermes reads first (gateway/config_loader.py:182-190 at
+  // v2026.9.24), so under sleep mode its value is forced too: a warning alone would leave the
+  // message that woke the box dropped. A block Hermes could not merge cleanly gets the warning.
+  let topForced = false;
+  if (sleep && isMapping(doc.telegram)) {
+    // Copies (a `<<` folded in), so a mapping an anchor shares is not changed for its other users.
+    const top = ("<<" in doc.telegram ? fold(doc.telegram) : { ...doc.telegram }) ?? doc.telegram;
+    if (isMapping(top.extra)) top.extra = ("<<" in top.extra ? fold(top.extra) : { ...top.extra }) ?? top.extra;
+    doc.telegram = top;
+    for (const [path, holder] of [["telegram", top], ["telegram.extra", isMapping(top.extra) ? top.extra : {}]] as const) {
+      if (!(key in holder) || holder[key] === false) continue;
+      if ("<<" in top || "<<" in holder) {
+        console.log(`→ warning: ${path}.${key} is ${JSON.stringify(holder[key])} beside a YAML merge key; Hermes reads it first, set it to false by hand (sleep mode)`);
+        continue;
+      }
+      console.log(`→ set ${path}.${key}: false (sleep mode: Hermes reads the top-level block first; it was ${JSON.stringify(holder[key])})`);
+      holder[key] = false;
+      topForced = true;
+    }
+  }
+  const promotedStale = sleep && key in rawTelegram && rawTelegram[key] !== false;
+  if (key in rawExtra || key in rawTelegram) {
+    if (!sleep || (rawExtra[key] === false && !promotedStale)) {
+      if (topForced || folded) writeConfig(doc);
+      if (folded) console.log(`→ folded YAML merge keys on the telegram path into plain keys (sleep mode)`);
+      console.log(`→ telegram ${key} already set; left as is`);
+      return;
+    }
   }
 
-  const extra = { ...rawExtra, [TELEGRAM_COLD_BOOT_KEY]: false };
-  doc.platforms = { ...rawPlatforms, telegram: { ...rawTelegram, extra } };
+  const telegram: Record<string, unknown> = { ...rawTelegram, extra: { ...rawExtra, [key]: false } };
+  if (promotedStale) telegram[key] = false;
+  doc.platforms = { ...rawPlatforms, telegram };
   writeConfig(doc);
-  console.log(`→ set platforms.telegram.extra.${TELEGRAM_COLD_BOOT_KEY}: false (keep Telegram backlog across restarts)`);
+  const forced = sleep && (key in rawExtra || promotedStale) ? " (sleep mode: forced over the value that was set)" : "";
+  console.log(`→ set platforms.telegram.extra.${key}: false (keep Telegram backlog across restarts)${forced}`);
+}
+
+/** The idle tail under sleep mode: Hermes's scale-to-zero idle timeout, in minutes, from the install's own environment. */
+export const IDLE_TAIL_ENV = "AV_IDLE_TAIL_MIN";
+export const DEFAULT_IDLE_TAIL_MIN = 2;
+const IDLE_TAIL_MAX_MIN = 120;
+
+/**
+ * v3 sleep mode only: `gateway.scale_to_zero.idle_timeout_minutes`, how long Hermes waits with nothing to do before it
+ * suspends its own box (gateway/scale_to_zero.py `parse_idle_timeout_seconds`, read at each idle check through
+ * gateway/run_shutdown.py `_scale_to_zero_idle_timeout_seconds` at v2026.9.24). From `AV_IDLE_TAIL_MIN` in `env`
+ * (the install's process environment, which on a v3 box is the machine's; `.env` is not read): a whole number from 1
+ * to 120 is written; unset or empty writes 2 (Hermes's own default, and the Mox Fly path spec's tail); anything else
+ * writes 2 with one warning line, which never prints the value. The other keys of `gateway` and of
+ * `gateway.scale_to_zero` are kept; a `scale_to_zero` that is not a mapping is replaced, with a warning. When nothing
+ * changes the file is not rewritten. With sleep mode off nothing is read or written.
+ */
+export function configureSleepIdleTail(sleep: boolean = sleepModeOn(), env: NodeJS.ProcessEnv = process.env): void {
+  if (!sleep) return;
+  const raw = (env[IDLE_TAIL_ENV] ?? "").trim() === "" ? "" : env[IDLE_TAIL_ENV]!;
+  let minutes = DEFAULT_IDLE_TAIL_MIN;
+  if (raw !== "") {
+    if (/^[1-9][0-9]{0,2}$/.test(raw) && Number(raw) <= IDLE_TAIL_MAX_MIN) minutes = Number(raw);
+    else console.log(`→ warning: ${IDLE_TAIL_ENV} is not a whole number from 1 to ${IDLE_TAIL_MAX_MIN}; gateway.scale_to_zero.idle_timeout_minutes set to ${DEFAULT_IDLE_TAIL_MIN}`);
+  }
+  const doc = readConfig();
+  const gateway = isMapping(doc.gateway) ? { ...doc.gateway } : {};
+  const rawTail = gateway.scale_to_zero;
+  if (rawTail !== undefined && rawTail !== null && !isMapping(rawTail)) {
+    console.log("→ warning: gateway.scale_to_zero was not a mapping; replaced with { idle_timeout_minutes }");
+  }
+  const tail = isMapping(rawTail) ? rawTail : {};
+  if (isMapping(doc.gateway) && isMapping(rawTail) && tail.idle_timeout_minutes === minutes) {
+    console.log(`→ gateway.scale_to_zero.idle_timeout_minutes already ${minutes} (sleep mode)`);
+    return;
+  }
+  gateway.scale_to_zero = { ...tail, idle_timeout_minutes: minutes };
+  doc.gateway = gateway;
+  writeConfig(doc);
+  console.log(`→ set gateway.scale_to_zero.idle_timeout_minutes: ${minutes} (sleep mode: the idle tail before the box suspends itself)`);
 }
 
 /** Hermes `platforms.telegram.extra` key that turns off Telegram's link previews on every outgoing message. */
@@ -436,13 +726,15 @@ export const SLASH_ACCESS_KEYS = [
   "allow_admin_from", "group_allow_admin_from", "user_allowed_commands", "group_user_allowed_commands",
 ] as const;
 
-/** The values `configureSlashAccess` writes under `platforms.telegram.extra`. */
-export function slashAccessKeys(): Record<(typeof SLASH_ACCESS_KEYS)[number], string[]> {
+/** The values `configureSlashAccess` writes under `platforms.telegram.extra` (and `configureRelaySlashAccess` under
+ * `platforms.relay.extra`). `leftOut` names resident commands a platform does not get (a LINE chat: `LINE_SLASH_LEFT_OUT`). */
+export function slashAccessKeys(leftOut: readonly string[] = []): Record<(typeof SLASH_ACCESS_KEYS)[number], string[]> {
+  const commands = RESIDENT_SLASH_COMMANDS.filter((name) => !leftOut.includes(name));
   return {
     allow_admin_from: [SLASH_NO_ADMIN],
     group_allow_admin_from: [SLASH_NO_ADMIN],
-    user_allowed_commands: [...RESIDENT_SLASH_COMMANDS],
-    group_user_allowed_commands: [...RESIDENT_SLASH_COMMANDS],
+    user_allowed_commands: [...commands],
+    group_user_allowed_commands: [...commands],
   };
 }
 
@@ -507,8 +799,170 @@ export function findMergeKey(node: unknown, path = "the top level", seen: Set<ob
  * @returns null when the gate is configured, else why it is not.
  */
 export function configureSlashAccess(): string | null {
+  return configurePlatformSlashAccess("telegram");
+}
+
+/**
+ * O.161 precondition p: the same gate for the web chat. The web chat reaches a box through the relay connector as
+ * platform `web`, which Hermes v2026.9.24 has no name for, so it files the chat under its generic `relay` platform
+ * (gateway/relay/ws_transport.py `_event_from_wire`) and resolves slash access from `platforms.relay.extra`
+ * (gateway/slash_access.py `policy_for_source`). Nothing else writes that block, so without this step every slash
+ * command is open in a web chat. Writes the same four keys with the same values as `configureSlashAccess`, by the
+ * same machinery: the competing blocks are a root `relay:` block, `gateway.relay` and `gateway.platforms.relay`
+ * (Hermes reads them as it reads Telegram's), a hand-set value is overwritten, and the same fail-loud cases return
+ * the reason; install.ts records it as `relay_slash_access_failed` and exits non-zero at the end of the run.
+ *
+ * Runs on every box. A `platforms.relay` block with no `enabled` key starts nothing on a box with no relay: Hermes
+ * enables the relay platform only from `GATEWAY_RELAY_URL` or a `relay_url` (gateway/config_env.py `_relay`), keeps
+ * the file's `extra` when it does (`_enable_from_env` takes the existing entry), and reads `enabled` alone for the
+ * explicit-disable veto (gateway/relay/__init__.py `relay_explicitly_disabled`).
+ *
+ * @returns null when the gate is configured, else why it is not.
+ */
+export function configureRelaySlashAccess(): string | null {
+  return configurePlatformSlashAccess("relay");
+}
+
+/** The relay platform name a LINE chat arrives under (the control plane's, and Hermes's bundled plugin platform's). */
+export const RELAY_LINE_PLATFORM = "line";
+
+/**
+ * Resident commands a LINE chat does not get. `/verbose` cycles the chat's own tool progress mode
+ * (`display.platforms.line.tool_progress`, Hermes v2026.9.24 gateway/slash_commands.py `_handle_verbose_command`) from the
+ * installer's `off` to `new`, after which every tool call is a LINE message of its own until the installer runs again. It
+ * is the only resident command that turns progress, streaming or commentary back on in a chat: the other display
+ * writers among them are `/busy` (how a message sent mid-turn is taken) and `/footer` (a line on the final reply).
+ */
+export const LINE_SLASH_LEFT_OUT: readonly string[] = Object.freeze(["verbose"]);
+
+/**
+ * True when this box's relay fronts LINE chats: `GATEWAY_RELAY_URL` is set and `GATEWAY_RELAY_PLATFORMS` names `line`
+ * as one of its comma-separated names (stripped, case kept, as Hermes splits it: gateway/relay/__init__.py
+ * `relay_platform_identities`). Both are read from `env`, the install's process environment (the control plane's
+ * host exec; never a `.env` line), as `configureRelayHomeChannel` reads them. The control plane writes `web,line`
+ * only for a community with LINE on; `web`, as before, otherwise.
+ */
+export function relayFrontsLine(env: NodeJS.ProcessEnv = process.env): boolean {
+  if ((env.GATEWAY_RELAY_URL ?? "").trim() === "") return false;
+  return (env.GATEWAY_RELAY_PLATFORMS ?? "").split(",").map((name) => name.trim()).includes(RELAY_LINE_PLATFORM);
+}
+
+/**
+ * The web chat's slash gate for a LINE chat, on a box whose relay fronts LINE (`relayFrontsLine`). Hermes v2026.9.24
+ * knows `line` as a platform of its own (gateway/config.py `Platform._missing_`: a bundled plugin platform's name), so a
+ * relayed LINE chat is not filed under the generic `relay` and does not read `platforms.relay.extra`: it reads
+ * `platforms.line.extra` (gateway/slash_access.py `policy_for_source`), and with no block there every slash command
+ * would be open in it. Writes the same four keys as `configureRelaySlashAccess`, with the same values less the commands
+ * in `LINE_SLASH_LEFT_OUT` (`/verbose`), by the same
+ * machinery (competing blocks: a root `line:` block, `gateway.line`, `gateway.platforms.line`), and fails loud the
+ * same way. No `enabled` key and no credential is written: Hermes's own LINE adapter enables only with
+ * `LINE_CHANNEL_ACCESS_TOKEN` and `LINE_CHANNEL_SECRET` (plugins/platforms/line `is_connected`), which no box has.
+ *
+ * Off (the relay fronts no LINE chat): writes nothing, prints nothing, returns null. A block written while LINE was on
+ * is left in place when it goes off: it gates a chat that no longer arrives.
+ *
+ * @returns null when the gate is configured or not wanted, else why it is not.
+ */
+export function configureLineSlashAccess(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!relayFrontsLine(env)) return null;
+  return configurePlatformSlashAccess(RELAY_LINE_PLATFORM);
+}
+
+/**
+ * The web chat's id as Hermes sees it: the control plane's relay delivers every web chat message with `chat_id` "1"
+ * (control plane src/relay-web.js CHAT_ID, passed to core.deliver and on to the box as the inbound frame's
+ * `source.chat_id`, relay-core.js inboundFrame) and answers a web send only to chat "1" (relay-outbound.js WEB_CHAT,
+ * else `chat_not_allowed`).
+ */
+export const RELAY_WEB_CHAT_ID = "1";
+/** The name the web chat's home channel carries (Hermes's `HomeChannel.name`, shown in its own home notices). */
+export const RELAY_WEB_HOME_NAME = "Web chat";
+
+/**
+ * The relay's home channel: `platforms.relay.home_channel` = `{ platform: relay, chat_id: "1", name: "Web chat" }`,
+ * the shape Hermes's own `/sethome` persists (gateway/config.py `persist_home_channel`, `HomeChannel.to_dict`), on a
+ * box whose relay fronts the web chat. Hermes reads the relay's home from that block (cron delivery,
+ * cron/scheduler_delivery.py `_get_config_home_channel`: "relay-fronted platforms may exist solely in config.yaml"),
+ * and without one every web chat turn ends with "No home channel is set for Relay ... Type /sethome"
+ * (gateway/run_turn.py:1440-1471), which a web chat cannot act on: `/sethome` refuses a source of platform `relay`
+ * (gateway/slash_commands.py:637-641), and a web chat is one (gateway/relay/ws_transport.py `_event_from_wire`: an
+ * unknown platform such as `web` becomes `relay`).
+ *
+ * Written only when all hold, else nothing is written (one line says why):
+ * - `GATEWAY_RELAY_URL` is set in `env` (the install's process environment: on a Fly box the machine's, which the
+ *   control plane's host exec runs with; it is never a `.env` line, see archive_option.ts), and `GATEWAY_RELAY_PLATFORMS`
+ *   names `web` (the web chat is the one chat "1" reaches; a Discord-only relay has no such chat).
+ * - No home is set: no non-blank `RELAY_HOME_CHANNEL` line in `$HERMES_HOME/.env` (the gateway's other source,
+ *   gateway/run.py `_home_target_env_var`), and no `home_channel` in `platforms.relay`, `gateway.platforms.relay` or
+ *   `gateway.relay` (Hermes merges all three, gateway/config_loader.py). A home set anywhere is never overwritten.
+ *
+ * With the home, Hermes would also post its gateway restart and shutdown notices to the web chat
+ * (gateway/run_notifications.py, gateway/run_shutdown.py); `platforms.relay.gateway_restart_notification: false` is
+ * written beside it when that key is absent (as `configureHostedGateway` does for Telegram); a value set by hand is
+ * kept. Other keys of the block (`extra`, the slash gate) are kept, and no `enabled` key is written: Hermes enables the
+ * relay from `GATEWAY_RELAY_URL` only. The file is left alone, with a warning, when the top level, `platforms` or
+ * `platforms.relay` is not a mapping or holds a YAML merge key. Idempotent: once written, the next run finds the home.
+ */
+export function configureRelayHomeChannel(env: NodeJS.ProcessEnv = process.env): void {
+  const skip = (why: string): void => console.log(`→ web chat home channel: ${why}; nothing written`);
+  if ((env.GATEWAY_RELAY_URL ?? "").trim() === "") return skip("no relay on this box (GATEWAY_RELAY_URL unset)");
+  const platforms = (env.GATEWAY_RELAY_PLATFORMS ?? "").split(",").map((name) => name.trim());
+  if (!platforms.includes("web")) return skip("the relay fronts no web chat (GATEWAY_RELAY_PLATFORMS has no web)");
+  if ((dotenvFileValue("RELAY_HOME_CHANNEL") ?? "").trim() !== "") {
+    return skip("RELAY_HOME_CHANNEL is set in $HERMES_HOME/.env; left as is");
+  }
+  const doc: unknown = readConfig();
+  const warn = (why: string): void => console.log(`→ warning: ${why}; web chat home channel not written`);
+  if (!isMapping(doc)) return warn("the top level of config.yaml is not a mapping");
+  if ("<<" in doc) return warn(`YAML merge key "<<" at the top of config.yaml`);
+  const gateway = isMapping(doc.gateway) ? doc.gateway : {};
+  const homeIn: Array<[unknown, string]> = [
+    [isMapping(doc.platforms) ? doc.platforms.relay : undefined, "platforms.relay"],
+    [isMapping(gateway.platforms) ? gateway.platforms.relay : undefined, "gateway.platforms.relay"],
+    [gateway.relay, "gateway.relay"],
+  ];
+  for (const [block, path] of homeIn) {
+    if (isMapping(block) && block.home_channel !== undefined && block.home_channel !== null) {
+      return skip(`${path}.home_channel is set; left as is`);
+    }
+  }
+  const section = (parent: Record<string, unknown>, name: string, path: string): Record<string, unknown> | string => {
+    const value = parent[name] ?? {};
+    if (!isMapping(value)) return `${path} is not a mapping`;
+    if ("<<" in value) return `YAML merge key "<<" under ${path}`;
+    return value;
+  };
+  const rawPlatforms = section(doc, "platforms", "platforms");
+  if (typeof rawPlatforms === "string") return warn(rawPlatforms);
+  const rawRelay = section(rawPlatforms, "relay", "platforms.relay");
+  if (typeof rawRelay === "string") return warn(rawRelay);
+  const relay: Record<string, unknown> = {
+    ...rawRelay,
+    home_channel: { platform: "relay", chat_id: RELAY_WEB_CHAT_ID, name: RELAY_WEB_HOME_NAME },
+  };
+  const extra = isMapping(rawRelay.extra) ? rawRelay.extra : {};
+  const quiet = !("gateway_restart_notification" in rawRelay) && !("gateway_restart_notification" in extra);
+  if (quiet) relay.gateway_restart_notification = false;
+  doc.platforms = { ...rawPlatforms, relay };
+  writeConfig(doc);
+  console.log(
+    `→ set platforms.relay.home_channel to the web chat (chat ${RELAY_WEB_CHAT_ID})` +
+      (quiet ? " and platforms.relay.gateway_restart_notification: false" : ""),
+  );
+}
+
+/** The Hermes platforms the slash step gates, and each one's log wording (Telegram's is SEC-6's, unchanged). */
+const SLASH_PLATFORM_WORDS = {
+  telegram: { step: "slash access", open: "residents can run /model", who: "residents" },
+  relay: { step: "web chat slash access", open: "a web chat can run /model", who: "a web chat" },
+  line: { step: "LINE chat slash access", open: "a LINE chat can run /model", who: "a LINE chat" },
+} as const;
+
+/** `configureSlashAccess` for one platform: the four keys under `platforms.<platform>.extra`. */
+function configurePlatformSlashAccess(platform: keyof typeof SLASH_PLATFORM_WORDS): string | null {
+  const words = SLASH_PLATFORM_WORDS[platform];
   const fail = (why: string): string => {
-    console.log(`→ error: ${why}; slash access NOT configured (residents can run /model)`);
+    console.log(`→ error: ${why}; ${words.step} NOT configured (${words.open})`);
     return why;
   };
   let doc: unknown;
@@ -532,9 +986,9 @@ export function configureSlashAccess(): string | null {
   };
   const rawPlatforms = section(doc, "platforms", "platforms");
   if (typeof rawPlatforms === "string") return fail(rawPlatforms);
-  const rawTelegram = section(rawPlatforms, "telegram", "platforms.telegram");
-  if (typeof rawTelegram === "string") return fail(rawTelegram);
-  const rawExtra = section(rawTelegram, "extra", "platforms.telegram.extra");
+  const rawBlock = section(rawPlatforms, platform, `platforms.${platform}`);
+  if (typeof rawBlock === "string") return fail(rawBlock);
+  const rawExtra = section(rawBlock, "extra", `platforms.${platform}.extra`);
   if (typeof rawExtra === "string") return fail(rawExtra);
 
   const before = JSON.stringify(doc);
@@ -555,22 +1009,22 @@ export function configureSlashAccess(): string | null {
   const gateway = doc.gateway;
   const gatewayPlatforms = isMapping(gateway) ? gateway.platforms : undefined;
   const competing: Array<[unknown, string]> = [
-    [doc.telegram, "telegram"],
-    [isMapping(gateway) ? gateway.telegram : undefined, "gateway.telegram"],
-    [isMapping(gatewayPlatforms) ? gatewayPlatforms.telegram : undefined, "gateway.platforms.telegram"],
+    [doc[platform], platform],
+    [isMapping(gateway) ? gateway[platform] : undefined, `gateway.${platform}`],
+    [isMapping(gatewayPlatforms) ? gatewayPlatforms[platform] : undefined, `gateway.platforms.${platform}`],
   ];
   for (const [block, path] of competing) {
     const why = strip(block, path) ?? (isMapping(block) ? strip(block.extra, `${path}.extra`) : null);
     if (why) return fail(why);
   }
 
-  const want = slashAccessKeys();
-  const telegram: Record<string, unknown> = { ...rawTelegram, extra: { ...rawExtra, ...want } };
-  for (const key of SLASH_ACCESS_KEYS) if (key in rawTelegram) telegram[key] = want[key];
-  doc.platforms = { ...rawPlatforms, telegram };
+  const want = slashAccessKeys(platform === RELAY_LINE_PLATFORM ? LINE_SLASH_LEFT_OUT : []);
+  const next: Record<string, unknown> = { ...rawBlock, extra: { ...rawExtra, ...want } };
+  for (const key of SLASH_ACCESS_KEYS) if (key in rawBlock) next[key] = want[key];
+  doc.platforms = { ...rawPlatforms, [platform]: next };
   if (JSON.stringify(doc) !== before) writeConfig(doc);
-  for (const path of removed) console.log(`→ slash access: removed ${path} (Hermes would read it over platforms.telegram)`);
-  console.log(`→ slash access: residents may run ${RESIDENT_SLASH_COMMANDS.length} commands; /model and config commands are admin-only`);
+  for (const path of removed) console.log(`→ ${words.step}: removed ${path} (Hermes would read it over platforms.${platform})`);
+  console.log(`→ ${words.step}: ${words.who} may run ${want.user_allowed_commands.length} commands; /model and config commands are admin-only`);
   return null;
 }
 
@@ -645,10 +1099,8 @@ export function configureModelAllow(): string | null {
   return null;
 }
 
-/** The village's zone: every schedule this overlay installs is written in it (DATA-314). */
-export const VILLAGE_TIMEZONE = "Asia/Kolkata";
-/** Names Hermes's zoneinfo resolves to the village's zone (the IANA link included). */
-const VILLAGE_ZONE_NAMES = new Set([VILLAGE_TIMEZONE, "Asia/Calcutta"]);
+/** Edge City India's zone: the village zone of a box whose environment names no community. */
+export const VILLAGE_TIMEZONE = DEFAULT_COMMUNITY_TIMEZONE;
 
 /**
  * Make Hermes run its cron schedules in village time (DATA-314, B1-fix F1).
@@ -661,6 +1113,14 @@ const VILLAGE_ZONE_NAMES = new Set([VILLAGE_TIMEZONE, "Asia/Calcutta"]);
  * morning brief's trigger delivers only between 05:00 and 11:00 IST, so on a
  * host whose Hermes zone is not IST the jobs fire at the wrong village hour
  * and the brief is silent every day.
+ *
+ * The village zone is the community's (community.ts: `AV_COMMUNITY_TIMEZONE`
+ * in the installer's environment). Unset, it is Asia/Kolkata, which is the
+ * zone the words below name; except on a box given a community of its own
+ * (`ownCommunity`, box_place.ts), where no zone given (or one refused) writes
+ * none: `timezone` is left as it is and one line says so, so Hermes keeps its
+ * own zone (HERMES_TIMEZONE, else the host's) and a later install that is
+ * given the community's zone writes it.
  *
  * - No zone configured (no `timezone` key, or an empty one, which is what
  *   Hermes writes by default) and `HERMES_TIMEZONE` unset or the village
@@ -675,7 +1135,23 @@ const VILLAGE_ZONE_NAMES = new Set([VILLAGE_TIMEZONE, "Asia/Calcutta"]);
  * changes the file is not rewritten. Hermes reads the key at gateway start, so
  * it takes effect at the restart that ends every install.
  */
-export function configureVillageTimezone(): void {
+export function configureVillageTimezone(ownCommunity = false): void {
+  // The village's zone: every schedule this overlay installs is written in it (DATA-314). Read as the
+  // box's other readers read it: $HERMES_HOME/.env first, else the environment (community.ts).
+  const communityEnv = { ...process.env, HERMES_HOME: hermesHome() };
+  // A community of its own with no zone of its own: no default community's zone either.
+  if (ownCommunity && (!communityTimeZoneRaw(communityEnv)?.trim() || refusedCommunityTimeZone(communityEnv) !== null)) {
+    const why = communityTimeZoneRaw(communityEnv)?.trim() ? "not a zone this box knows" : "not set";
+    console.log(`→ timezone: ${COMMUNITY_TIMEZONE_VAR} ${why} for this community; left as it is (Hermes keeps its own zone)`);
+    return;
+  }
+  const VILLAGE_TIMEZONE = communityTimeZone(communityEnv);
+  const refusedZone = refusedCommunityTimeZone(communityEnv);
+  if (refusedZone !== null) {
+    console.warn(`!! WARNING: ${COMMUNITY_TIMEZONE_VAR} is ${JSON.stringify(refusedZone)}, not an Area/Location zone this box knows; using ${VILLAGE_TIMEZONE}.`);
+  }
+  // Names Hermes's zoneinfo resolves to the village's zone (the IANA link included).
+  const VILLAGE_ZONE_NAMES = new Set(VILLAGE_TIMEZONE === DEFAULT_COMMUNITY_TIMEZONE ? [VILLAGE_TIMEZONE, "Asia/Calcutta"] : [VILLAGE_TIMEZONE]);
   let envZone: string | undefined;
   try {
     envZone = (dotenvFileValue("HERMES_TIMEZONE") ?? process.env.HERMES_TIMEZONE)?.trim() || undefined;
@@ -1362,10 +1838,20 @@ export function configureVillageBridge(): void {
   writeConfig(doc);
 }
 
-const INDEX_LINKS_PLUGIN = "index-links";
+/** The plugin that rewrites Index tool results (`plugins/index-links`). */
+export const INDEX_LINKS_PLUGIN = "index-links";
 
-/** List `index-links` so Hermes loads the tool-result link rewrite. Idempotent. */
-export function configureIndexLinks(): void {
+/**
+ * List `index-links` so Hermes loads the tool-result link rewrite. Idempotent.
+ * `--skip-index` (`skip_index.ts`; read here from argv, as `install_index_plugin.ts` reads it, so this module's
+ * imports stay as they are): the box has no Index tools for it to rewrite, so it is not listed, and an entry an
+ * earlier install wrote is dropped (one line when one was).
+ */
+export function configureIndexLinks(skipIndex: boolean = process.argv.includes("--skip-index")): void {
+  if (skipIndex) {
+    for (const name of unlistPlugins([INDEX_LINKS_PLUGIN])) console.log(`→ removed plugin ${name} from plugins.enabled (--skip-index)`);
+    return;
+  }
   const doc = readConfig();
   const plugins = { ...((doc.plugins as Record<string, unknown>) ?? {}) };
   const enabled = Array.isArray(plugins.enabled)
@@ -1383,8 +1869,9 @@ export function configureIndexLinks(): void {
 
 export const RECALL_PLUGIN = "recall";
 
-/** The only values that turn a flag on. Anything else — `disabled`, `n`, `none`, a typo — is off. */
-const TRUTHY = new Set(["1", "true", "yes", "on"]);
+// Package-free (the mini-app installer's --no-install import chain reads the sleep switch): install/sleep_switch.ts.
+export { SLEEP_MODE_ENV, dotenvFileValue, dotenvValue, sleepModeOn };
+
 
 /**
  * A variable from the process environment or, when it is absent there, from
@@ -1400,60 +1887,13 @@ export function envOrDotenv(name: string): string | undefined {
   return dotenvFileValue(name);
 }
 
-/**
- * A variable as `$HERMES_HOME/.env` alone assigns it (last assignment wins),
- * or `undefined` when the file or the assignment is absent. This is what a
- * Hermes process sees once `load_hermes_dotenv(override=True)` has run, which
- * is why a check about the gateway's environment reads the file and not this
- * process's environment. `name` must be a plain identifier.
- */
-export function dotenvFileValue(name: string): string | undefined {
-  const dotenv = join(hermesHome(), ".env");
-  if (!existsSync(dotenv)) return undefined;
-  const assignment = new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=(.*)$`);
-  let found: string | undefined;
-  for (const line of readFileSync(dotenv, "utf8").split(/\r?\n/)) {
-    const m = assignment.exec(line);
-    if (!m) continue;
-    found = dotenvValue(m[1] ?? ""); // last assignment wins, as python-dotenv does
-  }
-  return found;
-}
+
 
 /** `AV_RECALL_ENABLED`, read by `envOrDotenv`. */
 function recallFlag(): string | undefined {
   return envOrDotenv("AV_RECALL_ENABLED");
 }
 
-/**
- * One `.env` value, read the way python-dotenv (which Hermes uses) reads it:
- * a single-quoted value is literal up to the closing quote; a double-quoted
- * one honours backslash escapes up to the closing unescaped quote; anything
- * after the closing quote (such as `# comment`) is ignored. An unquoted value
- * ends at the first `#` that follows whitespace, and is trimmed.
- * (`AV_RECALL_ENABLED` values are simple words; this covers what an operator
- * writes, not every python-dotenv corner such as multi-line values.)
- */
-export function dotenvValue(raw: string): string {
-  const text = raw.trim();
-  const quote = text[0];
-  if (quote === "'" || quote === '"') {
-    let out = "";
-    for (let i = 1; i < text.length; i++) {
-      const ch = text[i]!;
-      if (ch === quote) return out;
-      if (quote === '"' && ch === "\\" && i + 1 < text.length) {
-        const next = text[++i]!;
-        out += next === "n" ? "\n" : next === "t" ? "\t" : next;
-        continue;
-      }
-      out += ch;
-    }
-    return text; // unterminated: python-dotenv keeps the raw text
-  }
-  // python-dotenv: `re.sub(r"\s+#.*", "", value).rstrip()`.
-  return text.replace(/\s+#.*$/, "").trim();
-}
 
 /**
  * The tenant's recall opt-in: `true` for `1|true|yes|on` (any case), `null`

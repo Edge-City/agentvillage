@@ -794,6 +794,18 @@ describe("N2: a per-run nonce fences the data; content cannot close a block", ()
 });
 
 describe("the model's input", () => {
+  test("the output opens with the platform's name on this box", () => {
+    for (const [name, title] of [[null, "AgentVillage"], ["Harbor Commons", "Convene"]] as const) {
+      const dir = home();
+      writeTags(dir, "Here to:\n- Finding a hardware cofounder (you)");
+      messages(dir, threeSubstantive());
+      mkdirSync(join(dir, "av-events"), { recursive: true });
+      if (name !== null) writeFileSync(join(dir, "av-events", "install-status.json"), JSON.stringify({ community_name: name }));
+      const woke = runGate(dir, { jsonOnly: false });
+      expect({ name, wake: woke.json.wakeAgent, first: woke.stdout.split("\n")[0] }).toEqual({ name, wake: true, first: `# ${title} memory signal gate` });
+    }
+  }, 30_000);
+
   test("written 0600 to memory/memory-signal-inputs.md on a wake, removed on the next quiet exit; never in the output (OV-278 S3)", () => {
     const dir = home();
     writeTags(dir, "Here to:\n- Finding a hardware cofounder (you)\nRemoved by you:\n- REMOVED-HOUSING-POLICY (setup)");

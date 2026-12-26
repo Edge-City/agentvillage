@@ -1,4 +1,6 @@
 #!/usr/bin/env bun
+import { postVillageRunnableGatesVerified } from "./post_village_audit";
+import { postVillageRuntimeAllowed as postVillageAllowed, postVillageKeyForAction } from "../skills/index-network/scripts/post-village-policy";
 /**
  * Per-tenant job commands (J2, overlay half): what the control plane runs
  * inside one tenant to change that tenant's proactive jobs without a roll.
@@ -38,11 +40,12 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import YAML from "yaml";
 
-import { dotenvValue } from "./config";
+import { dotenvValue, sleepModeOn } from "./config";
 import { hermesBin, hermesExecEnv } from "./hermes_cli";
 import {
   DIGEST_CRON_SPECS,
   PROACTIVE_SHIM,
+  SLEEP_PAUSED_REASON,
   type DigestCronSpec,
   type StoredCronJob,
   cronCreateArgs,
@@ -53,6 +56,7 @@ import {
   installedJobsPath,
   persistedEnvVar,
   readCronPromptBody,
+  recordSleepPaused,
   staleShapeFields,
   storedJobEnabled,
   templateCronSpec,
@@ -60,7 +64,6 @@ import {
 } from "./install_index";
 import { hermesHome } from "./paths";
 import {
-  DEFAULT_TZ,
   DEFAULT_WINDOWS,
   SETTINGS_JOB_KEYS,
   type DeliveryWindow,
@@ -68,11 +71,14 @@ import {
   type ParsedCron,
   type TemplateName,
   adminScheduleKeys,
+  boxZone,
+  canonicalZone,
   cronFrequent,
   cronLeapDayOnly,
   cronNeverFires,
   formatWindow,
   isDefaultJobKey,
+  isHermesZoneName,
   isJobKey,
   isTeamTenant,
   isTemplateName,
@@ -90,6 +96,8 @@ import {
   validateEntry,
 } from "../skills/index-network/scripts/job-settings";
 import { type HeldLock, LOCK_STALE_MS, holdsLock, tryAcquireLock } from "../skills/index-network/scripts/state-lock";
+import { readHolds } from "../skills/index-network/scripts/job-holds";
+import { writeHolds } from "../skills/index-network/scripts/pause-job";
 import { HERMES_TIMEOUT_MS, HermesTimeout, hermesRunner } from "../skills/index-network/scripts/hermes-cli";
 import {
   HERMES_JOB_ID_RE as HERMES_ID_RE,
@@ -435,67 +443,22 @@ function nextSettingsText(current: CurrentSettings, key: JobKey, entry: Entry, a
   return settingsFileText(jobs, [...marks]);
 }
 
-/** The window and zone an entry gives a job (its default window when the entry names none). */
-function effective(key: JobKey, entry: Entry): { window: DeliveryWindow | null; tz: string } {
+/**
+ * The window and zone an entry gives a job (its default window when the entry names none). With no zone of its own,
+ * the zone is the box's (boxZone), the same one the runtime's deliveryFor reads, so a schedule this accepts is one
+ * the trigger delivers, and the zone `jobs list` shows is the one the window is read in.
+ */
+function effective(key: JobKey, entry: Entry, home: string): { window: DeliveryWindow | null; tz: string } {
   const valid = validateEntry(entry);
   if ("invalid" in valid) throw new Error("merged entry invalid");
-  return { window: valid.window ?? DEFAULT_WINDOWS[key] ?? null, tz: valid.tz ?? DEFAULT_TZ };
+  return { window: valid.window ?? DEFAULT_WINDOWS[key] ?? null, tz: valid.tz ?? boxZone(home) };
 }
 
 // ── Hermes's zone ───────────────────────────────────────────────────────────
 
-/**
- * A zone name Hermes's zoneinfo accepts, as far as this runtime can tell: an
- * IANA key (`Area/Location`, a backward link such as `US/Eastern` or
- * `Asia/Calcutta`, `Etc/UTC`, `Etc/GMT+5`, `UTC`, `EST5EDT`) with IANA
- * capitalisation, which this runtime's zone database knows. Case variants
- * (`asia/kolkata`) and offsets are refused.
- */
-export function isHermesZoneName(name: unknown): name is string {
-  if (typeof name !== "string" || name.length > 64) return false;
-  if (!/^[A-Z][A-Za-z0-9_+-]*(?:\/[A-Z][A-Za-z0-9_+-]*)*$/.test(name)) return false;
-  try {
-    const resolved = new Intl.DateTimeFormat("en-US", { timeZone: name }).resolvedOptions().timeZone;
-    return !(resolved !== name && resolved.toLowerCase() === name.toLowerCase());
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Links the runtime does not resolve, to their canonical IANA zone: the
- * installer's other spelling of the village zone (install/config.ts
- * VILLAGE_ZONE_NAMES), and the backward links of UTC. Bun resolves no link
- * (`Asia/Calcutta` stays `Asia/Calcutta`); a runtime on ICU may resolve the
- * other way (`Asia/Kolkata` to `Asia/Calcutta`, `Etc/UTC` to `UTC`), so the
- * table applies after the runtime's own resolution and both ends meet.
- * Only these names resolve: any other pair of names for one zone
- * (`US/Eastern` and `America/New_York`, `Europe/Kiev` and `Europe/Kyiv`) is
- * two zones to hermesZone, refused as `hermes-zone-unknown`, which is the
- * conservative direction. Bun 1.4.2 (the CI pin) was checked to resolve no
- * link; a test pins it.
- */
-const ZONE_LINKS: Record<string, string> = {
-  "Asia/Calcutta": "Asia/Kolkata",
-  UTC: "Etc/UTC",
-  UCT: "Etc/UTC",
-  Universal: "Etc/UTC",
-  Zulu: "Etc/UTC",
-  "Etc/UCT": "Etc/UTC",
-  "Etc/Universal": "Etc/UTC",
-  "Etc/Zulu": "Etc/UTC",
-};
-
-/** A zone name Hermes accepts, resolved to its canonical IANA zone: the runtime's resolution, then ZONE_LINKS. */
-export function canonicalZone(name: string): string {
-  let resolved = name;
-  try {
-    resolved = new Intl.DateTimeFormat("en-US", { timeZone: name }).resolvedOptions().timeZone;
-  } catch {
-    // not a zone this runtime knows: isHermesZoneName refuses it first
-  }
-  return ZONE_LINKS[resolved] ?? resolved;
-}
+// The zone-name rules live with the trigger that reads the same zone (job-settings.ts);
+// re-exported here for this module's callers.
+export { canonicalZone, isHermesZoneName };
 
 /** The last assignment of `name` in the tenant's `<home>/.env`, as python-dotenv reads it (config.ts dotenvValue); undefined when none. */
 function tenantDotenv(home: string, name: string): string | undefined {
@@ -575,7 +538,7 @@ function windowCheck(
 
 const LIST_ORDER: JobKey[] = ["brief", "drop-midday", "drop-evening", "negotiation", "evening", "pending", "tpl-brief", "tpl-digest-preview", "tpl-evening-ask"];
 
-function describeJob(key: JobKey, job: UsableJob, settings: ReturnType<typeof readJobSettings>): Record<string, unknown> {
+function describeJob(key: JobKey, job: UsableJob, settings: ReturnType<typeof readJobSettings>, home: string): Record<string, unknown> {
   let entry: Entry = {};
   let state = settings.status === "absent" ? "absent" : settings.status === "invalid" ? `invalid:${settings.code}` : "default";
   if (settings.status === "ok" && Object.prototype.hasOwnProperty.call(settings.jobs, key)) {
@@ -586,7 +549,7 @@ function describeJob(key: JobKey, job: UsableJob, settings: ReturnType<typeof re
       entry = { ...(valid.window ? { window: formatWindow(valid.window) } : {}), ...(valid.tz ? { tz: valid.tz } : {}) };
     }
   }
-  const delivery = effective(key, entry);
+  const delivery = effective(key, entry, home);
   return {
     key,
     id: job.id,
@@ -620,7 +583,7 @@ function listCommand(ctx: JobsContext): CommandResult {
       continue;
     }
     if (found.jobs.length === 0 && !key.startsWith("tpl-")) missing.push(key);
-    for (const job of found.jobs) jobs.push(describeJob(key, job, settings));
+    for (const job of found.jobs) jobs.push(describeJob(key, job, settings, ctx.home));
   }
   return ok({ store: "ok", ...head, jobs, missing, unreadable });
 }
@@ -691,14 +654,34 @@ function fleetDefaultCron(home: string, key: JobKey): ParsedCron {
 
 function setCommand(ctx: GuardedContext, req: SetRequest, applied: string[]): CommandResult {
   const { key, window, tz } = req;
+  const policyKey = postVillageKeyForAction(key);
+  // v3 sleep mode (docs/sleep-mode.md): a running job would fire on Hermes's ticker; the control plane fires it.
+  if (req.enabled === true && sleepModeOn()) return refused("sleep-mode");
+  if (req.enabled === true && policyKey && !postVillageAllowed(ctx.home, policyKey)) return refused("post-village-disabled");
   const job = theJob(ctx.home, key);
   if (isResult(job)) return job;
+  // Hermes acts by ID alone; fresh proof must see exactly one raw row for that ID.
+  const freshEnableJob = (): Record<string, unknown> | undefined => {
+    const store = readJobsStore(ctx.home);
+    if ("unreadable" in store) return;
+    const matches = store.jobs.filter((entry): entry is Record<string, unknown> => !!entry && typeof entry === "object" && !Array.isArray(entry) && (entry as Record<string, unknown>).id === job.id);
+    if (matches.length !== 1 || matches[0]!.name !== specForKey(key).name) return;
+    return matches[0];
+  };
+  const enableVerified = (): boolean => {
+    if (req.enabled !== true || !policyKey) return true;
+    const latest = freshEnableJob();
+    return latest !== undefined && postVillageAllowed(ctx.home, policyKey) && postVillageRunnableGatesVerified(ctx.home, policyKey, latest, new Date());
+  };
+  if (!enableVerified()) return refused("post-village-gates-unverified");
   if (!ctx.hermesReady()) return failed("hermes-unavailable", { applied: [] });
+  // Recheck after readiness before schedule/settings/hold mutation.
+  if (!enableVerified()) return failed("post-village-gates-unverified", { applied: [] });
 
   const cron = req.cron ?? (req.scheduleDefault ? fleetDefaultCron(ctx.home, key) : undefined);
   const current = currentSettings(ctx.home);
   const { entry, dropped } = mergeEntry(current.jobs[key], window, tz);
-  const delivery = effective(key, entry);
+  const delivery = effective(key, entry, ctx.home);
   const stored = storedCron(job);
   const schedule = cron ?? stored;
   // Pausing or resuming alone is never refused; a change of when or where is checked.
@@ -737,11 +720,35 @@ function setCommand(ctx: GuardedContext, req: SetRequest, applied: string[]): Co
       replaced = current.replaced;
     }
   }
-  // 3. Enabled is Hermes's pause state, the only place it is kept.
+  // 3. Enabled is Hermes's pause state, the only place it is kept, except under v3 sleep mode
+  // (docs/sleep-mode.md), where every job is paused on Hermes and that state no longer says what
+  // the admin wants: a disable is kept as an admin hold (`by: admin`), which `sleep.ts fire` refuses
+  // (`held`) and switching sleep mode off honours (install_index.ts resumeSleepPaused). Written
+  // first, so a pause that fails below still leaves the job held.
+  let held = false;
+  if (req.enabled === false && sleepModeOn()) {
+    const holds = readHolds(ctx.home);
+    if (holds.status !== "ok") return failed("holds-unreadable", { applied: [...applied] });
+    if (holds.holds.get(job.id)?.state !== "paused") {
+      holds.holds.set(job.id, { state: "paused", at: ctx.now.toISOString(), by: "admin" });
+      try {
+        ctx.guard(0);
+        writeHolds(ctx.home, holds.holds);
+      } catch (err) {
+        passUp(err);
+        return failed("hold-write-failed", { applied: [...applied] });
+      }
+      applied.push("hold");
+    }
+    held = true;
+  }
   let enabled = storedJobEnabled(job);
   const resume: Record<string, unknown> = {};
+  if (req.enabled === true && policyKey && !postVillageAllowed(ctx.home, policyKey)) return failed("post-village-disabled", { applied: [...applied] });
+  if (!enableVerified()) return failed("post-village-gates-unverified", { applied: [...applied] });
   if (req.enabled !== undefined && req.enabled !== enabled) {
-    const latest = rereadJob(ctx.home, key, job.id) ?? job;
+    const latest = req.enabled === true && policyKey ? freshEnableJob() : rereadJob(ctx.home, key, job.id) ?? job;
+    if (!latest) return failed("post-village-gates-unverified", { applied: [...applied] });
     const missed = req.enabled && missedSlot(latest, new Date());
     try {
       ctx.hermes(["cron", req.enabled ? "resume" : "pause", job.id]);
@@ -785,6 +792,7 @@ function setCommand(ctx: GuardedContext, req: SetRequest, applied: string[]): Co
     changed: [...applied],
     ...(cron ? { schedule: cron.expr, adminSchedule: scheduleAdminManaged(key, readJobSettings(ctx.home)) } : scheduleOut(job)),
     enabled,
+    ...(held ? { held: true, sleepMode: true } : {}),
     window: delivery.window ? formatWindow(delivery.window) : null,
     tz: delivery.tz,
     ...(check ?? {}),
@@ -821,7 +829,7 @@ function addCommand(ctx: GuardedContext, req: AddRequest, applied: string[]): Co
   const spec = templateCronSpec(template, cron.expr);
   const current = currentSettings(ctx.home);
   const { entry, dropped } = mergeEntry(current.jobs[key], window, tz);
-  const delivery = effective(key, entry);
+  const delivery = effective(key, entry, ctx.home);
   const check = windowCheck(ctx, cron, delivery);
   if (isResult(check)) return check;
   const missing = filesMissing(ctx.home, spec);
@@ -862,8 +870,12 @@ function addCommand(ctx: GuardedContext, req: AddRequest, applied: string[]): Co
     const promptBody = readCronPromptBody(spec, join(ctx.home, "skills")).trimEnd();
     if (found.jobs.length === 0) {
       const before = usableIds(ctx.home);
+      // v3 sleep mode (docs/sleep-mode.md): created paused, for the control plane to fire.
+      const sleep = sleepModeOn();
+      const createArgs = cronCreateArgs(spec, promptBody, ctx.home);
+      if (sleep && !createArgs.includes("--paused")) createArgs.push("--paused", "--paused-reason", SLEEP_PAUSED_REASON);
       try {
-        ctx.hermes(cronCreateArgs(spec, promptBody, ctx.home));
+        ctx.hermes(createArgs);
       } catch (err) {
         passUp(err);
         // A Hermes that created the job and then failed (or was killed) keeps its entry; otherwise none is left.
@@ -877,6 +889,10 @@ function addCommand(ctx: GuardedContext, req: AddRequest, applied: string[]): Co
       if (!created) return failed("job-not-found-after-create", { applied: [...applied, "create"] });
       applied.push("create");
       id = created.id;
+      if (postVillageKeyForAction(key) && storedJobEnabled(created)) return failed("post-village-paused-readback-mismatch", { applied: [...applied] });
+      if (sleep && storedJobEnabled(created)) return failed("sleep-paused-readback-mismatch", { applied: [...applied] });
+      // Listed so that switching sleep mode off runs it (install_index.ts resumeSleepPaused); a covered job keeps its own gate.
+      if (sleep && !postVillageKeyForAction(key)) recordSleepPaused(ctx.home, [created.id]);
       if (rawSchedule(created) !== cron.expr) return failed("schedule-readback-mismatch", { applied: [...applied] });
       writeIds(ctx, [...readInstalledIds(ctx.home), id]);
       result = "created";
@@ -1002,6 +1018,8 @@ function validatePreview(ctx: JobsContext, flags: Map<string, string>): JobKey |
 }
 
 function previewCommand(ctx: GuardedContext, key: JobKey, applied: string[]): CommandResult {
+  const policyKey = postVillageKeyForAction(key);
+  if (policyKey && !postVillageAllowed(ctx.home, policyKey)) return refused("post-village-disabled");
   // Leftovers of earlier previews older than an hour (file times, so the real clock): state copies and shims. Earlier preview jobs go below.
   ctx.guard(0);
   prunePreviewFiles(ctx.home, Date.now());

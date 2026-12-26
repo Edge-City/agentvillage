@@ -1,7 +1,8 @@
+import { zzzTickerAllowed } from "./zzz_sleep_gate";
 /** Installer-owned Hermes job for enabled zzzbot projections. No resident-created cron. */
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { closeSync, constants, existsSync, fchmodSync, fsyncSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { hermesBin, hermesExecEnv } from "./hermes_cli";
 import { hermesAvailable } from "../skills/index-network/scripts/hermes-cli";
@@ -31,12 +32,20 @@ export const ZZZ_SHIPPED_SHA256 = {
   shim: ["1db538dc9d5d602bfbc71bbb8da0b49b4fee0280b603f75222df94e43ef82eff"],
   runner: ["7986413386089ff3cfa6934999e949ad3cb14d3d35e4214ee9809fe19919c5e0",
     "db049dbca131fce6cd63f67d40bb15d4ead37b8f62aa159f360dc7d2814f1765",
-    "ec5b5b3332891048ff1270757af105877d0e84f7d3222f5a0ec76e2b2930aa02"],
+    "ec5b5b3332891048ff1270757af105877d0e84f7d3222f5a0ec76e2b2930aa02",
+    "f3a85594da0020f7a4bbf28ec52878591ba1e7bababfdac727386ed21af35c41"],
   prompt: ["f5d0d69e6af8a9076e92d31114fc7ff8ec6f99b54a0b980c7a308f5e8b7f42d2",
     "d62b2354eda4702795472a89ca163225c6c2d9979b0cdce3afa023b792a4c133"],
 } as const;
 export type ZzzShippedKind = keyof typeof ZZZ_SHIPPED_SHA256;
-const SHIPPED_MAX_BYTES = 65536;
+/**
+ * The size cap on every installer-owned ZZZ file (the managed runner, shim and prompt here; the autonomy runner and its
+ * prompt in zzz_autonomy_job.ts): a file over it is "not_ours", never hashed, upgraded or torn down. It only bounds the
+ * read before the sha256 check (ownership is the shipped digest); the bytes come from the box's own overlay checkout,
+ * never through the control plane, an exec argument or the receipt (paths and digests only). 128 KiB, was 65,536 through
+ * v2.1.27 (lead L35228: the autonomy runner was 64,146 B there). A shipped file must fit; tests pin both.
+ */
+export const OWNED_FILE_MAX_BYTES = 131072;
 /**
  * Whether the object at `path` is the installer's own file: "absent" (nothing there), "ours" (a regular file, not a
  * symlink, whose bytes hash to a shipped version) or "not_ours" (anything else: a symlink, directory, FIFO, an
@@ -46,7 +55,7 @@ const SHIPPED_MAX_BYTES = 65536;
 export function zzzShippedFile(path: string, kind: ZzzShippedKind): "absent" | "ours" | "not_ours" {
   let meta;
   try { meta = lstatSync(path); } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : "not_ours"; }
-  if (!meta.isFile() || meta.size > SHIPPED_MAX_BYTES) return "not_ours";
+  if (!meta.isFile() || meta.size > OWNED_FILE_MAX_BYTES) return "not_ours";
   let fd: number | undefined;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -83,10 +92,16 @@ else:
             and old.get('enabled_toolsets') == r['toolsets'] and not old.get('workdir')
             and old.get('deliver') == 'local' and old.get('failure_deliver') == 'local'
             and isinstance(schedule, dict) and schedule.get('kind') == 'cron'
-            and schedule.get('expr') == r['schedule']
+            and (schedule.get('expr') in r.get('accepted_schedules', [r['schedule']]) if r.get('post_village') else schedule.get('expr') == r['schedule'])
             and isinstance(repeat, dict) and repeat.get('times') is None
             and not old.get('skills') and not old.get('skill') and not old.get('context_from')
             and not old.get('monitor_script') and not old.get('monitor_url'))
+        if r.get('post_village'):
+            paused = get_job(r['id'])
+            if not paused or paused.get('enabled') is not False:
+                raise RuntimeError('zzz_policy_pause_unconfirmed')
+            if not safe:
+                raise RuntimeError('zzz_policy_existing_shape_refused')
         if safe:
             job = update_job(r['id'], {'prompt': r['prompt'], 'script': r['script'],
                 'enabled_toolsets': r['toolsets'], 'no_agent': True,
@@ -105,13 +120,18 @@ else:
             failure_deliver='local', paused=True, paused_reason='Configuring ZZZ tool scope')
     if not job or job.get('enabled_toolsets') != r['toolsets'] or job.get('enabled'):
         raise RuntimeError('zzz_job_scope_failed')
-    resumed = resume_job(job['id'])
-    if not resumed or resumed.get('enabled_toolsets') != r['toolsets'] or resumed.get('enabled') is not True:
-        pause_job(job['id'])
-        raise RuntimeError('zzz_job_resume_failed')
+    if not r.get('keep_paused'):
+        resumed = resume_job(job['id'])
+        if not resumed or resumed.get('enabled_toolsets') != r['toolsets'] or resumed.get('enabled') is not True:
+            pause_job(job['id'])
+            raise RuntimeError('zzz_job_resume_failed')
+    else:
+        saved = get_job(job['id'])
+        if not saved or saved.get('enabled') is not False:
+            raise RuntimeError('zzz_policy_pause_unconfirmed')
 `;
 
-function jobPython(bin: string): string {
+export function jobPython(bin: string): string {
   if (!isAbsolute(bin)) throw new Error("zzz_hermes_bin_unbound");
   const resolved = realpathSync(bin);
   const source = readFileSync(resolved, "utf8");
@@ -134,14 +154,41 @@ function jobPython(bin: string): string {
   throw new Error("zzz_hermes_python_missing");
 }
 
-function jobApi(python: string, home: string, request: Record<string, unknown>): void {
+export function jobApi(python: string, home: string, request: Record<string, unknown>): void {
   const env = { ...hermesExecEnv(), HERMES_HOME: home };
   delete env.PYTHONPATH;
   delete env.PYTHONHOME;
-  execFileSync(python, ["-c", JOB_API], {
-    env, input: JSON.stringify(request),
+  // Isolated and from `/`: nothing in the current folder is imported in the place of a module it names.
+  execFileSync(python, ["-I", "-c", JOB_API], {
+    cwd: "/", env, input: JSON.stringify(request),
     stdio: ["pipe", "ignore", "ignore"], timeout: 30_000,
   });
+}
+
+/**
+ * v2.1.20: write `bytes` to dir/name without a check-then-write. A symlink swapped in at dir/name after the caller's
+ * refusal checks is never followed: the bytes go to a fresh temp file in the same, already-checked directory (O_EXCL +
+ * O_NOFOLLOW, so nothing planted at the temp name is reused), fstat'd as a lone regular file, written, fsynced, then
+ * renamed over dir/name (rename replaces a symlink there, never follows it). Any failure unlinks the temp.
+ */
+export function replaceFileNoFollow(dir: string, name: string, bytes: Buffer, mode = 0o700): void {
+  const temp = join(dir, `.${name}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+  let fd: number | undefined;
+  try {
+    fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
+    const meta = fstatSync(fd);
+    if (!meta.isFile() || meta.nlink !== 1) throw new Error("zzz_shim_temp_invalid");
+    for (let offset = 0; offset < bytes.length;) offset += writeSync(fd, bytes, offset, bytes.length - offset);
+    fchmodSync(fd, mode);
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = undefined;
+    renameSync(temp, join(dir, name));
+  } catch (error) {
+    if (fd !== undefined) try { closeSync(fd); } catch { /* already failing */ }
+    try { unlinkSync(temp); } catch { /* absent or never created */ }
+    throw error;
+  }
 }
 
 function plainFile(path: string): boolean {
@@ -269,8 +316,8 @@ function lingeringJobs(home: string): Job[] {
 const emptyJobField = (value: unknown): boolean => value == null || value === ""
   || (Array.isArray(value) && value.length === 0);
 
-function confirmed(list: Job[], prompt: string): boolean {
-  return list.length === 1 && list[0].script === ZZZ_JOB_SCRIPT && list[0].enabled === true
+function confirmed(list: Job[], prompt: string, policyOn = true): boolean {
+  return list.length === 1 && list[0].script === ZZZ_JOB_SCRIPT && (policyOn ? typeof list[0].enabled === "boolean" : list[0].enabled === false)
     && list[0].no_agent === true && !list[0].workdir
     && JSON.stringify(list[0].enabled_toolsets) === JSON.stringify(ZZZ_JOB_TOOLSETS)
     && list[0].deliver === "local" && list[0].failure_deliver === "local"
@@ -291,7 +338,7 @@ function confirmed(list: Job[], prompt: string): boolean {
 export function verifyZzzManagedJob(home: string, installed: boolean, script: Buffer | null): void {
   if (installed) {
     stateDirUsable(home);
-    if (!confirmed(jobs(home), readFileSync(join(home, PROMPT), "utf8").trimEnd())) throw new Error("zzz_job_not_confirmed");
+    if (!confirmed(jobs(home), readFileSync(join(home, PROMPT), "utf8").trimEnd(), zzzTickerAllowed(home, "zzz_pairs"))) throw new Error("zzz_job_not_confirmed");
     const dir = realScriptsDir(home);
     const shim = dir && join(dir, ZZZ_JOB_SCRIPT);
     if (!shim || !plainFile(shim) || !script || !readFileSync(shim).equals(script)) throw new Error("zzz_shim_mismatch");
@@ -342,15 +389,14 @@ export function reconcileZzzManagedJob(home: string, installed: boolean): void {
   plainFile(shim);
   // The mini-app helper stages the reviewed script before publishing authority.
   mkdirSync(scriptsDir(home), { recursive: true });
-  writeFileSync(shim, script, { mode: 0o700 });
-  chmodSync(shim, 0o700);
+  replaceFileNoFollow(scriptsDir(home), ZZZ_JOB_SCRIPT, script);
   const id = current[0]?.id;
   if (id !== undefined && (typeof id !== "string" || !ID.test(id))) throw new Error("zzz_job_invalid");
   jobApi(python, home, { action: "install", ...(id ? { id } : {}), name: ZZZ_JOB_NAME,
     prompt, script: ZZZ_JOB_SCRIPT, schedule: ZZZ_JOB_SCHEDULE,
-    toolsets: [...ZZZ_JOB_TOOLSETS], home });
+    toolsets: [...ZZZ_JOB_TOOLSETS], home, post_village: true, accepted_schedules: [ZZZ_JOB_SCHEDULE], keep_paused: !zzzTickerAllowed(home, "zzz_pairs") || current[0]?.enabled !== true });
   const installedJob = jobs(home);
-  if (!confirmed(installedJob, prompt)) throw new Error("zzz_job_not_confirmed");
+  if (!confirmed(installedJob, prompt, zzzTickerAllowed(home, "zzz_pairs"))) throw new Error("zzz_job_not_confirmed");
   const confirmedId = installedJob[0].id;
   if (typeof confirmedId !== "string" || !ID.test(confirmedId)) throw new Error("zzz_job_invalid");
   syncZzzInstalledJobId(home, confirmedId);

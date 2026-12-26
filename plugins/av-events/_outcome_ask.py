@@ -326,6 +326,40 @@ _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 #: group 1 is the quoted message.
 _REPLY_POINTER = re.compile(r'^\[Replying to(?: your previous message)?: "(.*?)"\]\n\n', re.DOTALL)
 IST = timezone(timedelta(hours=5, minutes=30))
+#: The community's IANA zone, set on the box by the control plane: the zone the trigger dates a stage in
+#: (build-daily-brief-context.ts villageDate, through community.ts). Unset: IST, as before.
+COMMUNITY_ZONE_ENV = "AV_COMMUNITY_TIMEZONE"
+#: Zone names already checked (the name: its zone, or None when refused); a refused one is logged once.
+_COMMUNITY_ZONES: dict = {}
+
+
+def community_zone():
+    """The community's zone: `AV_COMMUNITY_TIMEZONE` when it is an `Area/Location` name this box's tz database
+    knows in exactly that spelling, daylight time included (skills/index-network/scripts/community.ts applies the
+    same rule; tests/community-zone-vectors.json holds the cases). Unset, blank or Asia/Kolkata: IST, fixed. A value
+    that is set and refused (a typo, `UTC`, an offset, no tz database on the box) is logged once and gives IST."""
+    name = os.environ.get(COMMUNITY_ZONE_ENV, "").strip()
+    if not name or name == "Asia/Kolkata":
+        return IST
+    if name not in _COMMUNITY_ZONES:
+        import logging
+        import re as _re
+
+        zone = None
+        if len(name) <= 64 and _re.fullmatch(r"[A-Z][A-Za-z0-9_+-]*(?:/[A-Z][A-Za-z0-9_+-]*){1,2}", name):
+            try:
+                from zoneinfo import ZoneInfo, available_timezones
+
+                zone = ZoneInfo(name) if name in available_timezones() else None
+            except Exception:  # noqa: BLE001 - no tz database, or a zone file that will not load
+                zone = None
+        if zone is None:
+            logging.getLogger("agentvillage.community").warning(
+                "%s=%r is not an Area/Location zone this box's tz database knows; using Asia/Kolkata",
+                COMMUNITY_ZONE_ENV, name[:80])
+        _COMMUNITY_ZONES[name] = zone
+    zone = _COMMUNITY_ZONES[name]
+    return IST if zone is None else zone
 
 _LOCK = threading.Lock()
 _MEMORY_LOCK = threading.Lock()
@@ -608,7 +642,7 @@ def valid_stage(data: Any) -> Optional[dict]:
     if not isinstance(staged_at, str) or len(staged_at) > 40 or not isinstance(date, str) or not _DATE.fullmatch(date):
         return None
     staged = epoch_from_iso(iso_from_text(staged_at))
-    if staged is None or datetime.fromtimestamp(staged, IST).date().isoformat() != date:
+    if staged is None or datetime.fromtimestamp(staged, community_zone()).date().isoformat() != date:
         return None
     question = data.get("question_sha256")
     if not (isinstance(question, str) and _HASH.fullmatch(question)):

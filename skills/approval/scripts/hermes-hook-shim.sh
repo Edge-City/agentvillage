@@ -77,6 +77,13 @@
 #     no class, no fork). The `[:print:]` class followed the hook's locale, so
 #     a UTF-8 locale let a non-ASCII character through. Same block messages,
 #     same exit.
+#   - A LAPSED REQUEST (2026-12-10). When the final answer is a block naming
+#     `hook-timeout` or `hook-expired` (nobody answered in time), the agent
+#     reads the overlay's own sentence after that code word instead of the
+#     core's (which, for a person at a terminal, says to run the command
+#     again), and the call is remembered; the SAME call in the same turn is
+#     then refused at once with the same sentence, without a request. Every
+#     other answer is replayed as before. See "A LAPSED REQUEST" below.
 # The Agent Village sandbox has one unix user, so the shim runs "by hand"
 # there (no /opt/approval/hook-home, no setuid launcher; skills/approval/
 # README.md says why). install/install_approval.ts installs this file as
@@ -164,6 +171,30 @@
 # with the transport reason. Every other first-post failure (connection
 # refused, TLS, DNS, non-200, an unparseable body) is final: nothing there
 # says a question was opened. With WAIT_S=0 a first-post timeout is final too.
+#
+# A LAPSED REQUEST. A request lives a little longer than this shim waits, so
+# once the wait has run out the question is gone, and a retry of the same
+# call opens a NEW request: a second card and a second full wait for the
+# same action. So when the final answer is a block whose code is
+# `hook-timeout` or `hook-expired`, the shim prints, in place of the facade's
+# message, `<code>: ` and LAPSED_MSG (the code word stays first, where the
+# events plugin and the log read it; stderr and the exit code are the
+# facade's), and appends one line to LAPSE_FILE (the hook's own directory,
+# never created here): the time, and a sha256 over the session id, Hermes's
+# turn id, the tool name, its arguments (keys sorted) and the directory.
+# Before posting, a call whose line is there, from the last ten minutes, is
+# refused at once with the same directive (exit 2, `outcome=block-lapsed`):
+# no request, no card, no wait. A different tool, other arguments, another
+# session or a new turn (the person wrote again) is another line, and asks.
+# Where the envelope carries no turn id the line holds for the ten minutes.
+# This only ever ADDS a refusal: it runs before the post and either exits 2
+# with a block or does nothing, and the rewrite only changes the words of a
+# block that is already final. A file that is missing, unreadable, too large,
+# not a regular file, a link, or holds no valid line, a node that fails, or a
+# clock that reads 0, does nothing, which is the shim as it was. Lines are
+# appended (one write each); a file over 32 lines is rewritten to its live
+# lines through a rename, and removed once none is live. The installer's
+# pre-warm (source=prewarm) neither reads nor writes it.
 #
 # The credential goes to curl through a config on stdin, never argv, so it
 # does not appear in /proc/<pid>/cmdline. It travels as
@@ -254,6 +285,7 @@ ts() {
 T0=$(now_ms)
 LOG=/dev/null
 TMP=""
+LAPSE_FILE=""
 # path=node on the outcome line once any node process ran in this call (DATA-380).
 VP=fast
 # DATA-379: a label for the log lines only, from a fixed word list (never the
@@ -335,6 +367,7 @@ if [ -e "$HOOK_HOME" ] || [ -L "$HOOK_HOME" ]; then
   TMPDIR=$HOOK_HOME
   export HOME TMPDIR
   LOG=$HOOK_HOME/approval-hook.log
+  LAPSE_FILE=$HOOK_HOME/approval-lapses
   [ -f "$FACADE_ENV" ] && [ ! -L "$FACADE_ENV" ] || block "facade.env is missing from the hook home"
   [ "$("$T_stat" -c '%u %a' "$FACADE_ENV" 2>/dev/null)" = "$me 600" ] || block "facade.env is not owned by this user with mode 0600"
   ALLOW_HTTP=0
@@ -353,6 +386,7 @@ if [ -e "$HOOK_HOME" ] || [ -L "$HOOK_HOME" ]; then
   [ -n "$TOKEN" ] || block "facade.env carries no TOKEN"
 else
   LOG=${APPROVAL_HOOK_LOG:-${HERMES_HOME:-/opt/data}/agent-hooks/approval-hook.log}
+  LAPSE_FILE=${HERMES_HOME:-/opt/data}/agent-hooks/approval-lapses
   TMPDIR=/tmp
   export TMPDIR
   ALLOW_HTTP=${APPROVAL_FACADE_ALLOW_HTTP:-0}
@@ -567,6 +601,97 @@ if [ -z "$TOOL" ]; then
   TOOL=$("$T_node" -e 'try{const e=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const t=e&&e.tool_name;process.stdout.write(typeof t==="string"&&/^[A-Za-z0-9_.:-]{1,64}$/.test(t)?t:"?")}catch{process.stdout.write("?")}' "$TMP/envelope" 2>/dev/null)
 fi
 log "start tool=${TOOL:-?}"
+
+# A LAPSED REQUEST (see the header). LAPSE_JS <check|arm> <file> <envelope>
+# <now ms> [code]: `check` prints `repeat <code>` when the file holds a live
+# line for this call, and nothing otherwise; `arm` appends this call's line.
+# Each does nothing on any failure. Ten minutes per line; a file over 64 KiB
+# is not read (and is replaced at the next arm), one over 32 lines is cut to
+# its live lines, and one with none live is removed by `check`.
+LAPSED_MSG='The request lapsed with no answer. Do not make this same call again in this turn. Tell the person, in one short sentence, that their approval request lapsed and that they can ask you again.'
+LAPSE_JS='
+const fs = require("fs");
+const crypto = require("crypto");
+const [op, file, envPath, nowArg, codeArg] = process.argv.slice(1);
+const WINDOW_MS = 600000, MAX_BYTES = 65536, KEEP = 32;
+const LINE = /^([1-9][0-9]{0,15}) ([tw]) (hook-timeout|hook-expired) ([0-9a-f]{64})$/;
+const C = fs.constants;
+const NOFOLLOW = C.O_NOFOLLOW || 0;
+const canon = (v) => Array.isArray(v) ? "[" + v.map(canon).join(",") + "]"
+  : v !== null && typeof v === "object" ? "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + canon(v[k])).join(",") + "}"
+  : (JSON.stringify(v) ?? "null");
+const read = () => {
+  let fd;
+  try { fd = fs.openSync(file, C.O_RDONLY | NOFOLLOW); } catch { return null; }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > MAX_BYTES) return null;
+    return fs.readFileSync(fd, "utf8").split("\n").map((l) => LINE.exec(l)).filter(Boolean);
+  } finally { fs.closeSync(fd); }
+};
+const rewrite = (lines) => {
+  const tmp = file + "." + process.pid + ".tmp";
+  const fd = fs.openSync(tmp, C.O_WRONLY | C.O_CREAT | C.O_EXCL | NOFOLLOW, 0o600);
+  try { fs.writeSync(fd, lines.map((m) => m[0] + "\n").join("")); } finally { fs.closeSync(fd); }
+  try { fs.renameSync(tmp, file); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+};
+try {
+  const now = Number(nowArg);
+  const e = JSON.parse(fs.readFileSync(envPath, "utf8"));
+  if (!Number.isSafeInteger(now) || now <= 0 || !e || typeof e !== "object" || Array.isArray(e)) process.exit(0);
+  const sid = e.session_id, tool = e.tool_name;
+  if (typeof sid !== "string" || sid === "" || typeof tool !== "string" || tool === "") process.exit(0);
+  const x = e.extra !== null && typeof e.extra === "object" && !Array.isArray(e.extra) ? e.extra : {};
+  const turn = typeof x.turn_id === "string" ? x.turn_id : "";
+  const scope = turn === "" ? "w" : "t";
+  const input = e.tool_input === undefined ? null : e.tool_input;
+  const hash = crypto.createHash("sha256")
+    .update(canon(["av-approval-lapse-1", sid, turn, tool, input, typeof e.cwd === "string" ? e.cwd : ""])).digest("hex");
+  const live = (m) => now - Number(m[1]) >= 0 && now - Number(m[1]) < WINDOW_MS;
+  if (op === "check") {
+    const lines = read();
+    if (lines === null) process.exit(0);
+    const hit = lines.find((m) => live(m) && m[2] === scope && m[4] === hash);
+    if (hit) process.stdout.write("repeat " + hit[3]);
+    else if (!lines.some(live)) fs.unlinkSync(file);
+  } else if (op === "arm" && (codeArg === "hook-timeout" || codeArg === "hook-expired")) {
+    const entry = now + " " + scope + " " + codeArg + " " + hash;
+    const fd = fs.openSync(file, C.O_WRONLY | C.O_APPEND | C.O_CREAT | NOFOLLOW, 0o600);
+    try {
+      if (!fs.fstatSync(fd).isFile()) process.exit(0);
+      fs.writeSync(fd, entry + "\n");
+    } finally { fs.closeSync(fd); }
+    const lines = read();
+    if (lines === null) rewrite([LINE.exec(entry)]);
+    else if (lines.length > KEEP) rewrite(lines.filter(live).slice(-KEEP));
+  }
+} catch {}
+'
+lapse_code() { case $1 in hook-timeout | hook-expired) return 0 ;; esac; return 1; }
+# The directive, in sh: the code is one of the two words above and the
+# sentence holds no quote or backslash, so nothing needs escaping.
+lapse_block() { printf '{"action":"block","message":"%s: %s"}\n' "$1" "$LAPSED_MSG"; }
+lapse_arm() {
+  [ -z "$SRC" ] && [ -n "$LAPSE_FILE" ] && [ -d "${LAPSE_FILE%/*}" ] && [ ! -L "$LAPSE_FILE" ] || return 0
+  lnow=$(now_ms)
+  [ "$lnow" -gt 0 ] || return 0
+  VP=node
+  "$T_node" -e "$LAPSE_JS" arm "$LAPSE_FILE" "$TMP/envelope" "$lnow" "$1" >/dev/null 2>&1
+  return 0
+}
+if [ -z "$SRC" ] && [ -n "$LAPSE_FILE" ] && [ "$T0" -gt 0 ] && [ -f "$LAPSE_FILE" ] && [ ! -L "$LAPSE_FILE" ] && [ -s "$LAPSE_FILE" ]; then
+  VP=node
+  lres=$("$T_node" -e "$LAPSE_JS" check "$LAPSE_FILE" "$TMP/envelope" "$T0" 2>/dev/null)
+  case $lres in
+    "repeat hook-timeout" | "repeat hook-expired")
+      lres=${lres#repeat }
+      lapse_block "$lres"
+      printf 'approval hook shim: %s: this call lapsed earlier in this turn; refused without asking again\n' "$lres" >&2
+      log "outcome=block-lapsed code=$lres tool=${TOOL:-?} path=$VP"
+      exit 2
+      ;;
+  esac
+fi
 
 # Replay. node writes body.stdout and body.stderr to files and prints
 # "<exit> <allow|block|wait> <code>", or a reason prefixed with "BLOCK " when
@@ -785,7 +910,12 @@ retry_failed() {
     [ -n "$FIRST_TIMEOUT" ] && block "$1 (attempt $attempt; the first post timed out and no answer has come)"
     block "$1"
   fi
-  "$T_cat" "$TMP/last.out"
+  if lapse_code "$LAST_CODE"; then
+    lapse_arm "$LAST_CODE"
+    lapse_block "$LAST_CODE"
+  else
+    "$T_cat" "$TMP/last.out"
+  fi
   "$T_cat" "$TMP/last.err" >&2
   log "outcome=block http=200 exit=$LAST_EXIT code=${LAST_CODE:--} tool=${TOOL:-?} attempt=$attempt reason=\"re-post: $1\" path=$VP"
   exit "$LAST_EXIT"
@@ -895,7 +1025,12 @@ while :; do
   "$T_sleep" 5
 done
 unset TOKEN
-"$T_cat" "$TMP/out"
+if [ "$KIND" = block ] && lapse_code "$RCODE"; then
+  lapse_arm "$RCODE"
+  lapse_block "$RCODE"
+else
+  "$T_cat" "$TMP/out"
+fi
 "$T_cat" "$TMP/err" >&2
 log "outcome=$KIND http=200 exit=$EXIT code=${RCODE:--} tool=${TOOL:-?} attempt=$attempt path=$VP"
 exit "$EXIT"

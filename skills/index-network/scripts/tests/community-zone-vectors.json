@@ -1,0 +1,37 @@
+{
+  "about": "AV_COMMUNITY_TIMEZONE cases every reader is tested against: community.ts communityTimeZone (community.test.ts) and the four plugin copies of community_zone() (plugins/av-godconst/tests/test_community_zone.py). `set` null means unset; `zone` is the zone the reader must use.",
+  "zones": [
+    { "set": null, "zone": "Asia/Kolkata" },
+    { "set": "", "zone": "Asia/Kolkata" },
+    { "set": "   ", "zone": "Asia/Kolkata" },
+    { "set": "Asia/Kolkata", "zone": "Asia/Kolkata" },
+    { "set": "America/Los_Angeles", "zone": "America/Los_Angeles" },
+    { "set": " America/Los_Angeles ", "zone": "America/Los_Angeles" },
+    { "set": "Europe/London", "zone": "Europe/London" },
+    { "set": "America/Argentina/Buenos_Aires", "zone": "America/Argentina/Buenos_Aires" },
+    { "set": "Etc/UTC", "zone": "Etc/UTC" },
+    { "set": "UTC", "zone": "Asia/Kolkata" },
+    { "set": "EST", "zone": "Asia/Kolkata" },
+    { "set": "PST", "zone": "Asia/Kolkata" },
+    { "set": "Japan", "zone": "Asia/Kolkata" },
+    { "set": "+05:30", "zone": "Asia/Kolkata" },
+    { "set": "UTC-8", "zone": "Asia/Kolkata" },
+    { "set": "america/los_angeles", "zone": "Asia/Kolkata" },
+    { "set": "America/Los_angeles", "zone": "Asia/Kolkata" },
+    { "set": "America/Los Angeles", "zone": "Asia/Kolkata" },
+    { "set": "Mars/Olympus", "zone": "Asia/Kolkata" },
+    { "set": "../etc/passwd", "zone": "Asia/Kolkata" },
+    { "set": "America/../../etc/passwd", "zone": "Asia/Kolkata" }
+  ],
+  "dates": [
+    { "set": null, "at": "2026-12-02T03:00:00Z", "date": "2026-12-02" },
+    { "set": "America/Los_Angeles", "at": "2026-12-02T03:00:00Z", "date": "2026-12-01" },
+    { "set": "America/Los_Angeles", "at": "2026-12-02T07:59:59Z", "date": "2026-12-01" },
+    { "set": "America/Los_Angeles", "at": "2026-12-02T08:00:00Z", "date": "2026-12-02" },
+    { "set": "America/Los_Angeles", "at": "2027-07-01T06:59:59Z", "date": "2027-06-30" },
+    { "set": "America/Los_Angeles", "at": "2027-07-01T07:00:00Z", "date": "2027-07-01" },
+    { "set": "America/Los_Angeles", "at": "2027-03-14T09:59:59Z", "date": "2027-03-14" },
+    { "set": "UTC", "at": "2026-12-01T20:00:00Z", "date": "2026-12-02" },
+    { "set": "Etc/UTC", "at": "2026-12-01T20:00:00Z", "date": "2026-12-01" }
+  ]
+}

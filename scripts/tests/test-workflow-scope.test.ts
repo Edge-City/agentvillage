@@ -140,6 +140,8 @@ describe("pytest job scope", () => {
     "install/install.ts",
     "plugins/av-events/_collector.py",
     ".github/workflows/test.yml",
+    // box-image/tests/test_ci_image_build.py holds this workflow: a pull request that changes only it runs pytest.
+    ".github/workflows/box-image.yml",
   ];
   const skips = [
     "release/RC-MANIFEST.md",

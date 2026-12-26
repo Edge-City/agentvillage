@@ -32,6 +32,7 @@ test("reset --wipe-user removes av-events state (snapshot state included) and th
   writeFileSync(join(state, "edgeos_actions.json"), "{}");
   writeFileSync(join(state, "backup.json"), "{}");
   writeFileSync(join(state, "restore.json"), '{"status":"restored"}');
+  writeFileSync(join(state, "installed-overlay-ref"), `${"0".repeat(40)}\n`); // the v3 install's receipt goes too
   writeFileSync(join(home, "memories", "USER.md"), "previous user");
   writeFileSync(join(home, "memories", "MEMORY.md"), "agent memory");
   writeFileSync(join(home, "config.yaml"), "keep: true\n");

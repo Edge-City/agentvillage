@@ -5,6 +5,8 @@ description: The one front door for intentions in AgentVillage Hermes installs. 
 
 # Record intention
 
+An intent is what the resident wants now, after Edge City India ended on November 1, 2026. Never carry plans from India or any earlier village forward as current wants from old notes, signup answers or memories. Require current support from the resident, then follow the existing source, consent and approval rules. Do not automatically change existing intents.
+
 If `record_intention` is available (in your tool list, or found with
 `tool_search` and called through `tool_call`), this skill applies. It is
 switched on per agent. If `tool_search` does not find it, ignore this file and
@@ -121,6 +123,12 @@ lasts only for this conversation and ends as soon as they say to ask again or
 to stop. Never ask twice; a yes after you recorded them records nothing new.
 If they later object, withdraw it; if they say the want in their own words,
 withdraw it and capture their words with `source=message`.
+
+## Approval chat navigation
+
+Whenever your reply says an intention is waiting on the resident's approval
+card (including a still-pending confirm), append a separate line:
+`Open approvals chat: https://t.me/AgentVillageApprovalsBot`
 
 ## Ambient intentions are held
 

@@ -26,7 +26,7 @@ describe("morning brief format", () => {
 
   test("exemplars: calendar events are separated by a blank line", () => {
     const lines = briefSection.split("\n");
-    const events = lines.flatMap((line, i) => (line.startsWith("> - {timeLocal} IST") ? [i] : []));
+    const events = lines.flatMap((line, i) => (line.startsWith("> - {timeLocal} — ") ? [i] : []));
     expect(events.length).toBeGreaterThan(1);
     for (let k = 1; k < events.length; k++) {
       // Consecutive events in one calendar block sit two lines apart, a blank quoted line between them.

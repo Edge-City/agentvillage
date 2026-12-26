@@ -1,5 +1,8 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+
+import { type AppUrl, appUrlSetting } from "./app_url";
+import { type BoxNames, copyPlaced, NO_NAMES } from "./box_place";
 
 /**
  * Directory names never staged into a tenant's plugin directory.
@@ -26,8 +29,13 @@ export function shouldCopyPluginEntry(name: string, isDirectory: boolean): boole
   return !PLUGIN_COPY_IGNORE_SUFFIXES.some((suffix) => name.endsWith(suffix));
 }
 
-/** Recursive copy that skips development-only entries. Returns files copied. */
-export function copyPluginTree(sourceDir: string, targetDir: string): number {
+/**
+ * Recursive copy that skips development-only entries. Returns files copied.
+ * Each file goes through the app address render (`app_url.ts`): with `AV_APP_URL` unset, a plain byte copy.
+ * `names` (none by default): a file in box_place.ts's phrase tables is staged for the box (`copyPlaced`; the approval
+ * skill on a box staged without Telegram); with none, every file is copied as before.
+ */
+export function copyPluginTree(sourceDir: string, targetDir: string, app: AppUrl | null = appUrlSetting(), names: BoxNames = NO_NAMES): number {
   if (!existsSync(targetDir)) mkdirSync(targetDir, { recursive: true });
 
   let copied = 0;
@@ -37,9 +45,9 @@ export function copyPluginTree(sourceDir: string, targetDir: string): number {
     if (!shouldCopyPluginEntry(entry, isDirectory)) continue;
 
     if (isDirectory) {
-      copied += copyPluginTree(sourcePath, join(targetDir, entry));
+      copied += copyPluginTree(sourcePath, join(targetDir, entry), app, names);
     } else {
-      copyFileSync(sourcePath, join(targetDir, entry));
+      copyPlaced(sourcePath, join(targetDir, entry), app, names);
       copied++;
     }
   }

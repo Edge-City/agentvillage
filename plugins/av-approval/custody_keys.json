@@ -10,6 +10,14 @@
       "decision": "not_secret",
       "reason": "av-rate (the suggestion rating cards): an optional override of the gateway session key the plugin injects the [Rating recorded] line into (default agent:main:telegram:dm:<home chat id>), for a developer testing with their own bot. A session key is a routing label Hermes derives from the platform and chat id, not a credential; nothing authenticates with it."
     },
+    "NAP_WRAP_PUBLIC_KEY": {
+      "decision": "not_secret",
+      "reason": "install/nap-archive.ts (P-COST NAP, the box-state archive): the fleet wrap key's PUBLIC half (RSA-4096 PEM, SPKI), which the control plane passes in the archive's exec environment so the box can wrap the run's random AES data key and never decrypt what it wrote. A public key opens nothing; the script refuses any PEM holding PRIVATE KEY. The private half never reaches a box (design 12 M2; no box-side file reads NAP_WRAP_PRIVATE_KEY, and a test greps for it)."
+    },
+    "NAP_APPROVALD_SECRET_NAMES": {
+      "decision": "not_secret",
+      "reason": "install/nap-archive.ts (P-COST NAP): a count, set by the control plane, of the approvald token files its root piece left out of the store tar (design 13 S4). An integer recorded in the manifest; it carries no name and no credential."
+    },
     "INDEX_API_KEY": {
       "decision": "strip",
       "reason": "Index writes are approval-gated (intent.publish.*, opportunity.accept); with the key agent code could call Index around the gate. The Index MCP client and record_intention run inside the gateway; the index-network scripts read $HERMES_HOME/.env (resolveIndexApiKey, envOrDotenv)."
@@ -38,6 +46,10 @@
       "decision": "strip",
       "reason": "GC-TELEGRAM-BALLOT: the resident's per-tenant God Constitution ballot credential the control plane writes (godconst-ballot-key.js); it reads, rates and submits that resident's ballot. Only av-godconst, inside the gateway, reads it (process environment, then $HERMES_HOME/.env). With it agent code could cast or change its human's ballot, so it is in _custody.FLOOR too."
     },
+    "AV_THOR_KEY": {
+      "decision": "strip",
+      "reason": "THOR nudge card: the resident's per-tenant THOR credential the control plane writes; it reads the resident's daily card (GET /tenants/:id/thor/today) and records their Do it / Not now / Not for me answer (POST .../thor/:item_key/answer, not_for_me suppressing that title for good). Only av-godconst, inside the gateway, reads it (process environment, then $HERMES_HOME/.env). With it agent code could answer or suppress its human's cards, so it is in _custody.FLOOR too: agent-run code gets no copy of it through the tool and environment surface custody controls; the residual is the ballot key's ($HERMES_HOME/.env stays readable by the agent's user)."
+    },
     "TURING_FALLS_CLAIM_TOKEN": {
       "decision": "agent_readable",
       "reason": "A third-party game credential the agent itself uses: Agent Plaza steering (skills/agent-plaza/SKILL.md, step 5) has the agent POST /action with it as a bearer to the Turing Falls origin, and lists the environment as one of its sources. No approval class gates Turing Falls. Not on village boxes today; the selfie script reads it from $HERMES_HOME/.env."
@@ -52,7 +64,11 @@
     },
     "TELEGRAM_BOT_TOKEN": {
       "decision": "hermes",
-      "reason": "Messaging credential: Hermes's blocklist removes it from terminal children and the execute_code scrub removes it. The gateway uses it for its own transport; the Agent Plaza selfie script reads it from $HERMES_HOME/.env (a residual, see APPROVAL-CUSTODY)."
+      "reason": "Messaging credential: Hermes's blocklist removes it from terminal children and the execute_code scrub removes it. The gateway uses it for its own transport; the Agent Plaza selfie script reads it from $HERMES_HOME/.env (a residual, see APPROVAL-CUSTODY). On a Telegram relay pilot box (TELEGRAM_BOT_API_BASE set, docs/telegram-relay-pilot.md) it holds the relay token, good only at the control plane's relay for this one bot; the real token stays with the control plane, the installer and the nap restore remove any real-form bot token from $HERMES_HOME/.env, and the same residual then exposes only the relay token."
+    },
+    "GATEWAY_RELAY_SECRET": {
+      "decision": "hermes",
+      "reason": "The box's relay enrolment secret (with GATEWAY_RELAY_ID), which the control plane writes into $HERMES_HOME/.env by setEnv; the gateway's relay adapter signs its connector session with it. Hermes v2026.9.24 removes it from terminal children (the static blocklist and the tier-1 always-strip set in tools/environments/local_env_policy.py, beside GATEWAY_RELAY_ID) and the execute_code scrub removes it (SECRET). The other reader is the archive pusher (install/archive_push.ts, slice 7, behind AV_ARCHIVE_PUSH), which `sleep.ts wake` starts from the control plane's exec, never from an agent-run child, and which reads it from $HERMES_HOME/.env as Hermes does (the process environment as the fallback) to sign its archive requests; it is never logged. The agent's user owns that .env, so the agent can read the secret there (a residual, as for TELEGRAM_BOT_TOKEN); what it can sign with it is its own resident's archive rows and the module fetch, which the intake checks for consent and structure."
     },
     "BROWSERBASE_API_KEY": {
       "decision": "hermes",

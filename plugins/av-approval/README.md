@@ -55,6 +55,32 @@ must not clear the gateway's alarm. Codes are
 listed in `skills/approval/README.md`. `register` never raises; it registers
 the callback before it logs anything.
 
+### After a forced plugin pass (`AV_GATE_HARDEN=1`)
+
+With the gate hardening switch on (read once, at the first `register` of the
+process), the backstop also reads what Hermes holds:
+- that it is loaded, else `backstop-unloaded`;
+- that a shell hook running the shim, `fail_closed` with the installer's
+  timeout, is registered for every gated matcher, else
+  `hook-unregistered:<matcher>`;
+- on every gated call, that no pre-call callback or tool execution
+  middleware is there beside the start set, else `hook-added` or
+  `middleware-added`. The start set is what the patched runtime held when
+  the gateway's start registration ended, else what this process's first look
+  found.
+- on every gated call, that this copy of the plugin was registered by the
+  plugin manager the patched runtime held at its start, else
+  `other-manager`.
+
+It reads the first two at its first gated call after every `register` (a
+forced pass imports it again), at its once-a-minute recheck, and whenever its
+own entry in Hermes is replaced or gone. After a reload anything missing or
+added blocks every gated call for the life of the process, as a failed start
+check does; before one, it blocks while it lasts. On the plugin bus these codes
+travel as `other`. Off, none of this runs. The box image's Hermes patch
+(`box-image/patch_gate_harden.py`) is the first line: a plugin pass ends with
+exactly the pre-call callbacks held from the start.
+
 ## Receipts: a documented stub
 
 No receipt is posted and no request is made. One line is logged once per

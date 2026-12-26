@@ -30,8 +30,10 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-/** The agent's name when the resident has not given it one (workspace/AGENTS.md). */
-export const DEFAULT_NAME = "Edge";
+import { DEFAULT_AGENT_NAME, defaultAgentName } from "./box-community";
+
+/** The agent's name when the resident gave it none and the box was installed with no `--agent-name` (box-community.ts). */
+export const DEFAULT_NAME = DEFAULT_AGENT_NAME;
 export const PROFILE_FILE = "av-profile.json";
 /** A file larger than any profile the control plane accepts is not one. */
 const MAX_BYTES = 16 * 1024;
@@ -60,7 +62,7 @@ export const NICKNAME_LOOSE_MARK = /(?:^|[^\p{L}\p{M}\p{Nd}])\p{M}/u;
 export const NICKNAME_STACKED_MARKS = /\p{M}{4,}/u;
 export const NICKNAME_WORD_BREAK = /[ '\u2019-]+/u;
 export const NICKNAME_SCRIPTS = [/\p{Script=Latin}/u, /\p{Script=Cyrillic}/u, /\p{Script=Greek}/u] as const;
-export const RESERVED_NICKNAMES = ["system", "operator", "admin", "administrator", "edge city", "edge city team", "agent village", "agent village team"] as const;
+export const RESERVED_NICKNAMES = ["system", "operator", "admin", "administrator", "edge city", "edge city team", "agent village", "agent village team", "convene", "convene team"] as const;
 /** Cyrillic and Greek lower-case letters that read as a Latin one (after NFKC and lower case). */
 export const LOOKALIKES: Readonly<Record<string, string>> = {
   "\u0430": "a", "\u0432": "b", "\u0435": "e", "\u0451": "e", "\u0456": "i", "\u0457": "i", "\u0458": "j", "\u043A": "k", "\u043C": "m",
@@ -216,6 +218,22 @@ export function agentName(result: ReadResult, fallback = DEFAULT_NAME): string {
   return result.status === "ok" && result.profile.nickname ? result.profile.nickname : fallback;
 }
 
+/**
+ * The language a box's own fixed words (the welcome, the scheduled messages) are written in for this resident, when it
+ * is not English: "ja" when the primary subtag of their `preferences.language` is `ja` in any case (`ja`, `ja-JP`),
+ * else null: no file, a file or a tag the reader refuses, or any other language. The value is this module's own, never
+ * the file's text. Never throws and logs nothing (the caller that reads the name logs a bad file).
+ */
+export function fixedWordsLanguage(home: string): "ja" | null {
+  try {
+    const result = readProfile(home, () => {});
+    const tag = result.status === "ok" ? result.profile.preferences.language : undefined;
+    return tag?.split("-")[0]?.toLowerCase() === "ja" ? "ja" : null;
+  } catch {
+    return null;
+  }
+}
+
 const TONE_WORDS: Record<string, string> = { warm: "warm", direct: "direct", playful: "playful" };
 const BREVITY_WORDS: Record<string, string> = { short: "short replies", normal: "replies of normal length" };
 
@@ -258,11 +276,13 @@ function homeFrom(argv: string[]): string {
 
 if (import.meta.main) {
   try {
-    process.stdout.write(promptText(readProfile(homeFrom(process.argv.slice(2)))));
+    // The box's default name (`--agent-name` at install, box-community.ts), else Edge; the resident's nickname wins.
+    const home = homeFrom(process.argv.slice(2));
+    process.stdout.write(promptText(readProfile(home), defaultAgentName(home)));
   } catch {
     // Never a crash and never a stack trace with the file's text: the usual name.
     console.error("av_profile.ignored reason=error");
-    process.stdout.write(promptText({ status: "missing", profile: null, dropped: [] }));
+    process.stdout.write(promptText({ status: "missing", profile: null, dropped: [] }, defaultAgentName(homeFrom(process.argv.slice(2)))));
   }
   process.exit(0);
 }

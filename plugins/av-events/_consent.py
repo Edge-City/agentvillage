@@ -38,6 +38,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Optional, Union
 
+from . import _box_names
 from ._core import NO_REDIRECT_OPENER, env, env_flag_disabled, is_redirect, register_literal_secret
 
 logger = logging.getLogger("av-events")
@@ -91,28 +92,57 @@ CONSENT_KEYS = (
 _STRING_KEYS = ("brief_version", "accepted_at", "withdrawn_at", "popup_id", "withdrawal_pending_until")
 _DATE_KEYS = ("accepted_at", "withdrawn_at", "withdrawal_pending_until")
 
-PANEL = "the Research participation panel on the Agent Village landing page"
+def own_community(community: str) -> bool:
+    """A community of its own: a name other than the default's (install/box_place.ts ownCommunity)."""
+    return community != _box_names.DEFAULT_COMMUNITY_NAME
+
+
+def panel_for(community: str) -> str:
+    """Where consent is changed: the default community's landing page panel; for a community of its own, only its
+    app, since a page of that name is not known to exist there (OWN_COMMUNITY_UNAVAILABLE, own_description)."""
+    if own_community(community):
+        return f"the {community} app"
+    return f"the Research participation panel on the {community} landing page"
+
+
+#: The panel with today's name; `consent_sentence` names the box's (the community name the installer recorded).
+PANEL = panel_for(_box_names.DEFAULT_COMMUNITY_NAME)
 
 #: Said with every "not in the research": training never outlives research.
 NO_TRAINING = "and your data is not used for training"
 
-SENTENCE_NONE = (
-    "No research choice is on record for this agent. To take part or decline, use "
-    f"{PANEL}."
-)
+def _sentence_none(panel: str) -> str:
+    return f"No research choice is on record for this agent. To take part or decline, use {panel}."
+
+
+SENTENCE_NONE = _sentence_none(PANEL)
 SENTENCE_UNAVAILABLE = (
     "I could not check your research status right now. The Research participation panel "
     "on the landing page shows it."
 )
 
-TOOL_DESCRIPTION = (
-    "Check whether the person you work for is in the Agent Village research, and whether "
-    "their data may be used for training, from the research consent record. Call this "
-    "whenever they ask whether they are in the research or the training data, or about "
-    "their research consent; answer only from what it returns and never guess. Takes no "
-    "arguments: call it with an empty object. Read-only: consent is changed only on the "
-    "Research participation panel on the Agent Village landing page, never in chat."
-)
+
+def sentence_unavailable(community: str) -> str:
+    """The could-not-check sentence: today's, or for a community of its own where the choice is made."""
+    if own_community(community):
+        return f"I could not check your research status right now. The choice is made in the {community} app, never in chat."
+    return SENTENCE_UNAVAILABLE
+
+def tool_description(community: str) -> str:
+    """The tool's description; "the Agent Village research" names the research programme and stays."""
+    return (
+        "Check whether the person you work for is in the Agent Village research, and whether "
+        "their data may be used for training, from the research consent record. Call this "
+        "whenever they ask whether they are in the research or the training data, or about "
+        "their research consent; answer only from what it returns and never guess. Takes no "
+        "arguments: call it with an empty object. Read-only: consent is changed only "
+        + (f"in the {community} app" if own_community(community)
+           else f"on the Research participation panel on the {community} landing page")
+        + ", never in chat."
+    )
+
+
+TOOL_DESCRIPTION = tool_description(_box_names.DEFAULT_COMMUNITY_NAME)
 
 TOOL_SCHEMA: dict = {
     "name": TOOL_NAME,
@@ -213,22 +243,27 @@ def _day(value: Optional[str]) -> Optional[str]:
     return stamp.strftime("%Y-%m-%d") if stamp is not None else None
 
 
-def _deletion(pending: Optional[str]) -> str:
-    return f"Your data is deleted on {pending} unless you opt back in from {PANEL}."
+def _deletion(pending: Optional[str], panel: str = PANEL) -> str:
+    return f"Your data is deleted on {pending} unless you opt back in from {panel}."
 
 
-def consent_sentence(status: ConsentResult) -> str:
+def consent_sentence(status: ConsentResult, community: Optional[str] = None) -> str:
     """What the agent tells the person, for each shape the contract allows.
 
     Never "you are in the research" unless `research` is true. Dates are UTC
     days. A shape this function does not recognise is "could not check".
+    The panel is named on the community's landing page: `community`, else the
+    name the installer recorded for this box (`_box_names`), else Agent Village.
     """
+    name = community if community is not None else _box_names.community_name()
+    panel = panel_for(name)
+    unavailable = sentence_unavailable(name)
     if isinstance(status, ConsentUnavailable):
-        return SENTENCE_UNAVAILABLE
+        return unavailable
     if status is None:
-        return SENTENCE_NONE
+        return _sentence_none(panel)
     if not isinstance(status, dict):
-        return SENTENCE_UNAVAILABLE
+        return unavailable
 
     state = status.get("state")
     research = status.get("research") is True
@@ -252,11 +287,11 @@ def consent_sentence(status: ConsentResult) -> str:
             if status.get("training") is True
             else "You did not agree to your data being used for training."
         )
-        return f"{opted} {training} To change this, use {PANEL}."
+        return f"{opted} {training} To change this, use {panel}."
 
     if research:
         # `research` true outside `granted` contradicts the contract.
-        return SENTENCE_UNAVAILABLE
+        return unavailable
 
     if state == "declined":
         head = (
@@ -266,8 +301,8 @@ def consent_sentence(status: ConsentResult) -> str:
         )
         parts = [head]
         if pending:
-            parts.append(_deletion(pending))
-        parts.append(f"To take part, use {PANEL}.")
+            parts.append(_deletion(pending, panel))
+        parts.append(f"To take part, use {panel}.")
         return " ".join(parts)
 
     if state == "withdrawn":
@@ -280,6 +315,9 @@ def consent_sentence(status: ConsentResult) -> str:
                 f"Your opt-in at {accepted} came too close to your withdrawal at {withdrawn} to count, "
                 f"so you are not in the research, {NO_TRAINING}."
             )
+            if own_community(name):
+                # No panel to name for a community of its own: only where the choice is made.
+                return f"{head} {_deletion(pending, panel)}" if pending else f"{head} To opt back in, use {panel}."
             if pending:
                 return (
                     f"{head} Your data is deleted on {pending} unless you opt back in: "
@@ -292,14 +330,14 @@ def consent_sentence(status: ConsentResult) -> str:
             else f"You are not in the research: you withdrew, {NO_TRAINING}."
         )
         if pending:
-            return f"{head} {_deletion(pending)}"
+            return f"{head} {_deletion(pending, panel)}"
         # Null means no deletion request is open: it has run, or none was made.
         return (
             f"{head} No deletion of your research data is pending: it has already been carried "
-            f"out, or none was scheduled. To opt back in, use {PANEL}."
+            f"out, or none was scheduled. To opt back in, use {panel}."
         )
 
-    return SENTENCE_UNAVAILABLE
+    return unavailable
 
 
 # --------------------------------------------------------------------------
@@ -431,7 +469,10 @@ def consent_status_tool(args: Any = None, **_kwargs: Any) -> str:
             logger.warning("av-events: consent_status failed=%s", type(exc).__name__)
         except Exception:  # noqa: BLE001
             pass
-        return SENTENCE_UNAVAILABLE
+        try:
+            return sentence_unavailable(_box_names.community_name())
+        except Exception:  # noqa: BLE001
+            return SENTENCE_UNAVAILABLE
 
 
 def register_consent_tool(ctx: Any) -> bool:
@@ -444,18 +485,21 @@ def register_consent_tool(ctx: Any) -> bool:
     if not callable(register_tool):
         logger.info("av-events: consent_status skipped=no_register_tool")
         return False
+    # The description names the box's community (the name the installer recorded; else today's words).
+    description = tool_description(_box_names.community_name())
+    schema = {**TOOL_SCHEMA, "description": description}
     try:
         try:
             register_tool(
                 name=TOOL_NAME,
                 toolset=TOOLSET,
-                schema=TOOL_SCHEMA,
+                schema=schema,
                 handler=consent_status_tool,
-                description=TOOL_DESCRIPTION,
+                description=description,
             )
         except TypeError:
             # An older `register_tool` without `description`.
-            register_tool(name=TOOL_NAME, toolset=TOOLSET, schema=TOOL_SCHEMA, handler=consent_status_tool)
+            register_tool(name=TOOL_NAME, toolset=TOOLSET, schema=schema, handler=consent_status_tool)
     except Exception as exc:  # noqa: BLE001 - a tool must never cost the hooks
         logger.warning("av-events: consent_status register_failed=%s", type(exc).__name__)
         return False
@@ -470,6 +514,8 @@ __all__ = [
     "ConsentUnavailable",
     "SENTENCE_NONE",
     "SENTENCE_UNAVAILABLE",
+    "own_community",
+    "sentence_unavailable",
     "TOOLSET",
     "TOOL_NAME",
     "TOOL_SCHEMA",

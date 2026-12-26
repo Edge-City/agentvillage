@@ -9,7 +9,7 @@ import sys
 import time
 import types
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 fixture = sys.modules.get('village_bridge_test_fixture')
 if fixture is None:
@@ -21,6 +21,13 @@ bridge, mini = fixture.bridge, fixture.mini
 fk = sys.modules['village_bridge._forkicks']
 grant = sys.modules['village_bridge._forkicks_grant']
 ENSURE = bridge._ensure_forkicks_pass  # the real one (setUp patches it)
+
+
+def no_telegram():
+    """av-events loaded, its one read (`_core.telegram_offered`) saying this box offers no Telegram."""
+    core = types.ModuleType('hermes_plugins.av_events._core')
+    core.telegram_offered = lambda: False
+    return patch.dict(sys.modules, {'hermes_plugins.av_events._core': core})
 
 DRAFT = '550e8400-e29b-41d4-a716-446655440000'
 TASK = 'propose:' + 'a' * 32
@@ -48,7 +55,7 @@ class Daemon:
         self.start = Mock(side_effect=self._start)
         self.authorization = 'grant'
 
-    def _propose(self, cls, key, summary, payload):
+    def _propose(self, cls, key, summary, payload, irreversible=False):
         return answer(0, ok=True, task=TASK, decision='requested', state='executed' if self.state == 'started' else None,
                       payload_hash=hashlib.sha256(payload.encode()).hexdigest())
 
@@ -174,13 +181,27 @@ class ForKicksOnGrantTest(unittest.TestCase):
         self.assertEqual(response['instruction'], mini.ORDER_APPROVE_IN_BOT)
         self.assertFalse(self.marker().exists())
 
+    def test_no_telegram_the_agent_is_not_sent_to_the_bot(self):
+        with no_telegram():
+            response = self.ask()
+        self.assertEqual(response, {'error': 'approval_required', 'instruction': mini.NO_TELEGRAM_FORMS[mini.ORDER_PLACED_ON_APPROVAL]})
+        self.assertIn("I've sent your approval card; tap Approve and I'll place it.", response['instruction'])
+        self.assertNotIn('approvals bot', response['instruction']); self.assertNotIn('t.me', response['instruction'])
+        self.assertTrue(self.marker().exists())  # the same card and tracking: only the words change
+        self.marker().unlink()
+        with no_telegram(), patch.object(bridge, '_ensure_forkicks_pass', return_value=False):
+            self.assertEqual(self.ask()['instruction'], mini.NO_TELEGRAM_FORMS[mini.ORDER_APPROVE_IN_BOT])
+
     def test_operator_poller_switch_off_means_no_poller_and_the_older_instruction(self):
         ap = types.ModuleType('hermes_plugins.av_events._approval')
         ap.POLLER_ENV = 'AV_APPROVAL_POLLER'
         ap.configured = lambda: True
         ap.process_env = lambda name: os.environ.get(name, '').strip()
         ap.register_pass, ap.ensure_poller = Mock(), Mock(return_value=True)
-        with patch.dict(sys.modules, {'hermes_plugins.av_events._approval': ap}), patch.object(bridge, '_ensure_forkicks_pass', ENSURE):
+        # The tracked card below would start the real forkicks-fast-poll thread on this stub (no poller_alive): 2 s
+        # later it raised into whichever test was running (test_zzz_autonomy_runner_model_route's sys.modules churn).
+        with patch.dict(sys.modules, {'hermes_plugins.av_events._approval': ap}), patch.object(bridge, '_ensure_forkicks_pass', ENSURE), \
+                patch.object(bridge, '_ensure_forkicks_ticker'):
             for off in ('0', 'false', 'No', ' off '):
                 with self.subTest(off=off), patch.dict(os.environ, {'AV_APPROVAL_POLLER': off}):
                     self.assertFalse(bridge._ensure_forkicks_pass())
@@ -280,7 +301,9 @@ class ForKicksOnGrantTest(unittest.TestCase):
         self.ask(expires='2020-01-01T00:00:00+05:30', shape='flat', confirm=False)
         self.daemon.state = 'granted'
         self.run_pass()
-        self.daemon.wait.assert_called_once_with(TASK)  # ov#465 N1: read first (not spent: the expired line)
+        # ov#465 N1: read first (not spent: the expired line); approval L20892: read again inside the close's lock
+        # hold before `expired` is written. Same outcome: no start, no confirm, the expired line once.
+        self.assertEqual(self.daemon.wait.call_args_list, [call(TASK)] * 2)
         self.daemon.start.assert_not_called()
         self.assertEqual(self.confirms(), [])
         self.assertEqual(self.sent, [('42', "Your For Kicks order wasn't placed: the approval or the price quote expired.")])
@@ -416,7 +439,9 @@ class ForKicksOnGrantTest(unittest.TestCase):
         self.ask(expires='2020-01-01T00:00:00+05:30', confirm=False)
         self.daemon.state = 'granted'
         self.run_pass()
-        self.daemon.wait.assert_called_once_with(TASK)  # ov#465 N1: read first (not spent: the expired line)
+        # ov#465 N1: read first (not spent: the expired line); approval L20892: read again inside the close's lock
+        # hold before `expired` is written. Same outcome: no start, no confirm, the expired line once.
+        self.assertEqual(self.daemon.wait.call_args_list, [call(TASK)] * 2)
         self.daemon.start.assert_not_called()
         self.assertEqual(self.daemon.propose.call_count, 1)
         self.assertEqual(self.confirms(), [])
@@ -459,7 +484,8 @@ class ForKicksOnGrantTest(unittest.TestCase):
         for draft in drafts[3:]:
             os.unlink(self.home / 'forkicks-drafts' / (draft + '.await'))
         self.run_pass()
-        self.assertEqual(self.daemon.wait.call_count, 2)  # ov#465 N1: each awaiting marker's wait is read first
+        # ov#465 N1: each awaiting marker's wait is read first; approval L20892: and again inside the close's lock hold.
+        self.assertEqual(self.daemon.wait.call_count, 4)
         self.assertEqual(sorted(e['code'] for e in self.events), ['ttl', 'ttl', 'uncertain_ttl'])
         # Each unanswered card is told once; the lost-confirm one is not told (its order may exist).
         self.assertEqual(len(self.sent), 2)

@@ -113,6 +113,29 @@ sight, on change and daily, as `model.observed` (plus `model.offlist` when the l
 list does not hold it) on the plugin bus for av-events (`AV_MODEL_EVENTS`). It never blocks or rewrites a request.
 Log: `av-approval: model: <id> (<source>, <on-list|off-list|no-list>)`. `av_approval.model_observer: off` turns it off.
 
+AFTER A FORCED PLUGIN PASS (`AV_GATE_HARDEN=1`, read once, at the first
+`register` of the process, from the environment; kept on the logger, which
+outlives a module reload). A forced pass imports this plugin again, so the new
+copy's `register` runs the start check again; hardened, it also knows it is a
+reload, and at its first gated call it reads what Hermes actually holds: this
+plugin loaded (`backstop-unloaded` otherwise), and a shell hook running the
+shim, `fail_closed` and the installer's timeout, for every gated matcher
+(`hook-unregistered:<matcher>` otherwise). On every gated call it also
+compares Hermes's pre-call callbacks and tool execution middleware with the
+start set: what the patched runtime held when its start registration ended
+(box-image/patch_gate_harden.py), else what this process's first look found.
+Anything outside it is `hook-added` or `middleware-added`. A copy of this
+plugin registered by any plugin manager but the one the patched runtime held
+at its start is `other-manager`. After a reload
+anything missing or added blocks every gated call for the life of the
+process, as a failed start check does. A copy whose
+callback stays registered through a pass that did not import it again reads
+the same at its next gated call, when it sees its own entry in Hermes replaced
+or gone. The same read runs at the first gated call after the start and with
+the once-a-minute recheck, where a failure blocks while it lasts. On the
+plugin bus these codes travel as `other`. Off (unset, or anything but `1`),
+none of this runs.
+
 Python 3.11, standard library and PyYAML (Hermes ships it). Never raises out
 of `register`; the pre-call callback raises only to block a gated call.
 """
@@ -145,6 +168,8 @@ VERIFIED_LINE = "av-approval: gate verified at start"
 UNVERIFIED_START_FMT = ("av-approval: gate unverified at start ({codes}); every gated tool call is blocked "
                         "until the gateway restarts with the gate intact")
 UNVERIFIED_LATER_FMT = "av-approval: gate unverified ({codes}); gated tool calls are blocked while it lasts"
+UNVERIFIED_RELOAD_FMT = ("av-approval: gate unverified after a plugin reload ({codes}); every gated tool call is blocked "
+                         "until the gateway restarts with the gate intact")
 RECOVERED_LINE = "av-approval: gate verified again"
 UNREGISTERED_LINE = "av-approval: the backstop could not be registered (gated calls rely on the shell hook alone)"
 #: Logged when custody cannot run at all (`_custody` failed to import or raised); `_custody.UNCOVERED_FMT`.
@@ -199,7 +224,7 @@ GATED_MATCHERS: tuple[str, ...] = (
 #: sha256 of the vendored shim (skills/approval/scripts/hermes-hook-shim.sh), the bytes the installer
 #: writes to agent-hooks/. A test on each side holds this equal to the file and to what the installer
 #: records, so a shim change that forgets it fails CI.
-VENDORED_SHIM_SHA256 = "2e82fd5e53dbc9f34ca66dff13d6d7ec0cf395740db23ba0cd8f82558ac2b523"
+VENDORED_SHIM_SHA256 = "ac6d09a5b71c281bd6d01876a0afbbcd0e5a1eedb53f6afcbb6b11ed8a966b7b"
 #: The plugin-bus event (the host namespaces it `av-approval:`) and the code names it may carry.
 GATE_EVENT = "gate.unverified"
 GATE_CODE_NAMES: tuple[str, ...] = (
@@ -229,6 +254,13 @@ logger = logging.getLogger("av-approval")
 
 #: Kept on the logger, which outlives a module reload, so "once" means once per process.
 _LOGGED_ATTR = "_av_approval_logged"
+#: Also on the logger: AV_GATE_HARDEN as the first register() of the process read it, and that a register() ran.
+_HARDEN_ATTR = "_av_approval_harden"
+_REGISTERED_ATTR = "_av_approval_registered"
+#: Also on the logger: what this process's first look found of the start-set lists, when the runtime holds none.
+_START_HOOKS_ATTR = "_av_approval_start_hooks"
+#: This plugin's name in Hermes's plugin manager.
+PLUGIN_NAME = "av-approval"
 
 
 class GateUnverified(RuntimeError):
@@ -442,13 +474,77 @@ def _slow_codes(home: Path) -> tuple[list[str], list[str]]:
 
 _state_lock = threading.Lock()
 _state: dict[str, Any] = {"start": (), "codes": (), "slow": ([], []), "checked_at": None, "start_marker": None,
-                          "ctx": None}
+                          "ctx": None, "hardened": False, "reload": False, "registry_due": False, "registry": [],
+                          "seen": None}
+
+#: Stands for a runtime whose plugin manager could not be read.
+_UNREADABLE = object()
+
+
+def gate_harden() -> bool:
+    """AV_GATE_HARDEN as the first call in this process read it (`1` exactly is on); kept on the logger."""
+    value = getattr(logger, _HARDEN_ATTR, None)
+    if not isinstance(value, bool):
+        value = os.environ.get("AV_GATE_HARDEN") == "1"
+        setattr(logger, _HARDEN_ATTR, value)
+    return value
+
+
+def _shell_spec(callback: Any) -> Any:
+    """The spec a Hermes shell-hook callback closes over (event, command, matcher, timeout, fail_closed), else None."""
+    for cell in getattr(callback, "__closure__", None) or ():
+        try:
+            value = cell.cell_contents
+        except ValueError:
+            continue
+        if all(hasattr(value, field) for field in ("event", "command", "matcher", "timeout", "fail_closed")):
+            return value
+    return None
+
+
+def _runtime() -> Any:
+    """Hermes's plugin manager (raises when it cannot be read)."""
+    from hermes_cli.plugins import get_plugin_manager
+
+    return get_plugin_manager()
+
+
+def _runtime_entry() -> Any:
+    try:
+        return _runtime()._plugins.get(PLUGIN_NAME)
+    except Exception:  # noqa: BLE001
+        return _UNREADABLE
+
+
+def _registry_codes(home: Path) -> list[str]:
+    """What Hermes holds now: this plugin loaded, and the shim's shell hook, fail closed with the installer's
+    timeout, for every gated matcher."""
+    try:
+        manager = _runtime()
+        entry = manager._plugins.get(PLUGIN_NAME)
+        hooks = list(manager._hooks.get("pre_tool_call", []))
+    except Exception:  # noqa: BLE001 - a runtime that cannot be read verifies nothing
+        return ["check-error"]
+    codes: list[str] = []
+    if entry is None or getattr(entry, "error", None):
+        codes.append("backstop-unloaded")
+    shim = str(home / SHIM_RELPATH)
+    have: set[str] = set()
+    for callback in hooks:
+        spec = _shell_spec(callback)
+        if (spec is not None and spec.event == "pre_tool_call" and isinstance(spec.command, str)
+                and spec.command.strip() == shim and spec.fail_closed is True and not isinstance(spec.timeout, bool)
+                and spec.timeout == ENTRY_TIMEOUT_S and isinstance(spec.matcher, str)):
+            have.add(spec.matcher.strip())
+    codes.extend(f"hook-unregistered:{m}" for m in GATED_MATCHERS if m not in have)
+    return codes
 
 
 def code_names(codes: tuple[str, ...]) -> list[str]:
-    """The codes' names for the gate event: the part before any `:`, one of GATE_CODE_NAMES, else `other`; sorted."""
+    """The codes' names for the gate event: the part before any `:`, one of GATE_CODE_NAMES, else `other`; sorted,
+    each once (the bus refuses a repeated name)."""
     names = {c.split(":", 1)[0] if isinstance(c, str) else "other" for c in codes}
-    return sorted(n if n in GATE_CODE_NAMES else "other" for n in names)
+    return sorted({n if n in GATE_CODE_NAMES else "other" for n in names})
 
 
 def _emit_gate(phase: str, codes: tuple[str, ...]) -> None:
@@ -497,21 +593,89 @@ def current_codes(now: Optional[float] = None) -> tuple[str, ...]:
         if _state["start"]:
             return _state["start"]
         checked = _state["checked_at"]
-        if checked is None or now - checked >= RECHECK_S:
+        due = checked is None or now - checked >= RECHECK_S
+        if due:
             _state["slow"], _state["checked_at"] = _slow_check(), now
         before = _state["codes"]
         codes = _join(_state["slow"], _shim_check())
-        _state["codes"] = codes
-        if codes and codes != before:
-            _log_once("later:" + ",".join(codes), UNVERIFIED_LATER_FMT.format(codes=", ".join(codes)))
-            event = ("recheck", codes)
-        elif before and not codes:
-            _log_once("recovered:" + ",".join(before), RECOVERED_LINE)
-            event = ("recovered", ())
+        if _state["hardened"]:
+            registry = [*_registry_step(due), *_added_codes(), *_manager_codes()]
+            codes = tuple(dict.fromkeys([*codes, *registry]))
+            if registry and _state["reload"]:
+                # After a reload, what Hermes holds is missing: sticky, as a failed start check.
+                _state["start"] = _state["codes"] = codes
+                _log_once("reload:" + ",".join(codes), UNVERIFIED_RELOAD_FMT.format(codes=", ".join(codes)))
+                event = ("recheck", codes)
+        if not _state["start"]:
+            _state["codes"] = codes
+            if codes and codes != before:
+                _log_once("later:" + ",".join(codes), UNVERIFIED_LATER_FMT.format(codes=", ".join(codes)))
+                event = ("recheck", codes)
+            elif before and not codes:
+                _log_once("recovered:" + ",".join(before), RECOVERED_LINE)
+                event = ("recovered", ())
         result = codes
     if event is not None:
         _emit_gate(*event)
     return result
+
+
+def _registry_step(due: bool) -> list[str]:
+    """Hardened, under the state lock: the registry codes in force for this call. Read again when due (the first
+    gated call after a register, the once-a-minute recheck) or when this plugin's entry in Hermes is no longer the
+    one last seen, which only a plugin pass does: that is a reload too."""
+    entry = _runtime_entry()
+    seen = _state["seen"]
+    if seen is not None and entry is not seen:
+        _state["reload"] = True
+    if _state["registry_due"] or due or entry is not seen:
+        _state["registry"] = _registry_codes(hermes_home())
+        _state["registry_due"] = False
+        _state["seen"] = entry
+    return list(_state["registry"])
+
+
+#: What the backstop holds to the start set: (the runtime's map, its key, the code while something else is there).
+_START_SET_LISTS: tuple[tuple[str, str, str], ...] = (("_hooks", "pre_tool_call", "hook-added"),
+                                                     ("_middleware", "tool_execution", "middleware-added"))
+
+
+def _added_codes() -> list[str]:
+    """Hardened, on every gated call: a code while Hermes holds a pre-call callback or a tool execution middleware
+    outside the start set. The start set is what the patched runtime held when its start registration ended, else (a
+    runtime that holds none) what this process's first look found, kept on the logger."""
+    try:
+        manager = _runtime()
+        now = {key: list(getattr(manager, attr, {}).get(key, None) or ()) for attr, key, _code in _START_SET_LISTS}
+        start = getattr(manager, "_av_gate_start_sets", None)
+    except Exception:  # noqa: BLE001 - a runtime that cannot be read verifies nothing
+        return ["check-error"]
+    if not isinstance(start, dict):
+        start = getattr(logger, _START_HOOKS_ATTR, None)
+        if not isinstance(start, dict):
+            start = {key: tuple(callbacks) for key, callbacks in now.items()}
+            setattr(logger, _START_HOOKS_ATTR, start)
+    codes = []
+    for _attr, key, code in _START_SET_LISTS:
+        held = tuple(start.get(key) or ())
+        if any(not any(callback is h for h in held) for callback in now[key]):
+            codes.append(code)
+    return codes
+
+
+def _manager_codes() -> list[str]:
+    """Hardened, on every gated call: a code when the patched runtime names the plugin manager it held at its start
+    and this copy of the plugin was registered by another one, which would mean a manager the runtime does not hold
+    is delivering this call. A runtime that names none has nothing to compare."""
+    try:
+        from hermes_cli import plugins as runtime
+
+        held = getattr(runtime, "_AV_GATE_ONE", None)
+    except Exception:  # noqa: BLE001 - a runtime that cannot be read verifies nothing
+        return ["check-error"]
+    if held is None:
+        return []
+    return [] if getattr(_state.get("ctx"), "_manager", None) is held else ["other-manager"]
 
 
 def _pre_tool_call(tool_name: Any = None, **_kwargs: Any) -> None:
@@ -559,6 +723,13 @@ def register(ctx: Any) -> None:
     """Hermes plugin entrypoint: the gate's backstop, then credential custody, the plugin inventory and the
     model observer (all three whatever the gate's switch)."""
     try:
+        try:
+            _state["hardened"] = gate_harden()
+            _state["reload"] = _state["hardened"] and getattr(logger, _REGISTERED_ATTR, False) is True
+            _state["registry_due"] = _state["hardened"]
+            setattr(logger, _REGISTERED_ATTR, True)
+        except Exception:  # noqa: BLE001
+            pass
         _register_backstop(ctx)
     finally:
         apply_custody()

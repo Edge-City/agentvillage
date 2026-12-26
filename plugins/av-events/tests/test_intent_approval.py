@@ -698,6 +698,7 @@ def test_a_stated_capture_under_a_manual_policy_waits_for_the_resident(tctx, ser
     out = call(tctx, {"text": STATED, "source": "message"})
     iid = out["intention_id"]
     assert out["published"] is False and out["publish_refused"] == "approval_pending"
+    assert out["message"].splitlines()[-1] == "Open approvals chat: https://t.me/AgentVillageApprovalsBot"
     assert index.requests == []
     serve.grant(f"{STATED_CLASS}:{iid}")
     poll(mods)
@@ -896,6 +897,7 @@ def test_confirm_checks_the_resident_answer_and_publishes_once(tctx, serve, inde
     # (4) a manual class with no grant: confirm refuses, starts nothing.
     assert out["success"] is False and out["error"] == "awaiting_resident"
     assert "cannot confirm it for them" in out["message"] and index.requests == []
+    assert out["message"].splitlines()[-1] == "Open approvals chat: https://t.me/AgentVillageApprovalsBot"
     assert "start" not in serve.verbs()
     serve.grant(f"{INFERRED}:{iid}")
     out = call(tctx, {"action": "confirm", "intention_id": iid}, tool_call_id="c3")
@@ -919,9 +921,12 @@ def test_confirm_refusals(tctx, serve, index, mods, monkeypatch):
 
 
 def test_update_of_a_pending_intention_is_refused_and_withdraw_ends_it(tctx, serve, index, mods):
-    iid = call(tctx, {"text": TEXT, "source": "ambient"})["intention_id"]
+    captured = call(tctx, {"text": TEXT, "source": "ambient"})
+    assert captured["message"].splitlines()[-1] == "Open approvals chat: https://t.me/AgentVillageApprovalsBot"
+    iid = captured["intention_id"]
     out = call(tctx, {"action": "update", "intention_id": iid, "text": TEXT + "!"}, tool_call_id="c2")
     assert out["error"] == "approval_pending"
+    assert out["message"].splitlines()[-1] == "Open approvals chat: https://t.me/AgentVillageApprovalsBot"
     assert json.loads(entry(mods, iid)["approval"]["payload"]) == {"text": TEXT}
     out = call(tctx, {"action": "withdraw", "intention_id": iid}, tool_call_id="c3")
     assert out["success"] is True and out["published"] is False
@@ -2027,3 +2032,63 @@ def test_dream1_a_2xx_without_an_intent_id_on_the_approval_path_is_ambiguous(tct
     e = entry(mods, iid)
     assert e["approval"]["state"] == "ambiguous" and e["approval"]["code"] == mods.ri.AMBIGUOUS == "timeout"
     assert e.get("published") is not True and len(index.creates()) == 1
+
+
+# --------------------------------------------------------------------------
+# A box that offers no Telegram: the replies without the approvals chat line, nothing added
+# --------------------------------------------------------------------------
+
+CHAT_LINE = "\nOpen approvals chat: https://t.me/AgentVillageApprovalsBot"
+ASKED = ("The resident has been asked in their approval channel whether to publish it, and it is published once they "
+         "approve. A yes you read in chat is not an approval. Do not publish it another way.")
+PENDING = ("Not updated: the resident has been asked to approve this intention as it was worded, and that question is "
+           "still open. Withdraw it and capture the new wording instead; nothing was changed.")
+AWAITING = ("Not published: the resident has not approved this intention in their approval channel yet. You cannot "
+            "confirm it for them, and a yes you read in chat is not an approval. Do not publish it another way.")
+STATED_ASKED = ("The resident's approval policy asks them before a stated intention is published, and they have been "
+                "asked in their approval channel; it is published once they approve. Do not retry it.")
+
+
+def _the_four_replies(tctx, serve):
+    captured = call(tctx, {"text": TEXT, "source": "ambient"})
+    iid = captured["intention_id"]
+    update = call(tctx, {"action": "update", "intention_id": iid, "text": TEXT + "!"}, tool_call_id="c2")
+    confirm = call(tctx, {"action": "confirm", "intention_id": iid}, tool_call_id="c3")
+    serve.autonomy[STATED_CLASS] = "manual"
+    stated = call(tctx, {"text": STATED, "source": "message"}, tool_call_id="c4")
+    return iid, captured, update, confirm, stated
+
+
+def test_todays_box_gets_todays_approval_replies_byte_for_byte(tctx, serve, index, mods):
+    iid, captured, update, confirm, stated = _the_four_replies(tctx, serve)
+    assert captured["message"] == f"Held as an ambient intention (intention_id {iid}). {ASKED}{CHAT_LINE}"
+    assert update["error"] == "approval_pending" and update["message"] == PENDING + CHAT_LINE
+    assert confirm["error"] == "awaiting_resident" and confirm["message"] == AWAITING + CHAT_LINE
+    assert stated["publish_refused"] == "approval_pending" and stated["message"] == (
+        f"Recorded locally (intention_id {stated['intention_id']}, code approval_pending). {STATED_ASKED}{CHAT_LINE}")
+
+
+def test_no_telegram_leaves_the_chat_line_out_of_the_approval_replies(tctx, serve, index, mods, monkeypatch):
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    iid, captured, update, confirm, stated = _the_four_replies(tctx, serve)
+    assert captured["message"] == f"Held as an ambient intention (intention_id {iid}). {ASKED}"
+    assert update["error"] == "approval_pending" and update["message"] == PENDING
+    assert confirm["error"] == "awaiting_resident" and confirm["message"] == AWAITING
+    assert stated["publish_refused"] == "approval_pending" and stated["message"] == (
+        f"Recorded locally (intention_id {stated['intention_id']}, code approval_pending). {STATED_ASKED}")
+    # The constants other code matches keep today's words.
+    assert mods.ri.REFUSALS["approval_pending"] == PENDING + CHAT_LINE
+    assert mods.ri.REFUSALS["awaiting_resident"] == AWAITING + CHAT_LINE
+
+
+def test_a_failed_telegram_read_keeps_the_chat_line(tctx, serve, index, mods, monkeypatch):
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    core = sys.modules[mods.ri.__name__.rsplit(".", 1)[0] + "._core"]
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(core, "telegram_offered", boom)
+    iid, captured, update, confirm, stated = _the_four_replies(tctx, serve)
+    assert captured["message"].endswith(CHAT_LINE) and update["message"] == PENDING + CHAT_LINE
+    assert confirm["message"] == AWAITING + CHAT_LINE and stated["message"].endswith(STATED_ASKED + CHAT_LINE)

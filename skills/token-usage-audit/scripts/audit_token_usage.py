@@ -862,7 +862,27 @@ def run_audit(
     }
 
 
-def alert_prompt(result: dict[str, Any], driver: dict[str, Any]) -> str:
+def platform_words(text: str, root: Path) -> str:
+    """`text`, this script's own words, with the platform's name on the box at `root`: av-events' reader of the box's
+    names (`plugins/av-events/_box_names.py`), the box's own copy, else the repository's (tests). Unchanged when neither
+    is there or it cannot be read."""
+    import importlib.util
+
+    try:
+        here = Path(os.path.abspath(__file__))
+        for base in (root, *here.parents[3:4]):
+            path = base / "plugins" / "av-events" / "_box_names.py"
+            if path.is_file():
+                spec = importlib.util.spec_from_file_location("agentvillage_av_events_box_names", path)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module.platform_words(text, str(root))
+    except Exception:  # noqa: BLE001 - the words as shipped
+        pass
+    return text
+
+
+def alert_prompt(result: dict[str, Any], driver: dict[str, Any], root: Path) -> str:
     safe_payload = {
         "schema": result["schema"],
         "wakeAgent": True,
@@ -879,7 +899,7 @@ def alert_prompt(result: dict[str, Any], driver: dict[str, Any]) -> str:
     }
     return "\n".join(
         [
-            "# AgentVillage Token Usage Audit",
+            platform_words("# AgentVillage Token Usage Audit", root),
             "",
             "A deterministic local audit found an actionable token usage driver.",
             "Use only these sanitized facts. Do not mention raw session ids, private hosts, prompts, transcripts, or secrets.",
@@ -942,7 +962,7 @@ def main() -> int:
     if args.json_only:
         print(json.dumps({**result, "wakeAgent": wake, "driver": driver}, sort_keys=True, separators=(",", ":")))
     elif wake and driver:
-        print(alert_prompt(result, driver))
+        print(alert_prompt(result, driver, root))
     else:
         print(json.dumps({"wakeAgent": False}, sort_keys=True, separators=(",", ":")))
     return 0

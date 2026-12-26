@@ -92,7 +92,7 @@ class CardAtPrepareTest(unittest.TestCase):
             return out
 
         def spy(name, real):
-            return lambda *a: log.append((name, a[1] if name == 'propose' else a[0], time.perf_counter())) or real(*a)
+            return lambda *a, **k: log.append((name, a[1] if name == 'propose' else a[0], time.perf_counter())) or real(*a, **k)
 
         self.daemon.propose.side_effect = spy('propose', self.daemon._propose)
         self.daemon.wait.side_effect = spy('wait', self.daemon._wait)
@@ -196,7 +196,7 @@ class CardAtPrepareTest(unittest.TestCase):
             with self.subTest(decision=decision):
                 for path in self.home.joinpath('forkicks-drafts').glob('*'):
                     path.unlink()
-                self.daemon.propose = Mock(side_effect=lambda cls, key, summary, payload, decision=decision: answer(
+                self.daemon.propose = Mock(side_effect=lambda cls, key, summary, payload, irreversible=False, decision=decision: answer(
                     0, ok=True, task=TASK, decision=decision, payload_hash=hashlib.sha256(payload.encode()).hexdigest()))
                 response = self.prepare()
                 self.assertEqual(response['data'], self.prepared)
@@ -208,16 +208,43 @@ class CardAtPrepareTest(unittest.TestCase):
                 self.daemon.start.assert_not_called()
                 self.assert_nothing_placed()
 
+    def test_no_telegram_the_prepare_answer_does_not_send_the_owner_to_the_bot(self):
+        core = types.ModuleType('hermes_plugins.av_events._core')
+        core.telegram_offered = lambda: False
+        with patch.dict(sys.modules, {'hermes_plugins.av_events._core': core}):
+            response = self.prepare()
+            self.assertEqual(response['data'], self.prepared)
+            self.assertEqual((response['approval'], response['instruction']),
+                             ('requested', mini.NO_TELEGRAM_FORMS[mini.ORDER_PLACED_ON_APPROVAL]))
+            # The propose went out but its read failed (the card IS out): the same shorter words.
+            for path in self.home.joinpath('forkicks-drafts').glob('*'):
+                path.unlink()
+            self.daemon = on_grant.Daemon()
+            for mock in self.modules.values():
+                mock.configure_mock(side_effect=None, return_value=self.daemon)
+            self.daemon.wait.side_effect = RuntimeError('timeout')
+            response = self.prepare()
+            self.assertEqual((response['approval'], response['instruction']),
+                             ('requested', mini.NO_TELEGRAM_FORMS[mini.ORDER_PLACED_ON_APPROVAL]))
+            # And with the pass unavailable, the older instruction's shorter form.
+            for path in self.home.joinpath('forkicks-drafts').glob('*'):
+                path.unlink()
+            with patch.object(fixture.bridge, '_ensure_forkicks_pass', return_value=False):
+                response = self.prepare()
+            self.assertEqual((response['approval'], response['instruction']),
+                             ('requested', mini.NO_TELEGRAM_FORMS[mini.ORDER_APPROVE_IN_BOT]))
+        self.assert_nothing_placed()
+
     # ---- the card could not be raised: the preview, and an honest instruction --------------------
 
     def test_every_refusal_at_prepare_returns_the_preview_and_says_nothing_was_ordered(self):
         def refuse_with(**doc):
-            return lambda cls, key, summary, payload: answer(0, **{'ok': True, 'task': TASK, 'decision': 'requested',
+            return lambda cls, key, summary, payload, irreversible=False: answer(0, **{'ok': True, 'task': TASK, 'decision': 'requested',
                                                                     'payload_hash': hashlib.sha256(payload.encode()).hexdigest(), **doc})
         cases = {
             'approval_modules unavailable': ('approval_unavailable', lambda: self.modules[fk].configure_mock(side_effect=ValueError('approval_unavailable'))),
             'propose raises': ('approval_unavailable', lambda: setattr(self.daemon.propose, 'side_effect', RuntimeError('timeout'))),
-            'propose not ok': ('approval_refused', lambda: setattr(self.daemon.propose, 'side_effect', lambda *a: answer(1, ok=False, error={'code': 'x'}))),
+            'propose not ok': ('approval_refused', lambda: setattr(self.daemon.propose, 'side_effect', lambda *a, **k: answer(1, ok=False, error={'code': 'x'}))),
             'hash mismatch': ('approval_refused', lambda: setattr(self.daemon.propose, 'side_effect', refuse_with(payload_hash='0' * 64))),
             'bad task id': ('approval_refused', lambda: setattr(self.daemon.propose, 'side_effect', refuse_with(task='propose:../x'))),
         }

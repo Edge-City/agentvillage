@@ -27,6 +27,7 @@ PLUGIN_DIR = Path(__file__).resolve().parents[1]
 MODULE_NAME = "hermes_plugins.av_events"
 
 AV_ENV_VARS = (
+    "AV_COMMUNITY_FEATURES_OFF",
     "AV_EVENTS_ENABLED",
     "AV_EVENTS_URL",
     "AV_EVENTS_TOKEN",
@@ -76,8 +77,7 @@ AV_ENV_VARS = (
     "AV_EVENTS_NEGOTIATOR_LLM_SCOPE",
     "AV_MORALMOD_OWN_KEY",
     "MORALMOD_LLM_API_KEY",
-    # PRAYER P3: the `pray` tool.
-    "AV_PRAY",
+    # The control plane's origin, read by the cp tools (ask_village, ask_odin, search_village, query_village).
     "CONTROL_PLANE_URL",
     # ASK-VILLAGE: the `ask_village` tool.
     "AV_ASK_VILLAGE",
@@ -94,6 +94,8 @@ AV_ENV_VARS = (
     "AV_TEAM_TENANT",
     # MINIAPP-PICKUP: the installed-apps stamp and check.
     "AV_MINIAPP_REFRESH",
+    # HOT-RASOOL-2: the mixed-provider reasoning heal.
+    "AV_HEAL_REASONING_HISTORY",
 )
 
 
@@ -270,6 +272,13 @@ class Helpers:
 # --------------------------------------------------------------------------
 # Fixtures
 # --------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def telegram_box(monkeypatch):
+    """Every test starts on a box as every box is today, with Telegram (a placeholder bot token in the process
+    environment, which `_core.telegram_offered` reads before any `.env`): approval replies keep their chat line."""
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "placeholder-token")
 
 
 @pytest.fixture()

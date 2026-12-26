@@ -1,5 +1,7 @@
 """Telegram tool-progress lines name the tool, never the command (RC28); Hermes's
-turn-hold and aux-fallback compaction notices stay out of the chat (rc42).
+turn-hold and aux-fallback compaction notices stay out of the chat (rc42); its
+model-fallback notice reads in plain words (HOT-RASOOL); a reply line that is only an
+ask_odin frame tag is dropped.
 
 Hermes v2026.9.24 composes each "new"/"all" progress line in
 ``gateway/run_turn_runner.py`` (``_progress_build_message``, 292-300) from
@@ -90,7 +92,18 @@ plugin extends them once, at ``register()``:
   281-297); the 67 core commands fill the 60-slot menu first, so the installer
   names ``village`` in ``platforms.telegram.extra.command_menu.priority``
   (install/av_display.ts ``configureVillageMenu``). Residents may run it:
-  ``village`` is in install/config.ts ``RESIDENT_SLASH_COMMANDS``.
+  ``village`` is in install/config.ts ``RESIDENT_SLASH_COMMANDS``. The reply
+  leaves words out for a box that lacks a feature: no Intents, Ask the
+  village or Calendar line when the community's features are off (av-events
+  ``_pray.box_credential``, the one Python read of the EdgeOS key and of
+  ``AV_COMMUNITY_FEATURES_OFF``), and no approval bot or its Telegram link when
+  the box has no Telegram (no ``TELEGRAM_BOT_TOKEN``, read only by av-events
+  ``_core.telegram_offered``). A box with both, or any failure to read either,
+  gets ``VILLAGE_TEXT`` as it is. On a box of a community of its own whose install left shared skills out (av-events
+  ``_box_names.skills_left_out``) the reply leaves out Rolodex, Gold Stars and Decisions as well when they are not
+  there, and one line is added: the Context page. A community of its own with no app address (``AV_APP_URL`` unset at
+  install) is given no line that links to Edge City's app. A resident whose language is Japanese (av-events
+  ``_language.fixed_words_language``) gets the same lines in Japanese.
 
 * The first-contact note points at ``/village``, not ``/help`` (rc44). On the
   box's very first message ever (no session yet), Hermes adds a system note to
@@ -105,26 +118,67 @@ plugin extends them once, at ``register()``:
   ``FIRST_CONTACT_REWRITES`` replaced; any other text, a list it cannot find,
   or any error leaves the notes as Hermes wrote them.
 
+* The first message ever in a private chat gets its welcome before the model is asked.
+  That note asks for an introduction in the agent's own words and an offer to build a
+  profile; workspace/AGENTS.md asks for the welcome script's text and nothing else; and
+  both of the gates' scripts were tool calls the member had to approve. So the same wrap,
+  on a box whose agent has the gates and only when Hermes has just added its note, runs
+  the two scripts itself (``bun``, in ``$HERMES_HOME``, with the environment Hermes gives
+  its own children), sends the welcome through the adapter the reply will use, and puts
+  one note in place of Hermes's: the gates are done, this is the agent's name, this is
+  the welcome they were sent, answer their message. The welcome script claims the welcome
+  before it prints it, so one that the control plane already sent is not sent again. A
+  send that fails hands the agent the text to begin its reply with; a script that fails
+  leaves the gates to the agent, with a note that no longer contradicts them.
+
+* The model-fallback notice reads plainly (HOT-RASOOL, 28 Oct). When the primary model fails and Hermes
+  switches provider, it posts "⚠️ Model fallback: <model> via <provider> unavailable (<reason>); using
+  <model> via <provider>." (agent/chat_completion_helpers.py:2103-2107) to the chat as a diagnostic status.
+  A resident cannot act on model ids or an error class, and a resident left on the backup model with a
+  poisoned history needs to know /new is the way out. ``display.suppress_warning_notifications`` would hide
+  it, with the failures above, so instead this plugin wraps ``StatusOutputMixin._emit_status``
+  (agent/status_output.py:99), the one method both delivery paths use (``_emit_pending_fallback_notice``
+  :193-207, ``_flush_status_buffer`` :209-229): a str message that starts with ``FALLBACK_NOTICE_PREFIX``
+  becomes ``FALLBACK_TEXT`` (or ``FALLBACK_TEXT_JA``; same str subclass, so it stays a DiagnosticText); every
+  other message, and any error in that check, goes through as given. The box log keeps the model, provider and reason.
+
+* Hermes's own fixed words follow the resident's language. Hermes v2026.9.24 has its slash commands' answers and a few
+  gateway lines in several languages (``locales/*.yaml``, ``agent/i18n.py``), chosen by ``display.language``, which no
+  box sets. ``apply_language`` wraps ``agent.i18n._config_language``: "ja" for a resident whose language is Japanese,
+  Hermes's own answer for everyone else. Lines Hermes has in no catalogue stay English.
+
+* A reply line that is only an ask_odin frame tag is dropped (lead L28908). ``ask_odin`` frames ODIN's answer
+  in ``<odin_answer>`` ... ``</odin_answer>`` and tells the agent to copy what is between them; some models
+  copied the tags into the chat too. The one hook this plugin registers, ``transform_llm_output``
+  (agent/turn_finalizer.py ``apply_llm_output_transform``: the first string a hook returns wins), drops
+  each line that is exactly ``<odin_answer>`` or ``</odin_answer>`` after trimming whitespace
+  (``ODIN_TAG_LINES``) and returns None for every other reply, so the text goes out as written.
+
 ``web_search`` and ``web_extract`` keep their preview (the query or URL is the
 useful part). Verbose mode, which a resident can pick with ``/verbose``, still
 shows the full arguments (on Telegram as Hermes's JSON line rather than a code
-block). Only the three tables and those three methods are touched, and one command
-registered; tool execution and compaction are not. A Hermes without either
+block). Only the three tables, those four methods and that one function are touched, one command and one
+hook registered; tool execution and compaction are not. A Hermes without either
 verb table, or with a table of an unexpected type, or without
 ``_PREVIEW_BUILDERS`` (the verbs are still added; only the stop line keeps the
 raw name), or without
 ``TurnRunner._progress_terminal_blocks``,
 ``GatewayTurnMixin._hmwa_hygiene_notify`` or
-``GatewayTurnMixin._hmwa_first_contact_notes``, or a context without
-``register_command``, has that part left alone with one log line, and a missing
+``GatewayTurnMixin._hmwa_first_contact_notes`` or
+``StatusOutputMixin._emit_status``, or a context without
+``register_command`` or ``register_hook``, has that part left alone with one log line, and a missing
 module never raises. Idempotent.
 """
 
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import inspect
 import logging
+import sys
+import types
+from pathlib import Path
 from typing import Any, Dict, FrozenSet
 
 logger = logging.getLogger(__name__)
@@ -314,25 +368,202 @@ def apply_hygiene_notices(run_turn_module: Any) -> bool:
 
 #: The command, as residents type it (Telegram menu name too: lowercase letters only).
 VILLAGE_COMMAND = "village"
-#: Its line in Telegram's command menu and in /help.
-VILLAGE_DESCRIPTION = "What Agent Village can do"
-#: The reply. Fixed text: no LLM call, no network. Names as the app nav and the skills use them.
-VILLAGE_TEXT = "\n".join((
-    "Agent Village, from here:",
-    "\u2022 Intents: tell me what you want to do or who you want to meet; I find matches and introduce you.",
-    "\u2022 Rolodex: ask me who someone is, or mark someone as met.",
-    "\u2022 Ask the village: ask what people in the group have said about a topic.",
-    "\u2022 Calendar: what's on, and your RSVPs.",
-    "\u2022 Decisions: vote on the village's questions when a vote is open.",
-    "\u2022 Gold Stars: thank someone (you approve each one first).",
-    "\u2022 Approvals: I check with you in the approval bot before I act for you.",
-    "More in the web app: https://agents.edgecity.live",
-))
+#: The community's name when the installer recorded none (av-events `_box_names.DEFAULT_COMMUNITY_NAME`).
+DEFAULT_COMMUNITY_NAME = "Agent Village"
+
+
+_BOX_NAMES: Any = None
+
+
+def _box_names_reader() -> Any:
+    """av-events' box-names reader (`plugins/av-events/_box_names.py`, beside this plugin's directory), the one Python
+    reader of the names the installer recorded; None when it cannot be loaded. Loaded by path, once."""
+    global _BOX_NAMES
+    if _BOX_NAMES is None:
+        try:
+            path = Path(__file__).resolve().parent.parent / "av-events" / "_box_names.py"
+            spec = importlib.util.spec_from_file_location("av_display_box_names", path)
+            module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+            spec.loader.exec_module(module)  # type: ignore[union-attr]
+            _BOX_NAMES = module
+        except Exception:  # noqa: BLE001 - no reader: today's words
+            _BOX_NAMES = False
+    return _BOX_NAMES or None
+
+
+def community_name() -> str:
+    """The community's name for this box: the one the installer recorded (`--community-name`), else "Agent Village".
+    Read per call; never raises."""
+    reader = _box_names_reader()
+    try:
+        return reader.community_name() if reader is not None else DEFAULT_COMMUNITY_NAME
+    except Exception:  # noqa: BLE001
+        return DEFAULT_COMMUNITY_NAME
+
+
+def village_description(community: str, japanese: bool = False) -> str:
+    """The command's line in Telegram's command menu and in /help. NOT YET READ BY A FLUENT READER in Japanese."""
+    return f"{community}でできること" if japanese else f"What {community} can do"
+
+
+#: Its line in Telegram's command menu and in /help (today's words; `register_village_command` names the box's).
+VILLAGE_DESCRIPTION = village_description(DEFAULT_COMMUNITY_NAME)
+#: The approvals bot's chat (APPROVALS-CHAT-LINK, jmill 26 Oct): the one shared bot every resident pairs, the prod
+#: relay's Telegram getMe username. The same link as village-bridge's `_mini_apps.APPROVALS_CHAT_URL`.
+APPROVALS_CHAT_URL = "https://t.me/AgentVillageApprovalsBot"
+
+
+def village_text(
+    community: str, features_off: bool = False, telegram: bool = True, japanese: bool = False,
+    left_out: FrozenSet[str] = frozenset(), votes: bool = True,
+) -> str:
+    """The reply. Fixed text: no LLM call, no network. Names as the app nav and the skills use them. A box whose
+    community features are off has no Intents, Ask the village or Calendar line; a box with no Telegram has the
+    Approvals line without the approval bot and its link. `left_out`: the shared skills the install left out for a
+    community of its own (skills_left_out): no line for one of them; without EdgeOS (`edgeos`), no Decisions line unless
+    the box can vote (`votes`), and the Context page's line, the one line ever added. A community of its own is never
+    given a line that links to Edge City's app. With `japanese`, the same lines in Japanese (_VILLAGE_LINES_JA)."""
+    lines = []
+    without_edgeos = "edgeos" in left_out
+    for line in _VILLAGE_LINES:
+        if line in _FEATURES_OFF_LINES and features_off:
+            continue
+        if _SKILL_OF_LINE.get(line) in left_out or (line == _DECISIONS_LINE and without_edgeos and not votes):
+            continue
+        if line == _APPROVALS_LINE and without_edgeos:
+            lines.append(_CONTEXT_LINE)
+        lines.append(_APPROVALS_LINE_NO_TELEGRAM if line == _APPROVALS_LINE and not telegram else line)
+    if community != DEFAULT_COMMUNITY_NAME:
+        # No app address of its own (`AV_APP_URL` unset at install): no link to Edge City's app.
+        lines = [line for line in lines if EDGE_CITY_APP_HOST not in line]
+    if japanese:
+        return "\n".join([f"{community}でできること:", *(_VILLAGE_LINES_JA[line] for line in lines)])
+    return "\n".join([f"{community}, from here:", *lines])
+
+
+#: Edge City's app. In two parts, so that the installer's address render (install/app_url.ts) never rewrites it.
+EDGE_CITY_APP_HOST = ".".join(("agents", "edgecity.live"))
+_INTENTS_LINE = "\u2022 Intents: tell me what you want to do or who you want to meet; I find matches and introduce you."
+_ASK_THE_VILLAGE_LINE = "\u2022 Ask the village: ask what people in the group have said about a topic."
+_CALENDAR_LINE = "\u2022 Calendar: what's on, and your RSVPs."
+#: The lines a box whose community features are off leaves out: each answers "Not available in this community." there.
+_FEATURES_OFF_LINES = frozenset({_INTENTS_LINE, _ASK_THE_VILLAGE_LINE, _CALENDAR_LINE})
+_APPROVALS_LINE = (
+    "\u2022 Approvals: I check with you in the approval bot before I act for you. Open approvals chat: " + APPROVALS_CHAT_URL
+)
+#: The Approvals line on a box with no Telegram: today's line with "in the approval bot" and the link left out.
+_APPROVALS_LINE_NO_TELEGRAM = "\u2022 Approvals: I check with you before I act for you."
+_ROLODEX_LINE = "\u2022 Rolodex: ask me who someone is, or mark someone as met."
+_DECISIONS_LINE = "\u2022 Decisions: vote on the village's questions when a vote is open."
+_GOLD_STARS_LINE = "\u2022 Gold Stars: thank someone (you approve each one first)."
+#: The one line a box is given and not only left without: what its resident has when there is no village directory, group
+#: or calendar. Its words are pending approval.
+_CONTEXT_LINE = "\u2022 Context: see and change what I know about you: https://agents.edgecity.live/context"
+#: The lines that are the front of one shared skill.
+_SKILL_OF_LINE = {_ROLODEX_LINE: "rolodex", _GOLD_STARS_LINE: "gold-stars"}
+_WEB_APP_LINE = "More in the web app: https://agents.edgecity.live"
+_VILLAGE_LINES = (
+    _INTENTS_LINE, _ROLODEX_LINE, _ASK_THE_VILLAGE_LINE, _CALENDAR_LINE, _DECISIONS_LINE, _GOLD_STARS_LINE, _APPROVALS_LINE,
+    _WEB_APP_LINE,
+)
+#: Every line above for a resident whose language is Japanese, in the web app's own words for the same things (an intent
+#: is 希望, an approval 許可). NOT YET READ BY A FLUENT READER.
+_VILLAGE_LINES_JA = {
+    _INTENTS_LINE: "\u2022 希望: やりたいことや会いたい人を教えてください。合う人を探して、ご紹介します。",
+    _ROLODEX_LINE: "\u2022 Rolodex: 誰かについて私に聞いたり、会った人を記録したりできます。",
+    _ASK_THE_VILLAGE_LINE: "\u2022 コミュニティに聞く: ある話題について、グループの人たちが話したことを聞けます。",
+    _CALENDAR_LINE: "\u2022 カレンダー: イベントの予定と、あなたの参加予定がわかります。",
+    _DECISIONS_LINE: "\u2022 投票: 投票を受け付けているときに、コミュニティの質問に投票できます。",
+    _GOLD_STARS_LINE: "\u2022 ゴールドスター: 誰かに感謝を伝えられます（送る前に、毎回あなたの許可をいただきます）。",
+    _APPROVALS_LINE: (
+        "\u2022 許可: あなたの代わりに何かをする前に、許可用ボットで確認します。許可用ボットのチャットを開く: " + APPROVALS_CHAT_URL
+    ),
+    _APPROVALS_LINE_NO_TELEGRAM: "\u2022 許可: あなたの代わりに何かをする前に、あなたに確認します。",
+    _CONTEXT_LINE: "\u2022 コンテキスト: 私があなたについて知っていることを、見たり変えたりできます: https://agents.edgecity.live/context",
+    _WEB_APP_LINE: "くわしくはWebアプリで: https://agents.edgecity.live",
+}
+#: The reply with today's words (`village_command` names the box's community and leaves out what it lacks).
+VILLAGE_TEXT = village_text(DEFAULT_COMMUNITY_NAME)
+
+#: av-events' modules are loaded by path under this package name, av-events' own `__init__.py` never run: `_pray`
+#: imports its siblings relatively, so it cannot be loaded alone as `_box_names.py` is.
+_AV_EVENTS_PACKAGE = "av_display_av_events"
+_AV_EVENTS: Dict[str, Any] = {}
+
+
+def _av_events_module(name: str) -> Any:
+    """av-events' module `name` (`plugins/av-events/<name>.py`, beside this plugin's directory); None when it cannot be
+    loaded. Loaded once."""
+    if name not in _AV_EVENTS:
+        try:
+            if _AV_EVENTS_PACKAGE not in sys.modules:
+                package = types.ModuleType(_AV_EVENTS_PACKAGE)
+                package.__path__ = [str(Path(__file__).resolve().parent.parent / "av-events")]  # type: ignore[attr-defined]
+                package.__package__ = _AV_EVENTS_PACKAGE
+                sys.modules[_AV_EVENTS_PACKAGE] = package
+            _AV_EVENTS[name] = importlib.import_module(f"{_AV_EVENTS_PACKAGE}.{name}")
+        except Exception:  # noqa: BLE001 - no module: today's words
+            _AV_EVENTS[name] = None
+    return _AV_EVENTS[name]
+
+
+def community_features_off() -> bool:
+    """Whether this box's community has no EdgeOS features, read only through av-events' `_pray.box_credential`
+    (no EdgeOS key and `AV_COMMUNITY_FEATURES_OFF` exactly "1"; a key always wins). Any failure: False. Never raises."""
+    pray = _av_events_module("_pray")
+    try:
+        return pray is not None and pray.box_credential()[1] == pray.COMMUNITY_UNAVAILABLE_CODE
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def telegram_offered() -> bool:
+    """Whether this box has Telegram: av-events' one read, `_core.telegram_offered` (a non-empty `TELEGRAM_BOT_TOKEN`
+    in the process environment, else `$HERMES_HOME/.env`). Any failure: True. Never raises."""
+    core = _av_events_module("_core")
+    try:
+        return core is None or core.telegram_offered() is not False
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def skills_left_out() -> FrozenSet[str]:
+    """The shared skills the last install left out, for a community of its own only: av-events' one read,
+    `_box_names.skills_left_out`. Any failure: none. Never raises."""
+    reader = _box_names_reader()
+    try:
+        return frozenset() if reader is None or community_name() == DEFAULT_COMMUNITY_NAME else reader.skills_left_out()
+    except Exception:  # noqa: BLE001
+        return frozenset()
+
+
+def votes_offered() -> bool:
+    """Whether this box can take a vote: one of the two switches the control plane writes for it, `AV_VILLAGE_VOTE`
+    (av-events `_share_vote`) or `AV_GODCONST_BALLOT` (av-godconst). Any failure: True. Never raises."""
+    core = _av_events_module("_core")
+    try:
+        return core is None or any(core.env_flag_on(name) for name in ("AV_VILLAGE_VOTE", "AV_GODCONST_BALLOT"))
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def in_japanese() -> bool:
+    """Whether the resident's language is Japanese: av-events' one read, `_language.fixed_words_language`
+    (`av-profile.json`), at each use. Any failure: False. Never raises."""
+    language = _av_events_module("_language")
+    try:
+        return language is not None and language.fixed_words_language() == language.JAPANESE
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def village_command(raw_args: str = "") -> str:
-    """The ``/village`` handler: the same fixed text whatever follows the command."""
-    return VILLAGE_TEXT
+    """The ``/village`` handler: the same fixed text whatever follows the command, naming the box's community, leaving
+    out what the box does not have, in the resident's language."""
+    return village_text(
+        community_name(), features_off=community_features_off(), telegram=telegram_offered(), japanese=in_japanese(),
+        left_out=skills_left_out(), votes=votes_offered(),
+    )
 
 
 def register_village_command(ctx: Any) -> bool:
@@ -341,31 +572,38 @@ def register_village_command(ctx: Any) -> bool:
     if not callable(register_command):
         logger.info("av-display: no register_command on the plugin context; /%s not registered", VILLAGE_COMMAND)
         return False
-    register_command(VILLAGE_COMMAND, village_command, description=VILLAGE_DESCRIPTION)
+    register_command(VILLAGE_COMMAND, village_command, description=village_description(community_name(), japanese=in_japanese()))
     logger.info("av-display: registered /%s", VILLAGE_COMMAND)
     return True
 
 
-#: Exact phrases of Hermes v2026.9.24's first-contact notes, and what each becomes.
-FIRST_CONTACT_REWRITES: Dict[str, str] = {
-    # gateway/run_turn.py:1420, the plain intro note.
-    "mention that /help shows available commands": "mention that /village shows what Agent Village can do",
-    # agent/onboarding.py:131, the profile-build directive (onboarding.profile_build: ask, the default).
-    "(mention /help shows commands)": "(mention /village shows what Agent Village can do)",
-}
+def first_contact_rewrites(community: str) -> Dict[str, str]:
+    """Exact phrases of Hermes v2026.9.24's first-contact notes, and what each becomes."""
+    return {
+        # gateway/run_turn.py:1420, the plain intro note.
+        "mention that /help shows available commands": f"mention that /village shows what {community} can do",
+        # agent/onboarding.py:131, the profile-build directive (onboarding.profile_build: ask, the default).
+        "(mention /help shows commands)": f"(mention /village shows what {community} can do)",
+    }
+
+
+#: The rewrites with today's words (`point_at_village` names the box's community).
+FIRST_CONTACT_REWRITES: Dict[str, str] = first_contact_rewrites(DEFAULT_COMMUNITY_NAME)
 
 
 def point_at_village(note: Any) -> Any:
-    """``note`` with each phrase of ``FIRST_CONTACT_REWRITES`` replaced; anything else as given."""
+    """``note`` with each phrase of the first-contact rewrites replaced, naming the box's community; anything else as
+    given."""
     if not isinstance(note, str):
         return note
-    for phrase, replacement in FIRST_CONTACT_REWRITES.items():
+    for phrase, replacement in first_contact_rewrites(community_name()).items():
         note = note.replace(phrase, replacement)
     return note
 
 
 def apply_first_contact_notes(run_turn_module: Any) -> bool:
-    """Wrap ``GatewayTurnMixin._hmwa_first_contact_notes`` so its notes name /village. Fail-open."""
+    """Wrap ``GatewayTurnMixin._hmwa_first_contact_notes``: its notes name /village, and in a private chat the welcome is
+    sent there and then, and the note says so. Fail-open."""
     mixin = getattr(run_turn_module, "GatewayTurnMixin", None)
     original = getattr(mixin, "_hmwa_first_contact_notes", None) if mixin is not None else None
     if not callable(original):
@@ -387,6 +625,10 @@ def apply_first_contact_notes(run_turn_module: Any) -> bool:
             try:
                 for i in range(before, len(notes)):
                     notes[i] = point_at_village(notes[i])
+                source = kwargs.get("source", args[0] if args else None)
+                from . import _first_message
+
+                await _first_message.own_first_message(self, source, notes, before)
             except Exception:  # noqa: BLE001 - fail open: Hermes's notes as written
                 logger.debug("av-display: first-contact note left as is", exc_info=True)
         return result
@@ -394,21 +636,151 @@ def apply_first_contact_notes(run_turn_module: Any) -> bool:
     setattr(_hmwa_first_contact_notes, _WRAPPED_MARK, True)
     _hmwa_first_contact_notes.__wrapped__ = original  # type: ignore[attr-defined]
     mixin._hmwa_first_contact_notes = _hmwa_first_contact_notes
-    logger.info("av-display: gateway.run_turn GatewayTurnMixin._hmwa_first_contact_notes wrapped (first-contact note names /village)")
+    logger.info("av-display: gateway.run_turn GatewayTurnMixin._hmwa_first_contact_notes wrapped (first-contact note names /village; the welcome is sent first)")
+    return True
+
+
+# ── HOT-RASOOL (28 Oct): the model-fallback notice, in words a resident can act on ──────────────────
+
+#: How Hermes v2026.9.24 opens its provider-switch notice (agent/chat_completion_helpers.py:2103-2107):
+#: "⚠️ Model fallback: <model> via <provider> unavailable (<reason>); using <model> via <provider>.", sometimes
+#: followed by " Primary retry eligible in ~<n> s; recovery is not guaranteed."
+FALLBACK_NOTICE_PREFIX = "\u26a0\ufe0f Model fallback:"
+#: What the resident reads instead. Model and provider names and the error reason stay in the box log
+#: (``_log_fallback_activated``); the resident gets what happened and the one thing they can do.
+FALLBACK_TEXT = (
+    "\u26a0\ufe0f My usual model couldn't answer just now, so I switched to a backup model. "
+    "If my replies seem off, send /new to start a fresh chat."
+)
+#: The same for a resident whose language is Japanese. NOT YET READ BY A FLUENT READER.
+FALLBACK_TEXT_JA = (
+    "\u26a0\ufe0f いつものモデルがいま応答できなかったため、予備のモデルに切り替えました。"
+    "返事がいつもと違うと感じたら、/new と送ると、新しいチャットを始められます。"
+)
+
+
+def resident_status(message: Any) -> Any:
+    """``FALLBACK_TEXT`` (in the resident's language) for Hermes's model-fallback notice, keeping its str subclass;
+    anything else as given."""
+    if not isinstance(message, str) or not message.startswith(FALLBACK_NOTICE_PREFIX):
+        return message
+    text = FALLBACK_TEXT_JA if in_japanese() else FALLBACK_TEXT
+    try:
+        return type(message)(text)
+    except Exception:  # noqa: BLE001 - a str subclass that will not take one argument: plain text
+        return text
+
+
+def apply_fallback_notice(status_output_module: Any) -> bool:
+    """Wrap ``StatusOutputMixin._emit_status`` so the model-fallback notice reads plainly. Fail-open."""
+    mixin = getattr(status_output_module, "StatusOutputMixin", None)
+    original = getattr(mixin, "_emit_status", None) if mixin is not None else None
+    if not callable(original):
+        logger.info("av-display: agent.status_output has no StatusOutputMixin._emit_status; left as is")
+        return False
+    if getattr(original, _WRAPPED_MARK, False):
+        return True
+    if inspect.iscoroutinefunction(original):
+        logger.info("av-display: StatusOutputMixin._emit_status is a coroutine function; left as is")
+        return False
+
+    # Both ways the notice reaches the chat go through this one method: _emit_pending_fallback_notice after a
+    # successful fallback (via _emit_diagnostic_status, status_output.py:193-207) and _flush_status_buffer's
+    # replay on terminal failure (:209-229). Only the message is ever changed, and only for that notice.
+    def _emit_status(self: Any, message: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            message = resident_status(message)
+        except Exception:  # noqa: BLE001 - fail open: Hermes's text
+            pass
+        return original(self, message, *args, **kwargs)
+
+    setattr(_emit_status, _WRAPPED_MARK, True)
+    _emit_status.__wrapped__ = original  # type: ignore[attr-defined]
+    mixin._emit_status = _emit_status
+    logger.info("av-display: agent.status_output StatusOutputMixin._emit_status wrapped (model-fallback notice reads plainly)")
+    return True
+
+
+# ── ODIN tag leak (lead L28908): a reply line that is only an ask_odin frame tag never reaches the chat ─────
+
+#: plugins/av-events/_ask_odin.py OPEN_TAG and CLOSE_TAG. Only a line that is exactly one of them (whitespace
+#: trimmed) is dropped; a tag inside a line of text is left alone.
+ODIN_TAG_LINES: FrozenSet[str] = frozenset({"<odin_answer>", "</odin_answer>"})
+
+
+def drop_odin_tag_lines(text: Any) -> Any:
+    """``text`` without its lines that are exactly an ODIN frame tag; None when there is none to drop (or
+    nothing else would be left), so Hermes keeps the reply as written."""
+    if not isinstance(text, str) or "odin_answer>" not in text:
+        return None
+    lines = text.splitlines(keepends=True)
+    kept = [line for line in lines if line.strip() not in ODIN_TAG_LINES]
+    if len(kept) == len(lines):
+        return None
+    out = "".join(kept)
+    return out if out.strip() else None
+
+
+def transform_llm_output(response_text: Any = None, **_kwargs: Any) -> Any:
+    """Hermes ``transform_llm_output`` hook: the reply without ODIN frame-tag lines, else None. Fail-open."""
+    try:
+        return drop_odin_tag_lines(response_text)
+    except Exception:  # noqa: BLE001 - fail open: the reply as written
+        return None
+
+
+def register_odin_tag_hook(ctx: Any) -> bool:
+    """Register ``transform_llm_output``. False when the context cannot register hooks."""
+    register_hook = getattr(ctx, "register_hook", None)
+    if not callable(register_hook):
+        logger.info("av-display: no register_hook on the plugin context; ODIN tag lines not filtered")
+        return False
+    register_hook("transform_llm_output", transform_llm_output)
+    return True
+
+
+# ── Hermes's own words (a slash command's answer, "waiting for the agent to finish") in the resident's language ────
+
+
+def apply_language(i18n_module: Any) -> bool:
+    """Wrap ``agent.i18n._config_language``: Japanese for a resident whose language is Japanese. Hermes keeps its fixed
+    words in ``locales/<lang>.yaml``, Japanese among them, and picks one from ``display.language`` of its config, which
+    it reads once; this answers from the resident's own setting at each use, so a change holds from the next message.
+    ``HERMES_LANGUAGE``, when set, still wins (``get_language`` reads it first). Anyone else: as before. Fail-open."""
+    original = getattr(i18n_module, "_config_language", None)
+    if not callable(original) or "ja" not in getattr(i18n_module, "SUPPORTED_LANGUAGES", ()):
+        logger.info("av-display: agent.i18n has no _config_language with Japanese; left as is")
+        return False
+    if getattr(original, _WRAPPED_MARK, False):
+        return True
+
+    def _config_language(*args: Any, **kwargs: Any) -> Any:
+        return "ja" if in_japanese() else original(*args, **kwargs)
+
+    setattr(_config_language, _WRAPPED_MARK, True)
+    _config_language.__wrapped__ = original  # type: ignore[attr-defined]
+    i18n_module._config_language = _config_language
+    logger.info("av-display: agent.i18n _config_language wrapped (Hermes's own words follow the resident's language)")
     return True
 
 
 def register(ctx: Any) -> None:
-    """Hermes plugin entrypoint. No tools, no hooks: three display tables, three methods and /village, once."""
+    """Hermes plugin entrypoint. No tools: three display tables, four methods, one function, /village and one output hook."""
     try:
         register_village_command(ctx)
     except Exception:  # noqa: BLE001 - a command must never stop the gateway
         logger.warning("av-display: could not register /%s", VILLAGE_COMMAND, exc_info=True)
+    try:
+        register_odin_tag_hook(ctx)
+    except Exception:  # noqa: BLE001 - a hook must never stop the gateway
+        logger.warning("av-display: could not register transform_llm_output", exc_info=True)
     for name, patch in (
         ("agent.display", apply),
         ("gateway.run_turn_runner", apply_terminal_blocks),
         ("gateway.run_turn", apply_hygiene_notices),
         ("gateway.run_turn", apply_first_contact_notes),
+        ("agent.status_output", apply_fallback_notice),
+        ("agent.i18n", apply_language),
     ):
         try:
             module = importlib.import_module(name)

@@ -1,0 +1,28 @@
+{
+  "about": "Raw $HERMES_HOME/.env files and the AV_COMMUNITY_TIMEZONE each leaves in the environment (environ; null: unset) when Hermes v2026.9.24 loads it (hermes_cli/env_loader.py _sanitize_env_file_if_needed then _load_dotenv_with_fallback, override on; python-dotenv 1.2), the process environment being env. community.test.ts runs communityTimeZoneRaw on each; plugins/av-godconst/tests/test_community_zone.py re-derives environ with python-dotenv, or with a Hermes checkout when HERMES_AGENT_REF names one.",
+  "cases": [
+    {"case": "plain", "dotenv": "AV_COMMUNITY_TIMEZONE=America/Los_Angeles\n", "env": {}, "environ": "America/Los_Angeles"},
+    {"case": "inline comment (review S1)", "dotenv": "AV_COMMUNITY_TIMEZONE=America/Los_Angeles # community\n", "env": {}, "environ": "America/Los_Angeles"},
+    {"case": "an earlier line interpolated (review S1)", "dotenv": "REVIEW_ZONE=America/Los_Angeles\nAV_COMMUNITY_TIMEZONE=${REVIEW_ZONE}\n", "env": {}, "environ": "America/Los_Angeles"},
+    {"case": "a default for an unset variable", "dotenv": "AV_COMMUNITY_TIMEZONE=${MISSING_ZONE:-Europe/London}\n", "env": {}, "environ": "Europe/London"},
+    {"case": "the process environment interpolated", "dotenv": "AV_COMMUNITY_TIMEZONE=${OUTER_ZONE}\n", "env": {"OUTER_ZONE": "America/New_York"}, "environ": "America/New_York"},
+    {"case": "a file line beats the environment in interpolation", "dotenv": "OUTER_ZONE=Europe/Paris\nAV_COMMUNITY_TIMEZONE=${OUTER_ZONE}\n", "env": {"OUTER_ZONE": "America/New_York"}, "environ": "Europe/Paris"},
+    {"case": "an empty variable takes no default", "dotenv": "EMPTY_ZONE=\nAV_COMMUNITY_TIMEZONE=${EMPTY_ZONE:-Europe/London}\n", "env": {}, "environ": ""},
+    {"case": "double quotes then a comment", "dotenv": "AV_COMMUNITY_TIMEZONE=\"America/Los_Angeles\" # c\n", "env": {}, "environ": "America/Los_Angeles"},
+    {"case": "single quotes are interpolated too", "dotenv": "REVIEW_ZONE=America/Denver\nAV_COMMUNITY_TIMEZONE='${REVIEW_ZONE}'\n", "env": {}, "environ": "America/Denver"},
+    {"case": "export, indent and spaces round =", "dotenv": "   export AV_COMMUNITY_TIMEZONE =  America/Chicago   \n", "env": {}, "environ": "America/Chicago"},
+    {"case": "a # with no space before it is part of the value", "dotenv": "AV_COMMUNITY_TIMEZONE=America/Los_Angeles#x\n", "env": {}, "environ": "America/Los_Angeles#x"},
+    {"case": "the last line wins", "dotenv": "AV_COMMUNITY_TIMEZONE=Europe/London\nAV_COMMUNITY_TIMEZONE=America/Los_Angeles\n", "env": {}, "environ": "America/Los_Angeles"},
+    {"case": "a key with no = leaves the environment", "dotenv": "AV_COMMUNITY_TIMEZONE\n", "env": {"AV_COMMUNITY_TIMEZONE": "Europe/London"}, "environ": "Europe/London"},
+    {"case": "a commented-out line leaves the environment", "dotenv": "# AV_COMMUNITY_TIMEZONE=Europe/Paris\n", "env": {"AV_COMMUNITY_TIMEZONE": "Europe/London"}, "environ": "Europe/London"},
+    {"case": "no line and no environment", "dotenv": "OTHER=1\n", "env": {}, "environ": null},
+    {"case": "inside an earlier multi-line quoted value", "dotenv": "PEM=\"line one\nAV_COMMUNITY_TIMEZONE=Europe/Paris\n\"\n", "env": {}, "environ": null},
+    {"case": "after an unterminated quote", "dotenv": "BROKEN=\"never closed\nAV_COMMUNITY_TIMEZONE=Europe/Paris\n", "env": {}, "environ": "Europe/Paris"},
+    {"case": "CRLF line ends", "dotenv": "OTHER=1\r\nAV_COMMUNITY_TIMEZONE=America/Los_Angeles\r\n", "env": {}, "environ": "America/Los_Angeles"},
+    {"case": "a UTF-8 byte-order mark", "dotenv": "﻿AV_COMMUNITY_TIMEZONE=America/Los_Angeles\n", "env": {}, "environ": "America/Los_Angeles"},
+    {"case": "a self-reference reads the environment", "dotenv": "AV_COMMUNITY_TIMEZONE=${AV_COMMUNITY_TIMEZONE}\n", "env": {"AV_COMMUNITY_TIMEZONE": "Europe/London"}, "environ": "Europe/London"},
+    {"case": "an empty value", "dotenv": "AV_COMMUNITY_TIMEZONE=\n", "env": {"AV_COMMUNITY_TIMEZONE": "Europe/London"}, "environ": ""},
+    {"case": "an escaped quote inside double quotes", "dotenv": "AV_COMMUNITY_TIMEZONE=\"America/Los_Angeles\\\"\"\n", "env": {}, "environ": "America/Los_Angeles\""},
+    {"case": "a single-quoted key", "dotenv": "'AV_COMMUNITY_TIMEZONE'=Asia/Tokyo\n", "env": {}, "environ": "Asia/Tokyo"}
+  ]
+}

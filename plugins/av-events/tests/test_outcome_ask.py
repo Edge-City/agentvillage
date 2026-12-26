@@ -1771,3 +1771,15 @@ def test_why_the_writer_stays_off_the_plugin_from_before_refuses_a_version_2_sta
     new = module(plugin)
     new.reset_memory()
     assert roll.arm(new) == "armed"
+
+
+def test_the_stage_date_is_the_community_day(plugin, tenant, monkeypatch):
+    """The trigger writes the stage's date in the community zone (AV_COMMUNITY_TIMEZONE); unset, the India day."""
+    module = sys.modules[f"{plugin.__name__}._outcome_ask"]
+    at = datetime(2026, 12, 2, 3, 0, tzinfo=timezone.utc).timestamp()  # 2 Dec in India, 1 Dec in Los Angeles
+    monkeypatch.delenv("AV_COMMUNITY_TIMEZONE", raising=False)
+    assert module.valid_stage(tenant.stage_body(at=at, date="2026-12-02")) is not None
+    assert module.valid_stage(tenant.stage_body(at=at, date="2026-12-01")) is None
+    monkeypatch.setenv("AV_COMMUNITY_TIMEZONE", "America/Los_Angeles")
+    assert module.valid_stage(tenant.stage_body(at=at, date="2026-12-01")) is not None
+    assert module.valid_stage(tenant.stage_body(at=at, date="2026-12-02")) is None

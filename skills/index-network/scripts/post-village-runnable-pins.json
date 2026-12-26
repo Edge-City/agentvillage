@@ -1,0 +1,94 @@
+{
+  "files": {
+    "skills/index-network/scripts/post-village-policy.ts": "70d66738545b2fdd70592e9285f28b9e1332e4c1a3f233bd5b68355497d5d68d",
+    "skills/index-network/scripts/job-holds.ts": "bcf846504ca1eb6e1f1fca9a6e8027e736b8ea422d76e358b851d9bcd37f6803",
+    "skills/index-network/scripts/proactive.ts": "51c1c31c7e0efaf2badb7b44558bb2b03eef5b8c2af8301c80fc418cfa296c63",
+    "skills/index-network/scripts/post-village-runnable.ts": "748ab0c6b36ec4c115af78bfbb4bb51a0acef066df00cec8797a2b1170996f74",
+    "skills/index-network/scripts/send-daily-brief.ts": "fd151874e1b5be56286c94f5ecbcdaaf04d52d3dbc0331144afedc525d98d0d9",
+    "skills/index-network/scripts/drop-opportunity.ts": "1d697d3571ad36279c1c4dc9e9b3570b953689cffc217f679d0fc1129caf274d",
+    "skills/index-network/scripts/pending-alert.ts": "e4ff9c8effe0d5dc816953afcbbe048fff5ab9334bd5adacb94a0e113829e51b",
+    "skills/index-network/scripts/summarize-negotiations.ts": "52850bcea09240155eb5f2aaf66b654de06a56ca8300ebb1bfb6946429d13dd9"
+  },
+  "jobs": {
+    "Edge — digest prepare": {
+      "script": "agentvillage_proactive_prefetch.sh",
+      "scriptSha256": "92289c315ddc9ff3173dcfd9e1a89b2452c2afec3d4b66e846143faf709892c7",
+      "promptSha256": "e9e364d168215a3b4139d5e8c0534af65b0bdc940821d63afd443fd67be29cdf",
+      "ownCommunityPromptSha256": "e9e364d168215a3b4139d5e8c0534af65b0bdc940821d63afd443fd67be29cdf",
+      "noTelegramPromptSha256": "e9e364d168215a3b4139d5e8c0534af65b0bdc940821d63afd443fd67be29cdf",
+      "ownCommunityNoTelegramPromptSha256": "e9e364d168215a3b4139d5e8c0534af65b0bdc940821d63afd443fd67be29cdf",
+      "noAgent": true,
+      "failureDeliver": "local"
+    },
+    "Edge — daily digest": {
+      "script": "agentvillage_proactive_brief.sh",
+      "scriptSha256": "92289c315ddc9ff3173dcfd9e1a89b2452c2afec3d4b66e846143faf709892c7",
+      "promptSha256": "83bc10ee2f6585146476345ed4de5aabe801651d21a3e105e1a00e49dc33de50",
+      "ownCommunityPromptSha256": "a60d8cd8153d3acc497d332900cf136146cd72690d8e6fd8b4bcdbf1ba8a6d9c",
+      "noTelegramPromptSha256": "07062506fc7d589d04be059956a7b05f265bb9f229d1218abad0d4acb09318b1",
+      "ownCommunityNoTelegramPromptSha256": "c7231843007fa22104647e195f163eecb2ad451f223c040199561a32f8502382",
+      "noAgent": false,
+      "failureDeliver": "local"
+    },
+    "Edge — negotiation summary": {
+      "script": "agentvillage_proactive_negotiation.sh",
+      "scriptSha256": "92289c315ddc9ff3173dcfd9e1a89b2452c2afec3d4b66e846143faf709892c7",
+      "promptSha256": "eb9e1dd630ee0ec61d2fd7e5c040fe10c2977256da37f0838aaf32b9b2cd74fd",
+      "ownCommunityPromptSha256": "e7f8bcd0fc461087fd1d94fb0517d44355c24d0cfca7cec1039b7be0fd7d6324",
+      "noTelegramPromptSha256": "79c2ac3552ef5286f5683889a8a373428bebc2fdc2dacc73b0e51490b8575630",
+      "ownCommunityNoTelegramPromptSha256": "e214d640ce1d5cde762d08e3d1866748e3505a0e526a64687ed497f4b20c5b34",
+      "noAgent": false,
+      "failureDeliver": "local"
+    },
+    "Edge — opportunity drop (midday)": {
+      "script": "agentvillage_proactive_drop-midday.sh",
+      "scriptSha256": "92289c315ddc9ff3173dcfd9e1a89b2452c2afec3d4b66e846143faf709892c7",
+      "promptSha256": "2e55f629db30881a9a1c60cfe1816fdb0f8543e5e871b5245435dffcf7d99c45",
+      "ownCommunityPromptSha256": "8995ae66416dbf2be52f06aea7d95533c9122d6829125cb1e1aca4a18b5b2f86",
+      "noTelegramPromptSha256": "129909f259e98a66dc98c6c90c1f2399094935decf96275203c77333f54154e8",
+      "ownCommunityNoTelegramPromptSha256": "90e4d578e54057fb408c779a61c3079a304f8a79e7c7b5077814295f67bcbbf5",
+      "noAgent": false,
+      "failureDeliver": "local"
+    },
+    "Edge — opportunity drop (evening)": {
+      "script": "agentvillage_proactive_drop-evening.sh",
+      "scriptSha256": "92289c315ddc9ff3173dcfd9e1a89b2452c2afec3d4b66e846143faf709892c7",
+      "promptSha256": "2e55f629db30881a9a1c60cfe1816fdb0f8543e5e871b5245435dffcf7d99c45",
+      "ownCommunityPromptSha256": "8995ae66416dbf2be52f06aea7d95533c9122d6829125cb1e1aca4a18b5b2f86",
+      "noTelegramPromptSha256": "129909f259e98a66dc98c6c90c1f2399094935decf96275203c77333f54154e8",
+      "ownCommunityNoTelegramPromptSha256": "90e4d578e54057fb408c779a61c3079a304f8a79e7c7b5077814295f67bcbbf5",
+      "noAgent": false,
+      "failureDeliver": "local"
+    },
+    "Edge — pending opportunity": {
+      "script": "agentvillage_proactive_pending.sh",
+      "scriptSha256": "92289c315ddc9ff3173dcfd9e1a89b2452c2afec3d4b66e846143faf709892c7",
+      "promptSha256": "31f98acf10b5db5ded2ed1db1fe511625ae2924d0eca46c8bc900c4cd8bab316",
+      "ownCommunityPromptSha256": "d4c721e5f62679ee5dbb6c346d5ccb1c6b28a0cb26e10b0427cc90e715617411",
+      "noTelegramPromptSha256": "31f98acf10b5db5ded2ed1db1fe511625ae2924d0eca46c8bc900c4cd8bab316",
+      "ownCommunityNoTelegramPromptSha256": "d4c721e5f62679ee5dbb6c346d5ccb1c6b28a0cb26e10b0427cc90e715617411",
+      "noAgent": false,
+      "failureDeliver": "local"
+    },
+    "Edge — template: brief": {
+      "script": "agentvillage_proactive_tpl-brief.sh",
+      "scriptSha256": "92289c315ddc9ff3173dcfd9e1a89b2452c2afec3d4b66e846143faf709892c7",
+      "promptSha256": "83bc10ee2f6585146476345ed4de5aabe801651d21a3e105e1a00e49dc33de50",
+      "ownCommunityPromptSha256": "a60d8cd8153d3acc497d332900cf136146cd72690d8e6fd8b4bcdbf1ba8a6d9c",
+      "noTelegramPromptSha256": "07062506fc7d589d04be059956a7b05f265bb9f229d1218abad0d4acb09318b1",
+      "ownCommunityNoTelegramPromptSha256": "c7231843007fa22104647e195f163eecb2ad451f223c040199561a32f8502382",
+      "noAgent": false,
+      "failureDeliver": "local"
+    },
+    "Edge — template: digest-preview": {
+      "script": "agentvillage_proactive_tpl-digest-preview.sh",
+      "scriptSha256": "92289c315ddc9ff3173dcfd9e1a89b2452c2afec3d4b66e846143faf709892c7",
+      "promptSha256": "2e55f629db30881a9a1c60cfe1816fdb0f8543e5e871b5245435dffcf7d99c45",
+      "ownCommunityPromptSha256": "8995ae66416dbf2be52f06aea7d95533c9122d6829125cb1e1aca4a18b5b2f86",
+      "noTelegramPromptSha256": "129909f259e98a66dc98c6c90c1f2399094935decf96275203c77333f54154e8",
+      "ownCommunityNoTelegramPromptSha256": "90e4d578e54057fb408c779a61c3079a304f8a79e7c7b5077814295f67bcbbf5",
+      "noAgent": false,
+      "failureDeliver": "local"
+    }
+  }
+}

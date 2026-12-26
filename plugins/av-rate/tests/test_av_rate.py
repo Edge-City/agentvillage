@@ -167,7 +167,10 @@ def test_hash_key_prefers_av_events_key_then_makes_its_own(plugin, home):
 
 def test_a_key_file_that_is_not_private_is_never_used(plugin, home):
     """Review round 1: keys are read with the private-file checks (regular, this user, 0600)."""
-    (home / "av-events" / "hash.key").write_text("ab" * 32 + "\n")  # 0644 by default
+    key_file = home / "av-events" / "hash.key"
+    key_file.write_text("ab" * 32 + "\n")
+    os.chmod(key_file, 0o644)  # Deliberately public regardless of the test runner's umask.
+    assert key_file.stat().st_mode & 0o777 == 0o644
     own = plugin.hash_key()
     assert own is not None and own != bytes.fromhex("ab" * 32)
     os.chmod(home / "av-events" / "av-rate.key", 0o644)
@@ -784,6 +787,84 @@ def test_settings_without_an_evening_entry_use_the_default_quiet_hours(plugin, h
     assert plugin.parse_window("23:00-01:00") == (23 * 60, 60) and plugin.in_window(0, (23 * 60, 60)) and not plugin.in_window(12 * 60, (23 * 60, 60))
 
 
+# The default quiet hours follow the box's zone (HERMES_TIMEZONE, read as av-events _clock.py reads it).
+# Instants in UTC, 1 Dec 2026 (no DST anywhere here: Berlin CET = UTC+1, Los Angeles PST = UTC-8, IST = UTC+5:30).
+BERLIN_0330 = 1_796_092_200.0  # 2026-12-01T02:30:00Z = 03:30 CET = 08:00 IST
+BERLIN_0900 = 1_796_112_000.0  # 2026-12-01T08:00:00Z = 09:00 CET = 13:30 IST
+BERLIN_1930 = 1_796_149_800.0  # 2026-12-01T18:30:00Z = 19:30 CET = 00:00 IST (2 Dec)
+LA_0730 = 1_796_139_000.0      # 2026-12-01T15:30:00Z = 07:30 PST = 21:00 IST
+LA_0900 = 1_796_144_400.0      # 2026-12-01T17:00:00Z = 09:00 PST = 22:30 IST
+
+
+def test_the_instants_are_the_utc_times_named():
+    from datetime import datetime, timezone
+    assert datetime.fromtimestamp(BERLIN_0330, timezone.utc).isoformat() == "2026-12-01T02:30:00+00:00"
+    assert datetime.fromtimestamp(BERLIN_0900, timezone.utc).isoformat() == "2026-12-01T08:00:00+00:00"
+    assert datetime.fromtimestamp(BERLIN_1930, timezone.utc).isoformat() == "2026-12-01T18:30:00+00:00"
+    assert datetime.fromtimestamp(LA_0730, timezone.utc).isoformat() == "2026-12-01T15:30:00+00:00"
+    assert datetime.fromtimestamp(LA_0900, timezone.utc).isoformat() == "2026-12-01T17:00:00+00:00"
+
+
+def test_without_a_box_zone_the_default_quiet_hours_stay_in_ist(plugin, home):
+    # Unset (the conftest removes HERMES_TIMEZONE): Asia/Kolkata, as before.
+    assert plugin.quiet_delivery() == ((8 * 60, 22 * 60), "Asia/Kolkata", None)
+    assert plugin.quiet_hours(BERLIN_0330) is None  # 08:00 IST: open
+    assert plugin.quiet_hours(BERLIN_1930) == "quiet_hours"  # 00:00 IST: quiet
+    assert plugin.quiet_hours(LA_0730) is None  # 21:00 IST: open
+    assert plugin.quiet_hours(LA_0900) == "quiet_hours"  # 22:30 IST: quiet
+
+
+def test_the_default_quiet_hours_follow_a_berlin_box(plugin, home, monkeypatch):
+    monkeypatch.setenv("HERMES_TIMEZONE", "Europe/Berlin")
+    assert plugin.quiet_delivery() == ((8 * 60, 22 * 60), "Europe/Berlin", None)
+    assert plugin.quiet_hours(BERLIN_0330) == "quiet_hours"  # 03:30 Berlin: held (08:00 IST would have sent it)
+    assert plugin.quiet_hours(BERLIN_0900) is None  # 09:00 Berlin: sent
+    assert plugin.quiet_hours(BERLIN_1930) is None  # 19:30 Berlin, the evening run: sent (00:00 IST would have held it)
+
+
+def test_the_default_quiet_hours_follow_a_los_angeles_box(plugin, home, monkeypatch):
+    monkeypatch.setenv("HERMES_TIMEZONE", "America/Los_Angeles")
+    assert plugin.quiet_delivery() == ((8 * 60, 22 * 60), "America/Los_Angeles", None)
+    assert plugin.quiet_hours(LA_0730) == "quiet_hours"  # 07:30 PST: held (21:00 IST would have sent it)
+    assert plugin.quiet_hours(LA_0900) is None  # 09:00 PST: sent (22:30 IST would have held it)
+
+
+def test_a_berlin_box_holds_the_card_at_0330_and_sends_it_at_0900(plugin, home, on, monkeypatch):
+    monkeypatch.setenv("HERMES_TIMEZONE", "Europe/Berlin")
+    path = stage(home, plugin, staged_at=plugin.now_iso(BERLIN_0330 - 60))
+    bot = Bot()
+    assert pickup(plugin, bot, now=BERLIN_0330) == {"deferred_quiet_hours": 1}
+    assert path.exists() and not bot.sent
+    assert pickup(plugin, bot, now=BERLIN_0900) == {"sent": 1}
+
+
+def test_the_box_zone_is_read_from_the_dotenv_and_a_blank_process_value_wins(plugin, home, monkeypatch):
+    (home / ".env").write_text("HERMES_TIMEZONE=Europe/Berlin\n")
+    assert plugin.quiet_delivery()[1] == "Europe/Berlin"
+    monkeypatch.setenv("HERMES_TIMEZONE", "")
+    assert plugin.quiet_delivery()[1] == "Asia/Kolkata"
+
+
+@pytest.mark.parametrize("zone", ["Mars/Olympus", "not a zone", "../../etc/passwd", "/etc/localtime"])
+def test_an_unknown_box_zone_falls_back_to_ist_and_is_logged_once(plugin, home, monkeypatch, caplog, zone):
+    monkeypatch.setenv("HERMES_TIMEZONE", zone)
+    with caplog.at_level("INFO"):
+        assert plugin.quiet_delivery()[1] == "Asia/Kolkata"
+        assert plugin.quiet_hours(BERLIN_0330) is None  # 08:00 IST: open
+    lines = [r.getMessage() for r in caplog.records if "box_zone_invalid" in r.getMessage()]
+    assert len(lines) == 1 and zone not in lines[0]
+
+
+def test_the_residents_own_evening_zone_wins_over_the_box_zone(plugin, home, monkeypatch):
+    monkeypatch.setenv("HERMES_TIMEZONE", "Europe/Berlin")
+    write_settings(home, json.dumps({"v": 1, "jobs": {"evening": {"tz": "Asia/Kolkata"}}}))
+    assert plugin.quiet_delivery() == ((8 * 60, 22 * 60), "Asia/Kolkata", None)
+    assert plugin.quiet_hours(BERLIN_0330) is None  # 08:00 in the resident's zone: open
+    # A window the resident set without a zone is read in the box's zone, as the trigger reads it (job-settings.ts boxZone).
+    write_settings(home, json.dumps({"v": 1, "jobs": {"evening": {"window": "07:00-09:00"}}}))
+    assert plugin.quiet_delivery() == ((7 * 60, 9 * 60), "Europe/Berlin", None)
+
+
 def write_jobs(home, enabled=True, installed=True, **extra):
     (home / "cron").mkdir(exist_ok=True)
     job = {"id": "abcdef012345", "name": "Edge — evening questions", "enabled": enabled, **extra}
@@ -875,3 +956,30 @@ def test_a_stage_three_days_old_is_dropped_not_sent(plugin, home, on):
     assert not path.exists()
     path = stage(home, plugin, staged_at=plugin.now_iso(T0 - plugin.STAGE_MAX_AGE_S + 60))
     assert pickup(plugin, Bot(), now=T0) == {"sent": 1}
+
+
+def test_a_window_without_a_tz_is_read_in_the_box_zone_as_job_settings_ts_reads_it(plugin, home, monkeypatch):
+    """job-settings.ts reads a window without a tz in the box's zone (boxZone); the cards read the same zone."""
+    write_settings(home, json.dumps({"v": 1, "jobs": {"evening": {"window": "19:00-21:00"}}}))
+    monkeypatch.delenv("AV_COMMUNITY_TIMEZONE", raising=False)
+    assert plugin.quiet_delivery() == ((19 * 60, 21 * 60), "Asia/Kolkata", None)
+    # A Los Angeles box, community zone unset: 19:30 PST is inside the window, 19:30 IST is not.
+    monkeypatch.setenv("HERMES_TIMEZONE", "America/Los_Angeles")
+    assert plugin.quiet_delivery() == ((19 * 60, 21 * 60), "America/Los_Angeles", None)
+    assert plugin.quiet_hours(LA_0730 + 12 * 3600) is None  # 19:30 PST: open
+    assert plugin.quiet_hours(LA_0730 - 1800) == "quiet_hours"  # 07:00 PST (20:30 IST): quiet
+    # The community's zone does not move a box that has its own.
+    monkeypatch.setenv("AV_COMMUNITY_TIMEZONE", "Europe/Berlin")
+    assert plugin.quiet_delivery() == ((19 * 60, 21 * 60), "America/Los_Angeles", None)
+    monkeypatch.setenv("HERMES_TIMEZONE", "Asia/Kolkata")
+    assert plugin.quiet_delivery() == ((19 * 60, 21 * 60), "Asia/Kolkata", None)
+    # With none of its own, or an unknown one, it is the community's, as boxZone falls back; so are the default quiet hours.
+    for own in ("", "Mars/Olympus"):
+        monkeypatch.setenv("HERMES_TIMEZONE", own)
+        assert plugin.quiet_delivery() == ((19 * 60, 21 * 60), "Europe/Berlin", None)
+    monkeypatch.delenv("HERMES_TIMEZONE")
+    write_settings(home, json.dumps({"v": 1}))
+    assert plugin.quiet_delivery() == ((8 * 60, 22 * 60), "Europe/Berlin", None)
+    # A community zone that is refused: India's.
+    monkeypatch.setenv("AV_COMMUNITY_TIMEZONE", "UTC")
+    assert plugin.quiet_delivery() == ((8 * 60, 22 * 60), "Asia/Kolkata", None)

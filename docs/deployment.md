@@ -199,6 +199,30 @@ tenant out of those display keys and the `/village` Telegram menu entry (not
 the `av-display` plugin entry or the installer's other keys). Reasoning is still stored in the agent's `state.db`; it is
 hidden, not deleted.
 
+**Web chat display (build spec 14 section 4).** A roll also writes
+`display.platforms.relay` on every box, Edge City's Telegram boxes included:
+no reasoning, no tool progress, no interim messages and streaming on, for web
+chats only (README, "Install"). Release note: every box's `config.yaml` gains
+a `display.platforms.relay` block. No Telegram or Discord setting changes, the
+top-level `streaming` section is not written, and a box with no web chat
+behaves as before. `AV_DISPLAY_DEFAULTS=0` opts a tenant out of this block too.
+The block also carries `long_running_notifications: false` and
+`busy_ack_detail: false`, written on every roll: a web chat no longer gets
+Hermes's "⏳ Working — N min" heartbeat as a message, and a busy reply carries
+no elapsed minutes, iteration count or tool name; the typing signal still shows
+the agent working. Release note: a box rolled by an earlier release gains these
+two lines in its `display.platforms.relay` block and nothing else; the global
+display keys and every other platform's keys are unchanged.
+
+**Web chat slash access (O.161 precondition p).** A roll also writes SEC-6's
+four slash-access keys under `platforms.relay.extra` on every box, Edge City's
+Telegram boxes included, so a web chat runs only the resident command list and
+`/model` is admin-only there as on Telegram (README, "Install"). Release note:
+every box's `config.yaml` gains a `platforms.relay` block holding only `extra`;
+no `enabled` key, so a box with no relay starts nothing for it. No Telegram key
+changes. A box where it cannot be written fails the roll with
+`relay_slash_access_failed` in `av-events/install-status.json`.
+
 **MoralMod arm (OV-249).** A resident whose `AV_MORALMOD_ARM` is `on` gets Index's Hermes plugin `index-network` at the commit pinned in `install/install_index_plugin.ts`, enabled, with its 16 `index_*` tools and a pass-through `index/negotiator.ts`; any other value (absent included) is off and a roll drops it from `plugins.enabled` and removes the plugin's `Index morning` cron job and launcher; the arm is read from `.env` first, so write it there, before the install; a failed plugin install leaves the roll going and prints `agentvillage-install: index_plugin_failed=<hermes|config|seed|gate|sidecar>` (README, "Install", step 9). The installer patches the installed plugin's `sidecar.py` on every ON run so the negotiator child gets an allowlisted env (`PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, `TZ`, `BUN_OPTIONS=--no-env-file` and the plugin's `INDEX_*` names, no `.env` secret, and Bun loads no `.env*` from the gateway's working directory); when the pinned anchor is not found exactly once the plugin is not enabled, as OFF removes it, and the line says `sidecar`. ON needs the approval gate verified on the same run (`AV_APPROVAL_ENABLED=1`, a live fire the daemon answered, no `AV_APPROVAL_ALLOW_UNPATCHED_HERMES` override); without it the plugin is withheld as OFF removes it and the line says `gate`. The gate only routes the writes to the daemon: whether the accept (`index_update_opportunity`, class `opportunity.accept`, autonomous in the template) waits for the resident's tap is that tenant's policy row.
 
 **GODCONST follow-up questions (GC-ELICIT, `av-elicit`).** Opt-in per tenant, like recall. The control plane sets the flag: for a tenant its own gate admits (`GODCONST_ELICIT_ENABLED=1` and the tenant in `GODCONST_ELICIT_TENANTS`, ids, `all` or `none`) it writes `AV_ELICIT_ENABLED=1` into that box's `.env` before the install that should enable it, and the installer reads it from the environment first, else `.env`. Nothing on the box decides who is elicited. With the flag on, the installer (`install/av_elicit.ts`) lists `av-elicit` in `plugins.enabled`, sets `plugins.entries.av-elicit.allow_gateway_injection: true` (Hermes's gate on a plugin injecting a turn into a session), and raises `memory.memory_char_limit` to 8000 when it is unset or lower (the agent's private gap list needs the room; the fleet default is 2200; a higher value is kept). A box without the flag is left exactly as it was: no key is read or written. Any other non-blank value (`0`, `off`) is the rollback: the plugin leaves `plugins.enabled` and its injection key is removed; the memory cap stays, since lowering it could cut what the agent saved. A `plugins.disabled` entry for `av-elicit` also stops it loading and is kept. The step is never fatal. The plugin directory is staged on every box like every other one and does nothing unless listed; when listed it injects only what the control plane stages under `$HERMES_HOME/av-events/elicit/inject/`, and nothing while the `closed` marker is there. The brief skill `skills/odin-constitution/` (named `constitution-elicitation` before GC-ELICIT v5) is written by the control plane at open and removed at close; the installer never copies or removes it. av-approval counts `av-elicit` as an expected, conditional plugin (`expected_plugins.json`), so a box without it is not short a plugin and a box with it is not quarantined; `AV_ELICIT_SESSION_KEY` (an optional session-key override for testing with your own bot) is `not_secret` in `custody_keys.json`.
@@ -218,10 +242,27 @@ unreachable, busy, outcome unknown, or failed. Check every failed, unknown or
 busy resident by hand. To resume, start a new run with the same tag: healthy
 residents are skipped and the stopped one is updated again at its normal turn.
 
-**Roll back.** Run the workflow with the previous tag, test tenants first. A
+**Roll back.** Run the workflow with the previous tag, test tenants first; on
+a box that has run v2.2.5 or later, back out instead with a forward tag that
+keeps runner digest `a99f640d`, never the previous tag by number (see the A-93
+paragraph below). A
 rollback is an ordinary roll and restarts every resident in scope again. Going
 back to a release from before DATA-314 needs one more step per resident first;
 see "The proactive jobs" below.
+
+**Backing out the any-slot runner (A-93).** From v2.2.5 (rider #606; v2.2.3
+was never tagged) the zzz
+autonomy runner accepts any of the five schedule phases. Back it out with a
+forward tag whose `AUTONOMY_SHIPPED` (`install/zzz_autonomy_job.ts`) still
+lists runner digest `a99f640d`. Never roll v2.2.4, v2.2.2 or earlier onto a
+box that has staged that runner (v2.2.4 is the hotfix on v2.2.2 and carries
+its installer): the older installer refuses the runner it does not
+know (`zzz_autonomy_shim_not_ours`), drops the `Edge — zzz event autonomy` and
+`Edge — zzz pairs` jobs, and every later stage fails the same way until the
+file is deleted by hand. A plain `git revert` of #606 does the same, so a
+revert must keep that digest. If one of them must be rolled anyway, first delete
+`$HERMES_HOME/scripts/zzz_autonomy_runner.py` (`~/.hermes` by default) on each
+autonomy box; the box then stages like one that never had the job.
 
 **What Roll does not guarantee.** That the agent answers. That Telegram
 messages sent during a restart arrive (Hermes drops them on a cold start; the
@@ -418,6 +459,78 @@ brief is silent every day. The installer therefore:
   starting `!! WARNING:` that names the zone and says the seven jobs will run at
   the wrong village time and the brief will be silent. Fix it by hand.
 
+**Another community's zone.** `AV_COMMUNITY_TIMEZONE`, an IANA `Area/Location`
+zone such as `America/Los_Angeles`, replaces Asia/Kolkata as village time: the
+zone the installer writes and warns about, the brief's day, the default zone of
+a delivery window without a `tz` (`skills/index-network/scripts/community.ts`),
+the day of a pass, the memory signal sync's run date, and the plugins' quiet
+hours, send window, stage date and pickup hours. Where `HERMES_TIMEZONE` gives
+no known zone, it is also the zone of the `Now:` line, the village schedule
+(`skills/edgeos/scripts/events.ts`) and the rating cards' quiet hours.
+Daylight time is followed. Unset, a box is an Edge City India box
+and nothing above changes. A value that is set and refused (`UTC`, `EST`, an
+offset, a wrong case, a zone the box's tz database lacks) counts as unset; the
+installer prints one `!! WARNING:` line and each plugin logs it once.
+
+How the value reaches each process: set it in `$HERMES_HOME/.env` (or the box's
+environment). Hermes loads `.env` into every hermes process with override, so
+the gateway, its plugins and the cron scripts it starts see it. The TypeScript
+readers read `$HERMES_HOME/.env` first and then the environment, in Hermes's
+order, and parse `.env` as Hermes does (python-dotenv: inline `#` comments,
+quotes, `${VAR}`), so a command the control plane runs (`install/jobs.ts`,
+`install/install.ts`) agrees with the gateway. The zone is not a gate.
+
+**Another community's weather.** `AV_COMMUNITY_WEATHER_PLACE`, as
+`latitude,longitude` in decimal degrees (`37.76,-122.42`), is the place the
+morning brief's weather is for. Set it in `$HERMES_HOME/.env` with no comment
+after it (a box image passes Hermes only the names in
+`box-image/hermes-env.names`, and this one is not there). The
+two numbers are sent to open-meteo.com, so give the community's place, never a
+resident's. Unset, an Edge City India box asks for Mandrem, Goa, as before, and
+any other box gets no weather in its brief. A box is another community's when
+any of these names one: the installer's `--community-name`,
+`AV_COMMUNITY_TIMEZONE`, `AV_COMMUNITY_ID`, or the box image's community record.
+A value that is not a place gives no weather on any box; the brief's
+diagnostics say why.
+
+**Another community's Index network.** `AV_INDEX_NETWORK_ID`, the UUID of the
+community's network on Index, in `$HERMES_HOME/.env` (or the box's environment).
+Index shares a new intent in every network its owner belongs to when the create
+names none, so another community's box (any of the four signs above) names this
+one on every create, and creates no intent without it:
+- `record_intention` (plugins/av-events) and the welcome's first intents add it
+  to the request they send;
+- a call the agent makes with Index's own `create_intent`, or
+  `index_create_intent` of Index's Hermes plugin, is refused by av-events'
+  `pre_tool_call` unless `networkIds` is exactly that id;
+- so is a call that shares an intent that exists in another network
+  (`index_add_intent_to_network`), or joins one (`index_join_network`, Index's
+  `join_network`), or starts one (`index_create_network`): the person can do
+  that themselves on Index;
+- the installer writes it into the Index skill's words.
+Unset on such a box, each of these refuses with `index_network_unset`; a value
+that is not a UUID is `index_network_invalid` on any box and stops the
+installer before any step. Unset on a box whose `install-status.json` is there
+and cannot be read for the community's name, each refuses with
+`index_network_community_unknown`: the box cannot tell it is the default
+community's. An install records a community's own name there before its first
+step; when it cannot, it prints
+`agentvillage-install: community_name_not_recorded`, installs nothing and exits
+1. The plugin and the welcome read it at each call, the
+gateway's plugin as its process loaded it (a change needs a gateway restart);
+the skill's words change at the next install. The person must already be a
+member of the network: Index answers a create with 403 otherwise. Unset on a box
+of the default community, nothing changes.
+
+**A new community's scheduled jobs.** The post-village end stays Edge City
+India's, 2026-11-01T18:30Z, for every box, and no variable moves it. A new
+community's box is therefore past that end: the nine covered job kinds (the
+brief, both drops, the negotiation summary, the pending alert, the zzz jobs and
+the welcome seed) stay off until the operator allows each one in the policy
+file, `bun install/post_village_policy.ts set --home <home> --job <key>
+--enabled true` (`docs/past-village-scheduled-jobs.md`). That file is the one
+way to say "this community is live, these jobs allowed".
+
 Hermes reads the key when the gateway starts, so it takes effect at the
 restart that ends the install. Each existing job's stored `next_run_at` is an
 absolute time; Hermes fires it once more at that time (its
@@ -445,7 +558,9 @@ its "Cronjob Response: <job name>" header (with the job id) and its "To stop
 or manage this job" footer. Instead each delivering prompt ends with its own
 label line, `(<Label> message - you can ask me to stop or manage it)`, which
 the model writes as the message's last line and leaves off a `[SILENT]`
-reply. The labels and their jobs: Daily digest = `Edge — daily digest`;
+reply (on a box given a community of its own, in Japanese for a resident whose
+language is Japanese; whatever reads the line or a label takes both). The
+labels and their jobs: Daily digest = `Edge — daily digest`;
 Conversation update = `Edge — negotiation summary`; Evening questions =
 `Edge — evening questions`; Extra introduction drops = both opportunity drops;
 Usage report = `Edge — token usage audit` (opt-in); Pending opportunity = `Edge — pending opportunity`. Template jobs added by an
@@ -816,7 +931,10 @@ not promised to propagate immediately. Existing pre-cutover sessions require log
 
 For the workspace's real local agent, the installer supports
 `--no-restart --skip-crons --skip-index`. This stages the normal skills/plugins
-without inventing an Index credential or provisioning an external account.
+without inventing an Index credential or provisioning an external account; as
+on every `--skip-index` install, the Index skill is not listed (no
+`skills/index-network/SKILL.md`), `index-links` is not enabled and the staged
+`AGENTS.md` has no `index-network` skill line.
 The root launcher isolates `HERMES_HOME`, forces the existing authentication gate
 on loopback and keeps local tool approvals enabled. This is not an OS sandbox
 or proof of Railway deployment behavior.

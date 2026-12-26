@@ -9,7 +9,7 @@ import time
 import unicodedata
 from datetime import datetime
 from pathlib import Path
-from ._mini_apps import approval_modules, ORDER_APPROVE_IN_BOT, ORDER_CARD_CLOSED, ORDER_SUPERSEDED, ORDER_NEWEST_UNREADABLE
+from ._mini_apps import approval_modules, instruction_for_box, ORDER_APPROVAL_UNAVAILABLE, ORDER_APPROVE_IN_BOT, ORDER_CARD_CLOSED, ORDER_SUPERSEDED, ORDER_NEWEST_UNREADABLE  # one line: the propose stays at :345 (the class-diff entry names it)
 
 MAX_PAYLOAD_BYTES = 60000
 SUMMARY_MAX_BYTES = 4096
@@ -325,7 +325,9 @@ def authorize_order(record, draft_id, on_requested=None, known_task=None, on_pro
     Quote expiry (lead L20310, approval L20313): with `on_quote_expired`, a confirm past the quote's `expiresAt` that
     would propose, wait for a tap or start answers ORDER_CARD_CLOSED and calls `on_quote_expired(task or None)`
     (`_forkicks_grant.close_expired`: tombstone + withdraw), never "tap Approve" for a quote that is gone. A spent
-    grant (an order in flight) is still adopted: the app answers its idempotency key."""
+    grant (an order in flight) is still adopted: the app answers its idempotency key. That includes a start the close
+    itself finds (its own read under the drafts lock, approval L20892): `on_quote_expired` answers False, nothing is
+    closed, and the start is adopted."""
     payload = record["payload"]
     held = checked_payload(payload, draft_id, record["payloadHash"], record.get("preview"))
     key = APPROVAL_CLASS + ":forkicks.order.confirm:" + draft_id
@@ -340,41 +342,74 @@ def authorize_order(record, draft_id, on_requested=None, known_task=None, on_pro
             on_quote_expired(None)  # no card is raised for a quote that is gone
             return None, {"error": "approval_card_closed", "instruction": ORDER_CARD_CLOSED}
         # The app's payload, byte for byte (its confirm compares it with the stored one): the box only checks it.
-        answer = ap.propose(APPROVAL_CLASS, key, summary, held)
+        answer = ap.propose(APPROVAL_CLASS, key, summary, held, irreversible=True)
         task = answer.doc.get("task")
-        # Purchases ALWAYS require a human grant, even when Gold Stars uses autonomous policy.
+        # Purchases ALWAYS require a human grant, even when Gold Stars uses autonomous policy. `irreversible=True` asks
+        # core for SPEC section 7's floor (a card under every setting, no policy start: approval.md APRV-537); a core
+        # without the flag (0.4.8) refuses it and av-events proposes once more without it (lead RULED L60017).
         if not answer.ok or not isinstance(task, str) or not re.fullmatch(r"propose:[a-f0-9]{32}", task) or answer.doc.get("payload_hash") != record["payloadHash"] or answer.doc.get("decision") != "requested":
+            if not answer.ok and getattr(answer, "error_code", None) == "already-decided":
+                # approval.md#681: a person already decided this draft's key unflagged, so it can never be floored;
+                # this draft is closed for good (lead, read of #629): only a new preview, under a new key, can order.
+                return None, {"error": "approval_refused", "instruction": ORDER_CARD_CLOSED}
             return None, {"error": "approval_refused"}
         if on_proposed is not None:
             on_proposed(task)
         proof["taskId"] = task
         if answer.doc.get("state") == "executed":
-            return _adopted(proof, guard_adopt)  # The CP re-reads the direct grant/start; same draft is merchant-idempotent.
+            # Adopted (the same draft is merchant-idempotent) only on a person's grant of this draft's own action, spent
+            # by a start: core also answers `executed` after a policy start under the agent's own credential once the
+            # card was withdrawn or expired and the setting moved (lead RULED 9a55e501 (2), page probe353).
+            try:
+                waited = ap.wait(task)
+            except Exception:  # noqa: BLE001 - read as "neither" below, never as a grant or a closed card
+                waited = None
+            if waited is not None and grant_spent(waited, key):
+                return _adopted(proof, guard_adopt)
+            if waited is not None and started_without_grant(waited, key):
+                return None, {"error": "approval_card_closed", "instruction": ORDER_CARD_CLOSED}
+            # Neither read (review-b #628 S1): a wait that fails, and a wait that answers anything else (a refusal doc
+            # for an unreadable log, no actions, junk) proves neither a grant nor its absence. A person's grant may be
+            # spent and the order placed, so never "nothing was ordered": the honest "could not run", retried by the
+            # same draftId (the recorded task is then read by the known-task path). `started` (review-b #628 N2): the
+            # draft was already started, so prepare never says a new card was sent (the confirm answer drops it).
+            return None, {"error": "approval_unavailable", "instruction": ORDER_APPROVAL_UNAVAILABLE, "started": True}
     else:
         task = known_task
         if not isinstance(task, str) or not re.fullmatch(r"propose:[a-f0-9]{32}", task):
             return None, {"error": "approval_refused"}
         proof["taskId"] = task
     granted = ap.wait(task)
-    if known_task is not None and granted.exit_code == 0 and granted.status in ("nothing-to-wait-for", "executed"):
+    if known_task is not None and grant_spent(granted, key):
         # Already started (an earlier confirm, or the on-grant pass): adopt it, as the propose answer's `executed`
         # path does, only when this draft's own action reads granted (a human's decision; the pass's same check).
-        mine = [a for a in (granted.doc.get("actions") or []) if isinstance(a, dict) and a.get("action_key") == key]
-        if len(mine) == 1 and mine[0].get("state") == "granted":
-            return _adopted(proof, guard_adopt)
+        return _adopted(proof, guard_adopt)
     if granted.exit_code in (1, 3, 7) or granted.status in CARD_CLOSED_STATES:
         # S2: the card is declined, withdrawn, expired or void (core: wait exit 1/3/7). No start runs, and this draft
         # gets no second card: nothing was ordered, and only a new preview can be approved.
         return None, {"error": "approval_card_closed", "instruction": ORDER_CARD_CLOSED}
+    if known_task is not None and granted.exit_code == 0 and granted.status in ("nothing-to-wait-for", "executed"):
+        # Review-b #628 N3: this draft's task is already started, but not on its own spent grant (adopted above), so
+        # no card is live and "approve it on its card" would point at nothing. Read as the propose answer's
+        # `executed` branch reads it: a policy start of this draft's action (proved) is the closed card; any other
+        # spent read proves neither, so the honest "could not run" (the same draftId again; never a new card).
+        if started_without_grant(granted, key):
+            return None, {"error": "approval_card_closed", "instruction": ORDER_CARD_CLOSED}
+        return None, {"error": "approval_unavailable", "instruction": ORDER_APPROVAL_UNAVAILABLE, "started": True}
     if on_quote_expired is not None and _quote_gone(record, now):
         # Quote expiry: neither a tap nor a start can place this draft any more; its card is withdrawn.
-        on_quote_expired(task)
+        if on_quote_expired(task) is False:
+            # FK-N6 (approval L20892): the close read the wait again under the drafts lock and found it spent (the
+            # on-grant pass's start landed after this wait): an order in flight, never "nothing was ordered". It is
+            # adopted like any spent grant; the app answers its idempotency key, and the merchant refuses a new create
+            # past the quote (forkicks lib/orders.ts:33-44).
+            return _adopted(proof, guard_adopt)
         return None, {"error": "approval_card_closed", "instruction": ORDER_CARD_CLOSED}
     if granted.exit_code != 0 or granted.status != "granted":
         # FK-ON-GRANT: a card still waiting for its tap (wait exit 6) is handed to the on-grant pass
         # (_forkicks_grant.track), which places the order on the resident's grant; it returns the instruction.
         tracked = on_requested(task) if on_requested is not None and granted.exit_code == 6 else None
-        return None, {"error": "approval_required", "instruction": tracked or ORDER_APPROVE_IN_BOT}
+        return None, {"error": "approval_required", "instruction": instruction_for_box(tracked or ORDER_APPROVE_IN_BOT)}
     if guard_start is not None:
         # S1 + security review: the newest-draft check (fail closed, under the drafts lock) right before the start.
         # An already-started draft (the adoption paths above) is an order in flight and keeps its confirm.
@@ -388,3 +423,31 @@ def authorize_order(record, draft_id, on_requested=None, known_task=None, on_pro
     if not started.ok or started.doc.get("authorization") != "grant":
         return None, {"error": "approval_not_started"}
     return proof, None
+
+
+def grant_spent(waited, key) -> bool:
+    """The one proof that a PERSON granted this draft and a start of this task spent it: the wait reads spent
+    (`nothing-to-wait-for`/`executed`, exit 0) with exactly one action for `key`, and that action `granted` (set only by
+    core's human-only `grant` verb; a policy start leaves it `executed`). Core answers a propose `requested` +
+    `executed` whenever the key ever had a request, whoever started it (gate.ts:5369-5380), so that answer alone proves
+    nothing. Every adoption of a started draft (authorize_order, `_forkicks_grant`) asks this; anything else is False."""
+    return _own_spent_state(waited, key) == "granted"
+
+
+def started_without_grant(waited, key) -> bool:
+    """The wait PROVES no person granted this started draft: a closed card (wait exit 1/3/7 with a closed state), or a
+    spent read whose one action for `key` is `executed` (core's state for a policy start; never set by a grant). Only
+    this lets the executed branch say "nothing was ordered"; any other read is unknown, not closed."""
+    if waited.exit_code in (1, 3, 7) and waited.status in CARD_CLOSED_STATES:
+        return True
+    return _own_spent_state(waited, key) == "executed"
+
+
+def _own_spent_state(waited, key):
+    """The state of this draft's one action on a spent read (exit 0, `nothing-to-wait-for`/`executed`), else None."""
+    if waited.exit_code != 0 or waited.status not in ("nothing-to-wait-for", "executed"):
+        return None
+    actions = waited.doc.get("actions")
+    mine = [a for a in actions if isinstance(a, dict) and a.get("action_key") == key] if isinstance(actions, list) else []
+    state = mine[0].get("state") if len(mine) == 1 else None
+    return state if isinstance(state, str) else None

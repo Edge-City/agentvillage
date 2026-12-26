@@ -22,12 +22,10 @@ export const EDGE_SKILL_NAMES = [
   "rolodex",
   "gold-stars",
   "skylight",
-  // Edge City India public village knowledge (the current event): read from the
+  // Historical Edge City India public village knowledge (the event has ended): read from the
   // local copy the "Edge — knowledge sync" job keeps (K1), with the snapshot
   // installed here as the fallback; never fetched in a turn.
   "edge-india",
-  // The previous popup, background only.
-  "edge-esmeralda",
   "token-usage-audit",
   "agent-plaza",
   "agent-commons",
@@ -39,6 +37,19 @@ export const EDGE_SKILL_NAMES = [
   // private session from $HERMES_HOME/av-profile.json (the control plane writes it).
   "agent-profile",
 ] as const;
+
+/**
+ * Skill bundles of the default community alone: a box given a community of its own (`--community-name` with a name
+ * other than the default's, box_place.ts ownCommunity) does not stage them, removes a copy an earlier install left,
+ * and has no job that runs their scripts (install_index.ts, the knowledge sync). Every other box: as EDGE_SKILL_NAMES.
+ */
+export const DEFAULT_COMMUNITY_SKILLS = ["edge-india"] as const satisfies ReadonlyArray<(typeof EDGE_SKILL_NAMES)[number]>;
+
+/** The skill bundles this box stages: EDGE_SKILL_NAMES, less DEFAULT_COMMUNITY_SKILLS for a community of its own. */
+export function skillNamesFor(ownCommunity: boolean): readonly string[] {
+  if (!ownCommunity) return EDGE_SKILL_NAMES;
+  return EDGE_SKILL_NAMES.filter((name) => !(DEFAULT_COMMUNITY_SKILLS as readonly string[]).includes(name));
+}
 
 /**
  * Generated skill directories the installer replaces instead of merging, so a
@@ -58,6 +69,8 @@ export const RETIRED_SKILL_DIRS = [
   // DATA-360: left EDGE_SKILL_NAMES in rc16 (9adff7a6); the Geo CLI it
   // pointed the agent at is unused.
   "geo-esmeralda",
+  // Keep the historical archive in source, not the installed skill list.
+  "edge-esmeralda",
 ] as const;
 
 // A name on both lists would be copied in and removed again on every run.

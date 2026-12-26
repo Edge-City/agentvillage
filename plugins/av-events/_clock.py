@@ -15,8 +15,9 @@ returns text for that hook; it never sees or edits the system prompt.
 
 The line mirrors ov#347's `nowLine` in `skills/edgeos/scripts/events.ts` exactly:
 `Now: <Wkd YYYY-MM-DD HH:MM> <zone> (<h:mm AM/PM>)`. The zone is `HERMES_TIMEZONE` (process env,
-then `$HERMES_HOME/.env`, as the installer reads it), else Asia/Kolkata; a name the runtime does not
-know is Asia/Kolkata. The label is `IST` for Asia/Kolkata and otherwise what `Intl` en-US `short`
+then `$HERMES_HOME/.env`, as the installer reads it); unset, blank or a name the runtime does not
+know, it is the community's (`AV_COMMUNITY_TIMEZONE`, `community_zone`), else Asia/Kolkata. The label
+is `IST` for Asia/Kolkata and otherwise what `Intl` en-US `short`
 prints: the North American abbreviations (`EDT`, `PST`, `ADT`, ...), `UTC`, else
 `GMT+H[:MM]` (checked against `nowLine` for 20 zones x 5 instants: identical).
 
@@ -42,13 +43,14 @@ from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, Callable, Optional
 
 from ._core import env
+from ._outcome_ask import community_zone
 
 logger = logging.getLogger("av-events")
 
 #: Its name in `AV_HOOKS_DISABLED`.
 SWITCH = "clock_line"
 
-#: The village zone when `HERMES_TIMEZONE` is unset, blank or unknown.
+#: The village zone when neither `HERMES_TIMEZONE` nor `AV_COMMUNITY_TIMEZONE` gives a known one.
 DEFAULT_ZONE = "Asia/Kolkata"
 
 #: Asia/Kolkata without tzdata: +05:30 all year (India has no DST).
@@ -74,7 +76,8 @@ _LOCK = threading.Lock()
 
 
 def _zone(name: str) -> tuple[tzinfo, str]:
-    """(tzinfo, zone name) for `name`, else Asia/Kolkata; the fixed +05:30 when tzdata is missing."""
+    """(tzinfo, zone name) for `name`, else the community's, else Asia/Kolkata; the fixed +05:30 when tzdata
+    is missing."""
     try:
         from zoneinfo import ZoneInfo
     except Exception:  # noqa: BLE001 - no zoneinfo at all: the village zone, fixed
@@ -84,6 +87,11 @@ def _zone(name: str) -> tuple[tzinfo, str]:
             return ZoneInfo(name), name
         except Exception:  # noqa: BLE001 - unknown, malformed or a path: the village zone
             pass
+    if name != DEFAULT_ZONE:
+        community = community_zone()
+        key = getattr(community, "key", None)  # None for India's fixed offset: below, as before
+        if key:
+            return community, key
     try:
         return ZoneInfo(DEFAULT_ZONE), DEFAULT_ZONE
     except Exception:  # noqa: BLE001 - tzdata missing
@@ -115,7 +123,7 @@ def _label(local: datetime, name: str) -> str:
 
 def now_line(now: Optional[datetime] = None, zone: Optional[str] = None) -> str:
     """`Now: Thu 2026-10-15 00:54 IST (12:54 AM)` for `now` (default: this instant) in `zone`
-    (default: `HERMES_TIMEZONE`, else Asia/Kolkata). A naive `now` is taken as UTC."""
+    (default: `HERMES_TIMEZONE`, else the community's, else Asia/Kolkata). A naive `now` is taken as UTC."""
     tz, name = _zone(zone_name() if zone is None else zone.strip())
     moment = datetime.now(timezone.utc) if now is None else now
     if moment.tzinfo is None:

@@ -7,6 +7,7 @@ to Telegram and are never returned into the ledger. The ledger holds positions, 
 from __future__ import annotations
 
 import html
+import os
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
@@ -30,6 +31,8 @@ PAGE_SIZE = 2 * PAIRS_PER_PAGE
 LABELS = {1: "Strongly oppose inclusion", 2: "Oppose inclusion", 3: "Neutral", 4: "Support inclusion", 5: "Strongly support inclusion"}
 CHECK = "✅ "
 IST = timezone(timedelta(hours=5, minutes=30))
+#: The community's IANA zone, set on the box by the control plane; unset, village daytime is IST as before.
+COMMUNITY_ZONE_ENV = "AV_COMMUNITY_TIMEZONE"
 #: Village daytime (B7's opener window): a ballot's first card and every send a pass (a tick) makes go out only inside
 #: it; the reply to the resident's own tap goes at once (ov#483 N2).
 SEND_FROM = (8, 0)
@@ -189,17 +192,51 @@ def epoch_from_iso(value: Any) -> Optional[float]:
     except ValueError:
         return None
     return None if stamp.tzinfo is None else stamp.timestamp()
+#: Zone names already checked (the name: its zone, or None when refused); a refused one is logged once.
+_COMMUNITY_ZONES: dict = {}
+
+
+def community_zone():
+    """The community's zone: `AV_COMMUNITY_TIMEZONE` when it is an `Area/Location` name this box's tz database
+    knows in exactly that spelling, daylight time included (skills/index-network/scripts/community.ts applies the
+    same rule; tests/community-zone-vectors.json holds the cases). Unset, blank or Asia/Kolkata: IST, fixed. A value
+    that is set and refused (a typo, `UTC`, an offset, no tz database on the box) is logged once and gives IST."""
+    name = os.environ.get(COMMUNITY_ZONE_ENV, "").strip()
+    if not name or name == "Asia/Kolkata":
+        return IST
+    if name not in _COMMUNITY_ZONES:
+        import logging
+        import re as _re
+
+        zone = None
+        if len(name) <= 64 and _re.fullmatch(r"[A-Z][A-Za-z0-9_+-]*(?:/[A-Z][A-Za-z0-9_+-]*){1,2}", name):
+            try:
+                from zoneinfo import ZoneInfo, available_timezones
+
+                zone = ZoneInfo(name) if name in available_timezones() else None
+            except Exception:  # noqa: BLE001 - no tz database, or a zone file that will not load
+                zone = None
+        if zone is None:
+            logging.getLogger("agentvillage.community").warning(
+                "%s=%r is not an Area/Location zone this box's tz database knows; using Asia/Kolkata",
+                COMMUNITY_ZONE_ENV, name[:80])
+        _COMMUNITY_ZONES[name] = zone
+    zone = _COMMUNITY_ZONES[name]
+    return IST if zone is None else zone
 
 
 def in_send_window(now: float) -> bool:
-    local = datetime.fromtimestamp(now, tz=IST)
+    local = datetime.fromtimestamp(now, tz=community_zone())
     minutes = local.hour * 60 + local.minute
     return SEND_FROM[0] * 60 + SEND_FROM[1] <= minutes < SEND_UNTIL[0] * 60 + SEND_UNTIL[1]
 
 
 def ist_label(epoch: float) -> str:
-    local = datetime.fromtimestamp(epoch, tz=IST)
-    return f"{local.strftime('%H:%M')} IST, {local.strftime('%a')} {local.day} {local.strftime('%b')}"
+    """`21:00 IST, Wed 2 Dec` in the community's zone; another zone is named by its own abbreviation (`PST`)."""
+    zone = community_zone()
+    local = datetime.fromtimestamp(epoch, tz=zone)
+    name = "IST" if zone is IST else (local.tzname() or "UTC")
+    return f"{local.strftime('%H:%M')} {name}, {local.strftime('%a')} {local.day} {local.strftime('%b')}"
 
 
 # --------------------------------------------------------------------------- texts (HTML, escaped)
@@ -345,39 +382,48 @@ def valid_cards(data: Any, statement_ids: Iterable) -> Optional[list]:
     return out
 
 
-FOLLOW_UP = "Follow-up (not your ballot)"
+#: Said once, in the header. Residents' feedback, Nov 2026: the earlier texts were long, repeated a label on every card,
+#: and showed an "Open until" time that was only the box's 24 h file expiry (the app sets no deadline). Since cards-first
+#: (DATA-547, 5 Nov 2026) the header is the first message of the elicitation the resident sees, before the agent's
+#: questions, so it says what the cards are for rather than calling them a follow-up.
+ELICIT_HEADLINE = "Help shape the god agents for future Edge City popup villages: rate a few rules (optional)"
+SCALE_LINE = "1 strongly oppose · 3 neutral · 5 strongly support"
 
 
-def elicit_header_text(n: int, expires_at: Optional[float]) -> str:
-    lines = [
-        f"{FOLLOW_UP}: {n} constitution statements to rate (optional)",
-        "",
-        "A research follow-up, separate from the official constitution ballot: these ratings do not change any ballot.",
-        "",
-        "Tap one button per statement, from 1 to 5. Rate as many as you like; skip any. "
-        "Tap again to change a rating. You won't see who wrote each statement.",
-        "",
-    ]
+# The follow-up cards never count or number the statements: the whole pool is offered and the resident rates as many
+# as they like, so a total or a "Statement 3" reads as a chore (app's v5 pilot, 30 Oct 2026).
+def elicit_header_text() -> str:
+    lines = [ELICIT_HEADLINE, "",
+             "Rate as many as you like, skip any. Only the research team sees your ratings.", ""]
     lines += [f"{v}  {label}" for v, label in LABELS.items()]
-    lines += ["", f"You'll get {PAGE_SIZE} statements at a time; the next ones arrive once you've rated these. "
-                  "Each tap is saved straight away."]
-    if expires_at is not None:
-        lines += ["", f"Open until {ist_label(expires_at)}."]
-    lines += ["", "Private: only you and the research team see your ratings. Your agent does not see these cards."]
     return _esc(lines)
 
 
-def elicit_card_text(position: int, n: int, text: str) -> str:
-    return _esc([f"{FOLLOW_UP} · Statement {position + 1} of {n}", "", text, "",
-                 "1 strongly oppose inclusion · 3 neutral · 5 strongly support inclusion"])
+#: "ODIN" (any case, whole word; a leading "the" and a trailing "agent" folded in) on a follow-up card reads "the god agent" (Amita, 5 Nov 2026:
+#: residents see "a god agent", never ODIN). Display only: the statement's stored text, its id and the official ballot's
+#: cards are unchanged, so ratings stay keyed to the same statement.
+_ODIN = re.compile(r"\b(?:the\s+)?odin(?:\s+agent)?\b", re.IGNORECASE)
+_SENTENCE_START = re.compile(r"(?:^|[.!?:]\s+|\n\s*|[\"'“‘(\[-]\s*)$")
 
 
-def elicit_done_text(rated: int, expires_at: Optional[float]) -> str:
-    lines = [f"{FOLLOW_UP}: all {rated} statements rated. Thank you: your ratings are saved."]
-    if expires_at is not None:
-        lines.append(f"You can tap any card again to change a rating until {ist_label(expires_at)}.")
-    return _esc(lines)
+def god_agent_text(text: str) -> str:
+    """`text` with every ODIN as "the god agent" ("The god agent" where a sentence starts); "ODIN's" keeps its 's."""
+    def swap(m: "re.Match[str]") -> str:
+        return "The god agent" if _SENTENCE_START.search(text[:m.start()]) else "the god agent"
+    return _ODIN.sub(swap, text)
+
+
+def elicit_card_text(text: str) -> str:
+    return _esc([god_agent_text(text), "", SCALE_LINE])
+
+
+#: Cards first (DATA-547): the end lines say what comes next, the agent's questions (Amita, 5 Nov 2026).
+ELICIT_NEXT = "Next, your agent will share a few tough calls a god agent might face."
+
+
+def elicit_done_text() -> str:
+    return _esc([f"All rated. Thank you! {ELICIT_NEXT}"])
 
 
 def elicit_stopped_text() -> str:
-    return _esc([f"{FOLLOW_UP}: stopped, no more statement cards. The ratings you gave are kept."])
+    return _esc([f"Stopped. The ratings you gave are kept. {ELICIT_NEXT}"])

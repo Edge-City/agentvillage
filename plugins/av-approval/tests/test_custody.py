@@ -24,7 +24,7 @@ from .conftest import PLUGIN_DIR, ExplodingCtx, FakeCtx, load_plugin, write_gate
 REPO = PLUGIN_DIR.parents[1]
 PH = "example-not-a-key"
 STRIP = {"INDEX_API_KEY", "INDEX_SESSION_TOKEN", "AV_EVENTS_TOKEN", "AV_BACKUP_TOKEN", "ADMIN_TOKEN",
-         "MORALMOD_LLM_API_KEY", "AV_GODCONST_BALLOT_KEY"}
+         "MORALMOD_LLM_API_KEY", "AV_GODCONST_BALLOT_KEY", "AV_THOR_KEY"}
 
 
 def custody():
@@ -54,7 +54,7 @@ class FakeProviderBase(abc.ABC):
 
 SOURCE = {"PATH": "/usr/bin:/bin", "INDEX_API_KEY": PH, "index_api_key": PH, "AV_EVENTS_TOKEN": PH,
           "AV_BACKUP_TOKEN": PH, "INDEX_SESSION_TOKEN": PH, "EDGEOS_API_KEY": PH, "AV_POPUP_ID": PH,
-          "TELEGRAM_BOT_TOKEN": PH, "AV_GODCONST_BALLOT_KEY": PH}
+          "TELEGRAM_BOT_TOKEN": PH, "AV_GODCONST_BALLOT_KEY": PH, "AV_THOR_KEY": PH}
 
 
 def _run_bash_calls_the_builder(self, command):
@@ -194,7 +194,7 @@ def test_install_covers_all_three_surfaces_and_strips_case_folded(caplog):
         covered = c.install(importer=importer)
     assert covered == {"provider": True, "foreground": True, "execute_code": True}
     lines = [(r.levelno, r.getMessage()) for r in caplog.records]
-    assert lines == [(logging.INFO, "av-approval: custody: 7 names withheld from agent-run code "
+    assert lines == [(logging.INFO, "av-approval: custody: 8 names withheld from agent-run code "
                                     "(provider, foreground, execute_code)")]
 
     fg = modules["tools.environments.local"]._make_run_env({"AV_BACKUP_TOKEN": PH, "EXTRA": "1"})
@@ -208,6 +208,9 @@ def test_install_covers_all_three_surfaces_and_strips_case_folded(caplog):
     # agent-readable EDGEOS_API_KEY does.
     assert "AV_GODCONST_BALLOT_KEY" not in ec and "AV_GODCONST_BALLOT_KEY" not in fg
     assert "AV_GODCONST_BALLOT_KEY" in c.FLOOR
+    # THOR nudge card: the same for its key: no agent-run child gets a copy (the residual is the ballot key's: .env).
+    assert "AV_THOR_KEY" not in ec and "AV_THOR_KEY" not in fg
+    assert "AV_THOR_KEY" in c.FLOOR
 
     assert len(providers) == 1
     provider = providers[0]
@@ -609,7 +612,8 @@ def test_against_real_hermes(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("TERMINAL_TEMP_DIR", str(home / "cache" / "terminal"))
     monkeypatch.delenv("OP_SERVICE_ACCOUNT_TOKEN", raising=False)
-    watched = sorted(STRIP | {"EDGEOS_API_KEY", "EDGEOS_BEARER_TOKEN", "OPENROUTER_API_KEY", "TELEGRAM_BOT_TOKEN"})
+    watched = sorted(STRIP | {"EDGEOS_API_KEY", "EDGEOS_BEARER_TOKEN", "OPENROUTER_API_KEY", "TELEGRAM_BOT_TOKEN",
+                              "GATEWAY_RELAY_SECRET"})
     (home / ".env").write_text("".join(f"{n}={PH}\n" for n in watched), encoding="utf-8")
     # Refuter M1: the two dotenv files the hook lets the agent write. The old switch must change nothing.
     (project / ".env").write_text("AV_CUSTODY=0\n", encoding="utf-8")
@@ -623,7 +627,8 @@ def test_against_real_hermes(monkeypatch, tmp_path):
     covered = custody().install()
     assert covered == {"provider": True, "foreground": True, "execute_code": True}
 
-    hermes_strips = {"OPENROUTER_API_KEY", "TELEGRAM_BOT_TOKEN"}
+    # GATEWAY_RELAY_SECRET (the archive pusher's signing key, slice 7): "hermes" in the manifest, measured here.
+    hermes_strips = {"OPENROUTER_API_KEY", "TELEGRAM_BOT_TOKEN", "GATEWAY_RELAY_SECRET"}
     readable = {"EDGEOS_API_KEY", "EDGEOS_BEARER_TOKEN"}
     assert present(local._make_run_env({})) == readable
     assert present(local._sanitize_subprocess_env(dict(os.environ))) == readable

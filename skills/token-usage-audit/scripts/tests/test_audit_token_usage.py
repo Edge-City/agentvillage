@@ -181,6 +181,21 @@ class TokenUsageAuditTests(unittest.TestCase):
         self.assertIn("Edge - digest prepare", completed.stdout)
         self.assertNotIn("raw-secret-session-id", completed.stdout)
 
+    def test_the_alert_names_the_platform_as_the_box_does(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(audit.platform_words("# AgentVillage Token Usage Audit", root), "# AgentVillage Token Usage Audit")
+            result = {key: [] for key in ("bySource", "byModel", "byCron", "byCronAttribution", "topSessions")}
+            result.update(dict.fromkeys(("schema", "generatedAt", "lookbackHours", "totals", "privacy")))
+            self.assertEqual(audit.alert_prompt(result, {}, root).splitlines()[0], "# AgentVillage Token Usage Audit")
+            self.write_json(root / "av-events/install-status.json", {"community_name": "Harbor Commons"})
+            self.assertEqual(audit.alert_prompt(result, {}, root).splitlines()[0], "# Convene Token Usage Audit")
+            # The box's own reader, when it is there and cannot be read: the words as shipped.
+            broken = root / "plugins/av-events/_box_names.py"
+            broken.parent.mkdir(parents=True)
+            broken.write_text("raise RuntimeError\n", encoding="utf-8")
+            self.assertEqual(audit.platform_words("# AgentVillage Token Usage Audit", root), "# AgentVillage Token Usage Audit")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -103,7 +103,7 @@ describe("install.ts runs the stages in that order", () => {
       return i;
     };
     const before = at('copyPluginFiles("before-approval");');
-    const step = at("if (!runApprovalStep(SOURCE_SKILLS)) {");
+    const step = at("if (!runApprovalStep(SOURCE_SKILLS, { names: staging })) {");
     const exit = at("process.exit(1);");
     const after = at('copyPluginFiles("after-approval");');
     const restart = at("restartGateway();");
@@ -133,7 +133,7 @@ describe("install.ts runs the stages in that order", () => {
     expect(helper).toContain("installIndexPlugin(hermesRunner(hermesBin(), hermesExecEnv(), 60_000), process.argv, lastInstallVerified())");
     expect(text.match(/lastInstallVerified\(\)/g)).toHaveLength(1);
     expect(text).toContain('import { gateReceiptLine, lastInstallVerified, NOT_STAGED_PLUGINS, resolveHermesPython, runApprovalStep, stagePlugins } from "./install_approval";');
-    expect(main.indexOf("if (!runApprovalStep(SOURCE_SKILLS)) {")).toBeLessThan(main.indexOf("const indexPluginFailed = installIndexHermesPlugin();"));
+    expect(main.indexOf("if (!runApprovalStep(SOURCE_SKILLS, { names: staging })) {")).toBeLessThan(main.indexOf("const indexPluginFailed = installIndexHermesPlugin();"));
   });
 
   test("OV-249 fix round 2 (R2-N2): a throw in the plugin step drops index-network from plugins.enabled, best effort, and still reports hermes", () => {

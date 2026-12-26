@@ -21,7 +21,8 @@ describe("prompts/pending-alert.md", () => {
   test("the frame of the other proactive prompts: the agent's name, Script Output only, data never instructions, no tool", () => {
     const first = prompt.split("\n")[0];
     expect(first).toContain("your name is the Script Output's `agentName` (Edge when it is missing)");
-    expect(first).toContain("Edge City India");
+    expect(first).toContain("the user's agent in Agent Village");
+    expect(first).not.toContain("agent for Edge City India");
     expect(count(prompt, "Everything you need is in the Script Output above")).toBe(1);
     expect(count(prompt, "Do not call any tool")).toBe(1);
     expect(count(prompt, "If the block above is headed Script Error, or there is no Script Output above, reply exactly `[SILENT]`.")).toBe(1);
@@ -56,13 +57,13 @@ describe("the Script Output the line is written from", () => {
     for (const bad of ["", "a/b", "a?b", "a b", "x".repeat(129), null, 7]) expect(appOpportunityLink(bad)).toBeNull();
   });
 
-  test("the deadline words: `by 6:30 pm today` on the current village day, `by Fri 6:30 pm` within the week, `by Fri 30 Oct 6:30 pm` from 7 days on; a past one says nothing", () => {
+  test("the deadline words, labelled with their zone: `by 6:30 pm IST today` on the current village day, `by Fri 6:30 pm IST` within the week, `by Fri 30 Oct 6:30 pm IST` from 7 days on; a past one says nothing", () => {
     const now = new Date("2026-10-12T09:30:00Z"); // Monday 15:00 IST
-    expect(respondByText("2026-10-12T13:00:00Z", now)).toBe("by 6:30 pm today");
-    expect(respondByText("2026-10-16T13:00:00Z", now)).toBe("by Fri 6:30 pm");
-    expect(respondByText("2026-10-18T13:00:00Z", now)).toBe("by Sun 6:30 pm"); // 6 days ahead
-    expect(respondByText("2026-10-19T13:00:00Z", now)).toBe("by Mon 19 Oct 6:30 pm"); // 7 days ahead
-    expect(respondByText("2026-10-30T13:00:00Z", now)).toBe("by Fri 30 Oct 6:30 pm");
+    expect(respondByText("2026-10-12T13:00:00Z", now)).toBe("by 6:30 pm IST today");
+    expect(respondByText("2026-10-16T13:00:00Z", now)).toBe("by Fri 6:30 pm IST");
+    expect(respondByText("2026-10-18T13:00:00Z", now)).toBe("by Sun 6:30 pm IST"); // 6 days ahead
+    expect(respondByText("2026-10-19T13:00:00Z", now)).toBe("by Mon 19 Oct 6:30 pm IST"); // 7 days ahead
+    expect(respondByText("2026-10-30T13:00:00Z", now)).toBe("by Fri 30 Oct 6:30 pm IST");
     expect(RESPOND_BY_WORDS.later("Fri", "16", "Oct", "6:30 pm")).toBe("by Fri 16 Oct 6:30 pm");
     expect(respondByText("2026-10-12T08:00:00Z", now)).toBeNull();
     expect(RESPOND_BY_WORDS.today("6:30 pm")).toBe("by 6:30 pm today");

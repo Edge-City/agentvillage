@@ -1,3 +1,4 @@
+import { runAllowedProactive } from "./post-village-fixtures";
 /**
  * The Context tags entry (`$HERMES_HOME/memories/USER.md`, kept by the Agent Village app) as the
  * scheduled jobs read it (context-tags.ts):
@@ -23,6 +24,7 @@ import { type BriefOpportunity, type DailyBriefContext, buildDailyBriefContext, 
 import {
   CONTEXT_INTEREST_CHARS,
   CONTEXT_TAGS_MARK,
+  VISIBILITY_PRIVATE,
   contextInterests,
   contextPreferences,
   contextTagsEntry,
@@ -30,7 +32,7 @@ import {
   readContextTags,
   statedItems,
 } from "../context-tags";
-import { type AgentAction, type ProactiveOptions, contextInterestsFor, preferencesFor, runProactive } from "../proactive";
+import { type AgentAction, type ProactiveOptions, contextInterestsFor, preferencesFor } from "../proactive";
 
 const MORNING = new Date("2026-10-12T02:30:00Z"); // 08:00 IST
 const DATE = "2026-10-12";
@@ -171,7 +173,10 @@ describe("grammar e3: a marked entry reads as the e2 entry, less its Private lin
 
   test("anything but the three sections stays part of the words, as an unknown marker does", () => {
     const tags = parseContextTags(`${CONTEXT_TAGS_MARK}\nHere to:\n- Learn Konkani (you, everyone)`);
-    expect(tags.groups.here).toEqual([{ text: "Learn Konkani (you, everyone)", marker: "telegram" }]);
+    // AUDIENCE SETS (lead L71716): the tail is a mark this box does not know, so the line is Private and
+    // never stated (main stated it as words).
+    expect(tags.groups.here).toEqual([{ text: "Learn Konkani (you, everyone)", marker: "telegram", visibility: VISIBILITY_PRIVATE }]);
+    expect(statedItems(tags, "here")).toEqual([]);
   });
 });
 
@@ -313,7 +318,7 @@ function output(lines: string[]): Record<string, any> {
 async function run(action: AgentAction, over: Partial<ProactiveOptions> = {}, seen: Record<string, unknown>[] = []) {
   rmSync(join(home, "memory"), { recursive: true, force: true });
   mkdirSync(join(home, "memory"), { recursive: true });
-  return runProactive(action, options(seen, over));
+  return runAllowedProactive(action, options(seen, over));
 }
 
 beforeEach(() => {

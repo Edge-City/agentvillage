@@ -1,3 +1,4 @@
+import { allowPostVillageFixture } from "../../skills/index-network/scripts/tests/post-village-fixtures";
 /**
  * DATA-376: the pause script (skills/index-network/scripts/pause-job.ts) end
  * to end against the stand-in Hermes that keeps jobs.json (fake_hermes.ts),
@@ -22,10 +23,13 @@ import {
   HOLD_BY_WORDS,
   HOLD_STATES,
   HOLDS_MAX_BYTES,
+  JAPANESE_LABELS,
+  type MessageLabel,
   MESSAGE_LABELS,
   MESSAGE_LABEL_NAMES,
   installedJobsPath,
   isMessageLabel,
+  japaneseLabelLine,
   jobHoldsPath,
   jobsLockPath,
   normalizeLabel,
@@ -59,6 +63,14 @@ beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "av-pause-job-"));
   for (const key of ENV_KEYS) delete process.env[key];
   process.env.HERMES_HOME = home;
+  // These resident-control fixtures start from an operator-allowed installation;
+  // OFF/stale-gate refusal is separately exercised by post_village_enable.test.ts.
+  allowPostVillageFixture(home, "daily_digest", "opportunity_midday", "opportunity_evening", "negotiation_summary", "pending_alert");
+  for (const file of ["post-village-policy.ts", "job-holds.ts", "post-village-runnable.ts", "post-village-runnable-pins.json", "proactive.ts", "send-daily-brief.ts", "drop-opportunity.ts", "pending-alert.ts", "summarize-negotiations.ts"]) {
+    const relative = join("index-network/scripts", file);
+    mkdirSync(dirname(join(home, "skills", relative)), { recursive: true });
+    copyFileSync(join(REPO_SKILLS, relative), join(home, "skills", relative));
+  }
   process.env.INDEX_API_KEY = "ix_pause_job_seed";
   bin = join(home, "hermes");
   writeFileSync(bin, `#!/usr/bin/env bash\nexec "${process.execPath}" "${FAKE}" "$@"\n`);
@@ -88,6 +100,7 @@ afterEach(() => {
  * script's, so the call log starts after it.
  */
 function roll(): void {
+  const beforeIds = new Set(allJobs().map((job) => job.id));
   const log = console.log;
   const warn = console.warn;
   console.log = () => {};
@@ -98,6 +111,10 @@ function roll(): void {
     console.log = log;
     console.warn = warn;
   }
+  // Reconciliation deliberately creates paused now. Resident control tests begin
+  // with already-enabled eligible jobs, as before, rather than testing creation.
+  const defaults = new Map(DIGEST_CRON_SPECS.map((spec) => [spec.name, spec.name !== "Edge — pending opportunity" || process.env.PENDING_ALERT_ENABLED === "true"]));
+  editJobs((all) => { for (const job of all) if (!beforeIds.has(job.id) && defaults.get(job.name)) Object.assign(job, { enabled: true, state: "scheduled", paused_at: null }); });
   rmSync(join(home, "hermes-calls.jsonl"), { force: true });
 }
 
@@ -187,6 +204,19 @@ describe("the label: one of the six, read leniently, nothing else", () => {
     ];
     for (const [raw, label] of cases) expect({ raw, label: normalizeLabel(raw) }).toEqual({ raw, label });
     for (const label of MESSAGE_LABEL_NAMES) expect(isMessageLabel(label)).toBe(true);
+  });
+
+  test("each Japanese name reads as its label, one name for one label, and is no label of its own", () => {
+    expect(JAPANESE_LABELS).toEqual({
+      "Daily digest": "毎日のまとめ", "Conversation update": "会話の近況", "Evening questions": "夕方の質問",
+      "Extra introduction drops": "追加の紹介", "Pending opportunity": "返事待ちの紹介",
+    });
+    for (const [label, name] of Object.entries(JAPANESE_LABELS)) {
+      for (const raw of [name, ` ${name} `]) expect({ raw, label: normalizeLabel(raw) }).toEqual({ raw, label: label as MessageLabel });
+      for (const raw of [`${name}を`, `「${name}」`, name.slice(1), japaneseLabelLine(name)]) expect({ raw, label: normalizeLabel(raw) }).toEqual({ raw, label: null });
+      expect(isMessageLabel(name)).toBe(false);
+    }
+    expect(new Set(Object.values(JAPANESE_LABELS)).size).toBe(Object.keys(JAPANESE_LABELS).length);
   });
 
   test("anything else is not a label: punctuation, templates, job names, 41 characters and more", () => {
@@ -368,6 +398,16 @@ describe("pause", () => {
     const resumed = run("resume", "--label", "introduction suggestion");
     expect(resumed.out).toMatchObject({ ok: true, label: "Extra introduction drops", hold: "active", holds: "ok" });
     expect(holdsFile().holds).toEqual({ [midday]: "active", [evening]: "active" });
+  });
+
+  test("a message stopped by its name in one language is started again by its name in the other", () => {
+    const midday = job(MIDDAY).id;
+    const evening = job(DROP_EVENING).id;
+    expect(run("pause", "--label", "追加の紹介").out).toMatchObject({ ok: true, label: "Extra introduction drops", hold: "paused", holds: "ok" });
+    expect(holdsFile().holds).toEqual({ [midday]: "paused", [evening]: "paused" });
+    expect(run("resume", "--label", "Extra introduction drops").out).toMatchObject({ ok: true, label: "Extra introduction drops", hold: "active", holds: "ok" });
+    run("pause", "--label", "Daily digest");
+    expect(run("resume", "--label", "毎日のまとめ").out).toMatchObject({ ok: true, label: "Daily digest", hold: "cleared", holds: "ok" });
   });
 
   test("Extra introduction drops pauses both drops: two calls, two holds", () => {

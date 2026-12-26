@@ -1,11 +1,12 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { REVIEWED_MINI_APPS, zzzMarkerOnDisk, zzzMarkerScan } from "../install_miniapps";
-import { reconcileZzzManagedJob, ZZZ_JOB_NAME, ZZZ_JOB_SCRIPT, ZZZ_JOB_TOOLSETS, ZZZ_SHIPPED_SHA256, zzzShippedFile } from "../zzz_managed_job";
+import { OWNED_FILE_MAX_BYTES, reconcileZzzManagedJob, ZZZ_JOB_NAME, ZZZ_JOB_SCRIPT, ZZZ_JOB_TOOLSETS, ZZZ_SHIPPED_SHA256, zzzShippedFile } from "../zzz_managed_job";
+import { withSymlinkPlantedAfterCheck } from "./plant_after_check";
 
 const fake = join(import.meta.dir, "fake_hermes.ts");
 const fakeJobPython = join(import.meta.dir, "fake_hermes_job_python.ts");
@@ -35,7 +36,7 @@ function fakeBox() {
   chmodSync(bin, 0o755);
   writeFileSync(join(home, "bin", "python"), "#!/usr/bin/env bash\nexit 99\n");
   chmodSync(join(home, "bin", "python"), 0o755);
-  writeFileSync(python, `#!/usr/bin/env bash\nif [ "$1" = "-c" ]; then\n  shift 2\n  exec "${process.execPath}" "${fakeJobPython}" "$@"\nfi\nshift\nexec "${process.execPath}" "${fake}" "$@"\n`);
+  writeFileSync(python, `#!/usr/bin/env bash\nif [ "$1 $2" = "-I -c" ]; then\n  shift 3\n  exec "${process.execPath}" "${fakeJobPython}" "$@"\nfi\nshift\nexec "${process.execPath}" "${fake}" "$@"\n`);
   chmodSync(python, 0o755);
   process.env.HERMES_HOME = home;
   process.env.HERMES_BIN = bin;
@@ -77,7 +78,7 @@ test("installed ZZZ projection owns one script-only Hermes job; revocation remov
   expect(stage(projection).status).toBe(0);
   reconcileZzzManagedJob(home, true);
   expect(jobs()).toHaveLength(1);
-  expect(jobs()[0]).toMatchObject({ name: ZZZ_JOB_NAME, script: ZZZ_JOB_SCRIPT, enabled: true,
+  expect(jobs()[0]).toMatchObject({ name: ZZZ_JOB_NAME, script: ZZZ_JOB_SCRIPT, enabled: false,
     enabled_toolsets: [...ZZZ_JOB_TOOLSETS] });
   expect(jobs()[0].no_agent).toBe(true);
   expect(jobs()[0].workdir).toBeNull();
@@ -85,24 +86,18 @@ test("installed ZZZ projection owns one script-only Hermes job; revocation remov
   reconcileZzzManagedJob(home, true);
   expect(jobs()).toHaveLength(1);
   expect(jobs()[0].id).toBe(id);
-  // Installer repairs a stale, overbroad record before another run.
-  const widened = jobs();
-  widened[0].enabled_toolsets = ["all"];
-  writeFileSync(join(home, "cron", "jobs.json"), JSON.stringify({ jobs: widened }));
-  reconcileZzzManagedJob(home, true);
-  expect(jobs()[0].enabled_toolsets).toEqual([...ZZZ_JOB_TOOLSETS]);
-  expect(jobs()[0].id).not.toBe(id);
-  // An old agent job has already entered an unsafe runtime. Rotate its ID,
-  // leave no old shell entrypoint, and keep the new record script-only.
-  const previous = jobs()[0].id;
-  const legacy = jobs();
-  legacy[0] = { ...legacy[0], script: "agentvillage_zzz_pairs.sh", no_agent: false, workdir: home };
-  writeFileSync(join(home, "cron", "jobs.json"), JSON.stringify({ jobs: legacy }));
-  writeFileSync(join(home, "scripts", "agentvillage_zzz_pairs.sh"), SHIPPED_LEGACY_SHIM);
-  reconcileZzzManagedJob(home, true);
-  expect(jobs()[0].id).not.toBe(previous);
-  expect(jobs()[0]).toMatchObject({ script: ZZZ_JOB_SCRIPT, no_agent: true });
-  expect(existsSync(join(home, "scripts", "agentvillage_zzz_pairs.sh"))).toBe(false);
+  // Unsupported existing shapes fail paused in place; no destructive upgrade or ID rotation.
+  const safe = jobs()[0];
+  const widened = [{ ...safe, enabled: true, enabled_toolsets: ["all"] }];
+  writeFileSync(join(home, "cron/jobs.json"), JSON.stringify({ jobs: widened }));
+  expect(() => reconcileZzzManagedJob(home, true)).toThrow();
+  expect(jobs()).toHaveLength(1); expect(jobs()[0]).toMatchObject({ id, enabled: false, enabled_toolsets: ["all"] });
+  const legacy = [{ ...safe, enabled: true, script: "agentvillage_zzz_pairs.sh", no_agent: false, workdir: home }];
+  writeFileSync(join(home, "cron/jobs.json"), JSON.stringify({ jobs: legacy }));
+  writeFileSync(join(home, "scripts/agentvillage_zzz_pairs.sh"), SHIPPED_LEGACY_SHIM);
+  expect(() => reconcileZzzManagedJob(home, true)).toThrow();
+  expect(jobs()).toHaveLength(1); expect(jobs()[0]).toMatchObject({ id, enabled: false, script: "agentvillage_zzz_pairs.sh", no_agent: false, workdir: home });
+  expect(existsSync(join(home, "scripts/agentvillage_zzz_pairs.sh"))).toBe(true);
   mkdirSync(join(home, "zzzbot"));
   writeFileSync(join(home, "zzzbot", "managed-pairs.json"), "{}");
   writeFileSync(join(home, "zzzbot", "managed-pairs.lock"), "");
@@ -114,6 +109,24 @@ test("installed ZZZ projection owns one script-only Hermes job; revocation remov
   expect(existsSync(join(home, "skills", "zzzbot", "prompts", "participate.md"))).toBe(false);
   expect(existsSync(join(home, "zzzbot"))).toBe(false);
   expect(existsSync(join(home, "skills", "zzzbot", "SKILL.md"))).toBe(true);
+});
+
+test("v2.1.20: a symlink swapped in after the shim check is replaced, never followed (temp file + rename)", () => {
+  const { home, stage, jobs } = fakeBox();
+  expect(stage(projection).status).toBe(0);
+  const shim = join(home, "scripts", ZZZ_JOB_SCRIPT);
+  const outside = join(home, "outside-target");
+  rmSync(shim);
+  writeFileSync(outside, "resident outside file");
+  // plainFile(shim) sees no shim; the symlink lands between that check and the write.
+  expect(withSymlinkPlantedAfterCheck(shim, outside, () => reconcileZzzManagedJob(home, true)).planted).toBe(true);
+  expect(readFileSync(outside, "utf8")).toBe("resident outside file");
+  const meta = lstatSync(shim);
+  expect(meta.isFile() && !meta.isSymbolicLink()).toBe(true);
+  expect(meta.mode & 0o777).toBe(0o700);
+  expect(readFileSync(shim)).toEqual(SHIPPED_SHIM);
+  expect(readdirSync(join(home, "scripts")).filter(name => name.endsWith(".tmp"))).toEqual([]);
+  expect(jobs()).toHaveLength(1);
 });
 
 test("N7: the whole-turn lock alone marks managed state and revocation removes it", () => {
@@ -194,8 +207,9 @@ function seedState(home: string) {
 
 test("S1 teardown scope (nonav L17033): a failed stage removes ONLY the zzz job, shim, managed files and state", () => {
   const { home, stage, jobs } = fakeBox();
-  const full = { version: 1, apps: REVIEWED_MINI_APPS };
-  const unknown = { version: 1, apps: [...REVIEWED_MINI_APPS, { id: "unknown_app", version: "1.0.0", operations: ["mini-app.read"], skills: ["unknown_app"] }] };
+  const legacyReviewed = REVIEWED_MINI_APPS.filter(app=>app.id!=="zzz-autonomy-runner");
+  const full = { version: 1, apps: legacyReviewed };
+  const unknown = { version: 1, apps: [...legacyReviewed, { id: "unknown_app", version: "1.0.0", operations: ["mini-app.read"], skills: ["unknown_app"] }] };
   for (const failure of [{ input: "not json" as unknown, args: [] as string[] }, { input: unknown, args: [] }, { input: full, args: ["--force"] }]) {
     expect(stage(full).status).toBe(0);
     expect(jobs()).toHaveLength(1);
@@ -310,6 +324,8 @@ function pluginParticipation(home: string): string {
 
 test("S1 (nonav L17033): a malformed mini-apps.json with the job present is OFF, and the next install run removes the job", () => {
   const { home, stage, jobs } = fakeBox();
+  // This test probes projection permission with explicit current pair opt-in, not job execution.
+  mkdirSync(join(home, "av-events")); writeFileSync(join(home, "av-events/post-village-policy.json"), '{"version":1,"enabled":["zzz_pairs"]}');
   const next: { label: string; input: unknown; status: number }[] = [
     { label: "zzzbot alone", input: alone, status: 0 },
     { label: "nothing projected", input: { version: 1, apps: [] }, status: 0 },
@@ -372,6 +388,8 @@ function HERMES_GONE(home: string) {
 
 test("review-b S3: a failed job install keeps Gold Stars and For Kicks authorised and tears down only the zzz-managed items", () => {
   const { home, stage, jobs } = fakeBox();
+  // This test probes projection permission with explicit current pair opt-in, not job execution.
+  mkdirSync(join(home, "av-events")); writeFileSync(join(home, "av-events/post-village-policy.json"), '{"version":1,"enabled":["zzz_pairs"]}');
   const before = { version: 1, apps: [gold, forkicks, zzzbot] };
   const granted = { version: 1, apps: [gold, forkicks, zzzbot, bridge] };
   const others: [string, string][] = [["gold-stars", "rolodex.search"], ["forkicks", "forkicks.menu"]];
@@ -512,7 +530,8 @@ test("review-b N3: --verify checks the job record: exactly the installer's job w
   expect(verify(projection)).toBe(0);
   const job = jobs()[0];
   const variants: [string, unknown][] = [
-    ["job gone", { jobs: [] }], ["job disabled", { jobs: [{ ...job, enabled: false }] }],
+    ["job gone", { jobs: [] }], ["job enabled while policy OFF", { jobs: [{ ...job, enabled: true }] }],
+    ["job enabled malformed", { jobs: [{ ...job, enabled: "false" }] }],
     ["toolsets widened", { jobs: [{ ...job, enabled_toolsets: ["all"] }] }], ["no_agent", { jobs: [{ ...job, no_agent: false }] }],
     ["workdir", { jobs: [{ ...job, workdir: home }] }],
     ["another script", { jobs: [{ ...job, script: "other.sh" }] }], ["duplicate", { jobs: [job, { ...job, id: "bbbbbbbbbbbb" }] }],
@@ -728,16 +747,19 @@ test("S4-r (lead L17296): every job API call finds the job's shim on disk, and a
   const { home, stage, jobs } = fakeBox();
   // The fake job API refuses to run unless the shim (the marker that goes last) is already on disk.
   const python = join(home, "venv", "bin", "python");
-  const guarded = readFileSync(python, "utf8").replace('if [ "$1" = "-c" ]; then\n',
-    `if [ "$1" = "-c" ]; then\n  [ -f "$HERMES_HOME/scripts/${ZZZ_JOB_SCRIPT}" ] || exit 7\n`);
+  const guarded = readFileSync(python, "utf8").replace('if [ "$1 $2" = "-I -c" ]; then\n',
+    `if [ "$1 $2" = "-I -c" ]; then\n  [ -f "$HERMES_HOME/scripts/${ZZZ_JOB_SCRIPT}" ] || exit 7\n  printf 'called\\n' >> "$HERMES_HOME/guarded-job-api-calls"\n`);
   expect(guarded).toContain("|| exit 7");
   writeFileSync(python, guarded);
   expect(stage(projection).status).toBe(0);
   expect(jobs()).toHaveLength(1);
-  // The installer replaces an overbroad record (remove + create) through the same API.
-  writeFileSync(join(home, "cron", "jobs.json"), JSON.stringify({ jobs: [{ ...jobs()[0], enabled_toolsets: ["all"] }] }));
+  // A supported stale prompt is repaired in place; the guarded job API must actually run.
+  const id = jobs()[0].id, prompt = jobs()[0].prompt;
+  expect(readFileSync(join(home, "guarded-job-api-calls"), "utf8").trim().split("\n")).toHaveLength(1);
+  writeFileSync(join(home, "cron/jobs.json"), JSON.stringify({ jobs: [{ ...jobs()[0], prompt: "stale supported prompt" }] }));
   expect(stage(projection).status).toBe(0);
-  expect(jobs()).toHaveLength(1);
+  expect(jobs()).toHaveLength(1); expect(jobs()[0]).toMatchObject({ id, enabled: false, prompt });
+  expect(readFileSync(join(home, "guarded-job-api-calls"), "utf8").trim().split("\n")).toHaveLength(2);
   seedState(home);
   // Revoked (and a failed stage) while Hermes is gone: the job cannot be removed, so the shim stays and so does the job.
   for (const input of [alone as unknown, "not json"]) {
@@ -880,8 +902,9 @@ test("N12 (nonav OWNER CALL, pick (a)): a resident's regular file at an installe
   }, INSTALLER_MARKERS);
 }, 20000);
 
-test("N12: an installer-written file (shipped sha) still marks a once-on box: each marker alone tears the job down, rc 0, verify 0", () => {
-  for (const keep of MARKER_PATHS) {
+// Independent marker controls each retain the default five-second test budget.
+for (const keep of MARKER_PATHS) {
+  test(`N12: an installer-written file (shipped sha) still marks a once-on box: ${keep} alone tears the job down, rc 0, verify 0`, () => {
     const { home, stage, jobs } = fakeBox();
     expect(stage(projection).status).toBe(0);
     expect(jobs()).toHaveLength(1);
@@ -900,8 +923,8 @@ test("N12: an installer-written file (shipped sha) still marks a once-on box: ea
     expect(zzzMarkerOnDisk(home)).toBe(false);
     const after = spiedStage(home, alone, ["--verify"]);
     expect(`${keep} verify: ${after.status} ${after.spawns}`).toBe(`${keep} verify: 0 `);
-  }
-});
+  });
+}
 
 for (const replaced of MARKER_PATHS) test(`N12: a once-on box's teardown preserves a resident's object at ${replaced}`, () => {
   const replacements: [string, (path: string, elsewhere: string, original: Buffer) => void][] = [
@@ -939,11 +962,26 @@ for (const replaced of MARKER_PATHS) test(`N12: a once-on box's teardown preserv
       expect(Object.fromEntries(Object.entries(lsnapshot(home)).filter(([key]) => key === replaced || key.startsWith(`${replaced}/`)))).toEqual(kept);
       expect(readFileSync(join(home, "zzzbot", "resident.txt"), "utf8")).toBe("mine");
       expect(lsnapshot(elsewhere)).toEqual(outside);
-      // Torn down: no marker left, so the next stage and verify are main's (the notice only), with nothing spawned.
-      for (const args of [[], ["--verify"], [], ["--verify"]]) {
-        const again = spiedStage(home, alone, args);
-        expect(`${row} ${args}: ${again.status} ${again.stderr}|${again.spawns}`).toBe(`${row} ${args}: 0 ${notice([replaced])}|`);
+      // Torn down: the next stage and verify are main's (the notice only), with nothing spawned.
+      // Stage may normalize mini-apps.json after a failed input, so snapshot after that first stage.
+      const again = spiedStage(home, alone);
+      expect(`${row} stage: ${again.status} ${again.stderr}|${again.spawns}`).toBe(`${row} stage: 0 ${notice([replaced])}|`);
+      const settled = lsnapshot(home);
+      const verified = spiedStage(home, alone, ["--verify"]);
+      expect(`${row} verify: ${verified.status} ${verified.stderr}|${verified.spawns}`).toBe(`${row} verify: 0 ${notice([replaced])}|`);
+      expect(lsnapshot(home)).toEqual(settled);
+      // A link to our original bytes following a failed stage is the strongest repeat control at every marker.
+      if (label === "symlink to the original bytes" && typeof input === "string") {
+        const restaged = spiedStage(home, alone);
+        expect(`${row} restage: ${restaged.status} ${restaged.stderr}|${restaged.spawns}`).toBe(`${row} restage: 0 ${notice([replaced])}|`);
+        expect(lsnapshot(home)).toEqual(settled);
+        const reverified = spiedStage(home, alone, ["--verify"]);
+        expect(`${row} reverify: ${reverified.status} ${reverified.stderr}|${reverified.spawns}`).toBe(`${row} reverify: 0 ${notice([replaced])}|`);
+        expect(lsnapshot(home)).toEqual(settled);
       }
+      expect(Object.fromEntries(Object.entries(lsnapshot(home)).filter(([key]) => key === replaced || key.startsWith(`${replaced}/`)))).toEqual(kept);
+      expect(readFileSync(join(home, "zzzbot", "resident.txt"), "utf8")).toBe("mine");
+      expect(lsnapshot(elsewhere)).toEqual(outside);
     }
   }
 }, 30000);
@@ -987,7 +1025,7 @@ test("N12: the shipped sha table holds this checkout's managed-file bytes, and o
   writeFileSync(at("runner"), SHIPPED_RUNNER);
   writeFileSync(at("prompt"), SHIPPED_PROMPT);
   writeFileSync(at("near"), Buffer.concat([SHIPPED_LEGACY_SHIM, Buffer.from(" ")]));
-  writeFileSync(at("big"), Buffer.alloc(65537));
+  writeFileSync(at("big"), Buffer.alloc(OWNED_FILE_MAX_BYTES + 1));
   symlinkSync(at("shim"), at("link"));
   mkdirSync(at("dir"));
   expect(spawnSync("/usr/bin/mkfifo", [at("fifo")]).status).toBe(0);
@@ -1055,3 +1093,48 @@ test("documented residual (review-b S4-r (b), N12): a job with NO genuine marker
   expect(jobs()).toHaveLength(1);
   expect(zzzMarkerOnDisk(home)).toBe(true);
 });
+
+test("post-village fresh stage stays paused and permitted reinstall preserves the existing state", () => {
+  const { home, stage, jobs } = fakeBox();
+  mkdirSync(join(home, "av-events"));
+  const registry = join(home, "av-events/installed_jobs.json");
+  writeFileSync(registry, JSON.stringify({ ids: ["cccccccccccc"] }));
+  expect(stage(projection).status).toBe(0);
+  expect(jobs()).toHaveLength(1); expect(jobs()[0].enabled).toBe(false);
+  const id = jobs()[0].id;
+  expect(JSON.parse(readFileSync(registry, "utf8"))).toEqual({ ids: [id, "cccccccccccc"].sort(), zzzJobId: id });
+  // A valid current operator allow preserves this existing paused job; it never auto-resumes.
+  writeFileSync(join(home, "av-events/post-village-policy.json"), '{"version":1,"enabled":["zzz_pairs"]}');
+  expect(stage(projection).status).toBe(0); expect(jobs()).toHaveLength(1); expect(jobs()[0]).toMatchObject({ id, enabled: false });
+  // A deliberately pre-existing enabled state is preserved only with this explicit current allow.
+  writeFileSync(join(home, "cron/jobs.json"), JSON.stringify({ jobs: [{ ...jobs()[0], enabled: true, state: "scheduled", paused_at: null }] }));
+  expect(stage(projection).status).toBe(0); expect(jobs()).toHaveLength(1); expect(jobs()[0]).toMatchObject({ id, enabled: true });
+  rmSync(join(home, "av-events/post-village-policy.json"));
+  expect(stage(projection).status).toBe(0); expect(jobs()).toHaveLength(1); expect(jobs()[0]).toMatchObject({ id, enabled: false });
+  expect(JSON.parse(readFileSync(registry, "utf8")).zzzJobId).toBe(id);
+});
+
+test("v3-10 sleep mode: a previously enabled ZZZ pairs job stays on the ticker only with the policy's own key, whatever the clock; sleep mode off as before", () => {
+  const { home, stage, jobs } = fakeBox();
+  expect(stage(projection).status).toBe(0);
+  const id = jobs()[0].id;
+  const enable = () => writeFileSync(join(home, "cron/jobs.json"), JSON.stringify({ jobs: [{ ...jobs()[0], enabled: true, state: "scheduled", paused_at: null }] }));
+  const beforeEnd = new Date(Date.parse("2026-11-01T18:30:00Z") - 86_400_000);
+  setSystemTime(beforeEnd);
+  try {
+    // Sleep mode off, before the village's end: the village default allows it, so a previously enabled job stays on.
+    enable(); reconcileZzzManagedJob(home, true); expect(jobs()[0]).toMatchObject({ id, enabled: true });
+    // Sleep mode on: the default does not count; without the key it is paused.
+    process.env.AV_SLEEP_MODE = "1";
+    enable(); reconcileZzzManagedJob(home, true); expect(jobs()[0]).toMatchObject({ id, enabled: false });
+    // With the key, a previously enabled job stays on; a paused one is still never resumed by the reconciler.
+    mkdirSync(join(home, "av-events"), { recursive: true });
+    writeFileSync(join(home, "av-events/post-village-policy.json"), '{"version":1,"enabled":["zzz_pairs"]}');
+    enable(); reconcileZzzManagedJob(home, true); expect(jobs()[0]).toMatchObject({ id, enabled: true });
+    writeFileSync(join(home, "cron/jobs.json"), JSON.stringify({ jobs: [{ ...jobs()[0], enabled: false, state: "paused" }] }));
+    reconcileZzzManagedJob(home, true); expect(jobs()[0]).toMatchObject({ id, enabled: false });
+  } finally {
+    setSystemTime();
+    delete process.env.AV_SLEEP_MODE;
+  }
+}, 60_000);

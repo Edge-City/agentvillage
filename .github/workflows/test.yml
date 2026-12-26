@@ -101,8 +101,11 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      # httpx at the pinned Hermes's own pin (pyproject `httpx[socks]==0.28.1`): the archive store's 7.0 test
+      # (install/tests/archive_store_wal.test.ts) runs Hermes's SessionDB as the live writer, and hermes_state's
+      # import chain reaches hermes_cli/auth_codex.py, which needs it. Without it that test fails, never skips.
       - if: steps.scope.outputs.run == 'true'
-        run: python -m pip install --quiet PyYAML==6.0.2 croniter==6.0.0
+        run: python -m pip install --quiet PyYAML==6.0.2 croniter==6.0.0 httpx==0.28.1
       # The reviewed MoralMod release the overlay pins, for the connected installer test in
       # moralmod_host.test.ts: the public release assets of this repo, so no token. The digest and
       # the tag come from install/moralmod_release.ts; release.json must hash to the pin (the
@@ -148,7 +151,7 @@ jobs:
       # Paths the pytest suites never read (checked 2026-10-11; 2026-10-14): docs/,
       # LICENSE, .gitignore, scripts/tests/, install/tests/, *.test.ts files,
       # package.json, bun.lock, release/ (the RC manifest), and workflows other
-      # than this one. They do read install/*.ts, the root scripts/*.ts (the
+      # than this one and box-image.yml (box-image/tests holds it). They do read install/*.ts, the root scripts/*.ts (the
       # custody scan in av-approval's test_custody.py), skills/ (SKILL.md,
       # prompts, fixtures, recall.ts), workspace/, the root README.md and
       # tests/vectors, so those run it.
@@ -165,6 +168,7 @@ jobs:
                 case "$f" in
                   '') ;;
                   .github/workflows/test.yml) run=true; echo "runs the suite: $f"; break ;;
+                  .github/workflows/box-image.yml) run=true; echo "runs the suite: $f"; break ;;
                   docs/*|LICENSE|.gitignore|scripts/tests/*|install/tests/*|*.test.ts|package.json|bun.lock|release/*|.github/*) ;;
                   *) run=true; echo "runs the suite: $f"; break ;;
                 esac
@@ -196,3 +200,156 @@ jobs:
         run: python -m pytest -q
         env:
           AV_INDEX_PLUGIN_TEST_DIR: ${{ github.workspace }}/.test-deps/index-hermes-plugin
+
+  # CLASS-DIFF release gate (B-167, the release ruling; EDGEOS-BLOCK).
+  #
+  # Core 0.4.6 reached the boxes on 19 Oct and every EdgeOS recipe this overlay
+  # ships moved from auto (network.call) to a human-only deny (policy.core):
+  # nothing had run the fleet's own recipes through the new core. This job runs
+  # them on every pull request, every push to main and every Tag release call
+  # (so a tag is only cut from a commit where it passed): the overlay's whole
+  # shipped corpus (every skills/ and workspace/ recipe, the inline cron
+  # prompts, and the template's tools: lines for the box harness calls) at the
+  # approval.md core the base pins and at the core this tree pins
+  # (APPROVAL_MD_PINNED in scripts/tests/fetch-url-shape.test.ts, the control
+  # plane's APPROVAL_MD_VERSION), each call in two working directories: a
+  # neutral one and a box-like Hermes home (core's credential pass decides a
+  # `$` word by where the command starts). A pull request that moves the pin shows every
+  # call whose class, decision or card style moves, and fails when an existing
+  # call moves from auto, sampled or card to human-only or refused, unless
+  # scripts/approval-class-diff/allowlist.json names it with a reason. At an
+  # unchanged pin it is approval.md's corpus check for this tree.
+  #
+  # Fold 1 (the review's refute): every call runs through each core's REAL
+  # `approval hook hermes` in a box layout (HOME/.hermes with a dummy .env, the
+  # skills and workspace, APPROVAL_HERMES_HOME set): recipes as terminal calls
+  # at $HERMES_HOME, $HOME, workspace and unset, harness calls as Hermes tool
+  # envelopes. Any shipped recipe the hook denies there (human-only or refused)
+  # fails unless allowlisted with Carter's acceptance, so a recipe EDITED into a
+  # denied shape fails at an unchanged pin (ov#427 replayed); an existing call
+  # that loses autonomy fails; a newly shadowed tools line fails.
+  #
+  # One source of truth: the extractor and the check are approval.md's own
+  # scripts, checked out at the pinned commit below (approval-md/approval.md is
+  # public, so no token). The ref is the one line marked APPROVAL_MD_TOOL_REF
+  # below: the commit that merged approval.md#685 (APRV-537: the For Kicks
+  # order's card entry in the pinned expected.json, Carter's acceptance dated
+  # 2026-11-22) on approval.md main, the first main state whose pinned copy is
+  # the overlay's expected.json byte for byte (the NEW-CALLS check itself came
+  # with approval.md#679, B-167N). B-167N fold 1 M4 + fold 2 S-D1: the
+  # job fails unless that commit is on approval.md main's first-parent line (a
+  # state main held, never a merge-queue branch commit) at or above the floor
+  # in tool-ref-on-main.sh, which is the same commit.
+  #
+  # B-167N fold 2 M-D1 (the review's delta and its ruling): the tool is
+  # a fresh clone in the runner's temp dir, outside this checkout, so no file of
+  # the PR is on its path; nothing is installed in it; `bun install` here ignores
+  # lifecycle scripts; tool-intact.sh proves the clone is the ref, clean and
+  # byte-identical at the ref check and again right before the check; bun runs
+  # from the clone with an empty config (approval-class-diff.sh tbun). The root
+  # files bun and npm read, and the overlay code approval.md's extractor imports
+  # (install/install_index.ts and its imports), are code-owned.
+  #
+  # B-167N NEW-CALLS (the owner's no-regression ruling and its spec): every call
+  # NEW or CHANGED against the previous release tag (recipes, and the harness-
+  # tool envelopes approval.md's extractor derives from the mini-app manifests
+  # and the gated plugin tools) must carry its declared outcome in
+  # scripts/approval-class-diff/expected.json, and the real hook must give
+  # exactly it under the village default template and in each settings cell.
+  #
+  # The report (first line: the GATE line; the NEW-CALLS line heads its own
+  # section) is the job summary and the `class-diff` artifact (markdown + JSON).
+  class-diff:
+    name: approval class-diff (shipped corpus at the pinned core)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # APPROVAL_MD_TOOL_REF, see the comment above: the one place the ref is named.
+      AV_APPROVAL_MD_TOOL_REF: 7b3cf86c74c3ee398f80b02c10a5eeb1c61b8ec6 # APPROVAL_MD_TOOL_REF: the merge commit of approval.md#685 (the For Kicks card entry in expected.json) on approval.md main
+    steps:
+      # Full history, every branch and tag: every event measures against the
+      # previous release (the overlay the boxes run), not HEAD^1 (B-167 fold 1 S-2;
+      # B-167N fold 1 N6: pull requests too), so a pin bump merged red stays red on
+      # every later commit until a release carries it. origin/main is read for the
+      # release rule (S3).
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: class-diff base (the previous release, on every event)
+        id: base
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # B-167N fold 1 (S3, N6): every event, a pull request included, is measured
+          # against the previous release, so a PR sees what main's push run will see,
+          # and a move merged earlier is never "unchanged" to a later PR. A release is an
+          # annotated vX.Y.Z tag on main that release/RC-MANIFEST.md on main names with
+          # its commit (scripts/approval-class-diff/previous-release.sh); a lightweight
+          # tag, an rc tag or a tag nobody approved never re-baselines.
+          if ! found=$(bash scripts/approval-class-diff/previous-release.sh HEAD^ origin/main); then
+            echo "::error::no previous release below HEAD (an annotated vX.Y.Z tag on main that release/RC-MANIFEST.md on main names with its commit); the class-diff and the new-calls check have nothing the boxes run to measure against"
+            exit 1
+          fi
+          tag_ref=${found%% *}
+          base=${found##* }
+          echo "$EVENT: measured against the previous release $tag_ref (${base:0:12})"
+          echo "ref=$base" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag_ref" >> "$GITHUB_OUTPUT"
+      # B-167N fold 2 M-D1: a fresh clone outside the workspace (actions/checkout can
+      # only write under it, where the PR's own files and code are).
+      - name: clone approval.md's extractor and check at the pinned ref (outside this checkout)
+        env:
+          AV_APPROVAL_MD_TOOL_DIR: ${{ runner.temp }}/approval-md-tool
+        run: bash scripts/approval-class-diff/tool-clone.sh "$AV_APPROVAL_MD_TOOL_REF" "$AV_APPROVAL_MD_TOOL_DIR"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      # B-167N fold 2 M-D1: no lifecycle script of the PR's package.json runs in this job.
+      - run: bun install --frozen-lockfile --ignore-scripts
+      # B-167N fold 1 M4 + fold 2: the check reads the pinned expected.json from the clone,
+      # so its commit must be a state approval.md main held (its first-parent line) at or
+      # above the floor, and the clone must be exactly that commit. It runs after the setup
+      # steps, so the fixtures step below still runs when it fails.
+      - name: the approval.md tool ref is on approval.md main
+        env:
+          AV_APPROVAL_MD_TOOL_DIR: ${{ runner.temp }}/approval-md-tool
+        run: bash scripts/approval-class-diff/tool-ref-on-main.sh "$AV_APPROVAL_MD_TOOL_DIR"
+      - name: class-diff, base pin -> this pin
+        env:
+          AV_APPROVAL_MD_TOOL_DIR: ${{ runner.temp }}/approval-md-tool
+          AV_CLASS_DIFF_OUT: ${{ github.workspace }}/class-diff
+          AV_CLASS_DIFF_BOX_CONCURRENCY: "4"
+          BASE_REF: ${{ steps.base.outputs.ref }}
+          AV_NEW_CALLS_BASE_REF: ${{ steps.base.outputs.tag }}
+          # B-167N fold 1 S2: an undated acceptance on a call unchanged since the release
+          # fails a pull request and only warns on main and a Tag release call, so it never
+          # halts tag-release; anything else fails on every event.
+          AV_NEW_CALLS_PENDING_ACCEPTANCE: ${{ github.event_name == 'pull_request' && 'fail' || 'warn' }}
+        run: |
+          set +e
+          bash scripts/approval-class-diff.sh "$BASE_REF"
+          status=$?
+          if [ -f class-diff/class-diff.md ]; then cat class-diff/class-diff.md >> "$GITHUB_STEP_SUMMARY"; fi
+          exit $status
+      # The gate's own fixtures (flip fails, stay passes, new is reported) through the same script and tool.
+      - name: class-diff fixtures
+        if: always()
+        env:
+          AV_APPROVAL_MD_TOOL_DIR: ${{ runner.temp }}/approval-md-tool
+        # A block, not a one-line `run: bun test`: Tag release reads test.yml's one such line as the suite
+        # list (tag-release.ts suiteDirs), and this file already sits in that list's scripts/tests.
+        run: |
+          bun test scripts/tests/approval-class-diff.test.ts
+      - name: upload the class-diff report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: class-diff
+          path: class-diff/
+          if-no-files-found: warn

@@ -1,5 +1,6 @@
 /**
- * What a resident sees on Telegram while their agent works (DATA-318).
+ * What a resident sees on Telegram while their agent works (DATA-318), and what a member sees in a web
+ * chat (`configureRelayDisplay`, build spec 14 section 4; the rows and paragraphs marked "relay" below).
  *
  * Hermes resolves each gateway display setting per platform, first non-null
  * wins: `display.platforms.<platform>.<key>`, then `display.<key>`, then its
@@ -51,6 +52,47 @@
  * | `platforms.telegram.cleanup_progress` | `true` | unset |
  * | `tool_progress_command` (under `display`) | `true` | unset (absent or null); any other value is kept |
  * | `memory_notifications` (under `display`) | `off` | always (rc44: no "Self-improvement review" notices in chat; operators read the box log) |
+ * | relay: `platforms.relay.show_reasoning` | `false` | always |
+ * | relay: `platforms.relay.tool_progress` | `off` | always (a relay chat has no wire mark to tell a progress bubble from the answer; no `/verbose` choice is honoured there, a saved one is undone on the next roll) |
+ * | relay: `platforms.relay.interim_assistant_messages` | `false` | always |
+ * | relay: `platforms.relay.streaming` | `true` | unset (absent or null); a hand-set value, `false` included, is kept |
+ * | relay: `platforms.relay.long_running_notifications` | `false` | always (no "⏳ Working — N min" heartbeat message in a web chat; see below) |
+ * | relay: `platforms.relay.busy_ack_detail` | `false` | always (busy acknowledgements stay terse: no elapsed minutes, iteration count or tool name) |
+ *
+ * relay: the web chat reaches a box through the relay connector as platform `web`, which Hermes v2026.9.24
+ * has no name for, so it files the chat under its generic `relay` platform (gateway/relay/ws_transport.py:174-183)
+ * and reads `display.platforms.relay` for it (gateway/run.py:2870-2872). Without this block a web chat would
+ * inherit the global values Hermes's template writes (reasoning shown, a line per tool call, mid-turn
+ * commentary): Hermes has no built-in tier for `relay` (display_config.py:50-76). The relay step writes only
+ * under `display.platforms.relay`, reads no Telegram key, and runs on every box, Edge City's Telegram boxes
+ * included (a Telegram box simply never has a relay chat), so an overlay release that carries it reaches the
+ * whole fleet. Hermes's own writers never put anything at `display.platforms.relay`
+ * (hermes_cli/config_defaults.py:934-940 seeds telegram, discord, slack and wecom only).
+ *
+ * relay, streaming (U-W3 read as code at v2026.9.24): a written per-platform `streaming` decides streaming
+ * for that platform by itself; the top-level `streaming.enabled` switch is read only where the per-platform
+ * value resolves to null (gateway/run_turn_runner.py:922-926, gateway/run_turn.py:2727-2730; display_config.py
+ * lines 3-6, 110-112: `display.streaming` is CLI-only). So `platforms.relay.streaming: true` turns streaming on
+ * for a relay chat with the top-level switch off, as Hermes's template ships it (`streaming: enabled: false`,
+ * cli-config.yaml.example:1110-1111). This step does not write top-level `streaming.enabled`: Telegram's
+ * written `streaming` keeps that chat as it is, but a Discord chat on a box with no
+ * `display.platforms.discord.streaming` resolves to null (no Discord value in Hermes's tier: display_config.py
+ * lines 21, 40 and 54) and would start streaming. Whether a web chat's drafts arrive is the live test U-W2.
+ *
+ * relay, the heartbeat (read as code at v2026.9.24): a turn that runs past `agent.gateway_notify_interval`
+ * (default 180 s) gets Hermes's "⏳ Working — N min — iteration N, <tool>" message, sent once and then edited in
+ * place (gateway/run_turn.py:4142-4215). It goes out as an ordinary send with no mark a web chat can read, so
+ * it reads as a reply. `long_running_notifications: false` stops it for the platform
+ * (run_turn.py:4154-4156; display_config.py:153-154 and run_turn.py:2982-2985 read a boolean `false` as off);
+ * the template's global `display.long_running_notifications: true` is outranked by the per-platform value
+ * (display_config.py:97-111). `busy_ack_detail: false` drops the elapsed minutes, iteration count and tool name
+ * from the busy acknowledgement Hermes sends when a message arrives mid-turn (gateway/run_busy.py:700-726) and
+ * from the heartbeat (run_turn.py:4170-4180). No other code reads either key. Both are `always`: neither is a
+ * resident's choice (no slash command writes them), and a hand-set `true` (or `generic`) is undone on the next
+ * install or roll. A web chat still shows the agent working: the base adapter's typing loop
+ * (gateway/platforms/base.py:3315-3353) runs from before the turn starts until the reply is sent
+ * (base.py:4451-4455, 4503-4505, 4551), long tool calls included, except while an approval or clarify
+ * question waits.
  *
  * rc29 (DATA-434): an `off` or a `false` in `tool_progress` is a resident's
  * `/verbose` choice and is kept; only an absent or null value gets `new`.
@@ -70,16 +112,17 @@
  * as its own message before the reply.
  *
  * A value someone set by hand is kept (except `show_reasoning` and
- * `memory_notifications`). A resident who
+ * `memory_notifications`, and the relay keys marked always). A resident who
  * sets `streaming: true` by hand cannot be told from the default that was
  * written there and is reset on the next roll. `AV_DISPLAY_DEFAULTS=0` (or `false`, `no`, `off`),
  * in the process environment or `$HERMES_HOME/.env`, leaves `config.yaml`
- * untouched. The file is also left alone, with a warning, when `display`,
- * `display.platforms` or `display.platforms.telegram` is not a mapping or holds
+ * untouched, by both steps. The file is also left alone, with a warning, when `display`,
+ * `display.platforms` or `display.platforms.telegram` (for the relay step,
+ * `display.platforms.relay`) is not a mapping or holds
  * a YAML merge key (`<<`), for the reason `keepTelegramBacklogOnColdBoot`
  * gives. Idempotent: when nothing changes the file is not rewritten.
  */
-import { envOrDotenv, readConfig, writeConfig } from "./config";
+import { envOrDotenv, readConfig, relayFrontsLine, writeConfig } from "./config";
 
 /** Operator override: an "off" spelling leaves `config.yaml` untouched. */
 export const DISPLAY_DEFAULTS_ENV = "AV_DISPLAY_DEFAULTS";
@@ -122,13 +165,98 @@ export const DISPLAY_LEVEL_DEFAULTS: readonly ManagedKey[] = [
   { key: "memory_notifications", value: "off", policy: "always" },
 ];
 
+/**
+ * The keys `configureRelayDisplay` owns under `display.platforms.relay`, in the order they are written: what a
+ * web chat (build spec 14 section 4) shows. Hermes files a relay chat whose platform it has no name for (`web`)
+ * under its generic `relay` platform (gateway/relay/ws_transport.py:174-183; gateway/run.py:2870-2872 makes
+ * that the config key). `tool_progress` is `always` because a relay chat has no wire mark to tell a progress
+ * bubble from the answer, so no `/verbose` choice is honoured there; a written per-platform value outranks the
+ * legacy `display.tool_progress_overrides` map (display_config.py:103-109), so `always` holds over it.
+ * `long_running_notifications` and `busy_ack_detail` are `always` for the same reason: the heartbeat and the busy
+ * acknowledgement's detail arrive as plain chat messages; boolean `false` is the form Hermes's normaliser certainly
+ * reads as off (display_config.py:149-154, 192).
+ */
+export const RELAY_DISPLAY_DEFAULTS: readonly ManagedKey[] = [
+  { key: "show_reasoning", value: false, policy: "always" },
+  { key: "tool_progress", value: "off", policy: "always" },
+  { key: "interim_assistant_messages", value: false, policy: "always" },
+  { key: "streaming", value: true, policy: "unset" },
+  { key: "long_running_notifications", value: false, policy: "always" },
+  { key: "busy_ack_detail", value: false, policy: "always" },
+];
+
+/**
+ * The keys `configureLineDisplay` owns under `display.platforms.line`, on a box whose relay fronts LINE chats. Hermes
+ * v2026.9.24 files a relayed LINE chat under its own `line` platform, not the generic `relay`, so it reads
+ * `display.platforms.line` (gateway/run.py `_platform_config_key`), where it has no tier of its own
+ * (display_config.py): without this block a LINE chat would get a tool-progress line per call (`all`) and mid-turn
+ * commentary as separate messages. The web chat's keys, all `always`, but `streaming: false`: the control plane
+ * refuses an edit or a draft on LINE (each LINE message is a push or a reply that cannot be changed), and Hermes's
+ * relay adapter sends edits without asking (gateway/relay/adapter.py `edit_message` reads no descriptor), so a
+ * streamed preview would stay frozen in the chat with the rest sent after it. With streaming and interim messages
+ * off Hermes builds no stream consumer for the turn (gateway/run_turn_runner.py), and the answer goes as one send.
+ */
+export const LINE_DISPLAY_DEFAULTS: readonly ManagedKey[] = [
+  { key: "show_reasoning", value: false, policy: "always" },
+  { key: "tool_progress", value: "off", policy: "always" },
+  { key: "interim_assistant_messages", value: false, policy: "always" },
+  { key: "streaming", value: false, policy: "always" },
+  { key: "long_running_notifications", value: false, policy: "always" },
+  { key: "busy_ack_detail", value: false, policy: "always" },
+];
+
 function isMapping(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**
+ * `parent[key]` as a mapping (absent or null is an empty one), or why it cannot be written: not a plain
+ * mapping, or it holds a YAML merge key (`<<`), which Hermes's PyYAML merges and this parser does not.
+ */
+function section(parent: Record<string, unknown>, key: string, path: string): Record<string, unknown> | string {
+  const value = parent[key] ?? {};
+  if (!isMapping(value)) return `${path} is not a mapping`;
+  if ("<<" in value) return `YAML merge key "<<" under ${path}; set it by hand if wanted`;
+  return value;
+}
+
+/** True when the deprecated `display.tool_progress_overrides` map holds a non-null entry for `platform`. */
+function legacyToolProgressSet(display: Record<string, unknown>, platform: string): boolean {
+  // Hermes still honours the deprecated per-platform map as a tool_progress fallback.
+  const legacy = display.tool_progress_overrides;
+  return isMapping(legacy) && legacy[platform] !== undefined && legacy[platform] !== null;
+}
+
+/**
+ * Settle `keys` on `block` by their policies. Returns the next block (existing keys keep their place: a
+ * spread), the `key=value` entries written and the keys kept as set by hand.
+ */
+function settle(
+  block: Record<string, unknown>,
+  keys: readonly ManagedKey[],
+  legacyToolProgress: boolean,
+): { next: Record<string, unknown>; written: string[]; kept: string[] } {
+  const next = { ...block };
+  const written: string[] = [];
+  const kept: string[] = [];
+  for (const { key, value, policy, hermesDefaults } of keys) {
+    const current = block[key];
+    if (current === value) continue;
+    const unset = current === undefined || current === null || (hermesDefaults ?? []).includes(current);
+    const handSet = !unset || (key === "tool_progress" && legacyToolProgress);
+    if (policy === "unset" && handSet) {
+      kept.push(key);
+      continue;
+    }
+    next[key] = value;
+    written.push(`${key}=${value}`);
+  }
+  return { next, written, kept };
+}
+
+/**
  * True when `AV_DISPLAY_DEFAULTS` is an "off" spelling (process environment first, then `.env`).
- * Read by this step and by `configureVillageMenu` (av_display.ts; ov#374 review-b N4). A read that
+ * Read by both steps here and by `configureVillageMenu` (av_display.ts; ov#374 review-b N4). A read that
  * fails is not off; its warning ends with `fallback`, what the caller does instead.
  */
 export function overrideOff(fallback = "applying the Telegram display settings"): boolean {
@@ -159,12 +287,6 @@ export function configureTelegramDisplay(): string[] {
   if (!isMapping(doc)) return skip("the top level of config.yaml is not a mapping");
 
   // Each level may be absent or null (treated as empty); anything else must be a plain mapping.
-  const section = (parent: Record<string, unknown>, key: string, path: string): Record<string, unknown> | string => {
-    const value = parent[key] ?? {};
-    if (!isMapping(value)) return `${path} is not a mapping`;
-    if ("<<" in value) return `YAML merge key "<<" under ${path}; set it by hand if wanted`;
-    return value;
-  };
   const display = section(doc, "display", "display");
   if (typeof display === "string") return skip(display);
   const platforms = section(display, "platforms", "display.platforms");
@@ -172,31 +294,14 @@ export function configureTelegramDisplay(): string[] {
   const telegram = section(platforms, "telegram", "display.platforms.telegram");
   if (typeof telegram === "string") return skip(telegram);
 
-  // Hermes still honours the deprecated per-platform map as a tool_progress fallback.
-  const legacy = display.tool_progress_overrides;
-  const legacyToolProgress = isMapping(legacy) && legacy.telegram !== undefined && legacy.telegram !== null;
-
-  const written: string[] = [];
-  const kept: string[] = [];
-  const apply = (block: Record<string, unknown>, keys: readonly ManagedKey[]): Record<string, unknown> => {
-    const next = { ...block };
-    for (const { key, value, policy, hermesDefaults } of keys) {
-      const current = block[key];
-      if (current === value) continue;
-      const unset = current === undefined || current === null || (hermesDefaults ?? []).includes(current);
-      const handSet = !unset || (key === "tool_progress" && legacyToolProgress);
-      if (policy === "unset" && handSet) {
-        kept.push(key);
-        continue;
-      }
-      next[key] = value;
-      written.push(`${key}=${value}`);
-    }
-    return next;
-  };
-  const nextTelegram = apply(telegram, TELEGRAM_DISPLAY_DEFAULTS);
-  const telegramChanged = written.length > 0;
-  const nextDisplay = apply(display, DISPLAY_LEVEL_DEFAULTS);
+  const legacyToolProgress = legacyToolProgressSet(display, "telegram");
+  const tg = settle(telegram, TELEGRAM_DISPLAY_DEFAULTS, legacyToolProgress);
+  const level = settle(display, DISPLAY_LEVEL_DEFAULTS, legacyToolProgress);
+  const nextTelegram = tg.next;
+  const telegramChanged = tg.written.length > 0;
+  const nextDisplay = level.next;
+  const written = [...tg.written, ...level.written];
+  const kept = [...tg.kept, ...level.kept];
 
   const keptNote = kept.length ? ` (kept as set by hand: ${kept.join(", ")})` : "";
   if (written.length === 0) {
@@ -210,5 +315,81 @@ export function configureTelegramDisplay(): string[] {
   doc.display = out;
   writeConfig(doc);
   console.log(`→ telegram display: ${written.join(", ")}${keptNote}`);
+  return written.map((entry) => entry.slice(0, entry.indexOf("=")));
+}
+
+/**
+ * Apply the relay display settings (`RELAY_DISPLAY_DEFAULTS`, the web chat's) to `$HERMES_HOME/config.yaml`,
+ * under `display.platforms.relay` only. Run after `configureTelegramDisplay`, on every box: it reads and writes
+ * no Telegram key, so the Telegram step's writes, log lines and return value are what they are without it.
+ * Same switch and guards: `AV_DISPLAY_DEFAULTS` off leaves the file untouched; a level that is not a mapping
+ * or holds a merge key leaves it alone with a warning. Writes nothing at the top-level `streaming` section.
+ * Returns the keys it wrote (empty when it changed nothing or was switched off).
+ */
+export function configureRelayDisplay(): string[] {
+  if (overrideOff("applying the relay display settings")) {
+    console.log(`→ relay display: left untouched (${DISPLAY_DEFAULTS_ENV} is off)`);
+    return [];
+  }
+  const doc: unknown = readConfig();
+  const skip = (why: string): string[] => {
+    console.log(`→ warning: ${why}; left the relay display settings unset`);
+    return [];
+  };
+  if (!isMapping(doc)) return skip("the top level of config.yaml is not a mapping");
+  const display = section(doc, "display", "display");
+  if (typeof display === "string") return skip(display);
+  const platforms = section(display, "platforms", "display.platforms");
+  if (typeof platforms === "string") return skip(platforms);
+  const relay = section(platforms, "relay", "display.platforms.relay");
+  if (typeof relay === "string") return skip(relay);
+
+  const { next, written, kept } = settle(relay, RELAY_DISPLAY_DEFAULTS, legacyToolProgressSet(display, "relay"));
+  const keptNote = kept.length ? ` (kept as set by hand: ${kept.join(", ")})` : "";
+  if (written.length === 0) {
+    console.log(`→ relay display settings already in place${keptNote}`);
+    return [];
+  }
+  // Existing keys keep their place (a spread); a new `relay` lands after the other platforms.
+  doc.display = { ...display, platforms: { ...platforms, relay: next } };
+  writeConfig(doc);
+  console.log(`→ relay display: ${written.join(", ")}${keptNote}`);
+  return written.map((entry) => entry.slice(0, entry.indexOf("=")));
+}
+
+/**
+ * Apply `LINE_DISPLAY_DEFAULTS` under `display.platforms.line`, only on a box whose relay fronts LINE chats
+ * (`relayFrontsLine(env)`, the install's process environment). Off: nothing is read, written or printed. Same switch
+ * and guards as the relay step: `AV_DISPLAY_DEFAULTS` off leaves the file untouched; a level that is not a mapping or
+ * holds a merge key leaves it alone with a warning. Touches no other block, the web chat's included.
+ * Returns the keys it wrote (empty when it changed nothing, was switched off, or LINE is off).
+ */
+export function configureLineDisplay(env: NodeJS.ProcessEnv = process.env): string[] {
+  if (!relayFrontsLine(env)) return [];
+  if (overrideOff("applying the LINE display settings")) {
+    console.log(`→ LINE display: left untouched (${DISPLAY_DEFAULTS_ENV} is off)`);
+    return [];
+  }
+  const doc: unknown = readConfig();
+  const skip = (why: string): string[] => {
+    console.log(`→ warning: ${why}; left the LINE display settings unset`);
+    return [];
+  };
+  if (!isMapping(doc)) return skip("the top level of config.yaml is not a mapping");
+  const display = section(doc, "display", "display");
+  if (typeof display === "string") return skip(display);
+  const platforms = section(display, "platforms", "display.platforms");
+  if (typeof platforms === "string") return skip(platforms);
+  const line = section(platforms, "line", "display.platforms.line");
+  if (typeof line === "string") return skip(line);
+
+  const { next, written } = settle(line, LINE_DISPLAY_DEFAULTS, false);
+  if (written.length === 0) {
+    console.log("→ LINE display settings already in place");
+    return [];
+  }
+  doc.display = { ...display, platforms: { ...platforms, line: next } };
+  writeConfig(doc);
+  console.log(`→ LINE display: ${written.join(", ")}`);
   return written.map((entry) => entry.slice(0, entry.indexOf("=")));
 }

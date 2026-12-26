@@ -270,6 +270,22 @@ describe("today and the listing head every output (DATE-1)", () => {
       .toEqual(["Today is Tue 2026-10-13 (PDT)", "Listing: today = Tue 2026-10-13"]);
   });
 
+  test("with no HERMES_TIMEZONE the days are the community's, from the environment or .env; its own zone still wins", async () => {
+    const tokyo = ["Today is Wed 2026-10-14 (GMT+9)", "Listing: today = Wed 2026-10-14"];
+    const losAngeles = ["Today is Tue 2026-10-13 (PDT)", "Listing: today = Tue 2026-10-13"];
+    const read = (over: Record<string, string>) => firstTwo(["--when", "today"], AFTER_MIDNIGHT, over);
+    expect(await read({ AV_COMMUNITY_TIMEZONE: "America/Los_Angeles" })).toEqual(losAngeles);
+    expect(await read({ HERMES_TIMEZONE: "  ", HERMES_HOME: home([`EDGEOS_API_KEY=${KEY}`, `AV_POPUP_ID=${POPUP}`, "AV_COMMUNITY_TIMEZONE=America/Los_Angeles"]) })).toEqual(losAngeles);
+    expect(await read({ HERMES_TIMEZONE: "Asia/Tokyo", AV_COMMUNITY_TIMEZONE: "America/Los_Angeles" })).toEqual(tokyo);
+  });
+
+  test("neither zone set, India's own set, or a community zone that is refused: India, as before", async () => {
+    const india = ["Today is Wed 2026-10-14 (IST)", "Listing: today = Wed 2026-10-14"];
+    for (const over of [{}, { AV_COMMUNITY_TIMEZONE: "Asia/Kolkata" }, { AV_COMMUNITY_TIMEZONE: "UTC" }] as Record<string, string>[]) {
+      expect(await firstTwo(["--when", "today"], AFTER_MIDNIGHT, over)).toEqual(india);
+    }
+  });
+
   test("error paths print no header", async () => {
     const bad = await run(["--when", "next week"], env(), fakeFetch([]).impl, AFTER_MIDNIGHT);
     expect([bad.code, bad.out]).toEqual([2, ""]);
@@ -284,7 +300,7 @@ describe("the skill tells the agent to read the day from the script (DATE-1)", (
 
   test("pass the word, take the day from the first line, never from the conversation's start line", () => {
     expect(section).toContain("pass the word (`--when today`, `--when tomorrow`, `--when weekend`), never a date you worked out");
-    expect(section).toContain("The script's first line, `Today is <Wkd YYYY-MM-DD> (IST)`, is today in the village");
+    expect(section).toContain("The script's first line, `Today is <Wkd YYYY-MM-DD> (<zone>)`, is today in your time zone");
     expect(section).toContain("say it in your answer");
     expect(section).toContain("Never take today's date from the conversation's start line in your prompt");
   });
@@ -413,7 +429,7 @@ describe("the Now line, and today's ended events left out (EVENTS-NOW)", () => {
     const skill = readFileSync(join(import.meta.dir, "../../SKILL.md"), "utf8");
     const section = skill.slice(skill.indexOf("\n## 3. Reading events\n"), skill.indexOf("\n**The EdgeOS script** ("));
     expect(section).toContain("Check the Now line before offering a session; never offer one that has ended.");
-    expect(section).toContain("the second, `Now: <Wkd YYYY-MM-DD HH:MM> IST`, is the village clock");
+    expect(section).toContain("the second, `Now: <Wkd YYYY-MM-DD HH:MM> <zone>`, is your clock");
   });
 });
 

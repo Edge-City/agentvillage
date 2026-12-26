@@ -9,7 +9,8 @@ dogfood, behind an https facade. Its agent surface is `approval serve`'s
 four verbs of it, and decides nothing about what an answer means for an
 intention: `_intent_approval` does that.
 
-- `propose --class --key --summary --payload-json --json` (no positionals);
+- `propose --class --key --summary --payload-json [--irreversible] --json` (no positionals; see `propose`
+  for the one retry without `--irreversible` on a core that does not know it);
 - `wait <task> --timeout 0 --json`: exit 0 granted (or `executed`, or
   `nothing-to-wait-for`, which `status` names), 1 rejected / revoked /
   withdrawn / `not-registered`, 3 expired, 6 still pending, 7 void. Never
@@ -84,9 +85,29 @@ try:  # POSIX
 except ImportError:  # pragma: no cover - Windows
     fcntl = None  # type: ignore[assignment]
 
+from . import _core
 from ._core import DIR_MODE, FILE_MODE, hermes_home, register_literal_secret
 
 logger = logging.getLogger("av-events")
+
+#: APPROVALS-CHAT-LINK (jmill 26 Oct): the approvals bot's chat, the one shared bot every resident pairs (the prod
+#: relay's Telegram getMe username; the same link as village-bridge's `_mini_apps.APPROVALS_CHAT_URL`). Appended to
+#: the answers that say the resident was asked, so the agent's message gives them the card one tap away.
+APPROVALS_CHAT_URL = "https://t.me/AgentVillageApprovalsBot"
+APPROVALS_CHAT_LINE = "\nOpen approvals chat: " + APPROVALS_CHAT_URL
+
+
+def chat_line_for_box(text: str) -> str:
+    """`text` as this box can use it: on a box that offers no Telegram (`_core.telegram_offered`), the same words with
+    `APPROVALS_CHAT_LINE` left out, so a member who approves on the web is never sent to a bot they do not have.
+    Nothing is added. A box with Telegram, a text without the line, or any failure to read: `text` unchanged."""
+    try:
+        if APPROVALS_CHAT_LINE in text and not _core.telegram_offered():
+            return text.replace(APPROVALS_CHAT_LINE, "")
+    except Exception:  # noqa: BLE001 - today's words
+        pass
+    return text
+
 
 TRUTHY = frozenset({"1", "true", "yes", "on"})
 ENABLED_ENV = "AV_APPROVAL_ENABLED"
@@ -117,11 +138,15 @@ _TOKEN_OK = re.compile(r'^[\x21-\x7e]+$')
 
 
 class ApprovalUnavailable(Exception):
-    """No usable answer from the daemon (or nothing was sent). `code` says why."""
+    """No usable answer from the daemon (or nothing was sent). `code` says why. For a refusal by serve itself
+    (a non-200 status), `refusal_code` and `refusal_message` are its `{"error": {"code", "message"}}`, when the body
+    held one (else None): `propose` reads them to tell an older core's flag refusal from any other."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, refusal_code: Optional[str] = None, refusal_message: Optional[str] = None) -> None:
         super().__init__(code)
         self.code = code
+        self.refusal_code = refusal_code
+        self.refusal_message = refusal_message
 
 
 class Answer:
@@ -410,6 +435,21 @@ def _first_object(text: Any) -> Optional[dict]:
     return None
 
 
+def _serve_refusal(raw: Any) -> tuple[Optional[str], Optional[str]]:
+    """Serve's own refusal body (`{"error": {"code", "message"}, "exit_code"}`, core serve/server.ts `refuse`):
+    `(code, message)`, or `(None, None)` when the body is not one. Never logged."""
+    try:
+        parsed = json.loads(raw.decode("utf-8")) if isinstance(raw, bytes) and len(raw) <= MAX_ANSWER_BYTES else None
+    except (UnicodeDecodeError, ValueError):
+        return None, None
+    error = parsed.get("error") if isinstance(parsed, dict) else None
+    if not isinstance(error, dict):
+        return None, None
+    code, message = error.get("code"), error.get("message")
+    return (code if isinstance(code, str) and re.fullmatch(r"[a-z0-9:._-]{1,80}", code) else None,
+            message if isinstance(message, str) else None)
+
+
 def call(verb: str, positionals: Optional[list] = None, flags: Optional[dict] = None) -> Answer:
     """One `POST /verb/<verb>`. Raises `ApprovalUnavailable` when nothing was
     sent or no usable answer came back; otherwise the CLI's exit code and the
@@ -456,7 +496,7 @@ def call(verb: str, positionals: Optional[list] = None, flags: Optional[dict] = 
     if status == 401:
         raise ApprovalUnavailable("unauthorized")
     if status != 200:
-        raise ApprovalUnavailable(f"http_{int(status)}")
+        raise ApprovalUnavailable(f"http_{int(status)}", *_serve_refusal(raw))
     if len(raw) > MAX_ANSWER_BYTES:
         raise ApprovalUnavailable("bad_answer")
     try:
@@ -476,9 +516,43 @@ def call(verb: str, positionals: Optional[list] = None, flags: Optional[dict] = 
     return Answer(exit_code, doc)
 
 
-def propose(cls: str, key: str, summary: str, payload_json: str) -> Answer:
-    return call("propose", flags={"--class": cls, "--key": key, "--summary": summary,
-                                  "--payload-json": payload_json, "--json": True})
+#: The two ways the released core 0.4.8, which has no `propose --irreversible`, refuses the flag (both read off a
+#: real 0.4.8 run, nothing written to its log): serve's agent allowlist answers HTTP 403 with this code and a message
+#: that names the flag first; the CLI behind it answers usage, exit 2, with exactly this message.
+FLAG_REFUSED_SERVE_CODE = "serve-flag-not-permitted"
+FLAG_REFUSED_SERVE_MESSAGE = "--irreversible is not accepted on `approval propose` from the agent credential,"
+FLAG_REFUSED_CLI_MESSAGE = "unknown flag --irreversible"
+
+
+def _irreversible_unknown(answer: Optional[Answer], error: Optional[ApprovalUnavailable]) -> bool:
+    """Exactly a core without `--irreversible` refusing it; any other answer or failure is False."""
+    if error is not None:
+        return (error.code == "http_403" and error.refusal_code == FLAG_REFUSED_SERVE_CODE
+                and isinstance(error.refusal_message, str) and error.refusal_message.startswith(FLAG_REFUSED_SERVE_MESSAGE))
+    refusal = answer.doc.get("error") if answer is not None else None
+    return (answer is not None and answer.exit_code == 2 and isinstance(refusal, dict) and answer.error_code == "usage"
+            and refusal.get("message") == FLAG_REFUSED_CLI_MESSAGE)
+
+
+def propose(cls: str, key: str, summary: str, payload_json: str, irreversible: bool = False) -> Answer:
+    """`irreversible=True` sends `--irreversible` (core SPEC section 7's floor for this key: a person is always asked,
+    and core refuses a policy start of it; approval.md APRV-537). A core that does not know the flag (0.4.8 and
+    older) refuses it before anything is written; that one refusal, and nothing else, is retried ONCE without the
+    flag, which proposes exactly as before (lead RULED L60017)."""
+    flags: dict[str, Any] = {"--class": cls, "--key": key, "--summary": summary, "--payload-json": payload_json,
+                             "--json": True}
+    if irreversible is not True:
+        return call("propose", flags=flags)
+    try:
+        answer = call("propose", flags={**flags, "--irreversible": True})
+    except ApprovalUnavailable as error:
+        if not _irreversible_unknown(None, error):
+            raise
+    else:
+        if not _irreversible_unknown(answer, None):
+            return answer
+    logger.info("av-events: approval propose irreversible=unsupported retried=1")
+    return call("propose", flags=flags)
 
 
 def wait(task: str) -> Answer:

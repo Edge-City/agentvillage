@@ -1,0 +1,971 @@
+{
+ "comment": "THE IMAGE'S JOB POLICY (v3 O4): what the TypeScript reader (skills/index-network/scripts/post-village-policy.ts readPostVillagePolicy) and the Python reader (plugins/village-bridge/_post_village_policy.py read_policy) both make of /opt/av-box/post-village-policy.json, read by tests/post-village-image-policy.test.ts and plugins/village-bridge/tests/test_post_village_policy.py. The tests point the image path at a file in a temp folder and their owner hook at this process's uid (standing for root). image.kind: file (its bytes: text as UTF-8, or base64; pad_to: blanks added up to that many bytes), missing (the folder exists), missing_folder, not_a_directory (a regular file where the folder should be), link_to_valid (a symlink to a passing file whose text is given), dangling_link, directory, fifo. mode: octal, default 0644. owner: hook (default) or other (the hook's uid plus one). skip_as_root: the case needs a reader that is not root. home: the agent's own av-events/post-village-policy.json: all (home_all, which enables every key, so a wrong fallback shows), invalid (home_invalid) or missing. want.status: ok, invalid, or missing (only when the image path is truly absent and the home file is absent too). want.enabled: the keys when ok; every covered job outside it is refused, and every one is refused when not ok. want.source: image when the image file governs (the TypeScript result carries source: \"image\"; the Python result has no source field), null when the home file decides. want.home_read: whether reading the policy opens the home file (null: there is none to open).",
+ "home_all": "{\"version\":1,\"enabled\":[\"daily_digest\",\"opportunity_midday\",\"opportunity_evening\",\"negotiation_summary\",\"pending_alert\",\"zzz_pairs\",\"zzz_event_autonomy\",\"zzz_owner_repeating\",\"welcome_seed\"]}",
+ "home_invalid": "{\"version\":1,\"enabled\":[\"nope\"]}",
+ "cases": [
+  {
+   "name": "valid: two keys",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\",\"pending_alert\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "ok",
+    "enabled": [
+     "daily_digest",
+     "pending_alert"
+    ],
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "valid: an empty list turns every covered job off",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "ok",
+    "enabled": [],
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "valid: every key",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\",\"opportunity_midday\",\"opportunity_evening\",\"negotiation_summary\",\"pending_alert\",\"zzz_pairs\",\"zzz_event_autonomy\",\"zzz_owner_repeating\",\"welcome_seed\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "ok",
+    "enabled": [
+     "daily_digest",
+     "opportunity_midday",
+     "opportunity_evening",
+     "negotiation_summary",
+     "pending_alert",
+     "zzz_pairs",
+     "zzz_event_autonomy",
+     "zzz_owner_repeating",
+     "welcome_seed"
+    ],
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "valid: blanks and newlines around the object",
+   "image": {
+    "kind": "file",
+    "text": "\n\t {\"version\":1,\"enabled\":[\"welcome_seed\"]}\r\n "
+   },
+   "home": "all",
+   "want": {
+    "status": "ok",
+    "enabled": [
+     "welcome_seed"
+    ],
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "valid: version 1.0 is the number 1 in both languages",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1.0,\"enabled\":[\"zzz_pairs\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "ok",
+    "enabled": [
+     "zzz_pairs"
+    ],
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "valid: version 1e0",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1e0,\"enabled\":[\"zzz_pairs\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "ok",
+    "enabled": [
+     "zzz_pairs"
+    ],
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "valid: a key spelt with an escape",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily\\u005fdigest\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "ok",
+    "enabled": [
+     "daily_digest"
+    ],
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "valid: keys in another order",
+   "image": {
+    "kind": "file",
+    "text": "{\"enabled\":[\"negotiation_summary\"],\"version\":1}"
+   },
+   "home": "all",
+   "want": {
+    "status": "ok",
+    "enabled": [
+     "negotiation_summary"
+    ],
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "valid: mode 0600",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\",\"pending_alert\"]}",
+    "mode": "0600"
+   },
+   "home": "all",
+   "want": {
+    "status": "ok",
+    "enabled": [
+     "daily_digest",
+     "pending_alert"
+    ],
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "valid: mode 0444",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\",\"pending_alert\"]}",
+    "mode": "0444"
+   },
+   "home": "all",
+   "want": {
+    "status": "ok",
+    "enabled": [
+     "daily_digest",
+     "pending_alert"
+    ],
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "valid: exactly 4096 bytes (padded with blanks)",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\",\"pending_alert\"]}",
+    "pad_to": 4096
+   },
+   "home": "all",
+   "want": {
+    "status": "ok",
+    "enabled": [
+     "daily_digest",
+     "pending_alert"
+    ],
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a dangling link",
+   "image": {
+    "kind": "dangling_link"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a link to a valid file",
+   "image": {
+    "kind": "link_to_valid",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\",\"pending_alert\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a directory",
+   "image": {
+    "kind": "directory"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a fifo",
+   "image": {
+    "kind": "fifo"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a file where the folder should be (lstat ENOTDIR)",
+   "image": {
+    "kind": "not_a_directory"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "group-writable (0664)",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\",\"opportunity_midday\",\"opportunity_evening\",\"negotiation_summary\",\"pending_alert\",\"zzz_pairs\",\"zzz_event_autonomy\",\"zzz_owner_repeating\",\"welcome_seed\"]}",
+    "mode": "0664"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "other-writable (0646)",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\",\"opportunity_midday\",\"opportunity_evening\",\"negotiation_summary\",\"pending_alert\",\"zzz_pairs\",\"zzz_event_autonomy\",\"zzz_owner_repeating\",\"welcome_seed\"]}",
+    "mode": "0646"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "writable by everyone (0666)",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\",\"opportunity_midday\",\"opportunity_evening\",\"negotiation_summary\",\"pending_alert\",\"zzz_pairs\",\"zzz_event_autonomy\",\"zzz_owner_repeating\",\"welcome_seed\"]}",
+    "mode": "0666"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "not root's (the owner hook names another uid)",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\",\"opportunity_midday\",\"opportunity_evening\",\"negotiation_summary\",\"pending_alert\",\"zzz_pairs\",\"zzz_event_autonomy\",\"zzz_owner_repeating\",\"welcome_seed\"]}",
+    "owner": "other"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "unreadable (0000)",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\",\"opportunity_midday\",\"opportunity_evening\",\"negotiation_summary\",\"pending_alert\",\"zzz_pairs\",\"zzz_event_autonomy\",\"zzz_owner_repeating\",\"welcome_seed\"]}",
+    "mode": "0000",
+    "skip_as_root": true
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "over 4096 bytes (4097, padded with blanks)",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\",\"pending_alert\"]}",
+    "pad_to": 4097
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "well over 4096 bytes",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\",\"pending_alert\"]}",
+    "pad_to": 9000
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a UTF-8 byte order mark before valid JSON",
+   "image": {
+    "kind": "file",
+    "base64": "77u/eyJ2ZXJzaW9uIjoxLCJlbmFibGVkIjpbImRhaWx5X2RpZ2VzdCIsInBlbmRpbmdfYWxlcnQiXX0="
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "empty",
+   "image": {
+    "kind": "file",
+    "text": ""
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "whitespace only",
+   "image": {
+    "kind": "file",
+    "text": " \n\t\r\n"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a NUL byte after the object",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\",\"pending_alert\"]}\u0000"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a NUL byte inside a key",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\u0000\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "invalid UTF-8 (a lone 0xff)",
+   "image": {
+    "kind": "file",
+    "base64": "eyJ2ZXJzaW9uIjoxLCJlbmFibGVkIjpbImRhaWx5X2RpZ2VzdP8iXX0="
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "invalid UTF-8 (an overlong slash)",
+   "image": {
+    "kind": "file",
+    "base64": "eyJ2ZXJzaW9uIjoxLCJlbmFibGVkIjpbXX3Arw=="
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "invalid UTF-8 (an encoded surrogate)",
+   "image": {
+    "kind": "file",
+    "base64": "eyJ2ZXJzaW9uIjoxLCJlbmFibGVkIjpbIu2ggCJdfQ=="
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "latin-1 text (0xe9)",
+   "image": {
+    "kind": "file",
+    "base64": "eyJ2ZXJzaW9uIjoxLCJlbmFibGVkIjpbXSwiY2Fm6SI6MX0="
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a form feed after the object (not JSON whitespace)",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\",\"pending_alert\"]}\f"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a no-break space before the object",
+   "image": {
+    "kind": "file",
+    "text": "\u00a0{\"version\":1,\"enabled\":[\"daily_digest\",\"pending_alert\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "the nine-booleans shape",
+   "image": {
+    "kind": "file",
+    "text": "{\"daily_digest\":true,\"opportunity_midday\":true,\"opportunity_evening\":true,\"negotiation_summary\":true,\"pending_alert\":true,\"zzz_pairs\":true,\"zzz_event_autonomy\":true,\"zzz_owner_repeating\":true,\"welcome_seed\":true}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "an unknown key in the list",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\",\"everything\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "an upper-case key",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"DAILY_DIGEST\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a key listed twice",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"zzz_pairs\",\"zzz_pairs\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a null in the list",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[null]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a number in the list",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[1]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a nested list",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[[\"daily_digest\"]]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "an extra top-level key",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[],\"note\":\"x\"}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "no version",
+   "image": {
+    "kind": "file",
+    "text": "{\"enabled\":[\"daily_digest\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "no enabled",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a __proto__ key in place of version",
+   "image": {
+    "kind": "file",
+    "text": "{\"__proto__\":{\"version\":1},\"enabled\":[]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a duplicate key (plain)",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[],\"enabled\":[\"daily_digest\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a duplicate key (escaped spelling)",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[],\"\\u0065nabled\":[\"daily_digest\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a duplicate version",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":2,\"version\":1,\"enabled\":[]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a trailing second JSON value",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[]} {\"version\":1,\"enabled\":[\"daily_digest\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a trailing comma",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\"],}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a comment",
+   "image": {
+    "kind": "file",
+    "text": "// policy\n{\"version\":1,\"enabled\":[\"daily_digest\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "truncated JSON",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":[\"daily_digest\"]"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a list at the top",
+   "image": {
+    "kind": "file",
+    "text": "[\"daily_digest\"]"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "a bare string",
+   "image": {
+    "kind": "file",
+    "text": "\"daily_digest\""
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "null",
+   "image": {
+    "kind": "file",
+    "text": "null"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "version as the string \"1\"",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":\"1\",\"enabled\":[\"daily_digest\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "version true",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":true,\"enabled\":[\"daily_digest\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "version 2",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":2,\"enabled\":[\"daily_digest\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "version NaN",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":NaN,\"enabled\":[\"daily_digest\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "version 1e400 (infinite)",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1e400,\"enabled\":[\"daily_digest\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "version 01 (a leading zero)",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":01,\"enabled\":[\"daily_digest\"]}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "enabled a string, not a list",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":\"daily_digest\"}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "enabled an object, not a list",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":{\"daily_digest\":true}}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "enabled null",
+   "image": {
+    "kind": "file",
+    "text": "{\"version\":1,\"enabled\":null}"
+   },
+   "home": "all",
+   "want": {
+    "status": "invalid",
+    "source": "image",
+    "home_read": false
+   }
+  },
+  {
+   "name": "no image file, home file enables every key",
+   "image": {
+    "kind": "missing"
+   },
+   "home": "all",
+   "want": {
+    "status": "ok",
+    "enabled": [
+     "daily_digest",
+     "opportunity_midday",
+     "opportunity_evening",
+     "negotiation_summary",
+     "pending_alert",
+     "zzz_pairs",
+     "zzz_event_autonomy",
+     "zzz_owner_repeating",
+     "welcome_seed"
+    ],
+    "source": null,
+    "home_read": true
+   }
+  },
+  {
+   "name": "no image file, home file invalid",
+   "image": {
+    "kind": "missing"
+   },
+   "home": "invalid",
+   "want": {
+    "status": "invalid",
+    "source": null,
+    "home_read": true
+   }
+  },
+  {
+   "name": "no image file, no home file",
+   "image": {
+    "kind": "missing"
+   },
+   "home": "missing",
+   "want": {
+    "status": "missing",
+    "source": null,
+    "home_read": null
+   }
+  },
+  {
+   "name": "no image folder, home file enables every key",
+   "image": {
+    "kind": "missing_folder"
+   },
+   "home": "all",
+   "want": {
+    "status": "ok",
+    "enabled": [
+     "daily_digest",
+     "opportunity_midday",
+     "opportunity_evening",
+     "negotiation_summary",
+     "pending_alert",
+     "zzz_pairs",
+     "zzz_event_autonomy",
+     "zzz_owner_repeating",
+     "welcome_seed"
+    ],
+    "source": null,
+    "home_read": true
+   }
+  },
+  {
+   "name": "no image folder, no home file",
+   "image": {
+    "kind": "missing_folder"
+   },
+   "home": "missing",
+   "want": {
+    "status": "missing",
+    "source": null,
+    "home_read": null
+   }
+  }
+ ]
+}

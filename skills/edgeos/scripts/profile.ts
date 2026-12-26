@@ -40,7 +40,7 @@
  *     `403 not_connected`) and the direct path did not answer either: ask them to sign in to the app
  *     once (SIGNIN_URL in directory.ts), then try again.
  */
-import { DEFAULT_BASE, setting } from "./events";
+import { DEFAULT_BASE, edgeosCredential, setting } from "./events";
 import {
   type Attempt,
   CP_HOSTS,
@@ -135,7 +135,9 @@ export async function run(argv: string[], env: Env = process.env, fetchImpl: typ
   if ("error" in parsed) return { code: EXIT_USAGE, out: "", err: `profile: ${parsed.error}\n${USAGE}` };
   const timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
 
-  const key = setting("EDGEOS_API_KEY", env);
+  const credential = edgeosCredential(env);
+  if (!credential.ok) return credential.answer;
+  const key = credential.key;
   if (!key) return notConnected("EDGEOS_API_KEY is not set");
 
   const rawBase = setting("CONTROL_PLANE_URL", env);
@@ -160,11 +162,11 @@ export async function run(argv: string[], env: Env = process.env, fetchImpl: typ
   // The direct path: EdgeOS's own /humans/me, the key sent only over https to the EdgeOS host.
   const edgeos = directBase(setting("EDGEOS_API_BASE", env));
   if (!edgeos) {
-    if (lapsed) return signinLapsed("profile", cpWhy, "cp");
+    if (lapsed) return signinLapsed("profile", cpWhy, "cp", env);
     return notConnected(`${cpWhy}; EDGEOS_API_BASE is not ${DEFAULT_BASE}, so no direct call via=${cpCalled ? "cp" : "none"}`);
   }
   const direct = await attempt(`${edgeos}/humans/me`, key, fetchImpl, timeoutMs, projectProfile, "a profile");
-  if (lapsed && direct.kind !== "ok") return signinLapsed("profile", `${cpWhy}; direct ${direct.why}`, "direct");
+  if (lapsed && direct.kind !== "ok") return signinLapsed("profile", `${cpWhy}; direct ${direct.why}`, "direct", env);
   return finish(direct, "direct", parsed.json, cpWhy);
 }
 

@@ -69,7 +69,8 @@ gateway settings) and these resident-only pieces are not installed:
 - `av-vote`;
 - the Index network: no `index-network` plugin, no `index-links`, no Index MCP
   entry or key (the install needs no Index API key and `--skip-index` is
-  implied), and no Index cron jobs;
+  implied), and no Index cron jobs; an install run with the flag itself also
+  leaves the Index skill unlisted (no `skills/index-network/SKILL.md`);
 - EdgeOS tokens.
 
 A box switched from resident to ODIN has the four plugin names dropped from

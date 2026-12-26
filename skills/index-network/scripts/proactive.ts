@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { postVillageRuntimeAllowed as postVillageAllowed, postVillageKeyForAction } from "./post-village-policy";
 /**
  * The trigger of every proactive job (DATA-314 brief-lite). Hermes runs it as
  * the cron job's pre-run script, through a no-argument shim in
@@ -43,7 +44,8 @@
  *
  * The script does every deterministic step, so the model only writes language
  * from the Script Output and never needs a tool:
- *   - the brief's delivery window, 05:00 to 11:00 IST (outside it: silent);
+ *   - the brief's delivery window, 05:00 to 11:00 in the zone Hermes fires the
+ *     box's schedules in (job-settings.ts boxZone; outside it: silent);
  *   - once per day per job: the day is marked done when the trigger wakes the
  *     model (a run that then fails loses that day; no delivery tracking);
  *     the hourly pending alert has no day mark (DAY_MARK_EXEMPT);
@@ -87,15 +89,15 @@ import { acceptLink, type BriefOpportunity, type DailyBriefContext, buildDailyBr
 import { contextInterests, contextPreferences, readContextTags } from "./context-tags";
 import { OPPORTUNITY_DELIVERY_KEY, deliveryLogChanged, pruneDeliveryLog, readDeliveryLog, recordShowings } from "./delivery-state";
 import { dropOpportunity } from "./drop-opportunity";
-import { type DueCard, pendingAlert, respondByText } from "./pending-alert";
-import { type MatchFieldReason, type MatchFieldStage, cleanMatchField, cleanName, cleanText, cleanTitle, connectionsUrl, cronScanHit, envOrDotenv, matchFieldVerdict } from "./proactive-text";
+import { type DueCard, pendingAlert, pendingAlertZone, respondByText } from "./pending-alert";
+import { type MatchFieldReason, type MatchFieldStage, APP_WEB, cleanMatchField, cleanName, cleanText, cleanTitle, connectionsUrl, cronScanHit, envOrDotenv, matchFieldVerdict } from "./proactive-text";
 import { type LockOptions, LockStuck, LockTimeout, releaseHeldLocks, withStateLock } from "./state-lock";
 import { writeStateFile } from "./state-file";
 import { followUp } from "./summarize-negotiations";
 import { backfillAnnounced, clearStage, dueSubjects, intentionLink, listAcceptedConnections, outcomeQuestion, readAskedIds, recordAttempt, stageFor, writeStage } from "./outcome-ask";
 import { CARDS_PER_EVENING, canonicalId, cardBudget, carriedStages, dueRatingSubjects, eveningJobState, noteAccepted, ratingCardsOn, ratingStageFor, readRatedIds, recordStaged, textAskOn, writeRatingStage } from "./rating-cards";
 import { type Delivery, deliveryFor, inWindow, isTeamTenant, minuteOfDay, prunePreviewFiles, readJobSettings } from "./job-settings";
-import { DEFAULT_NAME, agentName, readProfile } from "../../agent-profile/scripts/profile";
+import { DEFAULT_NAME, agentName, fixedWordsLanguage, readProfile } from "../../agent-profile/scripts/profile";
 
 /** OV-301 fix rounds 1 and 2: what a match field may hold (proactive-text.ts). */
 export { MATCH_FIELD_LATIN_KEPT, MATCH_FIELD_LATIN_RANGES, MATCH_FIELD_MAX_LENGTH, MATCH_FIELD_MAX_WORDS, MATCH_FIELD_SCRIPTS, MATCH_FIELD_STOP_PHRASES, MATCH_FIELD_STOP_WORDS } from "./proactive-text";
@@ -111,7 +113,7 @@ export function isProactiveAction(value: unknown): value is ProactiveAction {
   return typeof value === "string" && ((ACTIONS as readonly string[]).includes(value) || (TEMPLATE_ACTIONS as readonly string[]).includes(value));
 }
 
-/** The state key this trigger adds: `proactiveRuns.<action>` = the village date it last woke the model. */
+/** The state key this trigger adds: `proactiveRuns.<action>` = the date it last woke the model (dayMarkDate). */
 export const RUNS_KEY = "proactiveRuns";
 /** The trigger stops itself (silently) after this; Hermes's own script timeout is the backstop. */
 export const HARD_DEADLINE_MS = 100_000;
@@ -177,8 +179,8 @@ export const STATE_HEALED = "state-renamed-aside";
  * Output: the resident's nickname from `$HERMES_HOME/av-profile.json`, read through the
  * agent-profile skill's own reader (the control plane's whole nickname rule, applied again), else
  * Edge. A nickname that would trip the cron scanner is Edge too (it would otherwise silence the
- * whole message). Only the name from that file: the resident's about me and its tone, brevity and
- * language are not given to these jobs (P1 left them to a follow-up). The morning brief also gets
+ * whole message). Only the name and the language (languageFor) from that file: the resident's about
+ * me and its tone and brevity are not given to these jobs. The morning brief also gets
  * the interests they stated (statedInterestsFor, DATA-372, else contextInterestsFor), and every
  * job that writes to them about a person, and the brief, gets the Preferences they stated on their
  * Context page (preferencesFor). Never throws; a missing or bad file is Edge (one stderr line for
@@ -229,9 +231,21 @@ export function preferencesFor(home: string): string[] {
   return contextPreferences(readContextTags(home));
 }
 
-/** The Script Output of an agent job: the agent's name first, then the job's own view. */
+/**
+ * `{ language: "ja" }` when the resident's language is Japanese (agent-profile's fixedWordsLanguage: a value of its
+ * own, never the file's text), for the line of each job prompt that says to write the message in it; nothing in every
+ * other case, so those jobs are given what they always were. Nothing either beside a fixed question, which goes out
+ * word for word (the av-events plugin matches the outcome question's English).
+ */
+export function languageFor(home: string, view: Record<string, unknown>): { language?: "ja" } {
+  if ("outcomeQuestion" in view || "closeoutQuestion" in view) return {};
+  const language = fixedWordsLanguage(home);
+  return language ? { language } : {};
+}
+
+/** The Script Output of an agent job: the agent's name first, the language when there is one to name, then the job's own view. */
 export function withAgentName(home: string, view: Record<string, unknown>): Record<string, unknown> {
-  return { agentName: agentNameFor(home), ...view };
+  return { agentName: agentNameFor(home), ...languageFor(home, view), ...view };
 }
 
 export function homeDir(options: ProactiveOptions = {}): string {
@@ -376,6 +390,21 @@ export function markDone(state: Record<string, unknown>, action: AgentAction, da
   return { ...state, [RUNS_KEY]: { ...asRecord(state[RUNS_KEY]), [action]: date } };
 }
 
+/**
+ * The date a run's once-a-day mark is read and written on (doneToday, markDone): for a job with a
+ * window, the date in the window's zone (the zone deliveryFor returns, a job's own `tz` included),
+ * so a run late in its window and the next morning's run fall on two dates; for a job without one,
+ * the community date. The content's own date (the run's `date`: the brief's day and its events)
+ * stays the community date.
+ */
+export function dayMarkDate(delivery: Delivery, now: Date): string {
+  if (!delivery.window) return villageDate(now);
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", { timeZone: delivery.tz, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now).map((p) => [p.type, p.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
 /** Append one decision (codes and counts only) to triggers.jsonl. Never throws. */
 export function appendRunLog(home: string, record: Record<string, unknown>): void {
   try {
@@ -440,7 +469,7 @@ export function indexUrl(kind: "u" | "o" | "i", url: unknown): string | null {
 }
 
 /** Portal forms of Index links. Cron Script Output never passes through the index-links plugin. */
-const PORTAL_WEB = "https://agents.edgecity.live";
+const PORTAL_WEB = APP_WEB;
 /** The Agent Village front page: the morning brief's one `villageLink`, near its end. */
 export const VILLAGE_LINK = PORTAL_WEB;
 const lastSegment = (url: string) => url.slice(url.lastIndexOf("/") + 1);
@@ -838,16 +867,17 @@ export function dropView(date: string, card: BriefOpportunity): ViewResult {
  * handed over (pending-alert.ts). The prompt links only `appUrl` (the app's
  * deep link to that card, where the resident decides); `acceptUrl` (Index's
  * signed accept link, which accepts at once) is kept for completeness and is
- * not rendered. `respondBy` is the deadline's words (respondByText), or null.
+ * not rendered. `respondBy` is the deadline's words (respondByText) in `tz`,
+ * the zone the job's window is read in (pendingAlertZone), or null.
  */
-export function pendingView(cards: DueCard[], now: Date): ViewResult {
+export function pendingView(cards: DueCard[], now: Date, tz?: string): ViewResult {
   const w = new Withheld();
   const shown = cards.flatMap(({ card, opportunityId, firstSeen }) => {
     const who = person(card, w);
     if (!who) return [];
     // INDEX-COMMS A: the fixed line may name Index's headline; never the resident's intent here.
     const { match } = matchFacts(card.headline, undefined, w, { ...card, opportunityId }, { withIntent: false });
-    return [{ name: who.name, profileUrl: who.profileUrl, appUrl: appOpportunityLink(opportunityId), acceptUrl: who.messageUrl, opportunityId, firstSeen, respondBy: respondByText(card.respondBy, now), ...(match ? { match } : {}) }];
+    return [{ name: who.name, profileUrl: who.profileUrl, appUrl: appOpportunityLink(opportunityId), acceptUrl: who.messageUrl, opportunityId, firstSeen, respondBy: respondByText(card.respondBy, now, tz), ...(match ? { match } : {}) }];
   });
   return { view: shown.length > 0 ? { job: "pending-opportunity", cards: shown } : null, withheld: w.count, ...w.flagged() };
 }
@@ -950,7 +980,7 @@ async function briefAction(run: Run): Promise<Decision> {
 async function dropAction(run: Run): Promise<Decision> {
   let result: Awaited<ReturnType<typeof dropOpportunity>>;
   try {
-    result = await (run.options.drop ?? dropOpportunity)({ date: run.date, stateFile: run.stateFile });
+    result = await (run.options.drop ?? dropOpportunity)({ home: run.home, date: run.date, stateFile: run.stateFile, policyKey: run.action === "drop-evening" ? "opportunity_evening" : "opportunity_midday" });
   } catch {
     return { silent: "index-unavailable" };
   }
@@ -968,9 +998,9 @@ async function dropAction(run: Run): Promise<Decision> {
  * showing. The window was checked before this (deliveryGate).
  */
 async function pendingAction(run: Run): Promise<Decision> {
-  const result = await (run.options.pending ?? pendingAlert)({ stateFile: run.stateFile, now: run.now });
+  const result = await (run.options.pending ?? pendingAlert)({ home: run.home, stateFile: run.stateFile, now: run.now });
   if ("silent" in result) return { silent: result.reason };
-  const shown = pendingView(result.cards, run.now);
+  const shown = pendingView(result.cards, run.now, pendingAlertZone(run.home));
   const { view, withheld } = shown;
   return view ? { view, withheld, ...flagsOf(shown) } : { silent: "name-withheld", withheld, ...flagsOf(shown) };
 }
@@ -1169,7 +1199,7 @@ async function eveningAction(run: Run): Promise<Decision> {
 }
 
 async function negotiationAction(run: Run): Promise<Decision> {
-  const result = await (run.options.followUp ?? followUp)({ date: run.date, stateFile: run.stateFile });
+  const result = await (run.options.followUp ?? followUp)({ home: run.home, date: run.date, stateFile: run.stateFile });
   if ("silent" in result) return { silent: result.reason };
   const shown = followUpView(run.date, result);
   const { view, withheld } = shown;
@@ -1222,7 +1252,7 @@ export function deliveryGate(delivery: Delivery, now: Date): TriggerResult | nul
  * trigger's own path (runAgentAction); the rc13 parity test calls it too.
  */
 export function windowDecision(action: AgentAction, home: string, now: Date): { delivery: Delivery; gated: TriggerResult | null } {
-  const delivery = deliveryFor(action, readJobSettings(home));
+  const delivery = deliveryFor(action, readJobSettings(home), home);
   return { delivery, gated: deliveryGate(delivery, now) };
 }
 
@@ -1234,7 +1264,9 @@ async function runAgentAction(action: AgentAction, options: ProactiveOptions): P
   if (gated) return gated;
   const settings = delivery.settings ? { settings: delivery.settings } : {};
   const stateFile = stateFilePath(home);
+  const policyKey = postVillageKeyForAction(action);
   const run: Run = { home, action, date: villageDate(now), now, options, stateFile, preview: false };
+  const markDate = dayMarkDate(delivery, now);
   let healed = false;
   const read = (): Record<string, unknown> => {
     const got = readStateHealing(stateFile, now);
@@ -1244,10 +1276,12 @@ async function runAgentAction(action: AgentAction, options: ProactiveOptions): P
   let result: TriggerResult;
   try {
     result = await withStateLock(stateFile, async () => {
+      if (policyKey && !postVillageAllowed(home, policyKey)) return silent("post-village-disabled");
       // An unreadable state file is renamed aside before anything is picked or written.
       const marked = !DAY_MARK_EXEMPT.has(action);
-      if (doneToday(read(), action, run.date) && marked) return silent("done-today");
+      if (doneToday(read(), action, markDate) && marked) return silent("done-today");
       const decision = await AGENT_ACTIONS[action](run);
+      if (policyKey && !postVillageAllowed(home, policyKey)) return silent("post-village-disabled");
       // DATA-487: every withheld or flagged headline this run saw, ids and codes only, whatever the run does next.
       const flagged = handOffFlags(home, decision, now);
       const extra = { ...(decision.detail ? { detail: decision.detail } : {}), ...flagged };
@@ -1261,7 +1295,7 @@ async function runAgentAction(action: AgentAction, options: ProactiveOptions): P
       if (marked || decision.record) {
         const latest = read();
         const recorded = decision.record ? decision.record(latest) : latest;
-        writeStateFile(stateFile, marked ? markDone(recorded, action, run.date) : recorded);
+        writeStateFile(stateFile, marked ? markDone(recorded, action, markDate) : recorded);
       }
       return { lines: [text, wakeLine(true)], exitCode: 0, woke: true, reason: "woke", ...(decision.withheld ? { withheld: decision.withheld } : {}), ...extra };
     }, options.lock);
@@ -1427,8 +1461,10 @@ async function runPrefetch(options: ProactiveOptions): Promise<TriggerResult> {
   let result: TriggerResult;
   try {
     result = await withStateLock(stateFile, async () => {
+      if (!postVillageAllowed(home, "daily_digest")) return silent("post-village-disabled");
       healed = readStateHealing(stateFile, now).healed;
       const context = await (options.buildContext ?? buildDailyBriefContext)(contextOptions(home, date));
+      if (!postVillageAllowed(home, "daily_digest")) return silent("post-village-disabled");
       writePrivateJson(join(proactiveDir(home), PREFETCH_FILE), { date, builtAt: now.toISOString(), context });
       return silent("prefetched");
     }, options.lock);
@@ -1441,6 +1477,8 @@ async function runPrefetch(options: ProactiveOptions): Promise<TriggerResult> {
 /** Run one action and return what to print. Never throws. */
 export async function runProactive(action: ProactiveAction, options: ProactiveOptions = {}): Promise<TriggerResult> {
   let result: TriggerResult;
+  const policyKey = postVillageKeyForAction(action);
+  if (policyKey && !postVillageAllowed(homeDir(options), policyKey, (options.now ?? (() => new Date()))())) return silent("post-village-disabled");
   const preview = options.preview === true;
   try {
     if (preview) result = { ...(await runPreview(action, options)), preview: true };
@@ -1448,6 +1486,7 @@ export async function runProactive(action: ProactiveAction, options: ProactiveOp
   } catch (err) {
     result = silent(errorCode(err), action === "prefetch" && !preview ? 1 : 0);
   }
+  if (policyKey && !postVillageAllowed(homeDir(options), policyKey)) result = silent("post-village-disabled");
   appendRunLog(homeDir(options), {
     action,
     decision: result.woke ? "woke" : "silent",
