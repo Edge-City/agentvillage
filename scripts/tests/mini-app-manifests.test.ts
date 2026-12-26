@@ -23,9 +23,9 @@ import { REVIEWED_MINI_APPS, validateProjection } from "../../install/install_mi
 // Nothing on a box reads these files yet (no skill, plugin or installer step): data only, no roll.
 //   bun test scripts/tests/mini-app-manifests.test.ts
 
-const MODULE_SHA256 = "777542ef0eb3145be81badb8a1383638a0a000dc3b725d307239f3c52f55df88";
+const MODULE_SHA256 = "1f11b9b4c983508a10e26a8f98a67f262dd12fc4bf0e9447e38970a323556ed1";
 const SCHEMA_SHA256 = "13de632e759feb71a02694b9a10335b2662ab6e5d27393927623fab0757f8a92";
-const PINS_SHA256 = "108a8598fb8fe95afa012fbc812b6caa42960a10cef0bfa5342ad67f85fec0e1";
+const PINS_SHA256 = "c2062e253126b92d5bbc33e75ce529c8886b710f2d73e280c9c1055697b68ea4";
 const REPO = join(import.meta.dir, "..", "..");
 const DIR = join(REPO, "mini-apps");
 const m = createRequire(import.meta.url)("../mini-apps-manifests.cjs");
@@ -209,6 +209,23 @@ describe("mini-apps/: the published catalog", () => {
       mutate(value);
       expect([why, reasons(m.validateManifest(value)).includes(want)]).toEqual([why, true]);
     }
+  });
+
+  test("a platform family is its first word whole: both names of the platform, and no word that only has one inside", () => {
+    const named = (id: string) => {
+      const x = manifest("forkicks");
+      const own = (name: string) => name.replace(/^forkicks\./, `${id}.`);
+      x.id = id;
+      delete x.staff;
+      x.service.auth.secretRef = `MINI_APP_${id.toUpperCase().replace(/-/g, "_")}_TOKEN`;
+      for (const op of x.operations) { op.name = own(op.name); if (op.approval) op.approval.prepare = own(op.approval.prepare); }
+      x.skills = [{ ...x.skills[0], name: id, path: `skills/${id}/SKILL.md` }];
+      return reasons(m.validateManifest(x));
+    };
+    for (const id of ["agentvillage", "agentvillage-tools", "agent-village", "agent-village-tools", "convene", "convene-tools"])
+      expect([id, named(id)]).toEqual([id, ["/id reserved"]]);
+    for (const id of ["convener", "conveners-circle", "convened", "reconvene", "reconvene-tuesdays", "we-convene-on-fridays"])
+      expect([id, named(id)]).toEqual([id, []]);
   });
 
   // review-b N3: JSON.parse keeps the last of two equal keys, so a diff can show one value and serve

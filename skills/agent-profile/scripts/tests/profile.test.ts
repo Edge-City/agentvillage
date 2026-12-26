@@ -151,7 +151,7 @@ describe("parseProfile: each field defensively, the control plane's rule restate
   // The rule's fixture: byte-identical to the control plane's control-plane/tests/fixtures/nickname-rule.json,
   // which pins the same digest; move both copies and both pins together. With AV_CONTROLPLANE_DIR set to an
   // agentvillage-controlplane checkout, the two copies are also compared byte for byte.
-  const RULE_FIXTURE_SHA256 = "2767b69798fef70f2750b65796ab74680b0374d104230f9a3984169056c825a6";
+  const RULE_FIXTURE_SHA256 = "422d8a6c761978eda07c5cf62c7f2c89a1665b19af233c176e0fc529db702d5c";
   const ruleText = readFileSync(at("nickname-rule.json"), "utf8");
   const rule = JSON.parse(ruleText) as {
     expressions: Record<string, unknown>;
@@ -188,6 +188,15 @@ describe("parseProfile: each field defensively, the control plane's rule restate
     if (expected !== "too_long") expect(nicknameBreaks(given)).toBe(expected as ReturnType<typeof nicknameBreaks>);
     expect(out.dropped).toEqual(["nickname"]);
     expect(agentName(out)).toBe("Edge");
+  });
+
+  test("a reserved name is the whole name, however it is written; a name that only has one inside is kept", () => {
+    for (const given of ["Agent Village", "agent village TEAM", "Agent-Village", "Convene", "convene", "CONVENE", "Con-vene", "convene TEAM"]) {
+      expect([given, nicknameBreaks(given), nick(given).dropped]).toEqual([given, "reserved", ["nickname"]]);
+    }
+    for (const given of ["Convener", "Reconvene", "We convene on Fridays", "Village"]) {
+      expect([given, nicknameBreaks(given), agentName(nick(given))]).toEqual([given, null, given]);
+    }
   });
 
   test("a refused nickname in the file falls back to Edge with one stderr line, and the name line never carries it", () => {

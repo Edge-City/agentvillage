@@ -48,7 +48,9 @@
   "edge city",
   "edge city team",
   "agent village",
-  "agent village team"
+  "agent village team",
+  "convene",
+  "convene team"
  ],
  "lookalikes": {
   "0": "o",
@@ -217,6 +219,26 @@
   [
    "one reserved word of two",
    "Village",
+   "ok"
+  ],
+  [
+   "a kind of person, one letter past a reserved name",
+   "Convener",
+   "ok"
+  ],
+  [
+   "a reserved name inside a longer word",
+   "Reconvene",
+   "ok"
+  ],
+  [
+   "a reserved name with an ending",
+   "Convened",
+   "ok"
+  ],
+  [
+   "a reserved name and another word",
+   "Convene Research",
    "ok"
   ],
   [
@@ -435,6 +457,11 @@
    "mixed"
   ],
   [
+   "Cyrillic o in Convene",
+   "C\u043envene",
+   "mixed"
+  ],
+  [
    "System",
    "System",
    "reserved"
@@ -477,6 +504,26 @@
   [
    "AGENT VILLAGE TEAM",
    "AGENT VILLAGE TEAM",
+   "reserved"
+  ],
+  [
+   "Convene",
+   "Convene",
+   "reserved"
+  ],
+  [
+   "convene",
+   "convene",
+   "reserved"
+  ],
+  [
+   "CONVENE",
+   "CONVENE",
+   "reserved"
+  ],
+  [
+   "Convene Team",
+   "Convene Team",
    "reserved"
   ],
   [
@@ -502,6 +549,31 @@
   [
    "joined words",
    "EdgeCity",
+   "reserved"
+  ],
+  [
+   "Con-vene",
+   "Con-vene",
+   "reserved"
+  ],
+  [
+   "spaced letters of Convene",
+   "C o n v e n e",
+   "reserved"
+  ],
+  [
+   "joined words ConveneTeam",
+   "ConveneTeam",
+   "reserved"
+  ],
+  [
+   "fullwidth CONVENE",
+   "\uff23\uff2f\uff2e\uff36\uff25\uff2e\uff25",
+   "reserved"
+  ],
+  [
+   "accented Convene",
+   "Conv\u00e8ne",
    "reserved"
   ],
   [
@@ -562,6 +634,16 @@
   [
    "five for s, three for e",
    "5y5t3m",
+   "reserved"
+  ],
+  [
+   "zero for o in Convene",
+   "C0nvene",
+   "reserved"
+  ],
+  [
+   "three for e in Convene",
+   "Conv3n3",
    "reserved"
   ],
   [
