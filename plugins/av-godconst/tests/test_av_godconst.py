@@ -392,6 +392,44 @@ def test_a_rated_pair_brings_the_next_pair_and_a_retap_is_a_revision(plugin, hom
     assert_no_value_on_disk(home)
 
 
+@pytest.mark.parametrize("next_read", ["answers", "fails"])
+def test_two_cards_tapped_in_the_same_moment_are_both_known_rated(plugin, home, next_read):
+    """The second card is tapped, saved and noted while the first one's answer is still on its way to Telegram."""
+    bot, server = Bot(), Server(plugin)
+    start(plugin, bot, server)
+    handler = plugin.make_handler(None, make_button=make_button, make_markup=make_markup, caller=server, clock=lambda: DAY)
+    first, second = (Query(card.reply_markup.inline_keyboard[0][3].callback_data, card) for card in bot.cards())
+    answer = server.answer
+
+    def without_reads(path, body):
+        return (502, {"error": "upstream_unavailable"}) if CP_ROUTES[path] == "read" else answer(path, body)
+
+    async def both():
+        noted, say = asyncio.Event(), first.answer
+
+        async def slow(text=None):
+            await noted.wait()
+            await say(text)
+
+        first.answer = slow
+        tapped = asyncio.create_task(handler(type("Update", (), {"callback_query": first})()))
+        while "s001" not in server.ratings:
+            await asyncio.sleep(0.001)
+        if next_read == "fails":
+            server.answer = without_reads
+        await handler(type("Update", (), {"callback_query": second})())
+        noted.set()
+        await tapped
+
+    run(both())
+    assert first.answers == second.answers == ["Saved: Support inclusion"]
+    assert server.ratings == {"s001": 4, "s002": 4}
+    assert json.loads(ledger_text(home))["session"]["rated"] == [0, 1]
+    assert len(bot.cards()) == (4 if next_read == "answers" else 2)  # the next pair once, never twice
+    assert [op for op, _ in server.calls].count("read") == (2 if next_read == "answers" else 1)  # one more, by one tap
+    assert_no_value_on_disk(home)
+
+
 def test_the_last_pair_ends_with_one_line(plugin, home):
     bot, server = Bot(), Server(plugin, n=4)
     start(plugin, bot, server)

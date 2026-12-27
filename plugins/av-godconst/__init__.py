@@ -1293,6 +1293,7 @@ def make_handler(adapter: Any = None, *, make_button: Callable, make_markup: Cal
                     await query.edit_message_reply_markup(reply_markup=make_markup(marked))
                 except Exception:  # noqa: BLE001 - saved already; a stale check is cosmetic
                     _log("edit_failed")
+            rated = set(session["rated"])
             with _LEDGER_LOCK:
                 ledger, why = load_ledger(home)
                 fresh = ledger.get("session") if why is None else None
@@ -1305,11 +1306,14 @@ def make_handler(adapter: Any = None, *, make_button: Callable, make_markup: Cal
                         # nonce and position), but the ledger's card is the newer message, which still shows the old
                         # check: forget what it shows, so the next read re-marks it.
                         _SHOWN.pop((fresh["nonce"], position), None)
-                    fresh["rated"] = sorted(L.rated_positions(fresh["order"], ratings))
+                    # Another card tapped while this one was being saved put itself on the list meanwhile, and this
+                    # save's answer may be from before it: kept on the list. The next pair is the other tap's to bring.
+                    meanwhile = set(fresh.get("rated", [])) - rated
+                    rated = L.rated_positions(fresh["order"], ratings)
+                    fresh["rated"] = sorted(rated | meanwhile)
                     save_ledger(ledger, home)
                     session = fresh
             set_page_open(page_is_open(session, clock()), home)
-            rated = set(session["rated"])
             n = len(session["order"])
             if session["status"] == ACTIVE and L.page_done(int(session["page"]), n, rated):
                 # The pair is rated: read (for the next texts) and advance.
