@@ -171,3 +171,38 @@ test("set --enabled false with sleep mode off pauses on Hermes and writes no hol
   expect(existsSync(join(home, "av-events/job-holds.json"))).toBe(false);
   expect(storedJobEnabled(byName("Edge — evening questions"))).toBe(false);
 });
+
+for (const by of ["resident", "desired"] as const) {
+  test(`set --enabled false under sleep mode over a pause placed by ${by} makes the hold the admin's: the agent's resume is refused`, () => {
+    process.env.AV_SLEEP_MODE = "1";
+    expect(reconcile()).toEqual([]);
+    const id = byName("Edge — evening questions").id;
+    if (by === "resident") expect(pauseJob("pause", "--label", "Evening questions").out.ok).toBe(true);
+    else {
+      mkdirSync(join(home, "av-events"), { recursive: true });
+      writeFileSync(join(home, "av-events/job-holds.json"), JSON.stringify({ version: 1, holds: { [id]: "paused" }, at: { [id]: "2026-12-01T00:00:00.000Z" }, by: { [id]: by } }));
+    }
+    expect(holdsFile().by[id]).toBe(by);
+    const n = calls().length;
+    expect(jobsCmd("set", "--job", "evening", "--enabled", "false")).toMatchObject({ code: EXIT.done, out: { ok: true, enabled: false, held: true, changed: ["hold"] } });
+    const after = holdsFile();
+    expect(after).toMatchObject({ holds: { [id]: "paused" }, by: { [id]: "admin" } });
+    expect(pauseJob("resume", "--label", "Evening questions")).toMatchObject({ code: EXIT.refused, out: { ok: false, error: "held-by-admin" } });
+    expect(holdsFile()).toEqual(after);
+    expect(calls().slice(n).some((a) => a[1] === "resume")).toBe(false);
+    expect(storedJobEnabled(byName("Edge — evening questions"))).toBe(false);
+  });
+}
+
+test("set --enabled false under sleep mode leaves an admin's own pause as it is, also one that names nobody", () => {
+  process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]);
+  const id = byName("Edge — evening questions").id;
+  mkdirSync(join(home, "av-events"), { recursive: true });
+  for (const by of [{ [id]: "admin" }, {}]) {
+    const text = JSON.stringify({ version: 1, holds: { [id]: "paused" }, at: { [id]: "2026-12-01T00:00:00.000Z" }, by });
+    writeFileSync(join(home, "av-events/job-holds.json"), text);
+    expect(jobsCmd("set", "--job", "evening", "--enabled", "false")).toMatchObject({ code: EXIT.done, out: { held: true, changed: [] } });
+    expect(readFileSync(join(home, "av-events/job-holds.json"), "utf8")).toBe(text);
+  }
+});

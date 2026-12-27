@@ -308,7 +308,9 @@ jobs.ts:748):
    empty entry is deleted. `--schedule <cron>` on a default job adds its key to `adminSchedules`;
    `--schedule default` removes it. Written only if the bytes change.
 3. **Enabled**: `hermes cron pause|resume <id>`, only when the job's state differs. A pause or
-   resume alone is never refused and needs no window check.
+   resume alone is never refused and needs no window check. Under `AV_SLEEP_MODE`, `false` also
+   places an admin hold (`by: admin`), over a resident's or the settings' hold too
+   (docs/sleep-mode.md).
 
 **`--schedule default`** (default jobs only; a template job is refused `invalid-schedule`) gives the
 job back to the fleet. The schedule becomes the fleet's default for this tenant as reconcile

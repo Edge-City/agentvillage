@@ -723,13 +723,16 @@ function setCommand(ctx: GuardedContext, req: SetRequest, applied: string[]): Co
   // 3. Enabled is Hermes's pause state, the only place it is kept, except under v3 sleep mode
   // (docs/sleep-mode.md), where every job is paused on Hermes and that state no longer says what
   // the admin wants: a disable is kept as an admin hold (`by: admin`), which `sleep.ts fire` refuses
-  // (`held`) and switching sleep mode off honours (install_index.ts resumeSleepPaused). Written
-  // first, so a pause that fails below still leaves the job held.
+  // (`held`) and switching sleep mode off honours (install_index.ts resumeSleepPaused). It takes the
+  // place of a resident's or the settings' hold, as the control plane's own pause does, so that the
+  // resident's agent cannot resume the job. Written first, so a pause that fails below still leaves the job held.
   let held = false;
   if (req.enabled === false && sleepModeOn()) {
     const holds = readHolds(ctx.home);
     if (holds.status !== "ok") return failed("holds-unreadable", { applied: [...applied] });
-    if (holds.holds.get(job.id)?.state !== "paused") {
+    const before = holds.holds.get(job.id);
+    // A hold that names nobody is an admin's (job-holds.ts).
+    if (before?.state !== "paused" || (before.by ?? "admin") !== "admin") {
       holds.holds.set(job.id, { state: "paused", at: ctx.now.toISOString(), by: "admin" });
       try {
         ctx.guard(0);
