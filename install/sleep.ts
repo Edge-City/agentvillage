@@ -502,10 +502,11 @@ export function parseSlot(text: string): number | null {
 
 /**
  * `$HERMES_HOME/av-events/sleep-fire-slots.json`, `{"version":1,"jobs":{"<id>":{slot, at, by}}}`: per job, the
- * newest slot a `fire` went on to run, when and by which process (`host:pid`). Written under the jobs lock just
- * before the lock is released for the run, so a second fire of that slot sees it while the first is still alive,
- * however long its run takes (Hermes's claim lease is 300 s, the run's cap 360 s, and `last_run_at` is written
- * only when the run ends). Once the run ends, `last_run_at` speaks for it.
+ * newest `fire` that went on to run it: its slot (left out when it was given none), when and by which process
+ * (`host:pid`). Written under the jobs lock just before the lock is released for the run, so a second fire of that
+ * slot sees it while the first is still alive, however long its run takes (Hermes's claim lease is 300 s, the run's
+ * cap 360 s, and `last_run_at` is written only when the run ends), and the pause sweep leaves the job to its fire
+ * (pauseRunningJobs). Once the run ends, `last_run_at` speaks for the slot.
  */
 export function fireSlotsPath(home: string): string {
   return join(home, "av-events", "sleep-fire-slots.json");
@@ -546,7 +547,7 @@ function slotTaken(home: string, job: StoredJob, slotMs: number, nowMs: number):
   return null;
 }
 
-/** Whether a recorded fire is still running its slot: its process alive, within FIRE_WORST_CASE_MS and a minute. */
+/** Whether a recorded fire is still running: its process alive, within FIRE_WORST_CASE_MS and a minute. */
 function fireLive(taken: FireSlot | undefined, nowMs: number): boolean {
   const age = nowMs - Date.parse(String(taken?.at ?? ""));
   return Number.isFinite(age) && age >= 0 && age < FIRE_WORST_CASE_MS + 60_000 && ownerLive(taken?.by);
@@ -714,10 +715,12 @@ function fireJob(ctx: FireContext, name: string, slotMs: number | null): Result 
     }
     // The last read before the run, every gate again (finalRead): nothing runs that the gates did not see.
     settled = finalRead(ctx, lock, key, name, id, lastRunBefore, slotMs, clock());
-    // This fire goes on to run the slot: recorded while the lock is still ours, for a second fire to see.
-    if (!settled && slotMs !== null && holdsLock(lock)) {
+    // This fire goes on to run the job: recorded while the lock is still ours, for a second fire of the slot and for
+    // the pause sweep to see. One without a slot never replaces a live fire's record, which holds that fire's slot.
+    if (!settled && holdsLock(lock) && (slotMs !== null || !fireLive(readFireSlots(ctx.home)[id], clock()))) {
+      const slot = slotMs === null ? {} : { slot: new Date(slotMs).toISOString() };
       try {
-        writeFireSlot(ctx.home, id, { slot: new Date(slotMs).toISOString(), at: new Date(clock()).toISOString(), by: `${hostname()}:${process.pid}` });
+        writeFireSlot(ctx.home, id, { ...slot, at: new Date(clock()).toISOString(), by: `${hostname()}:${process.pid}` });
       } catch {
         // best effort: once the run ends, its last_run_at keeps the slot
       }
@@ -777,6 +780,11 @@ export type SweepResult =
  * read back, all within `budgetMs` (under the jobs lock's 150 s stale time, and each pause only while
  * the lock is still ours). Skipped when another job command holds the lock; an unreadable store is
  * said so, never counted as no job running.
+ *
+ * A job a live `fire` resumed for its run (fireSlotsPath, fireLive) is left to that fire, which pauses it at its end:
+ * Hermes reads the row after the fire has let go of the lock, and refuses a job it finds paused, so a pause in between
+ * would lose the slot. Only while the job may still be fired (fireRefusal): one held since then is paused here, and
+ * Hermes runs nothing. A fire that was killed is not live, and its job is paused as any other.
  */
 export function pauseRunningJobs(ctx: FireContext, budgetMs: number = WAKE_SWEEP_BUDGET_MS): SweepResult {
   const clock = ctx.clock ?? Date.now;
@@ -787,10 +795,13 @@ export function pauseRunningJobs(ctx: FireContext, budgetMs: number = WAKE_SWEEP
     const all = storedJobs(ctx.home);
     if (all === null) return "store-unreadable";
     const counts = { repaused: 0, leftRunning: 0, unconfirmed: 0, notReached: 0 };
+    const fired = readFireSlots(ctx.home);
     for (const job of all) {
+      const key = sleepJobKey(job.name);
       const zzz = zzzJobKey(job.name);
-      const ours = sleepJobKey(job.name) !== null || (zzz !== null && !zzzSleepOptIn(ctx.home, zzz));
+      const ours = key !== null || (zzz !== null && !zzzSleepOptIn(ctx.home, zzz));
       if (!ours || !HERMES_JOB_ID_RE.test(job.id) || !storedJobEnabled(job)) continue;
+      if (key !== null && fireLive(fired[job.id], clock()) && fireRefusal(ctx.home, key, job as Record<string, unknown>, ctx.env) === null) continue;
       if (deadline - clock() < FIRE_MIN_STEP_MS || !holdsLock(lock)) {
         counts.notReached++;
         continue;
@@ -1093,7 +1104,7 @@ function freshTurns(home: string, nowMs: number): number {
  * What keeps the box awake now (spec v8 4.1; the Mox Fly path spec 2.4: never suspend during a job), or null, as
  * `{ reason }`: `store_unreadable` (cron/jobs.json cannot be read, so no run can be ruled out), `scheduler` (a live
  * Hermes claim, `fire_claim` or `pending_slot`, on any job: a ticker run or a `hermes cron run`, ZZZ and other
- * installers' jobs too; `id`), `fire` (a `fire --slot` whose run is still going: sleep-fire-slots.json; `id`),
+ * installers' jobs too; `id`), `fire` (a `fire` whose run is still going: sleep-fire-slots.json; `id`),
  * `jobs_lock` (another job command holds the jobs lock: a `fire` before its run, a `wake` sweep, install/jobs.ts),
  * `process` (a `hermes ... cron run` or `hermes ... chat` process exists: a `fire` without `--slot` past Hermes's
  * claim lease too), or `turn` (Hermes's gateway counts a turn in flight, freshly). Reads only; the lock is taken and

@@ -2707,13 +2707,19 @@ function virtualSeconds(fx: ReturnType<typeof shimFixture>): number {
   return existsSync(f) ? Number(readFileSync(f, "utf8")) : 0;
 }
 
-/** The facade's own hook-timeout block, replayed at exit 2, with the log's last line the loop's outcome=block. */
-function expectWaitBlock(label: string, fx: ReturnType<typeof shimFixture>, r: ShimRun, posts: number): void {
+/**
+ * The facade's own hook-timeout block, replayed at exit 2, with the log's last line the loop's outcome=block. An
+ * `attempt` past the last post is one the end of the window stopped before it posted; its line says so.
+ */
+function expectWaitBlock(label: string, fx: ReturnType<typeof shimFixture>, r: ShimRun, posts: number, attempt = posts): void {
   expect([label, r.code, r.calls]).toEqual([label, 2, posts]);
   expect(JSON.parse(r.stdout).message).toStartWith("hook-timeout:");
   const last = fx.log().trim().split("\n").at(-1)!;
   expect(last).toMatch(
-    new RegExp(` outcome=block http=200 exit=2 code=hook-timeout tool=terminal attempt=${posts} path=\\w+ elapsed_ms=-?\\d+$`),
+    new RegExp(
+      ` outcome=block http=200 exit=2 code=hook-timeout tool=terminal attempt=${attempt}` +
+        `${attempt > posts ? ' reason="re-post: the wait is over"' : ""} path=\\w+ elapsed_ms=-?\\d+$`,
+    ),
   );
   expect(r.stderr).not.toMatch(/arithmetic|octal|base|Illegal number|syntax error/i);
 }
@@ -2726,35 +2732,36 @@ describe("DATA-378: a clock that reads 0 or steps back mid-run ends the re-ask w
 
   for (const shell of DATA380_SHELLS) {
     test(`AC #1: a clock that stops after the start (exit 1, or nothing at exit 0) ends with the block, at most WAIT_S/5 + 2 posts, within WAIT_S + 5 s virtual (${shell})`, () => {
-      // From call 3 (attempt 1's P0), 6 (attempt 2's time left) and 10 (attempt 3's): the post under way is the last,
-      // so 1, 2 and 3 posts. Before DATA-378 each of these ran until killed. A clock lost at the time-left read is the
-      // deadline passed, so that last post gets the 1 s floor, not MAX_TIME (before, a 0 there made the time left
-      // an epoch and the post got the full MAX_TIME).
-      for (const [from, posts, lastMaxTime] of [
-        [3, 1, "25"],
-        [6, 2, "1"],
-        [10, 3, "1"],
+      // From call 3 (attempt 1's P0) the post under way is the last. From 6 (attempt 2's time left) and 10 (attempt
+      // 3's), and from 7 (attempt 2's read just before its post), the deadline counts as passed, so that attempt posts
+      // nothing: 1, 1, 2 and 1 posts. Before DATA-378 each of these ran until killed.
+      for (const [from, posts, attempt] of [
+        [3, 1, 1],
+        [6, 1, 2],
+        [7, 1, 2],
+        [10, 2, 3],
       ] as const) {
         for (const stop of ["exit 1", "exit 0"]) {
           const fx = virtualClock(shimFixture("waiting", null, { shell }), `[ "$n" -lt ${from} ] || ${stop}`);
           const r = fx.run({ APPROVAL_HOOK_WAIT_S: "20", APPROVAL_HOOK_MAX_TIME: "25" }, BOUND);
-          expectWaitBlock(`${shell} from=${from} ${stop}`, fx, r, posts);
+          expectWaitBlock(`${shell} from=${from} ${stop}`, fx, r, posts, attempt);
           expect(r.calls).toBeLessThanOrEqual(20 / 5 + 2);
           expect(virtualSeconds(fx)).toBeLessThanOrEqual(20 + 5);
-          const argv = r.argv.at(-1)!.split("\n");
-          expect([from, argv[argv.indexOf("--max-time") + 1]]).toEqual([from, lastMaxTime]);
         }
       }
     }, 180000);
 
     test(`AC #2: a clock stepped back 60 s mid-run ends with the block at the first read that sees the step, never later than the deadline (${shell})`, () => {
-      // The step lands at call 6 (attempt 2's time left) or 8 (attempt 2's deadline check): attempt 2 is the last
-      // post either way, so exactly 2. Before DATA-378 the step moved the deadline out by 60 s (16 posts, 75 s
-      // virtual); without the backwards check the cap ends it at 6.
-      for (const at of [6, 8]) {
+      // The step lands at call 6 (attempt 2's time left, so attempt 2 posts nothing) or 8 (attempt 2's deadline check,
+      // so its post was the last). Before DATA-378 the step moved the deadline out by 60 s (16 posts, 75 s virtual);
+      // without the backwards check the cap ends it at 6.
+      for (const [at, posts] of [
+        [6, 1],
+        [8, 2],
+      ] as const) {
         const fx = virtualClock(shimFixture("waiting", null, { shell }), `[ "$n" -lt ${at} ] || s=$((s - 60))`);
         const r = fx.run({ APPROVAL_HOOK_WAIT_S: "20" }, BOUND);
-        expectWaitBlock(`${shell} at=${at}`, fx, r, 2);
+        expectWaitBlock(`${shell} at=${at}`, fx, r, posts, 2);
         expect(virtualSeconds(fx)).toBe(5);
       }
     }, 60000);
@@ -2876,6 +2883,91 @@ describe("the installed wait window against a daemon that holds each post 55 s",
       expect(JSON.parse(r.stdout).message).toStartWith("hook-timeout:");
       expect(opened(fx)).toEqual([0, 240]);
     }, 30000);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// A wake after the wait is over. The daemon keeps one request open for 240 s
+// and answers a re-post of the same bytes out of it; after that a post opens a
+// new request, and a new card. So a re-post goes out only while the wait's own
+// window (235 s as installed) is known to be open: a shim that wakes after it,
+// or that has lost its clock, ends with the refusal it already holds. The
+// daemon and the clock are the virtual ones above.
+// ---------------------------------------------------------------------------
+
+describe("a shim that wakes after its wait is over does not ask again: one call, one card", () => {
+  const BOUND = { timeoutMs: 25000 };
+  const REQUEST_LIFE_S = 240;
+  const WAIT_S = Number(approvalEnvLines().APPROVAL_HOOK_WAIT_S);
+  const LAPSED =
+    "hook-timeout: The request lapsed with no answer. Do not make this same call again in this turn. " +
+    "Tell the person, in one short sentence, that their approval request lapsed and that they can ask you again.";
+
+  /** The held daemon, answering at once (hold 0), whose fake sleep moves the clock by `sleepS` in place of 5 s. */
+  function fixture(shell: string, o: { sleepS?: number; rule?: string; mode?: string; hold?: number } = {}): ReturnType<typeof shimFixture> {
+    const fx = virtualClock(shimFixture(o.mode ?? "held", null, { shell }), o.rule);
+    writeFileSync(join(fx.state, "hold"), String(o.hold ?? 0));
+    writeFileSync(join(fx.state, "life"), String(REQUEST_LIFE_S));
+    if (o.sleepS !== undefined) {
+      const f = join(fx.state, "vsec");
+      writeFileSync(join(fx.fake, "sleep"), `#!/bin/sh\necho $(( $(cat '${f}' 2>/dev/null || echo 0) + ${o.sleepS} )) > '${f}'\n`, { mode: 0o755 });
+    }
+    return fx;
+  }
+  const opened = (fx: ReturnType<typeof shimFixture>): number[] =>
+    readFileSync(join(fx.state, "opened"), "utf8").trim().split("\n").map(Number);
+
+  /** One post, one request, and the lapse the agent reads for any request nobody answered. */
+  function expectOneCard(label: string, fx: ReturnType<typeof shimFixture>, r: ShimRun): void {
+    expect([label, opened(fx), r.calls, r.code]).toEqual([label, [0], 1, 2]);
+    expect(JSON.parse(r.stdout)).toEqual({ action: "block", message: LAPSED });
+    expect(fx.log().trim().split("\n").at(-1)).toMatch(/ outcome=block http=200 exit=2 code=hook-timeout tool=terminal attempt=2 reason="re-post: the wait is over" /);
+  }
+
+  for (const shell of DATA380_SHELLS) {
+    test(`a 5 s pause that ends 245 s later, after the request lapsed: no second request (${shell})`, () => {
+      const fx = fixture(shell, { sleepS: 245 });
+      expectOneCard(shell, fx, fx.run(approvalEnvLines(), BOUND));
+    }, 30000);
+
+    test(`a wake at the very end of the window asks nothing; one second before it, the open request is asked once more (${shell})`, () => {
+      const at = fixture(shell, { sleepS: WAIT_S });
+      expectOneCard(`${shell} at ${WAIT_S}`, at, at.run(approvalEnvLines(), BOUND));
+      const before = fixture(shell, { sleepS: WAIT_S - 1 });
+      const r = before.run(approvalEnvLines(), BOUND);
+      expect([r.code, r.calls, opened(before)]).toEqual([2, 2, [0]]);
+      const argv = r.argv[1]!.split("\n");
+      expect(argv[argv.indexOf("--max-time") + 1]).toBe("1");
+    }, 60000);
+
+    test(`time lost between the wake and the post counts too: the clock is read again just before the post (${shell})`, () => {
+      // Clock read 6 is attempt 2's time left (5 s, the window open); read 7, just before its post, is 245 s.
+      const fx = fixture(shell, { rule: `[ "$n" -lt 7 ] || { echo 245 > "$(dirname "$f")/vsec"; s=$(( ${V0_S} + 245 )); }` });
+      expectOneCard(shell, fx, fx.run(approvalEnvLines(), BOUND));
+    }, 30000);
+
+    test(`a clock lost during the pause: whether the request is still open is not known, so nothing is asked (${shell})`, () => {
+      const fx = fixture(shell, { sleepS: 245, rule: `[ "$n" -lt 6 ] || exit 1` });
+      expectOneCard(shell, fx, fx.run(approvalEnvLines(), BOUND));
+    }, 30000);
+
+    test(`a first post that timed out, then a wake after the request lapsed: the transport refusal, no second request (${shell})`, () => {
+      const fx = fixture(shell, { sleepS: 245, hold: 55 });
+      const r = fx.run({ ...approvalEnvLines(), APPROVAL_HOOK_MAX_TIME: "25" }, BOUND);
+      expect([r.code, r.calls, opened(fx)]).toEqual([2, 1, [0]]);
+      expect(JSON.parse(r.stdout).message).toStartWith("approval facade unreachable: transport failure (curl exit 28");
+    }, 30000);
+
+    test(`a wake after the window never turns into an allow, and inside it a later yes still stands (${shell})`, () => {
+      const late = fixture(shell, { mode: "custom-then-allow", sleepS: 245 });
+      writeFileSync(join(late.state, "custom.body"), readFileSync(join(late.state, "waiting.json")));
+      const r = late.run(approvalEnvLines(), BOUND);
+      expect([r.code, r.calls, JSON.parse(r.stdout).message]).toEqual([2, 1, LAPSED]);
+      const inTime = fixture(shell, { mode: "custom-then-allow", sleepS: 200 });
+      writeFileSync(join(inTime.state, "custom.body"), readFileSync(join(inTime.state, "waiting.json")));
+      const ok = inTime.run(approvalEnvLines(), BOUND);
+      expect([ok.code, ok.calls, ok.stdout]).toEqual([0, 2, "{}"]);
+    }, 60000);
   }
 });
 

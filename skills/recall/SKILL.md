@@ -20,8 +20,9 @@ ignore this file.
 - past private conversations with your human (DMs and local chats; never group
   chats, never cron runs)
 
-It is keyword search. No model reads your memory to answer it, and nothing
-leaves the sandbox.
+It is keyword search. The snippets go to the same language model as `MEMORY.md`.
+One event per search leaves the sandbox, with a keyed hash of the query: never
+the query, a snippet, or a reference.
 
 ## When to call it
 

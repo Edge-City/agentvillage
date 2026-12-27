@@ -11,10 +11,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 
 import { DIGEST_CRON_SPECS, reconcileDigestCronJobs, storedJobEnabled } from "../install_index";
-import { EXIT, type FireContext, defaultFireContext, fireCommand, fireSlotsPath } from "../sleep";
+import { EXIT, FIRE_WORST_CASE_MS, type FireContext, defaultFireContext, fireCommand, fireSlotsPath, pauseRunningJobs, quiesceCommand } from "../sleep";
 
 /** The schedule overrides of the three jobs fired here (install_index.ts DIGEST_CRON_SPECS overrideEnv). */
 const slotKeys = ["DIGEST_SEND_CRON", "EVENING_QUESTIONS_CRON", "PENDING_ALERT_CRON"];
@@ -237,4 +237,87 @@ test("nothing changed in the gap: the job runs once (resume, run, pause), also w
   allow("daily_digest");
   expect(fire(ctx, "brief").out).toMatchObject({ ok: true, outcome: "succeeded", paused: true });
   expect(runs()).toEqual([evening, evening, byName(BRIEF).id]);
+});
+
+// ── the pause sweep of `wake` and `quiesce` while a fire is on its way ──
+
+/** The real FireContext; `between` runs once the fire has let go of the jobs lock, before Hermes reads the row. */
+function beforeRun(between: () => void): FireContext {
+  const base = defaultFireContext(home);
+  return { ...base, run: (id, timeoutMs) => { between(); return base.run(id, timeoutMs); } };
+}
+const sweep = () => pauseRunningJobs(defaultFireContext(home));
+const swept = (repaused: number) => ({ repaused, leftRunning: 0, unconfirmed: 0, notReached: 0 });
+const pastSlot = () => new Date(Date.now() - 60_000).toISOString();
+/** Put a job on Hermes's ticker, as a resume from outside the overlay does. */
+const setRunning = (id: string) => save(jobs().map((job) => (job.id === id ? { ...job, enabled: true, state: "scheduled", paused_at: null } : job)));
+
+test("a sweep between a fire's last read and Hermes's start leaves that job to the fire: it runs once and ends paused; another running job is paused", () => {
+  const id = byName(EVENING).id;
+  const other = byName("Edge — memory signal sync").id;
+  setRunning(other);
+  const slot = pastSlot();
+  let answer: unknown;
+  const ctx = beforeRun(() => { answer = sweep(); });
+  expect(fire(ctx, "evening", slot)).toEqual({ code: EXIT.done, out: { ok: true, job: "evening", id, outcome: "succeeded", paused: true } });
+  expect(answer).toEqual(swept(1));
+  expect(runs()).toEqual([id]);
+  expect(jobs().filter((job) => storedJobEnabled(job))).toEqual([]);
+  // The slot ran: a repeat of it runs nothing.
+  expect(fire(ctx, "evening", slot).out).toMatchObject({ ok: true, outcome: "skipped" });
+  expect(runs()).toEqual([id]);
+});
+
+test("a fire without a slot is left alone the same way, and `quiesce` in that gap answers busy (fire) and flushes nothing", () => {
+  const id = byName(EVENING).id;
+  let answer: unknown;
+  let quiesce: unknown;
+  const ctx = beforeRun(() => {
+    answer = sweep();
+    quiesce = quiesceCommand(home, null, 1, "/nonexistent", undefined, undefined, () => []);
+  });
+  expect(fire(ctx, "evening")).toMatchObject({ code: EXIT.done, out: { ok: true, outcome: "succeeded", paused: true } });
+  expect(answer).toEqual(swept(0));
+  expect(quiesce).toEqual({ code: EXIT.busy, out: { ok: false, busy: true, error: "busy", quiesce: "busy", reason: "fire", id } });
+  expect(runs()).toEqual([id]);
+  // Without a slot every fire runs.
+  expect(fire(defaultFireContext(home), "evening").out).toMatchObject({ ok: true, outcome: "succeeded" });
+  expect(runs()).toEqual([id, id]);
+});
+
+test("a fire without a slot keeps the record of a live fire that has one", () => {
+  const id = byName(EVENING).id;
+  const record = { version: 1, jobs: { [id]: { slot: pastSlot(), at: new Date().toISOString(), by: "another-host:1" } } };
+  mkdirSync(join(home, "av-events"), { recursive: true });
+  writeFileSync(fireSlotsPath(home), JSON.stringify(record));
+  expect(fire(defaultFireContext(home), "evening").out).toMatchObject({ ok: true, outcome: "succeeded" });
+  expect(JSON.parse(readFileSync(fireSlotsPath(home), "utf8"))).toEqual(record);
+});
+
+for (const by of ["resident", "admin"]) {
+  test(`a hold (by ${by}) written in that gap: the sweep pauses the job and nothing runs`, () => {
+    const id = byName(EVENING).id;
+    let answer: unknown;
+    const ctx = beforeRun(() => {
+      writeFileSync(join(home, "av-events/job-holds.json"), JSON.stringify({ version: 1, holds: { [id]: "paused" }, by: { [id]: by } }));
+      answer = sweep();
+    });
+    expect(fire(ctx, "evening", pastSlot())).toMatchObject({ code: EXIT.refused, out: { ok: false, error: "run-paused", paused: true } });
+    expect(answer).toEqual(swept(1));
+    expect(runs()).toEqual([]);
+    expect(storedJobEnabled(byName(EVENING))).toBe(false);
+  });
+}
+
+test("a job whose fire was killed is paused by the sweep: its record names a process that is gone, or is past the fire's bound", () => {
+  const id = byName(EVENING).id;
+  const gone = Bun.spawnSync(["true"]).pid;
+  mkdirSync(join(home, "av-events"), { recursive: true });
+  for (const [ageMs, by] of [[1_000, `${hostname()}:${gone}`], [FIRE_WORST_CASE_MS + 61_000, "another-host:1"]] as const) {
+    setRunning(id);
+    writeFileSync(fireSlotsPath(home), JSON.stringify({ version: 1, jobs: { [id]: { slot: pastSlot(), at: new Date(Date.now() - ageMs).toISOString(), by } } }));
+    expect(sweep()).toEqual(swept(1));
+    expect(storedJobEnabled(byName(EVENING))).toBe(false);
+  }
+  expect(runs()).toEqual([]);
 });

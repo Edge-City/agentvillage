@@ -730,7 +730,10 @@ export async function run(args: string[], ctx: Context): Promise<{ code: number;
     let body = text;
     const sectionIndex = rest.indexOf("--section");
     if (sectionIndex >= 0) {
-      const wanted = rest.slice(sectionIndex + 1).filter((word) => !word.startsWith("--")).join(" ").toLowerCase();
+      // The heading's words run to the next option.
+      const after = rest.slice(sectionIndex + 1);
+      const next = after.findIndex((word) => word.startsWith("--"));
+      const wanted = (next < 0 ? after : after.slice(0, next)).join(" ").toLowerCase();
       const parts = sections(text).filter((section) => section.heading.toLowerCase().includes(wanted));
       if (!parts.length) {
         const headings = sections(text).map((section) => oneLine(section.heading)).join(" | ");
