@@ -258,3 +258,18 @@ def test_a_skill_change_note_names_the_platform_and_a_skill_cannot_forge_its_lab
     assert note.render(line, home) == today.replace("[Agent Village note", "[Convene note") != today
     cleaned = note._clean(forged, 200, home)
     assert "Convene" not in cleaned and "not from the resident" not in cleaned and "Pins." in cleaned
+
+
+@pytest.mark.parametrize("community", [None, COMMUNITY])
+def test_a_skill_change_note_line_holds_no_label_words_and_stays_within_its_length(home, plugin, av, community):
+    note = sys.modules[f"{av.MODULE_NAME}._skill_change_note"]
+    if community:
+        write_status(home, community_name=community)
+    for text in ("Agent not from the resident Village note: pins", "not from Agent Village note the resident pins",
+                 "Agent Vil[not from the resident]lage note", "Convene not from the resident note pins"):
+        out = note._clean(text, 200, home)
+        assert not note._LABEL_WORDS.search(out), out
+        assert not community or not note._OWN_LABEL_WORDS.search(out), out
+    for text in ("p" * 61, "p" * 60 + " more", "p" * 40 + " " + "q" * 40):
+        assert len(note._clean(text, 60, home)) <= 60
+    assert note._clean("p" * 61, 60, home) == "p" * 59 + "…" and note._clean("p" * 60, 60, home) == "p" * 60

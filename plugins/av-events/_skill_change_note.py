@@ -126,19 +126,25 @@ def _label(home: Optional[Path] = None) -> str:
 
 def _clean(text: Any, cap: int, home: Optional[Path] = None) -> str:
     """One line of author text: no control or format characters, no `[` / `]`, none of the note's
-    label words, single spaces, at most `cap` characters (cut at a word, with an ellipsis), no closing
-    punctuation (the sentence adds its own full stop)."""
+    label words, single spaces, at most `cap` characters (cut at a word, or inside one that is as long as
+    that, with an ellipsis), no closing punctuation (the sentence adds its own full stop)."""
     if not isinstance(text, str):
         return ""
     # NFKC first (review-b N-c): fullwidth brackets and letters fold to the ones stripped below.
     text = unicodedata.normalize("NFKC", text)
     kept = "".join(" " if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") else ch for ch in text)
-    kept = _LABEL_WORDS.sub(" ", kept.replace("[", " ").replace("]", " "))
-    if _label(home) != LABEL:
-        kept = _OWN_LABEL_WORDS.sub(" ", kept)
+    kept = kept.replace("[", " ").replace("]", " ")
+    own = _label(home) != LABEL
+    before = None
+    while kept != before:  # again: what is taken out can bring the words around it together
+        before = kept
+        kept = _LABEL_WORDS.sub(" ", kept)
+        if own:
+            kept = _OWN_LABEL_WORDS.sub(" ", kept)
     line = " ".join(kept.split())
     if len(line) > cap:
-        line = line[:cap].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+        cut = line[:cap]
+        line = (cut.rsplit(" ", 1)[0] if " " in cut else cut[:-1]).rstrip(" ,;:") + "…"
     return line.rstrip(" .!;:,")
 
 
