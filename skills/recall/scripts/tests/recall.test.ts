@@ -624,6 +624,30 @@ describe("query-path budget and scrubbing", () => {
     after.close();
   });
 
+  test("two passes at once over a session that grew add its new messages once", () => {
+    const paths = workspace();
+    const store = makeStateDb(paths.stateDb);
+    rebuild(paths);
+    store.run("INSERT INTO messages(session_id, role, content, timestamp) VALUES ('tg-dm', 'user', 'the narwhal mug is on the shelf', ?)", [NOON_UTC("2026-09-22")]);
+    store.close();
+    const transaction = Database.prototype.transaction;
+    let other: ReturnType<typeof rebuild> | null = null;
+    Database.prototype.transaction = function (this: Database, ...args: Parameters<typeof transaction>) {
+      Database.prototype.transaction = transaction;
+      other = rebuild(paths, { secure: false }); // a second pass, after this one read the session and before it writes
+      return transaction.apply(this, args);
+    } as typeof transaction;
+    try {
+      rebuild(paths, { secure: false });
+    } finally {
+      Database.prototype.transaction = transaction;
+    }
+    expect(other!.sessions.appended).toBe(1);
+    const res = query(paths, { query: "narwhal", rebuildFirst: false, env: DM });
+    expect(res.hits.map((h) => h.snippet)).toHaveLength(1);
+    expect(res.hit_count).toBe(1);
+  });
+
   test("a large session store: growth is appended and an unchanged query stays within budget", () => {
     const paths = workspace();
     const store = makeStateDb(paths.stateDb);

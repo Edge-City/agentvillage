@@ -850,7 +850,10 @@ function syncSessions(db: Database, stateDbPath: string, epoch: number, pass: Pa
           });
         }
       }
-      db.transaction(() => {
+      const written = db.transaction(() => {
+        // Another pass wrote this session since it was read above: what that one wrote stays, and the next pass goes on from it.
+        const now = db.query("SELECT fingerprint FROM sources WHERE source_id = ?").get(sourceId) as { fingerprint: string } | null;
+        if (now?.fingerprint !== storedRow?.fingerprint) return false;
         if (append) {
           insertChunks(db, sourceId, pending);
           db.run("UPDATE sources SET fingerprint = ? WHERE source_id = ?", [printOf(current), sourceId]);
@@ -862,8 +865,10 @@ function syncSessions(db: Database, stateDbPath: string, epoch: number, pass: Pa
             [sourceId, printOf(current)],
           );
         }
+        return true;
       }).immediate();
-      if (append) stats.sessions.appended++;
+      if (!written) stats.sessions.unchanged++;
+      else if (append) stats.sessions.appended++;
       else stats.sessions.indexed++;
     }
     stats.sessions.status = "ok";
