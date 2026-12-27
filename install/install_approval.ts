@@ -502,7 +502,7 @@ function requireSafePaths(): void {
 }
 
 /** Write `data` to a temp file in `path`'s directory, then rename over `path` (never follows a link at `path`). */
-function writeFileAtomic(path: string, data: string | Uint8Array, mode: number): void {
+function writeFileAtomic(path: string, data: string, mode: number): void {
   const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${Date.now()}.tmp`);
   writeFileSync(tmp, data, { mode, flag: "wx" });
   try {
@@ -863,15 +863,16 @@ function writeEnvLines(): number {
   return changed;
 }
 
-/** Remove every assignment of `names` from `.env`, keeping every other line byte for byte, UTF-8 or not. */
+/** Remove every assignment of `names` from `.env`, keeping every other line byte for byte. */
 function removeEnvLines(names: string[]): number {
   const path = join(hermesHome(), ".env");
   if (!existsSync(path)) return 0;
+  const text = readFileSync(path, "utf8");
   const pattern = new RegExp(`^\\s*(?:export\\s+)?(?:${names.join("|")})\\s*=`);
-  const lines = readFileSync(path, "latin1").split("\n"); // one character a byte, both ways
-  const kept = lines.filter((line) => !pattern.test(Buffer.from(line, "latin1").toString("utf8")));
+  const lines = text.split("\n");
+  const kept = lines.filter((line) => !pattern.test(line));
   const removed = lines.length - kept.length;
-  if (removed > 0) writeFileWhole(path, Buffer.from(kept.join("\n"), "latin1"));
+  if (removed > 0) writeFileWhole(path, kept.join("\n"));
   return removed;
 }
 
@@ -1350,12 +1351,12 @@ export function checkApproval(options: ApprovalOptions = {}): string[] {
 export type ApprovalOutcome = "skipped" | "installed" | "disabled";
 
 /** The bytes (or absence) of a file, to restore exactly. */
-function snapshot(path: string): Uint8Array | null {
-  return existsSync(path) ? readFileSync(path) : null;
+function snapshot(path: string): string | null {
+  return existsSync(path) ? readFileSync(path, "utf8") : null;
 }
 
 /** Put a file back as `snapshot` found it, written whole (env.ts `writeFileWhole`); one that was not there goes. */
-function restore(path: string, bytes: Uint8Array | null): void {
+function restore(path: string, bytes: string | null): void {
   if (bytes === null) rmSync(path, { force: true });
   else writeFileWhole(path, bytes);
 }

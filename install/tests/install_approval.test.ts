@@ -200,10 +200,9 @@ function fakeHermes(state: FakeHermesState = {}): { kwargs: () => Record<string,
     join(root, "hermes_cli", "__init__.py"),
     `import json, os\n_S = json.load(open(os.environ["FAKE_HERMES_STATE"]))\n__version__ = "0.0.0-fake"\n__release_date__ = _S["release_date"]\n`,
   );
-  // Decodes as Hermes's _load_dotenv_with_fallback does: a file that is not UTF-8 is read as latin-1, never refused.
   writeFileSync(
     join(root, "hermes_cli", "env_loader.py"),
-    `import os\ndef load_hermes_dotenv(hermes_home=None, **_):\n    p = os.path.join(hermes_home or os.environ["HERMES_HOME"], ".env")\n    if not os.path.exists(p):\n        return\n    raw = open(p, "rb").read()\n    try:\n        text = raw.decode("utf-8-sig")\n    except UnicodeDecodeError:\n        text = raw.decode("latin-1")\n    for line in text.splitlines():\n        line = line.strip()\n        if line and not line.startswith("#") and "=" in line:\n            k, v = line.split("=", 1)\n            os.environ[k.strip()] = v.strip()\n`,
+    `import os\ndef load_hermes_dotenv(hermes_home=None, **_):\n    p = os.path.join(hermes_home or os.environ["HERMES_HOME"], ".env")\n    if not os.path.exists(p):\n        return\n    for line in open(p):\n        line = line.strip()\n        if line and not line.startswith("#") and "=" in line:\n            k, v = line.split("=", 1)\n            os.environ[k.strip()] = v.strip()\n`,
   );
   writeFileSync(
     join(root, "hermes_cli", "config.py"),
@@ -1228,25 +1227,6 @@ describe("kill switch (L3): AV_APPROVAL_ENABLED off is fail-open, says so, and t
     expect(existsSync(join(home, "skills", "approval"))).toBe(false);
     expect(logs.join("\n")).toContain("removed 35 pre_tool_call entries");
     expect(logs.join("\n")).toContain("FAIL-OPEN");
-  });
-
-  test("every other line of .env keeps its bytes, UTF-8 or not: installed, a failed install put back, and off", () => {
-    const home = tenant();
-    const envPath = join(home, ".env");
-    const odd = Buffer.from("MY_NOTE=caf\xe9\n# \xff\n", "latin1");
-    writeFileSync(envPath, Buffer.concat([odd, readFileSync(envPath)]));
-    const before = readFileSync(envPath);
-    const keptOdd = () => readFileSync(envPath).subarray(0, odd.length).equals(odd);
-    fakeHermes({ run_once: { returncode: 0, stdout: "{}", parsed: null, error: null, timed_out: false } });
-    failsWith("live-call-allowed");
-    expect(readFileSync(envPath).equals(before)).toBe(true);
-    fakeHermes();
-    expect(installApproval(SOURCE_SKILLS, opts())).toBe("installed");
-    expect(keptOdd()).toBe(true);
-    writeFileSync(envPath, Buffer.from(readFileSync(envPath, "latin1").replace("AV_APPROVAL_ENABLED=1", "AV_APPROVAL_ENABLED=0"), "latin1"));
-    expect(installApproval(SOURCE_SKILLS, opts())).toBe("disabled");
-    expect(keptOdd()).toBe(true);
-    expect(readFileSync(envPath, "latin1")).not.toContain("APPROVAL_HOOK_WAIT_S=");
   });
 
   test("the wait window: an install writes 60 s per post and a 235 s window, a re-install over the earlier pair rewrites it, and off removes both", () => {

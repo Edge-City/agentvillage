@@ -129,15 +129,6 @@ test("a link to something that is not a file is written to, never replaced", () 
   expect(readdirSync(home)).toEqual([".env"]);
 });
 
-test("the other lines of .env keep their bytes, UTF-8 or not", () => {
-  // The last line is not UTF-8 either, and is the one replaced.
-  const kept = Buffer.from("\xef\xbb\xbf# caf\xe9\r\nMY_NOTE=caf\xe9\nMY_\xff=1\nCITY=\xe6\x9d\xb1\xe4\xba\xac\n", "latin1");
-  writeFileSync(envPath(), Buffer.concat([kept, Buffer.from("PLACE=caf\xe9\n", "latin1")]));
-  upsertEnvVar("PLACE", "caf\u00e9");
-  upsertEnvVar("NEW_KEY", "\u6771\u4eac");
-  expect(readFileSync(envPath()).equals(Buffer.concat([kept, Buffer.from("PLACE=caf\u00e9\nNEW_KEY=\u6771\u4eac\n")]))).toBe(true);
-});
-
 test("the relay pilot's removal of bot token lines writes the same way", () => {
   // Built here, of the real form and made up.
   const token = `1234567890:${"A".repeat(4)}${"b".repeat(31)}`;

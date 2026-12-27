@@ -62,16 +62,12 @@ export function writeFileWhole(path: string, data: string | Uint8Array): void {
   }
 }
 
-/**
- * Set or replace `KEY=value` in `~/.hermes/.env` (or `$HERMES_HOME/.env`). Every other line but a blank one keeps its
- * bytes, one that is not UTF-8 included. The file is written whole (`writeFileWhole`).
- */
+/** Set or replace `KEY=value` in `~/.hermes/.env` (or `$HERMES_HOME/.env`). The file is written whole (`writeFileWhole`). */
 export function upsertEnvVar(key: string, value: string): void {
   const envPath = join(hermesHome(), ".env");
-  // latin1: one character a byte, both ways.
-  const lines = existsSync(envPath) ? readFileSync(envPath, "latin1").split("\n") : [];
+  const lines = existsSync(envPath) ? readFileSync(envPath, "utf8").split("\n") : [];
   const prefix = `${key}=`;
   const kept = lines.filter((line) => line.length > 0 && !line.startsWith(prefix));
-  kept.push(Buffer.from(`${key}=${value}`).toString("latin1"));
-  writeFileWhole(envPath, Buffer.from(`${kept.join("\n")}\n`, "latin1"));
+  kept.push(`${key}=${value}`);
+  writeFileWhole(envPath, `${kept.join("\n")}\n`);
 }
