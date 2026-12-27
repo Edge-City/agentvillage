@@ -291,6 +291,18 @@ class FavorLoopTest(unittest.TestCase):
         self.assertEqual(fl.favorloop_answer('favorloop.board', {'error': 'something_else'}, lambda x: x),
                          {'error': 'connection_or_request_refused', 'instruction': fl.FAVORLOOP_UNAVAILABLE})
 
+    def test_a_write_whose_answer_cannot_be_read_says_it_may_have_landed(self):
+        # The app or this box could not read Favor Loop's answer: a write may have landed, a read simply failed.
+        codes = {'mini_app_upstream_invalid_response': fl.FAVORLOOP_UNAVAILABLE, 'mini_app_upstream_too_large': fl.FAVORLOOP_TOO_LARGE,
+                 'response_too_large': fl.FAVORLOOP_TOO_LARGE}
+        with self.gate():
+            for code, read_text in codes.items():
+                self.transport.return_value = {'error': code, 'instruction': 'the transport\'s own words'}
+                for op in ORDER:
+                    with self.subTest(code=code, op=op):
+                        self.assertEqual(self.call({'operation': op, 'arguments': GOOD[op]}),
+                                         {'error': code, 'instruction': fl.FAVORLOOP_UNCLEAR if op in WRITES else read_text})
+
     def test_transport_frames_the_operation_and_maps_http_refusals(self):
         # The real transport, urllib mocked: every Favor Loop op carries X-Village-Operation (the app serves it from its
         # reviewed manifest); a 4xx with an app code maps to the plugin's text, any other to unavailable/unclear.

@@ -572,6 +572,16 @@ class ECVTest(unittest.TestCase):
         self.assertEqual(ecv.ecv_answer('eci-volunteers.guide', {'error': 'something_else'}, lambda x: x),
                          {'error': 'connection_or_request_refused', 'instruction': ecv.ECV_UNAVAILABLE})
 
+    def test_a_write_whose_answer_cannot_be_read_says_it_may_have_landed(self):
+        # The app or this box could not read the answer: a write may have landed, a read simply failed.
+        codes = {'mini_app_upstream_invalid_response': ecv.ECV_UNAVAILABLE, 'mini_app_upstream_too_large': ecv.ECV_TOO_LARGE,
+                 'response_too_large': ecv.ECV_TOO_LARGE}
+        for code, read_text in codes.items():
+            for op in ORDER:
+                with self.subTest(code=code, op=op):
+                    self.assertEqual(ecv.ecv_answer(op, {'error': code, 'instruction': 'the transport\'s own words'}, lambda x: x),
+                                     {'error': code, 'instruction': ecv.ECV_UNCLEAR if op in WRITES else read_text})
+
     def test_transport_frames_every_operation_and_maps_http_refusals(self):
         sent = {}
 
