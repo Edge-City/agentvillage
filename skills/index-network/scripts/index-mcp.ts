@@ -462,26 +462,39 @@ export type IndexNetworkCode = "index_network_unset" | "index_network_invalid" |
 export type IndexNetwork = { id: string; code: null } | { id: null; code: IndexNetworkCode | null };
 
 /**
- * Every value `name` has in the process environment and on any line of `$HERMES_HOME/.env`, blanks left out. Throws when
- * that file is there and cannot be read: unlike envOrDotenv, which then says it is unset.
+ * Every value `name` has in the process environment and on any line of `$HERMES_HOME/.env`, blanks left out. A line that
+ * is not UTF-8 is passed over when it is a `#` line or names another setting. Throws when it may be `name`'s own (it
+ * names it, or its name cannot be read), or when the file is there and cannot be read: unlike envOrDotenv, which then
+ * says it is unset. The twin of _index_network.py `_set_anywhere`.
  */
 function setAnywhere(name: string, home: string): string[] {
   let raw = "";
   try {
-    raw = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(join(home, ".env")));
+    raw = readFileSync(join(home, ".env"), "latin1").replace(/^\xef\xbb\xbf/, "");
   } catch (error) {
     if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw error;
   }
+  // Lines are cut as single bytes and decoded one by one.
+  const decode = (bytes: string) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.from(bytes, "latin1"));
+  const itsName = new RegExp(`^\\s*(?:export\\s+)?${name}\\s*$`);
+  const lines = raw.split(/\r\n|\r|\n/).flatMap((bytes) => {
+    try {
+      return [decode(bytes)];
+    } catch (error) {
+      if (!/^[ \t\v\f]*#/.test(bytes) && itsName.test(decode(bytes.split("=")[0]!))) throw error;
+      return [];
+    }
+  });
   const line = new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=(.*)$`);
-  const found = raw.split(/\r\n|\r|\n/).map((text) => line.exec(text)?.[1]?.replace(/(?:^|\s)#.*/, "") ?? "");
+  const found = lines.map((text) => line.exec(text)?.[1]?.replace(/(?:^|\s)#.*/, "") ?? "");
   return [process.env[name] ?? "", ...found].map((v) => v.trim().replace(/^["']+|["']+$/g, "")).filter((v) => v !== "");
 }
 
 /**
  * Whether a sign other than its recorded name says this box is not the default community's: `AV_COMMUNITY_TIMEZONE`,
  * `AV_COMMUNITY_ID`, or the box image's community record. Each names one on some box the others miss; all are the
- * default on an Edge City India box. Throws when the box's `.env` is there and cannot be read. The twin of
- * _index_network.py `_another_community`.
+ * default on an Edge City India box. Throws when the box's `.env` is there and cannot be read for one of them
+ * (setAnywhere). The twin of _index_network.py `_another_community`.
  */
 function anotherCommunity(home: string): boolean {
   return setAnywhere("AV_COMMUNITY_TIMEZONE", home).some((zone) => zone !== DEFAULT_COMMUNITY_TIMEZONE)
@@ -496,7 +509,7 @@ function anotherCommunity(home: string): boolean {
  *   - set to a UUID: that id, lower-cased;
  *   - set to anything else: `index_network_invalid`, on any box. Never dropped;
  *   - unset or blank: `index_network_unset` on a box of another community, by its name or anotherCommunity; `index_network_community_unknown`
- *     when the file that records the name, or `.env`, is there and cannot be read for it (communityUnknown); else
+ *     when the file that records the name (communityUnknown), or `.env` (setAnywhere), is there and cannot be read for it; else
  *     no id and no code: the default community's create is what it was.
  * With a code, no intent may be created. `own`: whether the box has a community of its own, by the name its last
  * install recorded; the installer, which is about to record it, passes its own answer.
@@ -507,7 +520,9 @@ export function indexNetwork(home: string, own?: boolean): IndexNetwork {
   if (own === undefined && communityUnknown(home)) return { id: null, code: "index_network_community_unknown" };
   try {
     const another = (own ?? communityName(home) !== DEFAULT_COMMUNITY_NAME) || anotherCommunity(home);
-    return { id: null, code: another ? "index_network_unset" : null };
+    if (another) return { id: null, code: "index_network_unset" };
+    setAnywhere(INDEX_NETWORK_ENV, home); // throws when the id may be on a line that cannot be read: that is not "no id"
+    return { id: null, code: null };
   } catch {
     return { id: null, code: "index_network_community_unknown" };
   }

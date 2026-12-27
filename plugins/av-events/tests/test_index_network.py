@@ -207,6 +207,36 @@ def test_an_env_file_that_is_there_and_cannot_be_opened_is_not_the_default_commu
     assert net.network() == (NETWORK, None)
 
 
+#: Lines of `.env` that are not UTF-8 and name none of the settings `network()` asks for.
+OTHER_LINES = [b"# caf\xe9", b"  #AV_COMMUNITY_ID=caf\xe9", b"MY_NOTE=caf\xe9", b"export MY_NOTE=caf\xe9", b"MY_AV_COMMUNITY_ID=caf\xe9",
+               b"MY_NOTE=AV_INDEX_NETWORK_ID=caf\xe9"]
+#: Lines that may be one of them: its own name before the `=`, or a name that cannot be read.
+DOUBTFUL_LINES = [*[prefix + name + b" =caf\xe9" for name in (b"AV_INDEX_NETWORK_ID", b"AV_COMMUNITY_TIMEZONE", b"AV_COMMUNITY_ID")
+                    for prefix in (b"", b"export ")], b"AV_INDEX_NETWORK\xe9_ID=x", b"\xff\xfeA=1", b"caf\xe9"]
+
+
+@pytest.mark.parametrize("ending", [b"\n", b"\r\n", b"\r"])
+@pytest.mark.parametrize("line", OTHER_LINES)
+def test_a_line_that_is_not_utf8_and_names_another_setting_is_passed_over(home, index, mod, line, ending):
+    net, env = mod("_index_network"), home / ".env"
+    env.write_bytes(ending.join([b"\xef\xbb\xbfAV_COMMUNITY_TIMEZONE=Asia/Kolkata", line, b""]))
+    assert net.network() == (None, None)
+    env.write_bytes(ending.join([line, b"AV_COMMUNITY_ID=harbor", b""]))
+    assert net.network() == (None, "index_network_unset")
+    env.write_bytes(ending.join([line, b"AV_COMMUNITY_ID=harbor", b"AV_INDEX_NETWORK_ID=" + NETWORK.encode(), b""]))
+    assert net.network() == (NETWORK, None)
+
+
+@pytest.mark.parametrize("line", DOUBTFUL_LINES)
+def test_a_line_that_is_not_utf8_and_may_be_the_setting_asked_for_is_never_read_as_no_network(home, index, plugin, mod, line):
+    for before in (b"", b"AV_INDEX_NETWORK_ID=\n"):
+        (home / ".env").write_bytes(before + line + b"\nAV_COMMUNITY_TIMEZONE=Asia/Kolkata\n")
+        assert mod("_index_network").network() == (None, "index_network_community_unknown")
+        assert pre_tool_call(plugin, DIRECT[0], {"description": TEXT})["action"] == "block"
+    assert mod("_record_intention").publish_intent(TEXT) == (None, "index_network_community_unknown")
+    assert index.requests == []
+
+
 def test_the_default_communitys_own_zone_is_no_sign(home, index, mod, monkeypatch):
     (home / ".env").write_text("AV_COMMUNITY_TIMEZONE='Asia/Kolkata' # India\nAV_COMMUNITY_ID= # none\n#AV_COMMUNITY_ID=harbor\nMY_AV_COMMUNITY_ID=harbor\n", encoding="utf-8")
     monkeypatch.setenv("AV_COMMUNITY_TIMEZONE", "Asia/Kolkata")

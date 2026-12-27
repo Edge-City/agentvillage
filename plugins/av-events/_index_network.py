@@ -10,8 +10,8 @@ every create, or makes none. `network()` is the one Python reader; its TypeScrip
 - unset or blank: `index_network_unset` on a box of another community, which any one of four signs says: the name the
   installer recorded (`_box_names`), `AV_COMMUNITY_TIMEZONE`, `AV_COMMUNITY_ID`, or the box image's community record.
   Each names one on some box the others miss. `index_network_community_unknown` when the file that records the name is
-  there and cannot be read for it, or a sign cannot be read; else no id and no refusal: the default community's create
-  is what it was.
+  there and cannot be read for it, or a line of `.env` that may be a sign or the id cannot be read; else no id and no
+  refusal: the default community's create is what it was.
 
 Two places use it. `_record_intention.publish_intent` adds the id to the plugin's own create. `safe_directive`, in this
 plugin's `pre_tool_call`, refuses the agent's own calls of Index's tools, by MCP or by Index's Hermes plugin, that would
@@ -29,6 +29,7 @@ tests/test_index_network.py runs its handlers), and Hermes passes an MCP call's 
 
 from __future__ import annotations
 
+import codecs
 import os
 import re
 from typing import Any, Optional
@@ -56,12 +57,23 @@ _MCP_NETWORK_TOOLS = {"add_intent_to_network": "shared", "create_intent_index": 
 
 def _set_anywhere(name: str) -> set[str]:
     """Every value `name` has in the process environment and on any line of `$HERMES_HOME/.env`, blanks left out.
-    Raises when that file is there and cannot be read: unlike `env`, which then says it is unset."""
+    A line that is not UTF-8 is passed over, as `env` does, when it is a `#` line or names another setting. Raises when
+    it may be `name`'s own (it names it, or its name cannot be read), or when the file is there and cannot be read:
+    unlike `env`, which then says it is unset."""
     try:
-        with open(os.path.join(_box_names.hermes_home(), ".env"), encoding="utf-8-sig") as handle:
-            lines = handle.read().split("\n")
+        with open(os.path.join(_box_names.hermes_home(), ".env"), "rb") as handle:
+            data = handle.read()
     except FileNotFoundError:
-        lines = []
+        data = b""
+    lines = []
+    for raw in data.removeprefix(codecs.BOM_UTF8).splitlines():
+        try:
+            lines.append(raw.decode("utf-8"))
+        except UnicodeDecodeError:
+            if raw.lstrip().startswith(b"#"):
+                continue
+            if re.fullmatch(rf"\s*(?:export\s+)?{name}\s*", raw.partition(b"=")[0].decode("utf-8")):
+                raise
     found = (re.match(rf"\s*(?:export\s+)?{name}\s*=(.*)", line) for line in lines)
     values = [os.environ.get(name, ""), *(re.sub(r"(?:^|\s)#.*", "", m[1]) for m in found if m)]
     return {v.strip().strip("'\"") for v in values} - {""}
@@ -69,7 +81,7 @@ def _set_anywhere(name: str) -> set[str]:
 
 def _another_community() -> bool:
     """Whether any of the four signs says this box is not the default community's. All four are the default on an Edge
-    City India box. Raises when the box's `.env` is there and cannot be read."""
+    City India box. Raises when the box's `.env` is there and cannot be read for one of them (`_set_anywhere`)."""
     return (own_community(_box_names.community_name())
             or bool(_set_anywhere("AV_COMMUNITY_TIMEZONE") - {"Asia/Kolkata"})
             or bool(_set_anywhere("AV_COMMUNITY_ID"))
@@ -87,8 +99,11 @@ def network() -> tuple[Optional[str], Optional[str]]:
     if _box_names.community_unknown():
         return None, COMMUNITY_UNKNOWN
     try:
-        return None, UNSET if _another_community() else None
-    except Exception:  # noqa: BLE001 - a sign that cannot be read says nothing
+        if _another_community():
+            return None, UNSET
+        _set_anywhere(NETWORK_ENV)  # raises when the id may be on a line that cannot be read: that is not "no id"
+        return None, None
+    except Exception:  # noqa: BLE001 - a sign, or an id, that cannot be read says nothing
         return None, COMMUNITY_UNKNOWN
 
 
