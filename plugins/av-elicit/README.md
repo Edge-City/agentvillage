@@ -141,8 +141,9 @@ supplies or sees these fields. Its schema and the confirmation line are unchange
 - Rows: `messages` joined to `sessions` with `source = 'telegram'`, `chat_type = 'dm'` and the home session
   key (every session under it), `active = 1` when the column exists (an older store has none), never a
   context-compaction summary row (`_compressed_summary = 1`, when the column exists), `timestamp` at or after
-  the window's `window_ms`. Human rows are `user` rows whose content does not start with
-  `[Agent Village notice` (our notices). Blank ones carry no words and are passed over.
+  the time the window's opener was accepted into the chat (its `.done` time), so `human_text` holds only
+  what was written from then on. Human rows are `user` rows whose content does not start with `[Agent Village notice`
+  (our notices). Blank ones carry no words and are passed over.
 - Span: the human rows after the latest `assistant` row with non-empty content (the agent's last reply) that
   precedes the newest human row, oldest first. A tool-call-only assistant row has empty content and does not
   end the span. The current turn's own rows come after the newest human row, so they do not end it either.
@@ -210,8 +211,9 @@ python3 -m pytest plugins/av-elicit/tests
   or a `gateway_state.json` under 10 minutes old with `active_agents > 0`). `open` and `#trigger=idle` notices also
   hold while the human wrote in the home DM in the last 5 minutes; `#trigger=answer` notices wait only for the turn.
 - **Window id.** `window_ms` is the unix_ms prefix of the open file's name: in every record, in `window.json`, and
-  for matching the `closed` marker. The `.done` accept time is only T0 (probe.json's `human_messages_since`). When
-  the mtime cannot be stamped, the accept time goes to `accepted.json` (`{"<file>.done": unix_ms}`) and is used instead.
+  for matching the `closed` marker. The `.done` accept time is T0 (probe.json's `human_messages_since`) and the
+  start of the human's words on an answer. When the mtime cannot be stamped, the accept time goes to
+  `accepted.json` (`{"<file>.done": unix_ms}`) and is used instead.
 - **Closure kept in state.** `closed` is `{"reason": "...", "window_ms": n}` from the control plane (an empty or
   unreadable legacy marker is reason `unknown` and applies to the window accepted at or before its mtime). The first
   time a marker for the current window is seen, its close time (the marker's mtime, never later than now) and

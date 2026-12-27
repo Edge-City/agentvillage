@@ -62,10 +62,11 @@ def close(home):
 
 
 def opened(plugin, home, db, ctx=None, at=NOON):
-    """An injected opener: the DM session exists, the open file is staged and accepted."""
+    """An injected opener: the DM session exists, the open file is staged and accepted at ``at``."""
     db.session("s-dm")
-    stage(home, "open", OPENER, at - 60)
+    path = stage(home, "open", OPENER, at - 60)
     assert plugin.inject_pass(ctx or Ctx(), now=at) == "injected"
+    os.utime(path.with_suffix(".done"), (at, at))
 
 
 # --------------------------------------------------------------------------- pure helpers
@@ -1576,15 +1577,45 @@ def test_hw_notices_are_excluded(plugin, home, db):
     assert "Agent Village notice" not in body["human_text"]
 
 
-def test_hw_messages_before_the_window_are_excluded(plugin, home, db):
-    opened(plugin, home, db)  # window_ms is the open file's name: NOON - 60
+def test_hw_an_answer_holds_only_what_was_written_after_the_opener_reached_the_chat(plugin, home, db):
+    opened(plugin, home, db)  # staged at NOON - 60 (window_ms, the file's name), accepted into the chat at NOON
     db.message("s-dm", "user", "last week", NOON - 3600)
-    db.message("s-dm", "user", "just before the open", NOON - 61)
-    db.message("s-dm", "user", "at the open", NOON - 60)
+    db.message("s-dm", "user", "as it was staged", NOON - 60)
+    db.message("s-dm", "user", "just before it was accepted", NOON - 1)
+    db.message("s-dm", "user", "as it was accepted", NOON)
     db.message("s-dm", "user", "after", NOON + 20)
     body = answer_record(plugin, home)
     assert body["window_ms"] == int((NOON - 60) * 1000)
-    assert body["human_text"] == "at the open\n\nafter" and body["human_message_count"] == 2
+    assert body["human_text"] == "as it was accepted\n\nafter" and body["human_message_count"] == 2
+    assert body["human_text_first_at"] == plugin.now_iso(NOON)
+
+
+def test_hw_a_held_opener_counts_from_when_it_reached_the_chat(plugin, home, db):
+    """An opener staged at night waits for the morning; the answer's words start at the morning."""
+    db.session("s-dm")
+    night = NOON - 9 * 3600  # 03:00 IST
+    path = stage(home, "open", OPENER, night)
+    assert plugin.inject_pass(Ctx(), now=night) == "held_quiet_hours"
+    db.message("s-dm", "user", "remind me to water the plants", night + 600)
+    db.message("s-dm", "assistant", "I will.", night + 660)
+    assert plugin.inject_pass(Ctx(), now=NOON) == "injected"
+    os.utime(path.with_suffix(".done"), (NOON, NOON))
+    db.message("s-dm", "assistant", "What matters most to you?", NOON + 10)
+    body = answer_record(plugin, home, now=NOON + 20)
+    assert body["human_text"] is None and body["human_message_count"] == 0
+    db.message("s-dm", "user", "Being asked first.", NOON + 60)
+    body = answer_record(plugin, home, now=NOON + 90)
+    assert body["human_text"] == "Being asked first." and body["human_message_count"] == 1
+
+
+def test_hw_a_late_answer_counts_from_when_the_opener_reached_the_chat(plugin, home, db):
+    opened(plugin, home, db)
+    db.message("s-dm", "user", "just before it was accepted", NOON - 1)
+    closed_at(home, NOON + 60)
+    assert answer_record(plugin, home, now=NOON + 120)["human_text"] is None
+    db.message("s-dm", "user", "sorry, late: consent", NOON + 3700)
+    body = answer_record(plugin, home, now=NOON + 3800)
+    assert body["late"] is True and body["human_text"] == "sorry, late: consent"
 
 
 def test_hw_only_the_home_dm(plugin, home, db):

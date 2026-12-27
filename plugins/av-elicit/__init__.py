@@ -620,7 +620,7 @@ def open_done_times(home: Optional[str] = None) -> list:
 def open_dones(home: Optional[str] = None) -> list:
     """``(accept_time_s, window_ms)`` of every ``*-open.done``, oldest accepted first. ``window_ms`` is the
     unix_ms prefix of the open file's name (contract §9): the window's id everywhere; the accept time is
-    only T0 for the probe."""
+    T0 for the probe and the start of the human's words on an answer."""
     out = []
     for at, name in done_files(home):
         parsed = parse_stage_name(name)
@@ -953,12 +953,13 @@ def _unframed(content: str, kind: Any) -> Optional[str]:
     return content
 
 
-def human_words(window_ms: int, home: Optional[str] = None) -> Optional[tuple]:
+def human_words(accepted_ms: int, home: Optional[str] = None) -> Optional[tuple]:
     """The human's own messages for an ``answer`` record (contract §12.1), read verbatim from state.db.
 
     Rows: user and assistant messages of the home DM (every session under the home key with
     ``source = 'telegram'`` and ``chat_type = 'dm'``), ``active = 1`` when the column exists (and never a
-    context-compaction summary row), at or after ``window_ms``. Human rows are user rows whose content does
+    context-compaction summary row), at or after ``accepted_ms``, the time the window's opener was accepted into
+    the chat (``window_state``). Human rows are user rows whose content does
     not start with ``NOTICE_PREFIX`` (blank ones carry no words and are passed over) and, when the store has
     ``display_kind``, whose kind is NULL or ``steer``: Hermes persists every self-injected turn (a plugin's
     ``inject_message`` such as av-rate's "[Rating recorded]" line, our own notices, heartbeats) with a
@@ -994,7 +995,7 @@ def human_words(window_ms: int, home: Optional[str] = None) -> Optional[tuple]:
         "WHERE s.source = 'telegram' AND s.chat_type = 'dm' AND s.session_key = ? "
         "AND m.role IN ('user', 'assistant') AND m.timestamp >= ?" + where
         + " ORDER BY m.timestamp DESC, m.id DESC LIMIT ?",
-        (key, window_ms / 1000.0, HUMAN_SCAN_ROWS),
+        (key, accepted_ms / 1000.0, HUMAN_SCAN_ROWS),
     )
     if rows is None:
         return None
@@ -1474,7 +1475,7 @@ def record_elicitation(args: Any, session_id: Any, home: Optional[str] = None, n
         words = None
         if fields["kind"] == "answer":
             try:
-                words = human_words(window_ms, home)
+                words = human_words(state["accepted_ms"], home)
             except Exception as exc:  # noqa: BLE001 - the record is still written, without the words
                 _log("human_text_error", logging.WARNING, error=type(exc).__name__)
             if words is None:
