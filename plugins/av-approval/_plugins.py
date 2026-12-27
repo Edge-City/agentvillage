@@ -116,6 +116,7 @@ TICK_SKIPPED_LINE = "av-approval: plugins: tick skipped (a discovery sweep is ru
 _ANCHOR = logging.getLogger("av-approval")
 _STATE_ATTR = "_av_approval_plugins"
 _LOGGED_ATTR = "_av_approval_plugins_logged"
+_METADATA_ATTR = "_av_approval_plugins_metadata"
 
 
 # ---------------------------------------------------------------------------
@@ -180,12 +181,22 @@ def parse_allow(cfg: Optional[dict]) -> tuple[tuple[str, str], ...]:
 
 
 def read_metadata(home: Path) -> dict:
-    """Hermes's `plugins/.install-metadata.json` ({dir name: {source, revision, pinned}}); {} when unreadable."""
+    """Hermes's `plugins/.install-metadata.json` ({dir name: {source, revision, pinned}}); {} when there is no file.
+    One that cannot be read says nothing about the plugins: the records this process read last still hold ({} when it
+    has read none). They are kept on the logger, which outlives a module reload."""
+    path = home / "plugins" / ".install-metadata.json"
+    last = getattr(_ANCHOR, _METADATA_ATTR, None)
+    last = last[1] if isinstance(last, tuple) and last[0] == str(path) else {}
     try:
-        data = json.loads((home / "plugins" / ".install-metadata.json").read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = {}
     except Exception:  # noqa: BLE001
-        return {}
-    return data if isinstance(data, dict) else {}
+        return last
+    if not isinstance(data, dict):
+        return last
+    setattr(_ANCHOR, _METADATA_ATTR, (str(path), data))
+    return data
 
 
 def set_version(data: Mapping[str, Any]) -> str:
@@ -738,6 +749,6 @@ def _reset() -> None:
                 state["unsubscribe"]()
             except Exception:  # noqa: BLE001
                 pass
-    for attr in (_STATE_ATTR, _LOGGED_ATTR):
+    for attr in (_STATE_ATTR, _LOGGED_ATTR, _METADATA_ATTR):
         if hasattr(_ANCHOR, attr):
             delattr(_ANCHOR, attr)

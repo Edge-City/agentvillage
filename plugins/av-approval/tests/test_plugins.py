@@ -626,6 +626,39 @@ def test_an_impostor_sharing_an_allow_listed_key_does_not_unlist_it(box, monkeyp
     assert mod.PROTECTED_LINE in [r.getMessage() for r in caplog.records]
 
 
+@pytest.mark.parametrize("broken", [b"{not json", b"[]", b"\xff\xfe"])
+def test_an_unreadable_install_record_file_keeps_the_last_records_read(box, broken):
+    mod, home, manager, unlisted = box
+    _set_mode(home, "quarantine", plugins_allow=[{"name": "fixture-echo", "revision": OTHER}])
+    path = home / "plugins" / ".install-metadata.json"
+    ctx = FakeBusCtx()
+    mod.start(ctx, manager_factory=lambda: manager)
+    manager.fire()
+    assert _events(ctx, "plugin.inventory")[-1]["allowed_count"] == 1
+    path.write_bytes(broken)
+    sys.modules.pop(mod.__name__)
+    again = _mod()  # Hermes imports the plugin again on a forced re-discovery; the process goes on
+    assert again.read_metadata(home) == mod.read_metadata(home) != {}
+    manager.fire()
+    assert _events(ctx, "plugin.inventory")[-1]["allowed_count"] == 1 and _events(ctx, "plugin.unknown") == []
+    assert manager.unloaded == [] and unlisted == []
+
+
+def test_the_first_unreadable_record_file_and_an_absent_one_hold_no_records(tmp_path, clean_env):
+    mod = _mod()
+    (tmp_path / "plugins").mkdir()
+    path = tmp_path / "plugins" / ".install-metadata.json"
+    path.write_text("{not json", encoding="utf-8")
+    assert mod.read_metadata(tmp_path) == {}
+    path.write_text(json.dumps({"foo": {"revision": OTHER}}), encoding="utf-8")
+    assert mod.read_metadata(tmp_path) == {"foo": {"revision": OTHER}}
+    assert mod.read_metadata(tmp_path / "another-home") == {}  # records belong to one home
+    path.unlink()
+    assert mod.read_metadata(tmp_path) == {}
+    path.write_text("{not json", encoding="utf-8")
+    assert mod.read_metadata(tmp_path) == {}  # the last good read was "no file"
+
+
 def test_tick_sends_only_on_change_and_daily_every_24h(box, caplog):
     mod, home, manager, _ = box
     ctx = FakeBusCtx()
