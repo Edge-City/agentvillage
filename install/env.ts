@@ -3,7 +3,7 @@ import {
   closeSync, existsSync, fchmodSync, fchownSync, fstatSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync,
   rmSync, statSync, writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { hermesHome } from "./paths";
 
@@ -12,7 +12,7 @@ import { hermesHome } from "./paths";
  * disk, then renamed over it, so a reader finds the old file or the new one and a write that stops part of the way
  * changes nothing. A file that is there keeps its mode and owner, and its group where this user may give it; a new one
  * is 0600. A link at `path` stays, and the file it names is the one replaced; a pipe or a device is written to as it is.
- * The temporary file's name starts with the file's own, so for `.env` whatever keeps `.env.*` private covers it too.
+ * The temporary file is named `.env.*` whatever the file is, so whatever keeps `.env.*` private covers it too.
  */
 export function writeFileWhole(path: string, data: string | Uint8Array): void {
   const present = existsSync(path);
@@ -22,7 +22,7 @@ export function writeFileWhole(path: string, data: string | Uint8Array): void {
     writeFileSync(target, data);
     return;
   }
-  const tmp = `${target}.${process.pid}-${randomBytes(6).toString("hex")}.av-tmp`;
+  const tmp = join(dirname(target), `.env.${process.pid}-${randomBytes(6).toString("hex")}.av-tmp`);
   const fd = openSync(tmp, "wx", 0o600);
   try {
     try {
