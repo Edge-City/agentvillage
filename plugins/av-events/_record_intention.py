@@ -100,7 +100,10 @@ reason, and any other reason is refused before anything is sent. The lineage
 still sets `source` to ambient; the local capture carries no `held_*` code.
 `confirm` refuses it (`confirm_not_held`) and an update never gives it a held
 hash. An `update` of a published id that carries such a reason is not sent to
-Index, which keeps the old wording. [Reversal: none.]
+Index, which keeps the old wording. An `update` with any other reason is
+refused (`reason_invalid`), and so is one that would be sent to Index with
+`publish=false` and no reason (`reason_required`), before anything is sent.
+[Reversal: none.]
 
 **Held explicit captures leave a trace (M3).** When the lineage turns a
 requested `message`/`onboarding`/`note` into ambient, the event carries
@@ -1949,6 +1952,10 @@ def _update_or_withdraw(action: str, args: dict, held: Optional[str]) -> dict:
         return _refuse("text_required")
     if action == "update" and _has_lone_surrogate(text):
         return _refuse("text_invalid")
+    reason = _reason(args.get("reason")) if action == "update" else None
+    if reason is not None and reason not in LOCAL_REASONS:
+        # As for a capture (DATA-311), before anything is sent or changed.
+        return _refuse("reason_invalid")
     verb = "Updated" if action == "update" else "Withdrew"
 
     entry = lookup(intention_id)
@@ -2023,9 +2030,13 @@ def _update_or_withdraw(action: str, args: dict, held: Optional[str]) -> dict:
             # without the resident seeing them. Local only; capture the new
             # wording to propose it.
             code = "approval_required"
-        elif action == "update" and _reason(args.get("reason")) in LOCAL_REASONS:
+        elif action == "update" and reason is not None:
             # New words that carry a reason to stay local are not sent to Index.
-            result["local_reason"] = _reason(args.get("reason"))
+            result["local_reason"] = reason
+        elif action == "update" and args.get("publish") is not None and _bool(args.get("publish")) is not True:
+            # As for a capture, publish=false needs a reason. Only here, where
+            # the new words would be sent: every other update sends nothing.
+            return _refuse("publish_invalid" if _bool(args.get("publish")) is None else "reason_required")
         elif action == "update":
             # DATA-447: the capture path's R9/DATA-387 check, on new words. A
             # held ambient text never reaches Index around the resident's

@@ -630,6 +630,8 @@ records only through `record_intention` with `source=ambient`, and records nothi
 | `update` / `withdraw` of an id it published | `PATCH /api/intents/{id} {description}` / `PATCH /api/intents/{id}/archive` (no body) | `index_intent_id` set; a failed mirror adds `publish_refused` |
 | `update` of a published id in a held session | none | `publish_refused` `held_cron` or `held_unknown`, `source=ambient` |
 | `update` of a published id with a local `reason`, approval off | none | `local_reason` = reason, `index_intent_id` set, Index keeps the old wording, the map entry unchanged (approval on: `approval_required`, nothing sent) |
+| `update` with any other `reason`, of any id | none | refused (`success: false`, no event): `reason_invalid` |
+| `update` of a published id with `publish=false` and no `reason`, approval off, in a session that may publish | none | refused (`success: false`, no event): `reason_required` |
 | `update` of a published id to text held as ambient (matched as for a capture; DATA-447), approval off | none | `publish_refused="held_ambient_exists"`, `index_intent_id` set, Index keeps the old wording, the map entry unchanged |
 | `update` of a published id while the held check cannot read the map (as for a capture; DATA-448), approval off | none | `publish_refused="map_unreadable"`, `index_intent_id` set, Index keeps the old wording, told to make the update again shortly (approval on: `approval_required`, unchanged) |
 | `withdraw` of a published id in a held session | none | refused (`success: false`, no event): `held_cron` or `held_unknown` |
@@ -664,7 +666,8 @@ an empty platform, a plugin platform, an unseen session, a subagent of unknown a
 (`participant_asked` or `personal`) stays local, whether or not `publish` is given, for every
 source and in every lineage: it is never proposed, held for approval or published, whatever the
 session. `publish=false` needs one of the two reasons (`reason_required`), and any other reason is
-refused (`reason_invalid`) before anything is sent. A held session still turns the
+refused (`reason_invalid`) before anything is sent; both hold for an `update` too (`reason_required`
+only where the new words would be sent to Index). A held session still turns the
 source into `ambient`, so it cannot pass an inferred want off as a stated one; only the publish
 decision is taken first, and `update`, `confirm` (refused `confirm_not_held`) and the approval
 poller never turn such a local intention into a proposed one.

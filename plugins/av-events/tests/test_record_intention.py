@@ -812,6 +812,52 @@ def test_an_update_with_a_local_reason_is_not_sent_to_index(tctx, index, av, plu
     assert event["event_type"] == "intention.updated" and event["payload"]["local_reason"] == reason
 
 
+@pytest.mark.parametrize("extra", [*PUBLISH_NOT_FALSE, pytest.param({"publish": False}, id="false")])
+@pytest.mark.parametrize("reason", ["shy", ["personal"], True])
+@pytest.mark.parametrize("local", [False, True], ids=["published", "local"])
+def test_an_update_with_an_unknown_reason_is_refused(tctx, index, av, plugin, ri, local, reason, extra):
+    """As a capture's is: nothing is sent, recorded or changed."""
+    first = call(tctx, {"text": TEXT, "source": "message", **({"reason": "personal"} if local else {})})
+    iid = first["intention_id"]
+    assert first["published"] is not local
+    before, events = ri._load_map(), len(intention_events(av, plugin))
+    index.requests.clear()
+    out = call(tctx, {"action": "update", "intention_id": iid, "text": TEXT + " indoors", "reason": reason, **extra},
+               tool_call_id="c2")
+    assert out == {"success": False, "error": "reason_invalid", "message": ri.REFUSALS["reason_invalid"]}
+    assert index.requests == [] and len(intention_events(av, plugin)) == events and ri._load_map() == before
+
+
+@pytest.mark.parametrize("extra", [*PUBLISH_NOT_FALSE, pytest.param({"reason": ""}, id="blank-reason")])
+def test_an_update_with_no_reason_is_sent_to_index(tctx, index, extra):
+    call(tctx, {"text": TEXT, "source": "message"})
+    index.requests.clear()
+    out = call(tctx, {"action": "update", "intention_id": INDEX_ID, "text": TEXT + " indoors", **extra},
+               tool_call_id="c2")
+    assert out["success"] is True and "publish_refused" not in out and len(index.requests) == 1
+
+
+@pytest.mark.parametrize("publish,code", [(False, "reason_required"), ("false", "reason_required"),
+                                          ("perhaps", "publish_invalid")])
+def test_an_update_with_publish_false_and_no_reason_sends_nothing(tctx, index, av, plugin, ri, publish, code):
+    """As for a capture, publish=false needs a reason: the new words do not reach Index."""
+    call(tctx, {"text": TEXT, "source": "message"})
+    before, events = ri._load_map(), len(intention_events(av, plugin))
+    index.requests.clear()
+    out = call(tctx, {"action": "update", "intention_id": INDEX_ID, "text": TEXT + " indoors", "publish": publish},
+               tool_call_id="c2")
+    assert out == {"success": False, "error": code, "message": ri.REFUSALS[code]}
+    assert index.requests == [] and len(intention_events(av, plugin)) == events and ri._load_map() == before
+
+
+def test_an_update_of_a_local_intention_takes_publish_false_alone(tctx, index, ri):
+    """It is not on Index and stays off it, so there is nothing to refuse."""
+    iid = call(tctx, {"text": TEXT, "source": "message", "reason": "personal"})["intention_id"]
+    out = call(tctx, {"action": "update", "intention_id": iid, "text": TEXT + " indoors", "publish": False},
+               tool_call_id="c2")
+    assert out["success"] is True and out["published"] is False and index.requests == []
+
+
 def test_a_withdrawal_with_a_local_reason_still_archives_on_index(tctx, index, ri):
     call(tctx, {"text": TEXT, "source": "message"})
     index.requests.clear()
