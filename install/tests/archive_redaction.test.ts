@@ -1,5 +1,5 @@
 /**
- * The archive redaction module's box path (lead ANSWER L73733): the module is the private data repo's, so the box
+ * The archive redaction module's box path: the module is the private data repo's, so the box
  * fetches it from the control plane over its relay signature (install/archive_redaction_install.ts), checks every
  * file against the image's pin, and the pusher loads only a matching copy (install/archive_redaction.ts). Here the
  * module is a synthetic one with a pin of its own (the real one is never in this repo): a sha mismatch refuses, a
@@ -186,7 +186,7 @@ test("the real pin: two files, the rule the cp serves, the signature the pusher'
 const byHand = (rule: string, entries: readonly { file: string; sha256: string }[]) => sha(`${entries.map((f) => `${f.file} ${f.sha256}\n`).join("")}rule ${rule}\n`);
 const MODULE_SHA_CP = "e34f25f2a9330db11868bb51d1bb8c6d77c283d6661bbfba21c840d93a9f2e20"; // the control plane's test pins the same hex
 
-test("the module sha (Codex HOLD L74259; lead RULED L74139 S1): one definition on both sides; the image pin's digest is the control plane's MODULE_SHA; a loaded module's sha is computed from the bytes it verified, in pin order, never from the image's constant (mutant: the digest taken from REDACTION_PIN)", async () => {
+test("the module sha: one definition on both sides; the image pin's digest is the control plane's MODULE_SHA; a loaded module's sha is computed from the bytes it verified, in pin order, never from the image's constant (mutant: the digest taken from REDACTION_PIN)", async () => {
   expect(byHand(REDACTION_PIN.rule, REDACTION_PIN.files)).toBe(MODULE_SHA_CP);
   const b = box();
   const cp = fakeCp(b.tenant, b.secret, () => ({ status: 200, body: files() }));

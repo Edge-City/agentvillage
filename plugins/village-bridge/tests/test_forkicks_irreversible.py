@@ -1,7 +1,7 @@
-"""For Kicks proposes with `--irreversible` (lead RULED L60017; approval.md APRV-537): a card under every setting on a
+"""For Kicks proposes with `--irreversible` (approval.md APRV-537): a card under every setting on a
 core that knows the flag, and exactly today's behaviour on core 0.4.8 (the one retry without it, in av-events'
 client). Driven here through the REAL av-events client (`_approval`, loaded under a private name) behind its
-`_transport` seam, so the retry is the shipped one. Also review-b #628 N2 (a replayed prepare of a started draft never
+`_transport` seam, so the retry is the shipped one. Also N2 (a replayed prepare of a started draft never
 says a new card was sent) and N3 (a known task started without its own grant never says "approve it on its card")."""
 import hashlib
 import importlib
@@ -256,7 +256,7 @@ class ForKicksIrreversibleTest(unittest.TestCase):
                     self.assertEqual(proposed, [])
                     self.assertEqual(serve.verbs(), ['propose'] * len(proposes))  # no wait, no start
 
-    # ---- review-b #628 N2: a replayed prepare of a started draft ---------------------------------------------------
+    # ---- N2: a replayed prepare of a started draft ---------------------------------------------------
 
     def executed_daemon(self, result, wait):
         ap = Mock()
@@ -319,7 +319,7 @@ class ForKicksIrreversibleTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 fk.authorize_order(self.record(result), result['draftId'])
 
-    # ---- review-b #628 N3: a known task started without its own grant ----------------------------------------------
+    # ---- N3: a known task started without its own grant ----------------------------------------------
 
     def known(self, result, read, **kw):
         ap = Mock()
@@ -368,7 +368,7 @@ class ForKicksIrreversibleTest(unittest.TestCase):
         (proof, refusal), _, _ = self.known(result, coded(6, status='executed', actions=[{'action_key': key, 'state': 'executed'}]))
         self.assertEqual(refusal['error'], 'approval_required')
 
-    # ---- core #681 at a050b8f0: a flagged propose that cannot floor the key is a STOP (lead ruling) ----------------
+    # ---- core #681 at a050b8f0: a flagged propose that cannot floor the key is a STOP ----------------
 
     def refused_681(self):
         """The real refusals (built a050b8f0, run on throwaway stores; nothing appended), in the two forms the plugin
@@ -390,8 +390,8 @@ class ForKicksIrreversibleTest(unittest.TestCase):
                         if op == 'confirm':
                             self.transport.return_value = {'orderId': 'order-1'}
                             output = self.call({'operation': 'forkicks.order.confirm', 'draftId': result['draftId']})
-                            # already-decided: the key can never be floored, so this draft is closed for good (lead,
-                            # read of #629); task-already-registered keeps the refusal words.
+                            # already-decided: the key can never be floored, so this draft is closed for
+                            # good; task-already-registered keeps the refusal words.
                             words = mini.ORDER_CARD_CLOSED if label.startswith('already-decided') else mini.ORDER_APPROVAL_REFUSED
                             self.assertEqual(output, {'error': 'approval_refused', 'instruction': words})
                             self.transport.assert_not_called()  # no purchase
@@ -454,7 +454,7 @@ class ForKicksIrreversibleTest(unittest.TestCase):
                         self.assertEqual((output['approval'], output['instruction']), ('unavailable', mini.ORDER_STARTED_UNREAD))
                 ap.start.assert_not_called()
 
-    # ---- follow-ups from the lead's read of #629 --------------------------------------------------------------------
+    # ---- the words for a refused propose, and one key per order ------------------------------------------------------------
 
     def test_the_words_for_each_refused_propose_code(self):
         # The agent's words for a refused propose, by core's refusal code (confirm path; prepare keeps

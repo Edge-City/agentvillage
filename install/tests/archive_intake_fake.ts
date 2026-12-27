@@ -53,22 +53,22 @@ export class FakeIntake {
   /** The intake cannot read its own served module: rows refused 503 `redaction_unavailable`, as the cp does. */
   moduleUnreadable = false;
   /**
-   * The platforms the open brief names for the agent's DM rows (lead ANSWER L74485; the cp's AGENT_DM_PLATFORMS_BY_BRIEF),
+   * The platforms the open brief names for the agent's DM rows (the cp's AGENT_DM_PLATFORMS_BY_BRIEF),
    * carried in the take as `dm_platforms` and checked at rows, as the cp does. Every DM platform the box knows by
    * default, so tests about something else are unchanged; null: the take carries no list (an older cp).
    */
   dmPlatforms: string[] | null = ["discord", "telegram", "whatsapp", "whatsapp_cloud", "slack", "signal", "mattermost", "matrix", "sms", "dingtalk", "feishu",
     "wecom", "weixin", "bluebubbles", "qqbot", "yuanbao"];
   /**
-   * The per-row DM proof (lead RULED L74765; cp archive-intake.js proveDm), as the cp does it: every line on a platform in
+   * The per-row DM proof (cp archive-intake.js proveDm), as the cp does it: every line on a platform in
    * `provable`, typed exactly `dm`, its session's chat id sent (dm_chats); each resident row's relay id (dm_msgs) among
    * `delivered` ("<platform>\n<chat>\n<relay id>", the relay's record) and unbound or bound to this row; each agent row in a
    * session tied (now, or in `tied`) to that conversation. Refused per row, counted in the fresh receipt (left_out), not
-   * stored; an untied resident row refuses itself only (cp lead RULED L75100 (1)); agent rows of a session not tied are
+   * stored; an untied resident row refuses itself only; agent rows of a session not tied are
    * OWED (below). null: no proof (a cp without it: every line kept).
    */
   dmProof: { provable: string[]; delivered: Map<string, { content: string; at: number }>; bound: Map<string, string>; tied: Map<string, string> } | null = null;
-  /** What the cp owes the box (lead RULED L74751), by "<from>-<to>-<grant>": the sessions, the next supplement, the turn. */
+  /** What the cp owes the box, by "<from>-<to>-<grant>": the sessions, the next supplement, the turn. */
   owed = new Map<string, { from: number; to: number; grant: string; sessions: Set<string>; next: number; owedAt: number; triedAt: number | null }>();
   /** OWED_PER_ANSWER as the cp has it. */
   owedPerAnswer = 8;
@@ -156,9 +156,9 @@ export class FakeIntake {
     const sessions = b.sessions as Record<string, unknown>[];
     if (Array.isArray(sessions) && sessions.length && this.requireProof && b.dm_proof !== 1) return [409, { code: "dm_proof_required" }];
     if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || to < from || !Array.isArray(sessions)) return [400, { code: "marks_invalid" }];
-    // the box's history retention (cp archive-intake.js validOffer, lead ANSWER L74842 (1)): a whole number of days or null
+    // the box's history retention (cp archive-intake.js validOffer): a whole number of days or null
     if ("retention_days" in b && !(b.retention_days === null || (Number.isSafeInteger(b.retention_days) && (b.retention_days as number) >= 0))) return [400, { code: "retention_days_invalid" }];
-    // the box could not read it (lead ANSWER L74871 (3)): `retention_unreadable: true` alone, never beside retention_days
+    // the box could not read it: `retention_unreadable: true` alone, never beside retention_days
     if ("retention_unreadable" in b && (b.retention_unreadable !== true || "retention_days" in b)) return [400, { code: "retention_days_invalid" }];
     if ("retention_days" in b) this.retentionDays = b.retention_days as number | null;
     if (b.retention_unreadable === true) this.retentionDays = "unreadable";
@@ -199,7 +199,7 @@ export class FakeIntake {
 
   /**
    * A take answer as sent: dm_provable, and what is owed under its interval (never recorded): the entries a supplement can
-   * pay now first (a session of it tied: cp archive-records.js owedFor, Codex L74804 H3), each part least recently tried first.
+   * pay now first (a session of it tied: cp archive-records.js owedFor), each part least recently tried first.
    */
   private withOwed(a: unknown): unknown {
     const ans = a as { take: Record<string, unknown> | null };
@@ -307,7 +307,7 @@ export class FakeIntake {
         const rec = proof.delivered.get(d);
         if (!rec || (bound !== undefined && bound !== bind) || (proof.tied.has(sid) && proof.tied.get(sid) !== conv)) { out("dm_untied"); continue; }
         if (rec.content !== normalizeDmText(String(m.content))) { out("dm_content_mismatch"); continue; }
-        // no time window on the tie (cp lead ANSWER L74805 (3)); the consent limits on the relay's own delivery time
+        // no time window on the tie; the consent limits on the relay's own delivery time
         if (reach !== null && !(rec.at >= reach)) { out("dm_delivered_before_reach"); continue; }
         if ((answer.take.withdrawn_gaps ?? []).some((g) => rec.at >= Date.parse(g.from) && rec.at < Date.parse(g.to))) { out("dm_delivered_in_gap"); continue; }
         keep.add(i);

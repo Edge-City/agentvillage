@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
- * THE ARCHIVE PUSHER (Discord spec v2.2 D15, slice 7 items 7.5, 7.5b, 7.6, with the errata after v2.2 and the lead's
- * rulings L73090, L73100, L73119, L73293). A process on the box that sends the new part of Hermes's session store to
+ * THE ARCHIVE PUSHER (Discord spec v2.2 D15, slice 7 items 7.5, 7.5b, 7.6, with the errata after
+ * v2.2). A process on the box that sends the new part of Hermes's session store to
  * the connector's archive intake (cp `src/archive-intake.js`, the wire in its header comment). Run as the agent,
  * never as root, only with the switch on (archive_option.ts):
  *
@@ -16,7 +16,7 @@
  *
  * - The mark is `messages.id` (7.5b), in `$HERMES_HOME/state/archive.mark` (JSON, written temp, fsync, rename), with
  *   the consent intervals the pusher has seen. At a take naming an interval it has not seen, it rewinds the mark to
- *   the start of the store, ONCE for that interval (errata 21:22Z (1), RULED L73293), and records it in the same
+ *   the start of the store, ONCE for that interval (errata 21:22Z (1)), and records it in the same
  *   write. The paired cp replays a recorded take only while its interval is the one open now, and answers the same
  *   marks afresh under a newer one (its A2/A3 fold): so a quiet box's start offer at an unchanged mark learns a new
  *   grant, and a one-row batch after the rewind gets the new grant's take. A guard stays for an intake that does
@@ -31,28 +31,28 @@
  *   the batch is discarded when the answer arrives. `reach_from`: null means no bound, and the paired cp always
  *   answers null (A137, the spec's 4 Dec 02:47Z consolidation item 6: a new agreement reaches the resident's own
  *   still-held material past any withdrawal). A non-null one (an older intake's answer, errata 21:22Z (2), a
- *   brief whose text limits time, or, lead ANSWER L74148 S5, an executed withdrawal deletion: the cp answers that
+ *   brief whose text limits time, or an executed withdrawal deletion: the cp answers that
  *   withdrawal's instant + 1 ms, so nothing at or before it returns) is honoured: rows before it are not sent. `withdrawn_gaps` (a brief whose text keeps
- *   withdrawn intervals out, Agent Village's av2 notice) are honoured too: rows inside one are not sent. That conditional filter is kept on purpose (Codex L73687): removing it
+ *   withdrawn intervals out, Agent Village's av2 notice) are honoured too: rows inside one are not sent. That conditional filter is kept on purpose: removing it
  *   would widen an answer given under the old wording.
- * - A11 (errata (5), RULED L73293, this lane's first test): a `user` row is sent only when the pusher can show it is
- *   the resident's own; what it cannot tell stays out, counted. See `residentOwn`. S4 (lead ANSWER L74148): an
- *   `assistant` row only from the resident's own conversation with the agent (a DM, or a mention exchange on Discord);
- *   group, channel, thread, cron and api sessions' rows stay out, counted. See `ownConversation`. And (lead ANSWER
- *   L74485) an agent row of a DM, or of any session off Discord, only on a platform the resident's brief names as a way
- *   the agent connects: the take's `dm_platforms` (the cp's AGENT_DM_PLATFORMS_BY_BRIEF; the Mox brief Discord and
- *   Telegram, India's av2 briefs Telegram). Others stay out, counted `platform_not_in_brief`; a take without the list
- *   (an older cp) names none, so none go: fail closed. The cp refuses them again (422 `row_platform_not_in_brief`).
+ * - A11: a `user` row is sent only when the pusher can show it is the resident's own; what it cannot tell stays out,
+ *   counted. See `residentOwn`. S4: an `assistant` row only from the resident's own conversation with the agent (a DM,
+ *   or a mention exchange on Discord); off Discord, group, channel, thread, cron and api sessions' rows stay out,
+ *   counted. See `ownConversation`. And an agent row of a DM, or of any session off Discord, only on a platform the
+ *   resident's brief names as a way the agent connects: the take's `dm_platforms` (the cp's
+ *   AGENT_DM_PLATFORMS_BY_BRIEF; the Mox brief Discord and Telegram, India's av2 briefs Telegram). Others stay out,
+ *   counted `platform_not_in_brief`; a take without the list (an older cp) names none, so none go: fail closed. The cp
+ *   refuses them again (422 `row_platform_not_in_brief`).
  * - Triggers (D15 "When the pusher runs"): never on a timer that could wake anything, never in front of a sleep. Once
  *   after each start or resume (`start`), and about 20 s after a turn ends (the watcher: it looks at the store's
  *   files every 5 s and pushes once `messages` has stopped growing for 20 s with rows past the mark; a process inside
  *   the box, frozen with it, that calls nothing while the store is quiet). The 30-second keep-awake lease
  *   (`sleep.ts hold`) is taken on the FIRST attempt of a trigger only; `busy` from it: nothing this time. A failure
  *   (no network, 5xx, 408, 409, 429) is retried at 30 s, then 2 minutes, then left for the next trigger; any other
- *   refusal is left for the next trigger. The mark never moves on a failure. And while something is owed (Codex VERDICT
- *   L74804 H3), the watcher runs a push with nothing past the mark on the owed cadence (OWED_IDLE_MIN_MS), with no lease:
+ *   refusal is left for the next trigger. The mark never moves on a failure. And while something is owed,
+ *   the watcher runs a push with nothing past the mark on the owed cadence (OWED_IDLE_MIN_MS), with no lease:
  *   every run asks for what is owed, an idle one by the empty offer at its mark.
- * - THE DM PROOF, PER ROW (lead RULED L74580, L74751, L74765; Discord spec switch 9 row 3 restated; cp archive-intake.js
+ * - THE DM PROOF, PER ROW (Discord spec switch 9 row 3 restated; cp archive-intake.js
  *   proveDm): the control plane admits a row only as a proven direct conversation's: on a platform it can prove (the
  *   take's `dm_provable`, Discord today), typed exactly `dm`, each resident row tied to the message the relay itself
  *   delivered (the relay's own id, which Hermes keeps on the user row as messages.platform_message_id), each agent row
@@ -60,11 +60,11 @@
  *   it at the offer, 409, so its mark never passes rows it could only refuse). Each rows request carries, beside the
  *   plain rows and never in a line, `dm_chats` (each sent DM session's chat id, Hermes `sessions.chat_id`) and `dm_msgs`
  *   (each sent resident DM row's relay id), ONLY for the take's dm_provable platforms: a Telegram chat id, which is the
- *   resident's own Telegram user id, is never sent (review-b L74763 S2). The refusal is per row and counted (the
+ *   resident's own Telegram user id, is never sent. The refusal is per row and counted (the
  *   receipt's `left_out`, tallied into the status); the mark moves past the batch, so no later row waits on another.
- *   WHAT COMES BACK (lead RULED L74751): the control plane, not the box, keeps what is owed: the agent rows of a session
+ *   WHAT COMES BACK: the control plane, not the box, keeps what is owed: the agent rows of a session
  *   not yet tied (the agent wrote first, the resident has not answered, or every resident row of the session in that
- *   batch was refused: cp lead RULED L75100 (1)). Each take answer lists some of it (`owed`,
+ *   batch was refused). Each take answer lists some of it (`owed`,
  *   least recently tried first) with the supplement number to use; after its forward delta each run answers up to
  *   OWED_PER_RUN entries with a SUPPLEMENT (an idle run too, after asking): the same marks, only the owed sessions' rows, read again from the store, and
  *   `supplement: n`. The box keeps nothing for it: no list in the mark file, nothing to evict, a lost answer loses
@@ -75,14 +75,14 @@
  *   merged into another's turn, or a steer: `dm_no_relay_id`); rows the relay never delivered there, or of a session tied
  *   to another conversation (`dm_untied`); resident rows whose text is not what the relay delivered
  *   (`dm_content_mismatch`); resident rows the relay delivered before the take's reach_from or inside a withdrawn gap
- *   (`dm_delivered_before_reach`, `dm_delivered_in_gap`: no other time window, cp lead ANSWER L74805 (3)); rows with a
+ *   (`dm_delivered_before_reach`, `dm_delivered_in_gap`: no other time window); rows with a
  *   label the control plane does not know (`row_label_unknown`). Each of the five resident-row codes refuses that row
- *   only (cp lead RULED L75100 (1)): its session's tied rows are admitted, and a session left with no tied resident row
+ *   only: its session's tied rows are admitted, and a session left with no tied resident row
  *   has its agent rows owed (above), not lost. India's av2 Telegram rows are `dm_platform_unprovable`: India's archive
- *   is its own path (lead ANSWER L74805 (5)).
+ *   is its own path.
  *   Only a new grant's rewind sends any of them again, and the same rules apply then.
- * - Each line carries `lineage_root`, the root of its session's parent_session_id chain (archive_store.ts lineageRoot,
- *   lead ANSWER L74302 (3)), and `lineage_cut: true` when that walk broke (counted in the status). Each rows request
+ * - Each line carries `lineage_root`, the root of its session's parent_session_id chain (archive_store.ts lineageRoot),
+ *   and `lineage_cut: true` when that walk broke (counted in the status). Each rows request
  *   carries `redaction_sha`, the module sha of the redaction module that made it (archive_redaction.ts); the paired cp
  *   refuses any other (422 `redaction_pin_mismatch`), and the mark does not move.
  * - What the operator sees (D15): `$HERMES_HOME/av-events/archive-status.json`: batches, messages and bytes today,
@@ -129,10 +129,10 @@ export const MAX_BATCHES_PER_RUN = 40;
 export const START_LOCK_WAIT_MS = 300_000;
 /** Seen intervals kept in the mark file. */
 export const MAX_INTERVALS = 50;
-/** Owed entries (the take's `owed`) a run answers with a supplement at most, after its forward delta (lead RULED L74751). */
+/** Owed entries (the take's `owed`) a run answers with a supplement at most, after its forward delta. */
 export const OWED_PER_RUN = 4;
 /**
- * THE OWED CADENCE (Codex VERDICT L74804 H3): when the watcher runs a push with nothing past the mark, only for what is
+ * THE OWED CADENCE: when the watcher runs a push with nothing past the mark, only for what is
  * owed. A run that admitted owed rows, while the control plane still lists something, goes on at the next poll (more can be paid: the
  * control plane lists entries whose session is tied, the payable ones, first). A supplement that failed is tried again
  * at RETRY_MS (30 s, 2 min). Otherwise, while the control plane still says something is owed, once after OWED_IDLE_MIN_MS
@@ -140,14 +140,14 @@ export const OWED_PER_RUN = 4;
  * any forward push or any admission. Nothing owed: no owed run at all; and only the control plane says so (an answer
  * listing no entry, or a wait: no grant). An owed run that got no answer (a store read that failed first, store_busy,
  * store_unopenable or store_timeout among them; a request that failed) learnt nothing: it is tried again on the failed
- * supplement's backoff, and what was known owed stays owed (Codex L74836). Why not a request per poll: an owed entry becomes
+ * supplement's backoff, and what was known owed stays owed. Why not a request per poll: an owed entry becomes
  * payable only when the resident writes in its session, and that message reaches the box as a new row, whose forward
  * push asks for and serves what is owed in the same run; the idle cadence is only a bounded catch for what that misses
  * (a supplement that failed past its retries, an answer lost, a batch the control plane confirmed later). Each owed run
  * sends one empty offer (a repeat of a recorded answer: nothing recorded or charged) and at most OWED_PER_RUN supplements
  * (an offer and a rows request each), so at most 9 requests an hour, falling to 9 a day, from a box owed rows it cannot
  * pay; and owed entries expire at the control plane's purge horizon (archive-records.js OWED_EXPIRE_MS, 90 days, or the
- * box's own retention when longer, at most OWED_EXPIRE_MAX_MS, 365 days: historyRetentionDays below, lead ANSWER L74842 (1)).
+ * box's own retention when longer, at most OWED_EXPIRE_MAX_MS, 365 days: historyRetentionDays below).
  */
 export const OWED_IDLE_MIN_MS = 3_600_000;
 export const OWED_IDLE_MAX_MS = 86_400_000;
@@ -167,7 +167,7 @@ export const DM_PROOF_VERSION = 1;
 export const AUTHOR_ROUTED_PLATFORMS: ReadonlySet<string> = new Set(["discord"]);
 
 /**
- * S4 (review-b; lead ANSWER L74148): the agent's own rows go only from the resident's own conversations with their
+ * S4: the agent's own rows go only from the resident's own conversations with their
  * agent: direct messages, and a mention exchange as spec 4.6b says. On an author-routed platform (Discord through the
  * connector) every session is one of those: the box receives only its resident's DMs and mentions. Elsewhere, only a
  * session Hermes typed `dm` (`sessions.chat_type`) on one of these person-to-agent chat platforms (Hermes v2026.9.24
@@ -233,11 +233,11 @@ export function relayFromEnv(env: NodeJS.ProcessEnv = process.env): Relay | null
   return { base, id, secret };
 }
 
-/** The two relay names read from `$HERMES_HOME/.env` first (review-b S1). */
+/** The two relay names read from `$HERMES_HOME/.env` first. */
 export const RELAY_DOTENV_NAMES = ["GATEWAY_RELAY_ID", "GATEWAY_RELAY_SECRET"] as const;
 
 /**
- * The relay key as the box really has it (review-b S1). The control plane writes GATEWAY_RELAY_ID and
+ * The relay key as the box really has it. The control plane writes GATEWAY_RELAY_ID and
  * GATEWAY_RELAY_SECRET into `$HERMES_HOME/.env` only (cp fly-provision.js envStep, `driver.setEnv`; its create allow
  * list refuses both), and Hermes's relay adapter reads them after loading that file over its environment
  * (`load_hermes_dotenv`, override). So each of the two is that file's value when the file assigns it (even blank,
@@ -267,7 +267,7 @@ export function sign(secret: string, method: string, path: string, ts: string, b
   return createHmac("sha256", Buffer.from(secret, "utf8")).update(signedString(method, path, ts, sha256hex(body)), "utf8").digest("hex");
 }
 
-// ── the box's history retention (lead ANSWER L74842 (1)) ────────────────────────────────────────────────────────────
+// ── the box's history retention ────────────────────────────────────────────────────────────
 
 /** Hermes's own default (v2026.9.24 hermes_cli/config_defaults.py:2236 `auto_prune: True`, :2245 `retention_days: 90`). */
 export const HERMES_RETENTION_DAYS_DEFAULT = 90;
@@ -278,7 +278,7 @@ const YAML_TRUE = /^(yes|Yes|YES|true|True|TRUE|on|On|ON)$/;
 const YAML_FALSE = /^(no|No|NO|false|False|FALSE|off|Off|OFF)$/;
 
 /**
- * What the pusher sends when it cannot read the box's retention (lead ANSWER L74871 (3)): `retention_unreadable: true`
+ * What the pusher sends when it cannot read the box's retention: `retention_unreadable: true`
  * in the offer, no `retention_days`. The control plane keeps the box's owed entries 90 days and counts the box on its
  * status read.
  */
@@ -293,7 +293,7 @@ export const MANAGED_SCOPE_UNKNOWN = "unknown" as const;
  * and a directory, else /etc/hermes when a directory), whose config.yaml load_config merges over the user's
  * (hermes_cli/config.py:2029). Returns its config.yaml's path; null when there is no scope (the directory is confirmed
  * absent, ENOENT or ENOTDIR, or is not a directory); MANAGED_SCOPE_UNKNOWN when the lookup failed any other way
- * (Codex HOLD L74971: unknown is never read as absent; the retention is then unreadable, and counted, L74871 (3)).
+ * (unknown is never read as absent; the retention is then unreadable, and counted).
  */
 export function hermesManagedConfig(env: NodeJS.ProcessEnv = process.env, stat: (p: string) => { isDirectory(): boolean } = statSync): string | null | typeof MANAGED_SCOPE_UNKNOWN {
   const override = (env.HERMES_MANAGED_DIR ?? "").trim();
@@ -307,20 +307,20 @@ export function hermesManagedConfig(env: NodeJS.ProcessEnv = process.env, stat: 
 }
 
 /**
- * THE BOX'S HISTORY RETENTION, as the pinned Hermes reads it (lead ANSWER L74842 (1)): how many days the store keeps an
+ * THE BOX'S HISTORY RETENTION, as the pinned Hermes reads it: how many days the store keeps an
  * ended session's messages, so how long a supplement can still be served. Hermes v2026.9.24 prunes at each gateway start
  * (gateway/run.py:4723 `_load_full_config().get("sessions") or {}`; :4733-4734 `maybe_auto_prune_and_vacuum(
  * retention_days=int(_sess_cfg.get("retention_days", 90)))`, only when `sessions.auto_prune` is true, :4732), reading
  * `$HERMES_HOME/config.yaml` over its defaults (hermes_cli/config.py:2028 load_config; :1508 _deep_merge: an unset key
  * keeps the default, an empty section is the defaults; config_defaults.py:2236 auto_prune True, :2245 retention_days 90);
- * a negative retention skips the prune (hermes_state_maintenance.py:396). Returns one of three (lead ANSWER L74871 (3)):
+ * a negative retention skips the prune (hermes_state_maintenance.py:396). Returns one of three:
  *   a whole number of days: what the store keeps (no file, or no `sessions` key: the default, 90);
  *   null: auto_prune off (or a negative retention): the store prunes nothing, so it keeps its history;
  *   RETENTION_UNREADABLE: this reader cannot tell. A config.yaml it cannot read: a flow mapping, a duplicate key, an
  *   anchor, `${VAR}` (Hermes expands it; this reader does not), a value that is not a plain whole number or boolean, a
  *   link, a larger file; `${...}` in either key's value, quoted or not (Hermes expands it in any string value,
  *   config.py:1604 _expand_env_vars). Or a managed-scope config.yaml present (hermesManagedConfig: Hermes merges it
- *   over the user's, and this reader does not read it), or a scope that could not be looked up (Codex HOLD L74971). The offer then says `retention_unreadable: true`; the control plane keeps its
+ *   over the user's, and this reader does not read it), or a scope that could not be looked up. The offer then says `retention_unreadable: true`; the control plane keeps its
  *   own 90 days and counts the box on its status read.
  * Read by text, as archive_option.ts reads the relay's files: this script stays package-free. The control plane bounds
  * whatever is sent (archive-records.js OWED_EXPIRE_MS below, OWED_EXPIRE_MAX_MS above), so a wrong read can neither
@@ -367,8 +367,8 @@ export function historyRetentionDays(home: string, managed: string | null | type
     if (lead !== indent) {
       if (lead < indent) return RETENTION_UNREADABLE; // a shallower line: unreadable
       // a deeper line is part of the value of the key before it (YAML: a multi-line plain scalar, a nested block): under
-      // another key, skipped; under auto_prune or retention_days, this reader cannot read that value (review-b VERDICT
-      // L75094 S4: `auto_prune:` then an indented `true` or `"${PRUNE}"`, `retention_days: 3` then an indented `0`)
+      // another key, skipped; under auto_prune or retention_days, this reader cannot read that value
+      // (`auto_prune:` then an indented `true` or `"${PRUNE}"`, `retention_days: 3` then an indented `0`)
       if (under === "auto_prune" || under === "retention_days") return RETENTION_UNREADABLE;
       continue;
     }
@@ -377,7 +377,7 @@ export function historyRetentionDays(home: string, managed: string | null | type
     under = m[1]!;
     if (m[1] !== "auto_prune" && m[1] !== "retention_days") continue;
     if (keys.has(m[1]!)) return RETENTION_UNREADABLE;
-    // `${VAR}`, quoted or not: Hermes expands it (config.py:1604) to a value this reader cannot know (Codex HOLD L74971)
+    // `${VAR}`, quoted or not: Hermes expands it (config.py:1604) to a value this reader cannot know
     if ((m[2] ?? "").includes("${")) return RETENTION_UNREADABLE;
     keys.set(m[1]!, m[2] ?? "");
   }
@@ -478,7 +478,7 @@ const pidAlive = (pid: number): boolean => {
 export interface Held { release(): void }
 
 /**
- * Which process a pid names, beyond the number (review-b VERDICT L74480 S4): on Linux the boot's id
+ * Which process a pid names, beyond the number: on Linux the boot's id
  * (`/proc/sys/kernel/random/boot_id`) and the process's start time in clock ticks since boot (`/proc/<pid>/stat`,
  * field 22), so a pid reused after a restart, or by another process, is not the holder. null where /proc does not
  * say (not Linux, or no such process).
@@ -499,7 +499,7 @@ const heldHere = new Set<string>();
 
 /**
  * An exclusive file lock: `<pid> <token> <identity>` in a file made O_EXCL (no link followed). Released only by the
- * holder whose token is in the file. Taken over when the holder is gone (review-b VERDICT L74480 S4: a lock left by a
+ * holder whose token is in the file. Taken over when the holder is gone (a lock left by a
  * stop or restart, where no `finally` ran, must not stop the pusher for good):
  *   - its pid is not alive;
  *   - its pid is alive but is not the same process: the identity recorded in the file (boot id and start time) is not
@@ -569,20 +569,20 @@ export interface Status {
   /** Rows sent whose lineage walk broke (lineage_cut), since the status file began. */
   lineage_cut: number;
   /**
-   * Runs ended because the store was refused (review-b VERDICT L74480 S3), by code (`store_not_wal`, `store_schema`,
+   * Runs ended because the store was refused, by code (`store_not_wal`, `store_schema`,
    * ...), since the status file began. Such a run sends nothing, not even the start's empty offer, so the control
    * plane sees the box silent (archive_silent, 48 hours).
    */
   store_refused: Record<string, number>;
   /**
-   * Runs refused because the box did not read as relay-only while the switch word was on (review-b VERDICT L74573 N1,
-   * lead ANSWER L74575), by reason (archive_option.ts relayOffReason), since the status file began; and the last one.
+   * Runs refused because the box did not read as relay-only while the switch word was on,
+   * by reason (archive_option.ts relayOffReason), since the status file began; and the last one.
    * A guard against an accident, from text the agent's own user can change: not proof of relay routing.
    */
   relay_refused: Record<string, number>;
   last_relay_refusal: { code: string; at: string } | null;
   /**
-   * What is owed (lead RULED L74751): in the last run, the owed entries answered with a supplement (owed_served) and those
+   * What is owed: in the last run, the owed entries answered with a supplement (owed_served) and those
    * still waiting after it (owed_waiting: the control plane's count in the answer the run used, less those served);
    * owed_error: the code that ended the last run's catch-up early, or null; owed_admitted: rows supplements got admitted,
    * since the status began. The refusals themselves are counted in left_out by the control plane's codes.
@@ -591,7 +591,7 @@ export interface Status {
   owed_waiting: number;
   owed_error: string | null;
   owed_admitted: number;
-  /** Empty offers an idle run sent only to ask what is owed (Codex L74804 H3), since the status began. */
+  /** Empty offers an idle run sent only to ask what is owed, since the status began. */
   owed_fetches: number;
 }
 
@@ -650,7 +650,7 @@ export interface Line {
   platform: string;
   chat_type?: string;
   session_started_at: number;
-  /** The root of the session's parent chain on the box (archive_store.ts lineageRoot; lead ANSWER L74302 (3)). */
+  /** The root of the session's parent chain on the box (archive_store.ts lineageRoot). */
   lineage_root?: string;
   /** Present, true, only when the walk broke: lineage_root is then the last id it reached. */
   lineage_cut?: true;
@@ -689,13 +689,13 @@ export interface Batch {
 }
 
 /**
- * Whether a line's session chat id and relay id may go to the control plane (lead RULED L74765 (2); review-b L74763 S2):
+ * Whether a line's session chat id and relay id may go to the control plane:
  * a line typed `dm` on a platform the take names as provable (`dm_provable`; absent: none). Nothing else is sent.
  */
 export const dmProvable = (l: { platform: string; chat_type?: string }, provable: readonly string[]): boolean => l.chat_type === "dm" && provable.includes(l.platform);
 
 /**
- * A11 (errata 21:22Z (5), RULED L73293): whether a `user` row is shown to be the resident's own. Not when Hermes
+ * A11 (errata 21:22Z (5)): whether a `user` row is shown to be the resident's own. Not when Hermes
  * marks it observed (a group member's message it saw), not when Hermes injected it (`display_kind` other than
  * `steer`, which is the resident's own message sent mid-run), and only on a platform whose connector routes by author.
  */
@@ -813,7 +813,7 @@ export function formBatch(rows: StoreRow[], from: number, redaction: Redaction |
 
 export interface Gap { from: string; to: string }
 export interface Take { interval_id: string; brief_version?: string; from_at?: string; reach_from: string | null; withdrawn_gaps: Gap[]; sessions: string[]; dm_platforms: string[]; dm_provable: string[] }
-/** One entry the control plane owes the box an answer for (lead RULED L74751): a batch's marks, the sessions, the supplement n to use. */
+/** One entry the control plane owes the box an answer for: a batch's marks, the sessions, the supplement n to use. */
 export interface Owed { from: number; to: number; sessions: string[]; supplement: number }
 export type Answer = { take: Take; skip_platforms: string[]; owed: Owed[]; owed_count: number } | { take: null; wait: { settle_s: number } };
 
@@ -836,13 +836,13 @@ export function parseAnswer(body: unknown): Answer | null {
   const gaps = t.withdrawn_gaps ?? [];
   if (!Array.isArray(gaps) || !gaps.every((g) => g && typeof g === "object" && typeof (g as Gap).from === "string" && typeof (g as Gap).to === "string"
     && !Number.isNaN(Date.parse((g as Gap).from)) && !Number.isNaN(Date.parse((g as Gap).to)))) return null;
-  // dm_platforms (lead ANSWER L74485): absent means none (fail closed); a malformed one is no answer
+  // dm_platforms: absent means none (fail closed); a malformed one is no answer
   const dm = t.dm_platforms ?? [];
   if (!Array.isArray(dm) || !dm.every((p) => typeof p === "string" && PLATFORM_RE.test(p))) return null;
-  // dm_provable (lead RULED L74765 (2)): absent means none (no chat id or relay id is sent); a malformed one is no answer
+  // dm_provable: absent means none (no chat id or relay id is sent); a malformed one is no answer
   const provable = t.dm_provable ?? [];
   if (!Array.isArray(provable) || !provable.every((p) => typeof p === "string" && PLATFORM_RE.test(p))) return null;
-  // owed (lead RULED L74751): absent means none; a malformed one is no answer
+  // owed: absent means none; a malformed one is no answer
   const owed = b.owed ?? [];
   const owedOk = (o: unknown): o is Owed => {
     const x = o as Owed;
@@ -858,7 +858,7 @@ export function parseAnswer(body: unknown): Answer | null {
 }
 
 /**
- * Lead ANSWER L74485: an agent row of a DM, or of any session off Discord (the box sends no other agent row there),
+ * The brief's platforms: an agent row of a DM, or of any session off Discord (the box sends no other agent row there),
  * goes only on a platform the brief names for the agent (`dm_platforms`). The cp checks the same.
  */
 export const briefLeavesOut = (l: Line, dmPlatforms: readonly string[]): boolean =>
@@ -926,9 +926,9 @@ export interface RunResult {
   /** done: nothing past the mark; more: the batch cap; held_*: rows kept for later; else an error code. */
   code: string;
   /**
-   * What is owed, as this run's catch-up left it (Codex L74804 H3: the watcher's cadence); count 0 when every answer of
+   * What is owed, as this run's catch-up left it (the watcher's cadence); count 0 when every answer of
    * the run was a wait (no grant: nothing is owed); absent when no offer of the run was answered (a store error first, a
-   * failed request): nothing learnt, so the watcher keeps what it knew (Codex L74836).
+   * failed request): nothing learnt, so the watcher keeps what it knew.
    */
   owed?: OwedRun;
   retryable: boolean;
@@ -954,8 +954,8 @@ export interface PushContext {
    */
   stillOn?: () => boolean;
   /**
-   * Why `stillOn` said no, when the switch word is on and the box no longer reads as relay-only (review-b L74573 N1,
-   * L74581, Codex L74582): a code, counted into the run's own status (never a second writer of the status file).
+   * Why `stillOn` said no, when the switch word is on and the box no longer reads as relay-only:
+   * a code, counted into the run's own status (never a second writer of the status file).
    */
   offReason?: () => string | null;
   /** The box's history retention: days, null for none, RETENTION_UNREADABLE when not readable (default: historyRetentionDays(home)). */
@@ -975,7 +975,7 @@ function httpCode(res: { status: number; body: unknown }): string {
 /**
  * One run: the empty offer when asked, then batches until nothing is past the mark, a batch is held, an error, or
  * MAX_BATCHES_PER_RUN; then what is owed (catchUp). The caller holds the lock. The mark is written only on a receipt or a
- * discard. EVERY run asks for what is owed (Codex VERDICT L74804 H3): a run that made no offer (nothing past the mark)
+ * discard. EVERY run asks for what is owed: a run that made no offer (nothing past the mark)
  * sends the empty offer at its mark to learn it (`fetchOwed`, default on), so an idle run serves owed entries too.
  */
 export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean; fetchOwed?: boolean } = {}): Promise<RunResult> {
@@ -995,7 +995,7 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean; fe
   let admittedForward = 0;
   const finish = (r0: RunResult): RunResult => {
     // RunResult.owed: what the catch-up left; or, when every answer of this run was a wait, the control plane's own word
-    // that nothing is owed (no grant: count 0, the one result that ends the watcher's owed cadence, Codex L74836); absent
+    // that nothing is owed (no grant: count 0, the one result that ends the watcher's owed cadence); absent
     // when no offer of this run was answered (nothing learnt).
     const r = owedOut ? { ...r0, owed: owedOut } : answered && !tookAny ? { ...r0, owed: { count: 0, served: 0, error: null, admitted: 0 } } : r0;
     status.mark = state.mark;
@@ -1027,8 +1027,8 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean; fe
     log("archive-push: rewind to=0");
     return "new";
   };
-  // the box's history retention (lead ANSWER L74842 (1)), read once a run and sent in every offer: the control plane keeps
-  // an owed entry while the store can still serve it (max(90 days, this), bounded). Unreadable (lead ANSWER L74871 (3)):
+  // the box's history retention, read once a run and sent in every offer: the control plane keeps
+  // an owed entry while the store can still serve it (max(90 days, this), bounded). Unreadable:
   // said as such, never as a number or as none, so the control plane keeps 90 days and counts the box
   const retention = (ctx.retention ?? (() => historyRetentionDays(ctx.home)))();
   const kept = retention === RETENTION_UNREADABLE ? { retention_unreadable: true } : { retention_days: retention };
@@ -1045,10 +1045,10 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean; fe
     return answer;
   };
 
-  // ── the DM proof (lead RULED L74580, L74765): the rows request and the receipt's counts ──
+  // ── the DM proof: the rows request and the receipt's counts ──
   /**
    * The rows request: the plain lines; beside them, never in them, each sent DM session's chat id (dm_chats) and each
-   * sent resident DM row's relay id (dm_msgs), only for lines `dmProvable` under the take (review-b L74763 S2: no Telegram
+   * sent resident DM row's relay id (dm_msgs), only for lines `dmProvable` under the take (no Telegram
    * chat id ever leaves); `supplement` for an owed entry's answer.
    */
   const postRows = (from: number, to: number, take: Take, sent: Line[], batch: Batch, plain: Buffer, supplement = 0) => {
@@ -1088,7 +1088,7 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean; fe
     if (ctx.stillOn === undefined || ctx.stillOn()) return false;
     const code = ctx.offReason?.() ?? null;
     if (code) {
-      // into this run's own status, which finish() writes: a separate write would be overwritten by it (Codex L74582)
+      // into this run's own status, which finish() writes: a separate write would be overwritten by it
       status.relay_refused = { ...status.relay_refused, [code]: (status.relay_refused?.[code] ?? 0) + 1 };
       status.last_relay_refusal = { code, at: new Date(clock()).toISOString() };
       offCode = code;
@@ -1105,7 +1105,7 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean; fe
   };
   if (off()) return finish(offResult());
   if (opts.emptyOffer) {
-    // S3 (review-b VERDICT L74480): a store the pusher refuses (Hermes left it out of WAL on a WAL-reset SQLite, or its
+    // S3: a store the pusher refuses (Hermes left it out of WAL on a WAL-reset SQLite, or its
     // tables are not Hermes's, ...) sends nothing, not even the start's empty offer, which would keep the control
     // plane's archive_silent clear while the pusher is inert. The refusal is counted and logged by code.
     try {
@@ -1121,14 +1121,14 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean; fe
   }
 
   /**
-   * THE SUPPLEMENTS (lead RULED L74751; Codex VERDICT L74749 H1, H2): after the forward delta, the owed entries of the
+   * THE SUPPLEMENTS: after the forward delta, the owed entries of the
    * latest take answer (the control plane's list, least recently tried first), at most OWED_PER_RUN: for each, the store
    * read again from the entry's from mark, only the owed sessions' rows in (from, to], formed and redacted as any batch,
    * offered at the entry's marks (a repeat the cp answers as recorded), then sent with `supplement: n` as the cp named it.
    * An entry the store no longer holds (or the take takes none of) is sent empty, so the cp turns it. The mark never
    * moves here, and nothing is written on the box: what is still owed, the cp says again. Any failure (an error answer,
    * no grant, a new interval, a store error) ends the catch-up and is noted (owed_error), never the run: its delta is
-   * already sent (review-b L74763 S3).
+   * already sent.
    */
   const catchUp = async (): Promise<RunResult | null> => {
     const seen = owedSeen as { interval: string; owed: Owed[]; count: number } | null;
@@ -1173,7 +1173,7 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean; fe
   };
   /**
    * A run that ends with its delta sent ("done" or "more") answers what is owed. A run that had no offer answered (an idle
-   * run: nothing past the mark) asks first (Codex VERDICT L74804 H3: else supplements stall once the forward delta drains): the
+   * run: nothing past the mark) asks first (else supplements stall once the forward delta drains): the
    * empty offer at its mark, `{ from_mark: mark, to_mark: mark, sessions: [] }`, as a start sends (a repeat of a recorded
    * answer: nothing recorded or charged), counted `owed_fetches`. So does a run whose delta got rows admitted while
    * something was owed: its offers' list was read before those rows tied their sessions, and the control plane lists
@@ -1291,7 +1291,7 @@ export interface TriggerDeps extends PushContext {
 
 /**
  * One trigger: the run under the lock, with the lease taken once the lock is held, on the first attempt only (so a
- * trigger that waits on another pusher's lock holds the box awake for nothing, review-b S2); a retryable failure is
+ * trigger that waits on another pusher's lock holds the box awake for nothing); a retryable failure is
  * tried again at 30 s and 2 minutes, with no lease. `start` sends the empty offer once (on the attempt that first
  * gets an answer).
  */
@@ -1358,7 +1358,7 @@ export interface WatchDeps extends TriggerDeps {
   maxId?: (home: string) => number;
   /** Stop after this many polls (tests); default forever. */
   polls?: number;
-  /** The start trigger's own run, whose catch-up seeds the owed cadence (Codex L74804 H3). */
+  /** The start trigger's own run, whose catch-up seeds the owed cadence. */
   first?: RunResult;
 }
 
@@ -1367,10 +1367,10 @@ export interface WatchDeps extends TriggerDeps {
  * reads the highest id; once `messages` has stopped growing for TURN_QUIET_MS with rows past the mark, it runs a
  * push: the lease on the first attempt, then 30 s and 2 minutes, then it waits for the store to grow again. A batch
  * of young rows held by `wait` is offered again when they are old enough (a new trigger, with its lease).
- * WHAT IS OWED (Codex VERDICT L74804 H3): with nothing past the mark, the watcher still runs a push for what is owed
+ * WHAT IS OWED: with nothing past the mark, the watcher still runs a push for what is owed
  * while the control plane says something is (each run's RunResult.owed), on the owed cadence (OWED_IDLE_MIN_MS above):
  * at the next poll after a run that admitted owed rows, at 30 s and 2 minutes after a failed supplement or an owed run
- * that got no answer (Codex L74836: a store error first is no word that nothing is owed), else after an idle wait from
+ * that got no answer (a store error first is no word that nothing is owed), else after an idle wait from
  * 1 hour doubling to 24; never, once the control plane says nothing is owed. Such a run takes no lease (it never holds a box awake) and never runs while
  * rows wait past the mark (the forward push serves what is owed after its delta).
  */
@@ -1387,7 +1387,7 @@ export async function watch(deps: WatchDeps): Promise<void> {
   let nextAt = 0;
   let attempt = 0; // 0: a new trigger (lease); 1, 2: the retries
   let continuing = false;
-  // the owed cadence (Codex L74804 H3): when a push for what is owed alone is due, the idle wait, the failed tries
+  // the owed cadence: when a push for what is owed alone is due, the idle wait, the failed tries
   let owedAt = Number.POSITIVE_INFINITY;
   let owedIdle = OWED_IDLE_MIN_MS;
   let owedTries = 0;
@@ -1403,7 +1403,7 @@ export async function watch(deps: WatchDeps): Promise<void> {
     const o = r.owed;
     if (!o) {
       // No answer from the control plane in this run (a store error before any request, a refused request): nothing was
-      // learnt, so what was known owed is still owed (Codex L74836, the H3 residual). A forward push that failed is tried
+      // learnt, so what was known owed is still owed. A forward push that failed is tried
       // again on its own cadence; an owed run that failed is tried again on a failed supplement's backoff, retryable or
       // not (store_busy, store_unopenable, store_timeout among them). Only the control plane's own answer (o.count 0: no
       // entry, or a wait: no grant) ends the owed cadence.
@@ -1422,7 +1422,7 @@ export async function watch(deps: WatchDeps): Promise<void> {
     owedIdle = Math.min(owedIdle * 2, OWED_IDLE_MAX_MS);
   };
   // The start's own run seeds the cadence. A start that got no answer at all (its store unreadable or its requests failed
-  // through every retry) learnt nothing: an owed run asks, on the failed supplement's backoff (Codex L74836).
+  // through every retry) learnt nothing: an owed run asks, on the failed supplement's backoff.
   if (deps.first) {
     if (!deps.first.owed && deps.first.retryable) retry(clock());
     else schedule(deps.first, clock(), true);
@@ -1445,11 +1445,11 @@ export async function watch(deps: WatchDeps): Promise<void> {
       }
     }
     if (max > readMark(deps.home).mark && now - grewAt >= TURN_QUIET_MS && now >= nextAt) {
-      // The lock first, then the lease (review-b S2): a poll that finds another pusher at work takes no lease, so the
+      // The lock first, then the lease: a poll that finds another pusher at work takes no lease, so the
       // trigger's one lease is taken when it really runs, never once per 5 s poll while it waits.
       if (deps.stillOn && !deps.stillOn()) {
-        // the switch went off, or the box is no longer relay-only: the watcher ends, its refusal noted by reason (Codex
-        // L74586; no run holds a status snapshot here)
+        // the switch went off, or the box is no longer relay-only: the watcher ends, its refusal noted by reason
+        // (no run holds a status snapshot here)
         const reason = deps.offReason?.() ?? null;
         if (reason) noteRelayRefusalCode(deps.home, reason, new Date(clock()));
         return;
@@ -1474,7 +1474,7 @@ export async function watch(deps: WatchDeps): Promise<void> {
       else nextAt = Number.POSITIVE_INFINITY; // done, or given up: until the store grows again
       schedule(r, now, true);
     } else if (now >= owedAt && !(max > readMark(deps.home).mark)) {
-      // nothing past the mark, and a push for what is owed is due (Codex L74804 H3): no lease, the lock tried once
+      // nothing past the mark, and a push for what is owed is due: no lease, the lock tried once
       if (deps.stillOn && !deps.stillOn()) {
         const reason = deps.offReason?.() ?? null;
         if (reason) noteRelayRefusalCode(deps.home, reason, new Date(clock()));

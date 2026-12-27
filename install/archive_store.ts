@@ -37,7 +37,7 @@
  * - `messages.id` is `INTEGER PRIMARY KEY AUTOINCREMENT`: it only grows and is never reused, so it is the mark
  *   (7.5b). `sessions` holds the platform (`source`), the chat type and the start time. Content in list or dict form
  *   is stored as `"\x00json:" + JSON` (hermes_state.py `_CONTENT_JSON_PREFIX`); it is decoded here.
- * - Lineage (lead ANSWER L74302 (3)): each row carries the root of its session's `sessions.parent_session_id` chain
+ * - Lineage: each row carries the root of its session's `sessions.parent_session_id` chain
  *   (`lineageRoot`): a session with no parent is its own root. The walk takes at most LINEAGE_MAX_DEPTH parent steps
  *   and never visits a session twice; when it breaks (the cap reached, a cycle, a parent id with no session row or not
  *   shaped as a session id) the root is the last id it reached and `lineage_cut` is set (sent, and counted in the
@@ -83,8 +83,8 @@ export function lineageRoot(id: string, parentOf: (x: string) => string | null |
     seen.add(parent);
     cur = parent;
   }
-  // At the cap: a parent still named is a cut, and so is a session the walk reached that has no row (as at :79; Codex
-  // VERDICT on eeb26135: the missing session read as undefined must not end uncut at exactly the cap).
+  // At the cap: a parent still named is a cut, and so is a session the walk reached that has no row (as at :79:
+  // the missing session read as undefined must not end uncut at exactly the cap).
   const last = parentOf(cur);
   if (last === undefined) return { root: cur, cut: cur !== id };
   return { root: cur, cut: last !== null && last !== "" };
@@ -146,14 +146,14 @@ export interface StoreRow {
   chat_type: string | null;
   /**
    * The session's chat id (`sessions.chat_id`): an identifier, sent to the control plane only, beside the rows of a DM
-   * session (archive_push.ts dm_chats, the DM proof, lead RULED L74580), never in a line; null when Hermes kept none.
+   * session (archive_push.ts dm_chats, the DM proof), never in a line; null when Hermes kept none.
    */
   chat_id: string | null;
   /**
    * The message's platform id (`messages.platform_message_id`): on a resident's row the relay delivered, the relay's own id
    * for that message (Hermes's relay adapter takes the frame's message_id, the connector's router_queue id, and the gateway
    * keeps it on the user row it persists). Sent only beside a DM row on a platform the control plane can prove (dm_msgs,
-   * the per-row tie, lead RULED L74765), never in a line; null when Hermes kept none.
+   * the per-row tie), never in a line; null when Hermes kept none.
    */
   relay_id: string | null;
   started_at: number | null;
@@ -282,7 +282,7 @@ export function openStore(home: string, hooks: { beforeOpen?: () => void; afterO
   }
   try {
     if (!same(fstatSync(fd), first)) throw new StoreReadError("store_swapped");
-    // review-b VERDICT L74480 S3: the file's own header says its journal mode (bytes 18 and 19, the write and read
+    // S3: the file's own header says its journal mode (bytes 18 and 19, the write and read
     // format versions: 2 is WAL, 1 the rollback journal). A store Hermes keeps in DELETE mode (a WAL-reset SQLite, a
     // cross-VM filesystem, `database.journal_mode: delete`) has no -wal and -shm, so it would otherwise read as one no
     // gateway has open (store_unopenable, retried for ever) instead of the refusal it is (store_not_wal, counted).

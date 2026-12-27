@@ -10,10 +10,10 @@
  *                     unset or empty BOTH there and in `$HERMES_HOME/.env` (a Mox box is relay-only: the Mox Fly path
  *                     spec 2.5; the control plane never sets the second name). Hermes loads that `.env` over its
  *                     environment (`load_hermes_dotenv`, override), and the name set truthy there turns direct
- *                     platforms back on (gateway/config_env.py), whose sessions A11 cannot vouch for (review-b S3):
+ *                     platforms back on (gateway/config_env.py), whose sessions A11 cannot vouch for:
  *                     any value in either place is refused. The `.env` side fails closed (`dotenvLeavesUnset`): this
  *                     is not python-dotenv, so anything but the name's absence or one plain blank line refuses.
- *                     Two more Hermes paths turn direct platforms back on (review-b VERDICT L74480 S1; pinned Hermes
+ *                     Two more Hermes paths turn direct platforms back on (pinned Hermes
  *                     gateway/config_env.py): GATEWAY_RELAY_URL loaded blank (or another value) from `.env` over the
  *                     environment, and the relay platform disabled in config (`platforms.relay.enabled: false` in
  *                     config.yaml, or a legacy gateway.json). Both fail closed by text, not by a parser: `.env` must
@@ -68,7 +68,7 @@ export const RELAY_URL_ENV = "GATEWAY_RELAY_URL";
 export const RELAY_CONFIG_FILES = ["config.yaml", "gateway.json"] as const;
 
 /**
- * True only when the file's text cannot be read by anyone as naming `name` (review-b VERDICT L74480 S1): the file is
+ * True only when the file's text cannot be read by anyone as naming `name`: the file is
  * absent, or it exists, reads, and does not contain the text. A file that exists but cannot be read: false.
  */
 function fileSilentOn(path: string, test: (text: string) => boolean): boolean {
@@ -92,8 +92,8 @@ export const dotenvSilentOnRelayUrl = (home: string): boolean => fileSilentOn(jo
 export const configSilentOnRelay = (home: string): boolean => RELAY_CONFIG_FILES.every((f) => fileSilentOn(join(home, f), (t) => /relay/i.test(t) || /\\[xuUN]/.test(t)));
 
 /**
- * Why the box does not read as relay-only, by code, or null when it does (review-b VERDICT L74573 N1; lead ANSWER
- * L74575). This is a guard against an accident, read from text the agent's own user can change: never proof that every
+ * Why the box does not read as relay-only, by code, or null when it does.
+ * This is a guard against an accident, read from text the agent's own user can change: never proof that every
  * row came through the relay. The proof is the control plane's, before switch-on.
  */
 export type RelayOffReason = "relay_url_unset" | "allow_direct_env" | "allow_direct_dotenv" | "relay_url_dotenv" | "relay_in_config";

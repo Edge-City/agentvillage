@@ -21,7 +21,7 @@ test("the switch: on only for a truthy AV_ARCHIVE_PUSH in the process environmen
   expect(relayOnly({ ...RELAY, GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS: " " })).toBe(true);
 });
 
-test("S3 (review-b): GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS in $HERMES_HOME/.env (which Hermes loads over its environment) also turns the switch off, read failing closed; the switch word itself is never read from .env (mutant: .env ignored)", () => {
+test("S3: GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS in $HERMES_HOME/.env (which Hermes loads over its environment) also turns the switch off, read failing closed; the switch word itself is never read from .env (mutant: .env ignored)", () => {
   const home = mkdtempSync(join(tmpdir(), "av-test-archive-option-"));
   try {
     const on = { ...RELAY, [ARCHIVE_PUSH_ENV]: "1" };
@@ -115,7 +115,7 @@ test("byte-equal off: the installer reaches no archive module; sleep.ts reaches 
   expect(sleep).toEqual(["archive_option.ts"]);
 });
 
-test("S1 (review-b VERDICT L74480): GATEWAY_RELAY_URL named in $HERMES_HOME/.env (blank or not: Hermes loads it over the environment), or the relay platform named in config.yaml or gateway.json (where `enabled: false` would hand the box back its native adapters), turns the switch off, read by text, failing closed (mutants: the .env URL ignored; config.yaml ignored)", () => {
+test("S1: GATEWAY_RELAY_URL named in $HERMES_HOME/.env (blank or not: Hermes loads it over the environment), or the relay platform named in config.yaml or gateway.json (where `enabled: false` would hand the box back its native adapters), turns the switch off, read by text, failing closed (mutants: the .env URL ignored; config.yaml ignored)", () => {
   const home = mkdtempSync(join(tmpdir(), "av-test-archive-option-s1-"));
   try {
     const on = { ...RELAY, [ARCHIVE_PUSH_ENV]: "1" };
@@ -153,7 +153,7 @@ test("S1 (review-b VERDICT L74480): GATEWAY_RELAY_URL named in $HERMES_HOME/.env
   }
 });
 
-test("N1 (review-b VERDICT L74573, lead ANSWER L74575): with the switch word on, a box that does not read as relay-only is refused with its reason, counted in archive-status.json (relay_refused, last_relay_refusal) and named in the command's answer; with the switch word off nothing is noted (mutants: no note; the reason dropped from the answer)", async () => {
+test("N1: with the switch word on, a box that does not read as relay-only is refused with its reason, counted in archive-status.json (relay_refused, last_relay_refusal) and named in the command's answer; with the switch word off nothing is noted (mutants: no note; the reason dropped from the answer)", async () => {
   const { runArchiveCommand, noteRelayRefusal } = await import("../archive_push");
   const { relayOffReason } = await import("../archive_option");
   const home = mkdtempSync(join(tmpdir(), "av-test-archive-option-n1-"));
@@ -181,7 +181,7 @@ test("N1 (review-b VERDICT L74573, lead ANSWER L74575): with the switch word on,
   }
 });
 
-test("N1 on the wake (review-b VERDICT L74581): the switch word on but the box not relay-only: the wake, the only automatic entry, notes the refusal by reason in archive-status.json and its line says archive relay-refused:<reason>; nothing is spawned; the switch word off stays byte-equal (mutant: the wake returns before noting)", async () => {
+test("N1 on the wake: the switch word on but the box not relay-only: the wake, the only automatic entry, notes the refusal by reason in archive-status.json and its line says archive relay-refused:<reason>; nothing is spawned; the switch word off stays byte-equal (mutant: the wake returns before noting)", async () => {
   const home = mkdtempSync(join(tmpdir(), "av-test-archive-option-wake-"));
   try {
     const result: Result = { code: 0, out: { ok: true } };
@@ -203,7 +203,7 @@ test("N1 on the wake (review-b VERDICT L74581): the switch word on but the box n
   }
 });
 
-test("the wake's refusal note never runs as root (review-b VERDICT L74588 S1): euid 0 answers archive as-root and writes nothing (mutant: the guard removed)", async () => {
+test("the wake's refusal note never runs as root: euid 0 answers archive as-root and writes nothing (mutant: the guard removed)", async () => {
   const home = mkdtempSync(join(tmpdir(), "av-test-archive-option-root-"));
   const real = process.geteuid;
   try {

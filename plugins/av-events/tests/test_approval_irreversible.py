@@ -1,4 +1,4 @@
-"""`propose(..., irreversible=True)` (lead RULED L60017; approval.md APRV-537, `approval propose --irreversible`).
+"""`propose(..., irreversible=True)` (approval.md APRV-537, `approval propose --irreversible`).
 
 The flag is sent; a core that does not know it is retried ONCE without it, and only on the two refusals the released
 core 0.4.8 really gives (read off a real 0.4.8 run, both before anything is written): serve's agent allowlist answers
@@ -142,7 +142,7 @@ OTHER_ANSWERS = {
     "duplicate_request": served(1, "", json.dumps({"error": {"code": "duplicate-request", "message": "x"}}) + "\n"),
     "autonomous": served(0, json.dumps({"ok": True, "task": TASK, "decision": "autonomous"}) + "\n"),
     # approval.md#681 (a050b8f0, run): the flag on a key first proposed without it that cannot be floored. A STOP,
-    # never an unflagged retry on the old key (lead ruling): exit 1, nothing appended.
+    # never an unflagged retry on the old key: exit 1, nothing appended.
     "already_decided": served(1, "", json.dumps({"ok": False, "error": {"code": "already-decided", "message": "action ... was proposed without --irreversible and a person has already answered that request (granted at seq 4), so the declaration cannot be recorded for this key and the key is NOT floored. A key keeps what it was first proposed with: propose the irreversible action under a new key. Nothing was appended.", "state": "granted"}}) + "\n"),
     "task_already_registered": served(1, "", json.dumps({"ok": False, "error": {"code": "task-already-registered", "message": "action ... is already registered under task propose:... without --irreversible, and the policy authorizes its class on its own (allow_irreversible), so no request is filed that could record the declaration: the key is NOT floored. A key keeps what it was first proposed with: propose the irreversible action under a new key. Nothing was appended."}}) + "\n"),
 }
