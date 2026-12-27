@@ -402,6 +402,30 @@ def test_off_at_a_tick_silences_both_halves_until_on(obs):
         [("config_default", "openai/gpt-4o-mini"), ("request", "x-ai/grok-4")]
 
 
+def test_a_tick_that_cannot_read_the_config_keeps_the_mode_last_read(obs):
+    mod, home, ctx = obs
+    mod.on_tick(_cfg(home, model_observer=False, model_allow=LIST), now=1_760_400_000)
+    mod.on_tick(None, now=1_760_400_900)  # unreadable: the pass hands None
+    ctx.fire(model="x-ai/grok-4")
+    assert ctx.emitted == []
+    mod.on_tick(_cfg(home, model_observer="on", model_allow=LIST), now=1_760_401_800)
+    ctx.emitted.clear()
+    mod.on_tick(None, now=1_760_402_700)  # and an observer that was on stays on
+    ctx.fire(model="x-ai/grok-4")
+    assert _models(ctx) == ["x-ai/grok-4"]
+
+
+def test_a_reload_that_cannot_read_the_config_keeps_the_mode_last_read(obs):
+    mod, home, ctx = obs
+    mod.on_tick(_cfg(home, model_observer=False, model_allow=LIST), now=1_760_400_000)
+    ctx.unloads[0]()
+    (home / "config.yaml").write_text("model: [unclosed", encoding="utf-8")
+    again, bus = _mod(), Ctx()
+    assert again.start(bus) is False
+    bus.fire(model="x-ai/grok-4")
+    assert bus.hooks == {} and bus.emitted == []
+
+
 def test_outside_the_gateway_nothing_is_subscribed(tmp_path, clean_env, monkeypatch):
     clean_env.setenv("HERMES_HOME", str(tmp_path))
     clean_env.delenv("_HERMES_GATEWAY", raising=False)
