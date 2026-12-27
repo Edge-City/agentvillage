@@ -291,7 +291,7 @@ echo "exit=$?"
 
 This lane ran exactly this on the manifest above, against the validator at the base of this branch. It printed `{"ok":true}` and the exit code was 0.
 
-A pass here is not a publish. To appear in the catalog an app also needs a row in `mini-apps/catalog.json`, the control-plane catalog and the installer table (section 1). The repo test `bun test scripts/tests/mini-app-manifests.test.ts` checks every listed manifest, its canonical form and its skill hash. On a pull request that adds a new app this test is red until Edge City acts, and that is expected: it pins `catalog.json` to the current ids, it refuses an app directory the index does not list, and once the id is listed it also needs the id in the installer's reviewed table.
+A pass here is not a publish. A generic app, like this example, is then one control-plane change and ships nothing in this repo ([quickstart](MINI-APPS-QUICKSTART.md)). Any other app also needs a row in `mini-apps/catalog.json`, the control-plane catalog and the installer table (section 1). The repo test `bun test scripts/tests/mini-app-manifests.test.ts` checks every listed manifest, its canonical form and its skill hash. On a pull request that adds a new app here this test is red until Edge City acts, and that is expected: it pins `catalog.json` to the current ids, it refuses an app directory the index does not list, and once the id is listed it also needs the id in the installer's reviewed table.
 
 Some failures you will see:
 
@@ -343,11 +343,11 @@ Run it from the repo root. What it does:
 - It checks that each `needs-card` op names a `prepare` op.
 - It checks your response fixtures.
 
-Fixtures are sample responses from your service, one file each: `<dir>/<operation name>/<name>.json`. A file whose name starts with `error` is an error body. An error body must be exactly `{code, detail}`. The `code` comes from a closed list. A new app uses the generic list: `invalid_arguments`, `not_found`, `not_connected`, `reconnect_required`, `not_authorized`, `rate_limited`, `conflict`, `expired`, `in_progress`, `unavailable`.
+Fixtures are sample responses from your service, one file each: `<dir>/<operation name>/<name>.json`. A file whose name starts with `error` is an error body. An error body must be exactly `{code, detail}`; for an `mcp` service it may instead be the MCP error answer itself, and a file that is plainly such an answer is an error body whatever its name. `<name>.request.json` beside a read op's `<name>.json` holds the arguments that `--service` sends. The `code` comes from a closed list. A new app uses the generic list: `invalid_arguments`, `not_found`, `not_connected`, `reconnect_required`, `not_authorized`, `rate_limited`, `conflict`, `expired`, `in_progress`, `unavailable`.
 
-Exit codes: 0 passed, 1 failed, 2 refused (bad arguments, a pin mismatch, an unsafe `--out`).
+Exit codes: 0 passed, 1 failed, 2 refused (bad arguments, a pin mismatch, an unsafe `--out`, a base manifest that cannot be read, a `--service` address the tool does not call).
 
-Checks it does not run show as `NOT RUN`: the card summary renderer and the fake approval daemon always, and the live service checks unless you pass `--service <your own sandbox's https base URL>` (conformance v1, ov#438). The live checks are advisory: they never change `passed` or the exit code. A `NOT RUN` is never a pass. Today `passed: true` needs the pin, schema, skill hash and fixture checks to have run and passed. With no `--fixtures`, the fixture checks do not run, `passed` is false and the exit code is 1.
+Checks it does not run show as `NOT RUN`: the card summary renderer and the fake approval daemon always, and the live service checks unless you pass `--service <your own sandbox's https base URL>` (conformance v1, ov#438). The live checks are advisory: once they run, they never change `passed` or the exit code. A `NOT RUN` is never a pass. Today `passed: true` needs the pin, schema, skill hash and fixture checks to have run and passed. With no `--fixtures`, the tool takes `mini-apps/<app-id>/fixtures/` when it is there. With neither, the fixture checks do not run, `passed` is false and the exit code is 1.
 
 This lane ran it on the worked example above with three small fixtures. It printed `passed: true` and the exit code was 0.
 
@@ -359,7 +359,7 @@ About `conformance.json`:
 
 ### The review bot
 
-The bot reads your pull request as data. It never runs your code. It never approves, merges or requests changes. Its verdict is advice.
+The bot reads your pull request as data. It never runs your code. It never approves, merges or requests changes. Its verdict is advice to the reviewer. The merge Action, when it is switched on, merges only on a `PASS` (section 8).
 
 To run the deterministic half locally:
 

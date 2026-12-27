@@ -125,6 +125,24 @@ describe("the evening run stages a card pair for every newly accepted connection
     expect(runLog().at(-1).detail).toBe("outcome-ask-text-off_rating-cards:1:withheld:1");
   });
 
+  test("a second evening run on one date counts the pairs already asked that evening against the cap", async () => {
+    const all = [accepted("A One", OPP), accepted("B Two", OPP2), accepted("C Three", OPP3), accepted("D Four", OPP4)];
+    // Nothing for the model to say: the day is not marked, so the evening job may run again.
+    const quiet = options({ accepted: async () => all, evening: async () => ({ silent: true as const, reason: "nothing-waiting" }) });
+    await runProactive("evening", quiet);
+    expect([...stagedOn(state(), DATE)].sort()).toEqual([OPP, OPP2, OPP3]);
+    // The plugin sent the three and recorded them as asked.
+    rmSync(ratingStageDir(home), { recursive: true });
+    markRated(OPP, OPP2, OPP3);
+    await runProactive("evening", quiet);
+    expect(stages()).toEqual([]);
+    expect([...stagedOn(state(), DATE)].sort()).toEqual([OPP, OPP2, OPP3]);
+    // The next evening the fourth is due, and the three asked ones have left the state.
+    const next = noteAccepted(state(), all.map((c) => c.opportunityId!), new Set([OPP, OPP2, OPP3]), "2026-10-22");
+    expect(dueRatingSubjects(next, all.map((c) => c.opportunityId!), new Set([OPP, OPP2, OPP3]), "2026-10-22")).toEqual([OPP4]);
+    expect(next.ratingCards).toEqual({ firstSeen: { [OPP4]: DATE }, staged: {} });
+  });
+
   test("at most CARDS_PER_EVENING tonight, oldest first seen first; the rest roll to the next evening", async () => {
     writeState({ ratingCards: { firstSeen: { [OPP4]: "2026-10-20" }, staged: {} } });
     const all = [accepted("A One", OPP), accepted("B Two", OPP2), accepted("C Three", OPP3), accepted("D Four", OPP4)];

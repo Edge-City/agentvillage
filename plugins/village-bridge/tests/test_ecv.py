@@ -106,12 +106,13 @@ class ECVTest(unittest.TestCase):
         ecv.forget_link_codes(); self.addCleanup(ecv.forget_link_codes)
 
     def owner_types(self, text, chat='42', user=None, chat_type='dm', platform='telegram', message_type='text', media=(),
-                    forwarded=False, internal=False, is_bot=False, reply_to_text=None):
+                    forwarded=False, internal=False, is_bot=False, reply_to_text=None, own_text=None):
         """The gateway's inbound hook, as Hermes calls it, for one Telegram message (synthetic; no network)."""
         event = types.SimpleNamespace(
             text=text, message_type=types.SimpleNamespace(value=message_type), media_urls=list(media), internal=internal,
             reply_to_text=reply_to_text, reply_to_message_id='3' if reply_to_text else None,
-            raw_message=types.SimpleNamespace(forward_origin=types.SimpleNamespace(type='user') if forwarded else None),
+            raw_message=types.SimpleNamespace(forward_origin=types.SimpleNamespace(type='user') if forwarded else None,
+                                              text=text if own_text is None else own_text),
             source=types.SimpleNamespace(platform=types.SimpleNamespace(value=platform), chat_type=chat_type, chat_id=chat,
                                          user_id=chat if user is None else user, is_bot=is_bot))
         self.assertIsNone(bridge._ecv_on_pre_gateway_dispatch(event=event, gateway=None, session_store=None,
@@ -460,6 +461,13 @@ class ECVTest(unittest.TestCase):
         ecv.forget_link_codes()
         self.owner_types('yes, that one', reply_to_text='Your code is 7KQ2-M9XA')
         self.assertRefusedWithoutTheCode(self.link())
+
+    def test_a_code_counts_only_from_the_typed_messages_own_text(self):
+        # The event's text can hold more than the message the owner typed; the code is read from that message.
+        self.owner_types('what is this?\nYour code is 7KQ2-M9XA', own_text='what is this?')
+        self.assertRefusedWithoutTheCode(self.link())
+        self.owner_types('my code: 7KQ2-M9XA\nand one more thing', own_text='my code: 7KQ2-M9XA')
+        self.assertIn('data', self.link())
 
     def test_a_code_needs_the_paired_owner(self):
         (self.home / 'village-bridge.json').write_text(json.dumps({**self.config, 'ownerTelegramId': '43'}))
