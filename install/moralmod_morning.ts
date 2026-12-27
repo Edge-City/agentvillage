@@ -70,8 +70,13 @@ export function installMorning(home: string): void {
   if(current===wanted) return;
   if(current!==base) throw Error("Unowned morning adapter changed");
   const temp=path+`.av-morning-${process.pid}.tmp`;
-  writeFileSync(temp,wanted,{flag:"wx",mode});
-  renameSync(temp,path);
+  try {
+    writeFileSync(temp,wanted,{flag:"wx",mode});
+    renameSync(temp,path);
+  } catch(err) {
+    rmSync(temp,{force:true});
+    throw err;
+  }
   if(readFileSync(path,"utf8")!==wanted) throw Error("Morning adapter verification failed");
 }
 /**
