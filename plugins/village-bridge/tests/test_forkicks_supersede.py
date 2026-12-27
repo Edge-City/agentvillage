@@ -881,8 +881,12 @@ class SupersedeTest(unittest.TestCase):
         self.assertNotIn(draft, self.confirms_sent())  # this draft: no confirm (another draft's may precede it)
 
     def phase_of(self, draft):
-        marker = self.home / 'forkicks-drafts' / (draft + '.await')
-        return json.loads(marker.read_text())['phase'] if marker.exists() else 'gone'
+        # One read, no exists() first: the pass may remove its marker while a racing thread reads it.
+        try:
+            text = (self.home / 'forkicks-drafts' / (draft + '.await')).read_text()
+        except FileNotFoundError:
+            return 'gone'
+        return json.loads(text)['phase']
 
     def race_the_last_check(self, when):
         """Patch newest_reason: on the first call for which `when()` is true, a prepare of D2 races it from another
