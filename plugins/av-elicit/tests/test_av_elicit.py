@@ -864,8 +864,8 @@ def test_answer_to_an_earlier_question_of_the_window(plugin, home, db):
     assert rec(plugin, home, "answer", 2, NOON - 300)["question_no"] == 2   # names question 2 of this window
     assert rec(plugin, home, "answer", 13, NOON - 290)["question_no"] == 3  # not a number of this window: latest
     assert rec(plugin, home, "answer", 4, NOON - 280)["question_no"] == 3   # not asked yet: latest
-    assert rec(plugin, home, "stop", 1, NOON - 270)["question_no"] == 1
-    assert rec(plugin, home, "question", 1, NOON - 260)["question_no"] == 4
+    assert rec(plugin, home, "question", 1, NOON - 270)["question_no"] == 4
+    assert rec(plugin, home, "stop", 1, NOON - 260)["question_no"] == 1
 
 
 def test_answer_before_any_question_is_1(plugin, home, db):
@@ -910,10 +910,10 @@ def test_late_answer_and_stop_go_to_the_closed_window(plugin, home, db):
     closed_at(home, NOON - 3600)
     body = rec(plugin, home, "answer", 1, NOON)
     assert body["late"] is True and body["question_no"] == 1 and body["trigger"] is None
-    body = rec(plugin, home, "stop", 9, NOON + 60)
-    assert body["late"] is True and body["question_no"] == 2
     out = plugin.elicitation_record_tool({"kind": "question", "question_no": 3, "text": "q"}, session_id="s-dm")
     assert "No ODIN" in json.loads(out)["error"]
+    body = rec(plugin, home, "stop", 9, NOON + 60)
+    assert body["late"] is True and body["question_no"] == 2
 
 
 def test_late_answers_stop_after_24_hours(plugin, home, db):
@@ -1019,7 +1019,7 @@ def test_internal_error_is_a_string(plugin, home, db, monkeypatch):
 def test_records_cap(plugin, home, db, monkeypatch):
     opened(plugin, home, db)
     monkeypatch.setattr(plugin, "RECORDS_MAX", 2)
-    args = {"kind": "stop", "question_no": 1}
+    args = {"kind": "answer", "question_no": 1, "text": "a"}
     assert plugin.elicitation_record_tool(args, session_id="s-dm").startswith("Recorded")
     assert plugin.elicitation_record_tool(args, session_id="s-dm").startswith("Recorded")
     assert "error" in json.loads(plugin.elicitation_record_tool(args, session_id="s-dm"))
@@ -1285,6 +1285,133 @@ def test_m2_late_records_stop_after_a_stop(plugin, home, db):
     with pytest.raises(plugin.Refused) as info:
         plugin.record_elicitation({"kind": "answer", "question_no": 1, "text": "a"}, "s-dm", now=NOON)
     assert info.value.code == "stopped"
+
+
+STOPPED = "Your human already said stop; nothing more is recorded for this conversation."
+
+
+def elicit_json(home, name):
+    return json.loads((home / "av-events" / "elicit" / name).read_text())
+
+
+@pytest.mark.parametrize("kind", ["question", "answer", "stop"])
+def test_stop_nothing_more_is_recorded_while_the_window_is_open(plugin, home, db, kind):
+    """A recorded stop holds from that moment, before the control plane has written its closed marker."""
+    opened_at(plugin, home, db, NOON - 600)
+    rec(plugin, home, "question", 1, NOON - 500)
+    rec(plugin, home, "stop", 1, NOON - 400)
+    db.message("s-dm", "user", "what is for lunch today?", NOON - 300)
+    before = [p.name for p in records(home)]
+    args = {"kind": kind, "question_no": 1, **({"text": "words"} if kind != "stop" else {})}
+    with pytest.raises(plugin.Refused) as info:
+        plugin.record_elicitation(args, "s-dm", now=NOON - 200)
+    assert info.value.code == "stopped" and str(info.value) == STOPPED
+    assert json.loads(plugin.elicitation_record_tool(args, session_id="s-dm")) == {"error": STOPPED}
+    assert [p.name for p in records(home)] == before and len(before) == 2
+    assert not (home / "av-events" / "elicit" / "last_answer.json").exists()
+
+
+@pytest.mark.parametrize("name,text", [
+    ("next", NEXT_IDLE), ("next", NEXT_IDLE.replace("#trigger=idle", "#trigger=answer")),
+    ("replan", NEXT_IDLE.replace("#trigger=idle", "#trigger=replan")),
+])
+def test_stop_no_waiting_notice_is_put_in(plugin, home, db, name, text):
+    opened_at(plugin, home, db, NOON - 3600)
+    stage(home, name, text, NOON - 1900)
+    rec(plugin, home, "stop", 1, NOON - 1800)
+    ctx = Ctx()
+    assert plugin.inject_pass(ctx, now=NOON) == "skipped_stopped"
+    assert ctx.calls == [] and names(home, ".txt") == []
+    assert [n.split("-", 1)[1] for n in names(home, ".skipped")] == [f"{name}.skipped"]
+    stage(home, name, text, NOON + 60)  # nor one staged after it for the same conversation
+    assert plugin.inject_pass(ctx, now=NOON + 120) == "skipped_stopped"
+    assert ctx.calls == [] and names(home, ".txt") == []
+
+
+def test_stop_skips_a_waiting_opener_and_a_later_one_starts_a_new_conversation(plugin, home, db):
+    opened_at(plugin, home, db, NOON - 3600)
+    waiting = stage(home, "open", OPENER, NOON - 1900)
+    os.utime(waiting, (NOON - 1900, NOON - 1900))
+    rec(plugin, home, "stop", 1, NOON - 1800)
+    ctx = Ctx()
+    assert plugin.inject_pass(ctx, now=NOON - 1700) == "skipped_stopped" and ctx.calls == []
+    later = stage(home, "open", OPENER, NOON - 600)
+    os.utime(later, (NOON - 600, NOON - 600))
+    assert plugin.inject_pass(ctx, now=NOON) == "injected" and len(ctx.calls) == 1
+    assert plugin.window_open()
+    assert rec(plugin, home, "question", 1, NOON + 60)["window_ms"] == int((NOON - 600) * 1000)
+
+
+def test_stop_after_the_close_skips_an_opener_already_waiting(plugin, home, db):
+    opened_at(plugin, home, db, NOON - 7200)
+    write_marker(home, {"reason": "idle", "window_ms": WIN}, NOON - 3600)
+    waiting = stage(home, "open", OPENER, NOON - 1900)
+    os.utime(waiting, (NOON - 1900, NOON - 1900))
+    assert rec(plugin, home, "stop", 1, NOON - 1800)["late"] is True
+    ctx = Ctx()
+    assert plugin.inject_pass(ctx, now=NOON) == "skipped_closed" and ctx.calls == []
+
+
+def test_stop_stands_on_its_record_alone(plugin, home, db):
+    """The stop record itself holds, whatever its suffix, when window.json does not carry the flag."""
+    opened_at(plugin, home, db, NOON - 3600)
+    rec(plugin, home, "stop", 1, NOON - 1800)
+    records(home)[0].rename(str(records(home)[0]) + ".sent")
+    (home / "av-events" / "elicit" / "window.json").unlink()
+    stage(home, "next", NEXT_IDLE, NOON - 60)
+    ctx = Ctx()
+    assert plugin.inject_pass(ctx, now=NOON) == "skipped_stopped" and ctx.calls == []
+    assert elicit_json(home, "window.json")["stopped"] is True
+    with pytest.raises(plugin.Refused) as info:
+        plugin.record_elicitation({"kind": "answer", "question_no": 1, "text": "a"}, "s-dm", now=NOON)
+    assert info.value.code == "stopped" and records(home) == []
+
+
+def test_stop_stands_on_the_flag_alone(plugin, home, db):
+    opened_at(plugin, home, db, NOON - 3600)
+    rec(plugin, home, "stop", 1, NOON - 1800)
+    records(home)[0].unlink()
+    stage(home, "next", NEXT_IDLE, NOON - 60)
+    ctx = Ctx()
+    assert plugin.inject_pass(ctx, now=NOON) == "skipped_stopped" and ctx.calls == []
+    write_marker(home, {"reason": "stopped", "window_ms": WIN}, NOON + 10)
+    later = stage(home, "open", OPENER, NOON + 20)  # once the window is closed, a new conversation can start
+    os.utime(later, (NOON + 20, NOON + 20))
+    assert plugin.inject_pass(ctx, now=NOON + 30) == "injected" and len(ctx.calls) == 1
+
+
+def test_stop_recorded_while_a_pass_is_checking_holds_its_notice(plugin, home, db, monkeypatch):
+    opened_at(plugin, home, db, NOON - 3600)
+    stage(home, "next", NEXT_IDLE, NOON - 1900)
+
+    def stop_then_idle(*_a, **_k):
+        rec(plugin, home, "stop", 1, NOON - 1)
+        return None
+
+    monkeypatch.setattr(plugin, "busy_reason", stop_then_idle)
+    ctx = Ctx()
+    assert plugin.inject_pass(ctx, now=NOON) == "held_stopped" and ctx.calls == []
+    assert plugin.inject_pass(ctx, now=NOON + 5) == "skipped_stopped" and ctx.calls == []
+
+
+def test_stop_ends_the_probe(plugin, home, db):
+    opened_at(plugin, home, db, NOON - 3600)
+    db.message("s-dm", "user", "please stop", NOON - 1850)
+    assert plugin.probe_pass(now=NOON - 1840, force=True) == "probe_written"
+    before = elicit_json(home, "probe.json")
+    rec(plugin, home, "stop", 1, NOON - 1800)
+    db.message("s-dm", "user", "what is for lunch today?", NOON - 1700)
+    assert plugin.probe_pass(now=NOON, force=True) == "probe_no_window"
+    assert elicit_json(home, "probe.json") == before and before["count"] == 1
+
+
+def test_stop_stays_when_the_window_closes_after_it(plugin, home, db):
+    opened_at(plugin, home, db, NOON - 3600)
+    rec(plugin, home, "stop", 1, NOON - 1800)
+    write_marker(home, {"reason": "stopped", "window_ms": WIN}, NOON - 900)
+    assert not plugin.window_open(now=NOON)
+    state = elicit_json(home, "window.json")
+    assert state["stopped"] is True and state["close_reason"] == "stopped" and state["closed_at_ms"] == int((NOON - 900) * 1000)
 
 
 def test_m2_marker_for_another_window_does_not_close_this_one(plugin, home, db):
