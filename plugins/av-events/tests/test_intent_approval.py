@@ -2150,3 +2150,44 @@ def test_a_failed_telegram_read_keeps_the_chat_line(tctx, serve, index, mods, mo
     iid, captured, update, confirm, stated = _the_four_replies(tctx, serve)
     assert captured["message"].endswith(CHAT_LINE) and update["message"] == PENDING + CHAT_LINE
     assert confirm["message"] == AWAITING + CHAT_LINE and stated["message"].endswith(STATED_ASKED + CHAT_LINE)
+
+
+# --------------------------------------------------------------------------
+# More open proposals than one pass reads
+# --------------------------------------------------------------------------
+
+
+def _open_and_file(mods, count: int) -> list[str]:
+    ids = [f"019a0000-0000-7000-8000-{n:012d}" for n in range(count)]
+    for n, iid in enumerate(ids):
+        assert mods.ia.open_entry(iid, cls=INFERRED, text=f"{TEXT}, week {n}", source="ambient", norm_hash=None,
+                                  inline=False) is None
+        assert mods.ia.advance(iid, emit=False).state == "requested"
+    return ids
+
+
+def test_a_yes_past_the_pass_limit_is_read_by_the_next_pass(tctx, serve, index, mods, monkeypatch):
+    """A pass reads at most MAX_PER_PASS open proposals; the next one goes on from there, oldest first again after
+    the newest, so every open proposal is read in turn."""
+    monkeypatch.setattr(mods.ia, "MAX_PER_PASS", 3)
+    ids = _open_and_file(mods, 7)
+    serve.grant(f"{INFERRED}:{ids[-1]}")
+    for _ in range(3):
+        before = len(serve.calls)
+        poll(mods)
+        waited = [c for c in serve.calls[before:] if c["verb"] == "wait"]
+        assert len({c["positionals"][0] for c in waited}) <= 3
+    assert entry(mods, ids[-1])["approval"]["state"] == "published"
+    assert all(entry(mods, iid)["approval"]["state"] == "requested" for iid in ids[:-1])
+    assert len(index.creates()) == 1
+
+
+def test_the_turn_goes_on_when_the_last_proposal_read_has_ended(tctx, serve, index, mods, monkeypatch):
+    monkeypatch.setattr(mods.ia, "MAX_PER_PASS", 2)
+    ids = _open_and_file(mods, 5)
+    serve.reject(f"{INFERRED}:{ids[1]}")  # the last one the first pass reads ends there
+    serve.grant(f"{INFERRED}:{ids[3]}")
+    poll(mods)
+    assert entry(mods, ids[1])["approval"]["state"] == "rejected"
+    poll(mods)
+    assert entry(mods, ids[3])["approval"]["state"] == "published"

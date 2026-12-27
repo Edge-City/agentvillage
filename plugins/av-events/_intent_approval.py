@@ -147,6 +147,8 @@ MAX_EXPIRED_REPROPOSALS = 2
 MAX_VOID_REPROPOSALS = 10
 MAX_STEPS = 10
 MAX_PER_PASS = 50
+#: The last proposal a pass read when more were open than one pass takes: the next pass goes on after it.
+_read_to: Optional[str] = None
 #: A tool call that is advancing an entry itself keeps the poller off it.
 INLINE_GRACE_S = 90.0
 #: A claim covers two daemon calls (the re-read and `start`) of at most
@@ -855,8 +857,10 @@ def reopen(intention_id: str) -> bool:
 
 
 def run_intent_pass(execute: bool = True) -> None:
-    """Advance every live proposal once (at most `MAX_PER_PASS`). `execute`
-    False (a one-shot resume pass outside the gateway): stop before `start`."""
+    """Advance every live proposal once: at most `MAX_PER_PASS`, and the next
+    pass goes on from there, so each is read in turn. `execute` False (a
+    one-shot resume pass outside the gateway): stop before `start`."""
+    global _read_to
     if not active():
         return
     ri = _ri()
@@ -867,14 +871,17 @@ def run_intent_pass(execute: bool = True) -> None:
         return
     now = float(ri._clock())
     todo = []
-    for intention_id, entry in entries.items():
-        ap = approval_of(entry)
+    ids = list(entries)
+    turn = ids.index(_read_to) + 1 if _read_to in entries else 0
+    for intention_id in ids[turn:] + ids[:turn]:
+        ap = approval_of(entries[intention_id])
         if ap is None or ap.get("state") not in LIVE:
             continue
         until = ap.get("inline_until")
         if isinstance(until, (int, float)) and until > now:
             continue
         todo.append(intention_id)
+    _read_to = todo[MAX_PER_PASS - 1] if len(todo) > MAX_PER_PASS else None
     counts: dict[str, int] = {}
     for intention_id in todo[:MAX_PER_PASS]:
         outcome = advance(intention_id, emit=True, execute=execute)
