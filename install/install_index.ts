@@ -1254,18 +1254,22 @@ export function reconcileDigestCronJobs(
     ensureCronScriptInstalled(spec, home, promptsDir);
     // Trimmed as `cron create` stores it (B1-fix F13).
     const promptBody = readCronPromptBody(spec, promptsDir).trimEnd();
-    const job = existing.find((entry) => entry.name === spec.name);
+    const [job, ...twins] = existing.filter((entry) => entry.name === spec.name);
     const schedule = resolveCronSchedule(spec, argv, env, staggerSeed);
 
     if (job) {
       installed.push(job.id);
-      // Explicit legacy OFF remains an additional gate. Legacy ON never auto-resumes under post-village policy.
-      if (policyOff(spec.name) || (spec.name === PENDING_ALERT_JOB && pendingSwitch === "off")) {
-        if (!settlePolicyOff(job)) continue;
-      } else if (sleep) {
-        if (storedJobEnabled(job) && !postVillageKeyForJob(spec.name) && spec.name !== PENDING_ALERT_JOB && !listSleepPaused(job)) continue;
-        if (!settlePolicyOff(job, "sleep mode")) continue;
-      }
+      // Whether the job is settled: paused where the policy has it off or the box sleeps, left alone elsewhere.
+      const settleOff = (row: StoredCronJob): boolean => {
+        // Explicit legacy OFF remains an additional gate. Legacy ON never auto-resumes under post-village policy.
+        if (policyOff(spec.name) || (spec.name === PENDING_ALERT_JOB && pendingSwitch === "off")) return settlePolicyOff(row);
+        if (!sleep) return true;
+        if (storedJobEnabled(row) && !postVillageKeyForJob(spec.name) && spec.name !== PENDING_ALERT_JOB && !listSleepPaused(row)) return false;
+        return settlePolicyOff(row, "sleep mode");
+      };
+      // Hermes runs every job of the name, not the first alone: each is paused. Only the first is kept in shape below.
+      for (const twin of twins) settleOff(twin);
+      if (!settleOff(job)) continue;
       // Migrate only jobs still sitting on the old synchronized default
       // (e.g. "0 8 * * *") to their staggered slot. Anything else is a
       // deliberate per-tenant schedule and is preserved. An admin-managed job

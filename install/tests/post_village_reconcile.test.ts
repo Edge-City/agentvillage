@@ -103,3 +103,13 @@ test("reserved ZZZ OFF pause failure or lying readback reports failure and prese
   }
   expect(calls().some((args) => args[1] === "remove")).toBe(false);
 });
+test("two jobs of one covered name: both are paused when the policy has it off, ids and schedules kept", () => {
+  expect(reconcile()).toEqual([]);
+  const first = jobs().find((job) => job.name === "Edge — daily digest");
+  const twin = { ...first, id: "f22222222222", enabled: true, state: "scheduled", paused_at: null, schedule: { kind: "cron", expr: "17 10 * * *" } };
+  save([...jobs(), twin]);
+  expect(reconcile()).toEqual([]);
+  expect(jobs().find((job) => job.id === twin.id)).toMatchObject({ enabled: false, schedule: twin.schedule });
+  expect(jobs().find((job) => job.id === first.id).enabled).toBe(false);
+  expect(calls().some((args) => args[1] === "remove" || args[1] === "resume")).toBe(false);
+});

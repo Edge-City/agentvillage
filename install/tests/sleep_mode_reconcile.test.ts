@@ -102,6 +102,23 @@ test("on, a box installed awake: running jobs are paused in place (ids and sched
   expect(readFileSync(join(home, "cron/jobs.json"), "utf8")).toBe(bytes);
 });
 
+test("on, two jobs of one name: each running one is listed and paused, one a member paused stays paused and unlisted; off again, only the listed run", () => {
+  expect(reconcile()).toEqual([]);
+  const evening = jobs().find((job) => job.name === "Edge — evening questions");
+  const running = { ...evening, id: "f33333333333", schedule: { kind: "cron", expr: "5 21 * * *" } };
+  const paused = { ...evening, id: "f44444444444", enabled: false, state: "paused", paused_at: "2026-12-01T00:00:00Z", paused_reason: null };
+  save([...jobs(), running, paused]);
+  process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]);
+  for (const job of jobs()) expect(storedJobEnabled(job)).toBe(false);
+  expect(readSleepPaused(home)).toEqual(expect.arrayContaining([evening.id, running.id]));
+  expect(readSleepPaused(home)).not.toContain(paused.id);
+
+  delete process.env.AV_SLEEP_MODE;
+  expect(reconcile()).toEqual([]);
+  expect([evening, running, paused].map(({ id }) => storedJobEnabled(jobs().find((job) => job.id === id)))).toEqual([true, true, false]);
+});
+
 test("on, PENDING_ALERT_ENABLED=true never resumes the pending alert", () => {
   process.env.AV_SLEEP_MODE = "1";
   process.env.PENDING_ALERT_ENABLED = "true";
