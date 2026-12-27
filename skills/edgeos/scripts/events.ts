@@ -277,10 +277,10 @@ export function dayHeading(date: string): string {
     .format(new Date(`${date}T00:00:00Z`));
 }
 
-/** One line for one event, in local time; it ends with `link <url>` when `portal` (a checked portalBase) is given. */
+/** One line for one event, in local time, its end left out when it does not parse; it ends with `link <url>` when `portal` (a checked portalBase) is given. */
 export function eventLine(event: EdgeEvent, tz: string, portal: string | null = null): string {
   const start = event.start_time ? clock(event.start_time, tz) : "?";
-  const end = event.end_time ? `–${clock(event.end_time, tz)}` : "";
+  const end = event.end_time && !Number.isNaN(new Date(event.end_time).getTime()) ? `–${clock(event.end_time, tz)}` : "";
   const label = event.start_time ? ` ${zoneLabel(tz, new Date(event.start_time))}` : "";
   const venue = event.venue_title ?? event.custom_location_name;
   const bits = [`${start}${end}${label}`, (event.title ?? "(untitled)").replace(/\s+/g, " ").trim()];
