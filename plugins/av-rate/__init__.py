@@ -397,7 +397,7 @@ def _read_private_text(path: str, max_bytes: int) -> tuple[Optional[str], Option
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(fd, encoding="utf-8") as handle:
             raw = handle.read(max_bytes + 1)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None, "unreadable"
     if len(raw) > max_bytes:
         return None, "too_big"

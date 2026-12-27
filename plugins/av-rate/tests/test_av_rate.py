@@ -291,6 +291,27 @@ def test_a_stage_not_the_shape_or_stale_is_dropped_and_counted(plugin, home, on,
     assert not path.exists() and not bot.sent
 
 
+def test_a_stage_that_is_not_utf8_is_dropped_and_the_next_one_is_sent(plugin, home, on):
+    stage(home, plugin).write_bytes(b"\xff\xfe{}")
+    stage(home, plugin, opp=OPP2)
+    bot = Bot()
+    assert pickup(plugin, bot) == {"stage_dropped_unreadable": 1, "sent": 1}
+    assert list(ledger(home)["cards"]) == [OPP2] and len(bot.sent) == 1
+
+
+def test_a_key_or_a_ledger_that_is_not_utf8_is_unreadable_like_any_other(plugin, home, on):
+    """An av-events key that cannot be read leaves this plugin's own; a ledger that cannot be read is never written over."""
+    key_file = home / "av-events" / "hash.key"
+    key_file.write_bytes(b"\xff" * 8)
+    os.chmod(key_file, 0o600)
+    stage(home, plugin)
+    assert pickup(plugin, Bot()) == {"sent": 1}
+    book = home / "av-events" / "proactive" / "rated.json"
+    book.write_bytes(b"\xff{}")
+    assert pickup(plugin, Bot()) == {"ledger_unreadable": 1}
+    assert book.read_bytes() == b"\xff{}"
+
+
 def test_a_stage_for_a_card_already_sent_is_dropped(plugin, home, on):
     stage(home, plugin)
     pickup(plugin, Bot())
