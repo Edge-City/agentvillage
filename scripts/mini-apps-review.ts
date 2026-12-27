@@ -100,7 +100,8 @@ export const HUMAN_CODES = Object.freeze(new Set(["core_path", "baseline_skill",
   "path_status_unknown", "path_mode_unusual", "binary_unscanned", "base_manifest_missing", "base_manifest_unexpected", "base_unparseable",
   "base_invalid", "catalog_unreadable", "catalog_unlisted", "check_not_run", "needs_card_downgrade", "needs_card_removed",
   "needs_card_replaced", "needs_card_review", "cross_app_target", "cross_app_host", "oauth_review", "context_ceiling_above_private", "events_review",
-  "events_entering_everyone", "visibility_raise_multi_step", "visibility_raise_with_major", "author_not_owner", "owner_changed", "first_party_package"]));
+  "events_entering_everyone", "visibility_raise_multi_step", "visibility_raise_with_major", "author_not_owner", "owner_changed", "service_address_changed",
+  "first_party_package"]));
 /**
  * First-party packages (lead ASK CLAIMS L21092, ov#441): a CLOSED allow-list of app ids whose runtime package
  * under skills/<id>/<dir>/ is overlay code written and reviewed here, so a change there is core, the human
@@ -948,6 +949,9 @@ export function evaluate(src: Source, validator: Validator): Report {
     if (hm.service?.auth?.mode === "oauth" && canon(hm.service.auth) !== canon(bm?.service?.auth)) add({ code: "oauth_review", severity: "S", file: manifestPath!, text: "an oauth auth block is new or changed: the human read (a client registration and env vars)" });
     // Any auth-mode change (none -> app-token included) is the human read (review-b N2).
     if (bm && canon(hm.service?.auth?.mode) !== canon(bm.service?.auth?.mode)) add({ code: "auth_mode_review", severity: "S", file: manifestPath!, text: `service.auth.mode ${String(bm.service?.auth?.mode)} -> ${String(hm.service?.auth?.mode)}: an auth-mode change is the human read` });
+    // service.baseUrl is where every operation's call goes, a card's too: a change to an app's address (its host or its
+    // path) is the human read in every lane. A new app's first address is not a change (the app itself is core).
+    if (bm && canon(hm.service?.baseUrl) !== canon(bm.service?.baseUrl)) add({ code: "service_address_changed", severity: "S", file: manifestPath!, text: "this pull request changes the app's service.baseUrl, where its calls go: the human read" });
     const events = isObject(hm.events) && Object.keys(hm.events).length > 0;
     const entering = hm.visibility === "everyone" && bm?.visibility !== "everyone";
     if (events && (canon(hm.events) !== canon(bm?.events) || entering)) {

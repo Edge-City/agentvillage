@@ -959,6 +959,24 @@ describe("§5 lane rules", () => {
     expect([has(downgrade, "auth_mode_review", "S"), downgrade.verdict]).toEqual([true, "NEEDS_HUMAN"]);
     expect(has(pr(patch), "auth_mode_review")).toBe(false);
   });
+  test("a changed service address is for a person in every lane: another host, or another path on the same host", () => {
+    for (const visibility of ["sandbox", "admins", "everyone"]) {
+      for (const baseUrl of ["https://api2.tinyshop.example.org/v1", "https://api.tinyshop.example.org/v2"]) {
+        const r = pr(m => { m.service.baseUrl = baseUrl; m.version = "2.0.0"; }, { base: manifest(visibility) });
+        expect([visibility, baseUrl, has(r, "service_address_changed", "S"), r.lane, r.verdict, noM(r)]).toEqual([visibility, baseUrl, true, visibility, "NEEDS_HUMAN", []]);
+      }
+      const same = pr(patch, { base: manifest(visibility) });
+      expect([visibility, has(same, "service_address_changed"), same.verdict]).toEqual([visibility, false, "PASS"]);
+    }
+    expect(R.HUMAN_CODES.has("service_address_changed")).toBe(true);
+  });
+  test("a new app's first service address is not a change, nor is an address that main changed after the fork", () => {
+    const fresh = R.evaluate(source({ "mini-apps/catalog.json": CATALOG }, { [MP]: json(manifest()), [SP]: SKILL }), V);
+    expect([has(fresh, "service_address_changed"), has(fresh, "new_app", "S")]).toEqual([false, true]);
+    const moved = manifest(); moved.service.baseUrl = "https://api2.tinyshop.example.org/v1";
+    const r = pr(patch, { tip: { [MP]: json(moved) } });
+    expect([has(r, "service_address_changed"), r.verdict]).toEqual([false, "PASS"]);
+  });
   test("review-b N3: a manifest absent at the merge base is a new app, core, even when catalog.json already lists its id", () => {
     const listed = json({ catalog: 2, apps: ["tinyshop"] });
     const r = R.evaluate(source({ "mini-apps/catalog.json": listed }, { [MP]: json(manifest()), [SP]: SKILL }), V);
