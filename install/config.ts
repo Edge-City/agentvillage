@@ -713,6 +713,17 @@ export const RESIDENT_SLASH_COMMANDS: readonly string[] = Object.freeze([
 ]);
 
 /**
+ * The resident commands that work in the member's private chat and are not offered in a group. In a group, the typed
+ * commands are those that answer from the group's own session. These three answer from more (Hermes v2026.9.24):
+ * - `/save`: a session's whole stored record as a file (gateway/slash_commands_session.py `_handle_save_command`);
+ * - `/insights`: figures over every session on the box (gateway/slash_commands_status.py `_handle_insights_command`);
+ * - `/memory`: the member's memory entries and their review setting (gateway/slash_commands.py `_handle_memory_command`).
+ * Hermes reads the group list for every chat that is not a private one (gateway/slash_access.py `policy_for_source`:
+ * a group, a supergroup, a channel, a thread).
+ */
+export const GROUP_SLASH_LEFT_OUT: readonly string[] = Object.freeze(["save", "insights", "memory"]);
+
+/**
  * Admin id that matches no Telegram user: a non-empty admin list is what turns gating on. Always
  * the only admin id (SEC-6 fix round 1, S1): no environment variable can name an admin, because
  * the roll runs the installer with Bun's `.env` autoload from a directory the agent can write. An
@@ -727,14 +738,15 @@ export const SLASH_ACCESS_KEYS = [
 ] as const;
 
 /** The values `configureSlashAccess` writes under `platforms.telegram.extra` (and `configureRelaySlashAccess` under
- * `platforms.relay.extra`). `leftOut` names resident commands a platform does not get (a LINE chat: `LINE_SLASH_LEFT_OUT`). */
+ * `platforms.relay.extra`). `leftOut` names resident commands a platform does not get (a LINE chat: `LINE_SLASH_LEFT_OUT`);
+ * on every platform a group's list is the private chat's less `GROUP_SLASH_LEFT_OUT`. */
 export function slashAccessKeys(leftOut: readonly string[] = []): Record<(typeof SLASH_ACCESS_KEYS)[number], string[]> {
   const commands = RESIDENT_SLASH_COMMANDS.filter((name) => !leftOut.includes(name));
   return {
     allow_admin_from: [SLASH_NO_ADMIN],
     group_allow_admin_from: [SLASH_NO_ADMIN],
     user_allowed_commands: [...commands],
-    group_user_allowed_commands: [...commands],
+    group_user_allowed_commands: commands.filter((name) => !GROUP_SLASH_LEFT_OUT.includes(name)),
   };
 }
 
@@ -777,7 +789,8 @@ export function findMergeKey(node: unknown, path = "the top level", seen: Set<ob
 }
 
 /**
- * SEC-6: residents may run only `RESIDENT_SLASH_COMMANDS` (plus Hermes's `/help`, `/whoami` floor);
+ * SEC-6: residents may run only `RESIDENT_SLASH_COMMANDS` (plus Hermes's `/help`, `/whoami` floor), in a group
+ * those less `GROUP_SLASH_LEFT_OUT`;
  * `/model` and every model, cost or config command is admin-only, and no Telegram user is admin.
  * Hermes v2026.9.24 `gateway/slash_access.py` reads the four keys from the platform's `extra` per
  * scope (dm, group) and gates both dispatch paths (`gateway/run_busy.py` `_check_slash_access`);

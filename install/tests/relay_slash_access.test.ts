@@ -58,11 +58,14 @@ const read = (path: string) => YAML.parse(readFileSync(path, "utf8")) as Record<
 const lines = (): string[] => logSpy.mock.calls.map((c: unknown[]) => String(c[0]));
 const logged = () => lines().join("\n");
 
+/** What a group is offered: the resident list less the commands that answer from beyond the group's own session. */
+const PRIVATE_CHAT_ONLY = ["save", "insights", "memory"];
+const GROUP_COMMANDS = RESIDENT_SLASH_COMMANDS.filter((name) => !PRIVATE_CHAT_ONLY.includes(name));
 const SENTINEL_KEYS = {
   allow_admin_from: [SLASH_NO_ADMIN],
   group_allow_admin_from: [SLASH_NO_ADMIN],
   user_allowed_commands: [...RESIDENT_SLASH_COMMANDS],
-  group_user_allowed_commands: [...RESIDENT_SLASH_COMMANDS],
+  group_user_allowed_commands: GROUP_COMMANDS,
 };
 const RELAY_DONE = `→ web chat slash access: a web chat may run ${RESIDENT_SLASH_COMMANDS.length} commands; /model and config commands are admin-only`;
 
