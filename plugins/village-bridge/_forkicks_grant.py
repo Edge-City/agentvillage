@@ -842,6 +842,11 @@ def advance(home, config, transport, installed, draft_id, now=None) -> str:
                 return _finish(home, draft_id, task, owner, marker_path, "failed", "unconfirmed_not_installed",
                                UNCONFIRMED_NOT_INSTALLED_LINE)
             return "not_installed"
+        if phase == "started" and not started_now:
+            # A start this pass did not make just now (the agent's, or an earlier pass's): its confirm may have placed the
+            # order, so the line claims nothing about it.
+            return _finish(home, draft_id, task, owner, marker_path, "failed", "unconfirmed_not_installed",
+                           UNCONFIRMED_NOT_INSTALLED_LINE)
         if phase == "started":
             return _not_placed(home, draft_id, task, owner, marker_path, "failed", "not_installed", "failed")
         return "not_installed"

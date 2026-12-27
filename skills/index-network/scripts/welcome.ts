@@ -148,7 +148,7 @@ import { postVillageRuntimeAllowed as postVillageAllowed } from "./post-village-
  * refused line again; `--draft` never prints the block.
  */
 
-import { existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, linkSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -1418,26 +1418,41 @@ export function welcomeAlreadySent(home: string): boolean {
 
 /**
  * Claim the welcome: write the marker unless it already records one. A new
- * marker is created exclusively, so of two runs at once exactly one claims
- * it; a marker that exists but does not record a welcome (unreadable, not
- * JSON, `welcomeSent` not true) is replaced by temp file and rename. True
- * when this run claimed it. Throws only on a filesystem failure.
+ * marker is written whole beside its place and then linked there, which fails
+ * when one exists, so of two runs at once exactly one claims it and neither
+ * reads the other's half-written; a marker that exists but does not record a
+ * welcome (unreadable, not JSON, `welcomeSent` not true) is replaced by temp
+ * file and rename. On a file system without hard links the new marker is
+ * created exclusively in its place. True when this run claimed it. Throws only
+ * on a filesystem failure.
  */
 export function claimWelcome(home: string, now: Date = new Date()): boolean {
   const path = join(home, WELCOME_STATE_FILE);
   const body = `${JSON.stringify({ welcomeSent: true, sentAt: now.toISOString() })}\n`;
   mkdirSync(dirname(path), { recursive: true });
-  try {
-    writeFileSync(path, body, { flag: "wx", mode: 0o600 });
-    return true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
-  }
-  if (welcomeAlreadySent(home)) return false;
   const tmp = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  writeFileSync(tmp, body, { mode: 0o600 });
-  renameSync(tmp, path);
-  return true;
+  const exists = (err: unknown) => (err as NodeJS.ErrnoException)?.code === "EEXIST";
+  try {
+    writeFileSync(tmp, body, { mode: 0o600 });
+    try {
+      linkSync(tmp, path);
+      return true;
+    } catch (err) {
+      if (!exists(err)) {
+        try {
+          writeFileSync(path, body, { flag: "wx", mode: 0o600 });
+          return true;
+        } catch (again) {
+          if (!exists(again)) throw again;
+        }
+      }
+    }
+    if (welcomeAlreadySent(home)) return false;
+    renameSync(tmp, path);
+    return true;
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }
 
 /**

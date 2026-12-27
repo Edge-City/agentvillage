@@ -624,6 +624,118 @@ describe("query-path budget and scrubbing", () => {
     after.close();
   });
 
+  test("two passes at once over a session that grew add its new messages once", () => {
+    const paths = workspace();
+    const store = makeStateDb(paths.stateDb);
+    rebuild(paths);
+    store.run("INSERT INTO messages(session_id, role, content, timestamp) VALUES ('tg-dm', 'user', 'the narwhal mug is on the shelf', ?)", [NOON_UTC("2026-09-22")]);
+    store.close();
+    const transaction = Database.prototype.transaction;
+    let other: ReturnType<typeof rebuild> | null = null;
+    Database.prototype.transaction = function (this: Database, ...args: Parameters<typeof transaction>) {
+      Database.prototype.transaction = transaction;
+      other = rebuild(paths, { secure: false }); // a second pass, after this one read the session and before it writes
+      return transaction.apply(this, args);
+    } as typeof transaction;
+    try {
+      rebuild(paths, { secure: false });
+    } finally {
+      Database.prototype.transaction = transaction;
+    }
+    expect(other!.sessions.appended).toBe(1);
+    const res = query(paths, { query: "narwhal", rebuildFirst: false, env: DM });
+    expect(res.hits.map((h) => h.snippet)).toHaveLength(1);
+    expect(res.hit_count).toBe(1);
+  });
+
+  /** The names of the index's files that hold `word`. */
+  const filesWith = (paths: Paths, word: string) =>
+    readdirSync(dirname(paths.index)).filter((name) => readFileSync(join(dirname(paths.index), name)).includes(word));
+
+  test("a note removed before a background rebuild is in none of the index's files after it", () => {
+    const paths = workspace();
+    writeFileSync(join(paths.home, "memory", "2026-09-22.md"), "- axolotlsecret plans\n");
+    rebuild(paths, { secure: true });
+    rmSync(join(paths.home, "memory", "2026-09-22.md"));
+    rebuild(paths, { secure: true });
+    expect(filesWith(paths, "axolotlsecret")).toEqual([]);
+  });
+
+  test("a rebuild that could not empty the log because a reader held it leaves the scrub to the next one", () => {
+    const paths = workspace();
+    writeFileSync(join(paths.home, "memory", "2026-09-22.md"), "- axolotlsecret plans\n");
+    rebuild(paths, { secure: true });
+    const reader = new Database(paths.index);
+    reader.run("BEGIN");
+    reader.query("SELECT COUNT(*) FROM chunks").get();
+    rmSync(join(paths.home, "memory", "2026-09-22.md"));
+    rebuild(paths, { secure: true }); // waits out its busy timeout
+    reader.run("COMMIT");
+    reader.close();
+    rebuild(paths, { secure: true });
+    expect(filesWith(paths, "axolotlsecret")).toEqual([]);
+  }, 20_000);
+
+  const scrubOwed = (paths: Paths): boolean => {
+    const db = new Database(paths.index, { readonly: true });
+    try {
+      return db.query("SELECT value FROM meta WHERE key = 'scrub_owed'").get() !== null;
+    } finally {
+      db.close();
+    }
+  };
+
+  test("text a query pass removes while a background rebuild scrubs is still owed a scrub after it", () => {
+    const paths = workspace();
+    for (const [day, word] of [["22", "axolotlsecret"], ["23", "pangolinsecret"]]) {
+      writeFileSync(join(paths.home, "memory", `2026-09-${day}.md`), `- ${word} plans\n`);
+    }
+    rebuild(paths);
+    rmSync(join(paths.home, "memory", "2026-09-22.md"));
+    rebuild(paths, { secure: false });
+    expect(scrubOwed(paths)).toBe(true);
+
+    const run = Database.prototype.run;
+    Database.prototype.run = function (this: Database, ...args: Parameters<typeof run>) {
+      const result = run.apply(this, args);
+      if (args[0] === "VACUUM") {
+        Database.prototype.run = run;
+        rmSync(join(paths.home, "memory", "2026-09-23.md"));
+        rebuild(paths, { secure: false }); // a query's own pass, once the rewrite is done
+      }
+      return result;
+    } as typeof run;
+    try {
+      rebuild(paths, { secure: true });
+    } finally {
+      Database.prototype.run = run;
+    }
+    expect(scrubOwed(paths)).toBe(true);
+    rebuild(paths, { secure: true });
+    expect(scrubOwed(paths)).toBe(false);
+    expect(filesWith(paths, "pangolinsecret")).toEqual([]);
+  });
+
+  test("a query pass that stops part of the way still owes the scrub of what it removed", () => {
+    const paths = workspace();
+    writeFileSync(join(paths.home, "memory", "2026-09-22.md"), "- axolotlsecret plans\n");
+    rebuild(paths);
+    rmSync(join(paths.home, "memory", "2026-09-22.md"));
+    writeFileSync(join(paths.home, "memory", "2026-09-23.md"), "- a new note\n");
+    const transaction = Database.prototype.transaction;
+    let calls = 0;
+    Database.prototype.transaction = function (this: Database, ...args: Parameters<typeof transaction>) {
+      if (++calls > 1) throw new Error("stopped");
+      return transaction.apply(this, args);
+    } as typeof transaction;
+    try {
+      expect(() => rebuild(paths, { secure: false })).toThrow("stopped");
+    } finally {
+      Database.prototype.transaction = transaction;
+    }
+    expect(scrubOwed(paths)).toBe(true);
+  });
+
   test("a large session store: growth is appended and an unchanged query stays within budget", () => {
     const paths = workspace();
     const store = makeStateDb(paths.stateDb);
@@ -927,6 +1039,20 @@ describe("knowledge kind (CX1)", () => {
 
     rmSync(join(paths.home, "knowledge", "agentvillage"), { recursive: true, force: true });
     expect(query(paths, { query: "aquaponics beekeeping legibility", env: DM }).hit_count).toBe(0);
+  });
+
+  test("a saved_at that is a date alone keeps its day in every zone; a full time is the local day", () => {
+    try {
+      for (const zone of ["America/Los_Angeles", "UTC", "Asia/Tokyo"]) {
+        process.env.TZ = zone;
+        expect(frontMatterSavedAt('---\nsaved_at: "2026-10-15"\n---\n')).toBe("2026-10-15");
+        expect(frontMatterSavedAt('---\nsaved_at: "2026-02-30"\n---\n')).toBeNull();
+      }
+      process.env.TZ = "America/Los_Angeles";
+      expect(frontMatterSavedAt('---\nsaved_at: "2026-10-15T03:00:00Z"\n---\n')).toBe("2026-10-14");
+    } finally {
+      process.env.TZ = "UTC";
+    }
   });
 
   test("frontMatterSavedAt reads the JSON-string value and nothing outside the front matter", () => {
