@@ -1804,7 +1804,7 @@ const AV_APPROVAL_PLUGIN = "av-approval";
  * unless the switch is on (`register` returns before registering any hook when
  * it is unset or off), so listing it here blocks no tool on a box without the
  * gate. The approval step lists it too; the kill switch keeps it listed. An
- * `av-approval` entry in `plugins.disabled` is left alone and logged.
+ * `av-approval` entry in `plugins.disabled` is taken out and logged.
  * Idempotent; every other entry keeps its place.
  */
 export function configureAvApproval(): void {

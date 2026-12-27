@@ -33,15 +33,14 @@ the canary even when it is declared passthrough, and `LocalEnvironment._run_bash
 An edit of `custody_keys.json` cannot shrink the list: `FLOOR` is always stripped, and a decisions
 file that drops a floor name (or cannot be read) is logged as a warning. An edit of this module can:
 the plugin directory is writable by the agent's user, and the approval hook classifies a write there
-as `files.write.workspace` until approval-md APRV-511 (0.4.5) makes it `policy.core`.
+as `policy.core` (human-only) from approval-md 0.4.6 (APRV-511; `box-image/pins.env` pins 0.4.12).
 
 Switch: custody is always on unless `$HERMES_HOME/config.yaml` says `av_approval: {custody: false}`
 (read with Hermes's raw config loader, no environment expansion); an operator sets it with
 `hermes config set av_approval.custody false` from a sandbox shell. The approval hook classifies a
-write to that file as `policy.core` (human-only) when the command spells it `~/.hermes/config.yaml`
-or `$HOME/.hermes/config.yaml`, but not when it spells it `$HERMES_HOME/config.yaml`: that spelling,
-like the plugin directory, is covered by approval-md APRV-511 (0.4.5), and until then an agent can
-reach both through those spellings. No environment variable is consulted: Hermes loads dotenv files
+write to that file as `policy.core` too, spelled `~/.hermes/config.yaml`,
+`$HOME/.hermes/config.yaml` or `$HERMES_HOME/config.yaml` (that last one from approval-md 0.4.6).
+No environment variable is consulted: Hermes loads dotenv files
 the agent can write (the project `.env`, `.op.env`) into the gateway's environment.
 
 What this does not do, stated plainly: `$HERMES_HOME/.env` stays readable by the agent's user, and

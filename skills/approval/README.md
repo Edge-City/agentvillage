@@ -368,11 +368,10 @@ user (the proposal in the lane's report). The only off switch is
 `av_approval: {custody: false}` in `config.yaml` (an operator sets it from a
 sandbox shell with `hermes config set av_approval.custody false`), one warning
 line; use it only to rule custody out while debugging. The hook treats a write to
-config.yaml as `policy.core` when it is spelled `~/.hermes/...` or
-`$HOME/.hermes/...`; the `$HERMES_HOME/...` spelling and the plugin directory
-(`plugins/av-approval/_custody.py`, which holds the floor of stripped names) are
-covered by approval-md APRV-511 (0.4.5), and until then an agent can reach both
-through those spellings.
+config.yaml as `policy.core` (human-only), spelled `~/.hermes/...`,
+`$HOME/.hermes/...` or `$HERMES_HOME/...`, and a write under the plugin
+directory (`plugins/av-approval/_custody.py`, which holds the floor of stripped
+names) too, from approval-md 0.4.6 (APRV-511); `box-image/pins.env` pins 0.4.12.
 
 **Listing av-approval on every tenant closes one failure mode that used to be
 open.** A box with `AV_APPROVAL_ENABLED=1` and no hook files (a failed first
@@ -418,13 +417,12 @@ What the gate does not see, or does not judge, today:
   (DATA-228) closes it. The write that sets it is the same ungated cron-script
   route as above.
 - **Native tool families with no matcher**: `computer_use`,
-  `manage_connections`, `web_search`, `x_search`, `image_generate`,
-  `video_generate`, `text_to_speech`, `memory` (all present at Hermes
-  v2026.9.24). `computer_use` and `manage_connections` are real action
-  channels; the gated list is a contract, not a discovery. R3b routes
-  `web_search`, `x_search`, `image_generate`, `video_generate` and
-  `text_to_speech` (the policy's `tools:` list prices them); the rest would be
-  recorded under `harness.tool.unmapped` if routed.
+  `manage_connections` and `memory` (all present at Hermes v2026.9.24).
+  `computer_use` and `manage_connections` are real action channels; the gated
+  list is a contract, not a discovery. The three would be recorded under
+  `harness.tool.unmapped` if routed. `web_search`, `x_search`,
+  `image_generate`, `video_generate` and `text_to_speech` have a matcher since
+  R3b (the policy's `tools:` list prices them).
 - **Recheck cadence.** After a healthy start the backstop hashes the shim on
   every gated call but re-runs the rest of its check at most once a minute, so
   a mid-run plugin force-reload that drops a shell hook can leave up to 60 s
