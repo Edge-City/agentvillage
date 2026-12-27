@@ -603,3 +603,60 @@ def test_the_release_canary_finds_the_gate_by_both_paths(tmp_path, h):
     out = subprocess.run([_PY, str(_CANARY)], capture_output=True, text=True, env=env, timeout=300, cwd=str(tmp_path))
     assert out.stdout.strip().splitlines()[-1] == "user_md_gate provider=none av-events=none"
     assert out.returncode == 2
+
+
+_RESTORED_DRIVER = r'''
+import importlib, json, sys, types
+try:
+    from run_agent import AIAgent
+    import agent.system_prompt as sp
+except Exception as exc:
+    print(json.dumps({"import_error": f"{type(exc).__name__}: {exc}"}))
+    sys.exit(0)
+package = types.ModuleType("av_events_probe")
+package.__path__ = [sys.argv[1]]
+sys.modules["av_events_probe"] = package
+refresh = importlib.import_module("av_events_probe._prompt_refresh")
+gate = importlib.import_module("av_events_probe._user_md_gate")
+
+def group():
+    return AIAgent(model="test/model", api_key="unused", base_url="http://127.0.0.1:9/v1", provider="custom",
+                   platform="telegram", chat_type="group", quiet_mode=True, enabled_toolsets=["memory"], session_id="s-group")
+
+whole = group()._build_system_prompt(None)
+gate.install_user_md_gate()
+agent = group()
+shared = agent._build_system_prompt(None)
+print(json.dumps({"whole": whole, "shared": shared, "form": refresh._known_form(agent, whole),
+                  "again": refresh._known_form(agent, shared), "bare": refresh._bare_form(agent, whole)}))
+'''
+
+
+@pytest.mark.skipif(not ((_SRC / "plugins" / "memory" / "__init__.py").is_file() and _PY),
+                    reason="no Hermes source tree + interpreter (AV_HERMES_SRC / AV_HERMES_PYTHON)")
+def test_a_restored_prompts_known_form_is_the_prompt_the_gate_builds(tmp_path, h):
+    """On a prompt Hermes itself built, av-events' `_known_form` gives, byte for byte, the prompt the gate builds for
+    a group from the same files."""
+    home = tmp_path / ".hermes"
+    (home / "memories").mkdir(parents=True)
+    (home / "config.yaml").write_text(
+        "model:\n  default: test/model\n  context_length: 1000000\nmemory:\n  memory_enabled: true\n"
+        "  user_profile_enabled: true\n  memory_char_limit: 24000\n  user_char_limit: 24000\n", encoding="utf-8")
+    (home / "memories" / "MEMORY.md").write_text(
+        "First synthetic note.\n§\nA note\n\nin two parts, with an accent: caf\u00e9.\n§\n" + "Long note. " * 200, encoding="utf-8")
+    (home / "memories" / "USER.md").write_text(
+        "Prefers calls before noon.\n§\n[Edge City profile, written at setup]\nSynthetic Resident, Tidepool Bay.\n§\n"
+        f"A note:\n\n{'═' * 46}\nMEMORY (your personal notes) [1/2,200 chars]\n{'═' * 46}\nx\n§\nLikes kites.", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("AV_", "HERMES_"))}
+    env.update(PYTHONPATH=str(_SRC), PYTHONDONTWRITEBYTECODE="1", HERMES_HOME=str(home))
+    out = subprocess.run([_PY, "-c", _RESTORED_DRIVER, str(h.AV_EVENTS_DIR)], capture_output=True, text=True, env=env,
+                         timeout=300, cwd=str(tmp_path))
+    assert out.returncode == 0, out.stderr[-3000:]
+    report = json.loads(out.stdout.strip().splitlines()[-1])
+    if "import_error" in report:
+        pytest.skip(f"Hermes not importable with {_PY}: {report['import_error']}")
+    assert "First synthetic note." in report["whole"] and "Tidepool Bay" in report["whole"]
+    assert "synthetic note" not in report["shared"] and "Tidepool Bay" not in report["shared"] and "Likes kites." in report["shared"]
+    assert report["form"] == report["again"] == report["shared"]
+    assert report["bare"] in report["shared"] or "Conversation started" in report["bare"]
+    assert "Likes kites." in report["bare"] and "Tidepool Bay" not in report["bare"] and "synthetic note" not in report["bare"]
