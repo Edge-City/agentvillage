@@ -78,7 +78,7 @@ plugins/av-events/
 | `AV_EVENTS_NEGOTIATOR_LLM_SCOPE` | `all` | `AV_EVENTS_CODE_RUN_SCOPE`'s semantics on a sibling variable: unset or blank `all`; exactly `all` or `research_consented` itself; any other set value fails narrow to `research_consented`, with one WARNING per process naming the variable and a count, never the value. Sent as the event's `consent_scope`; agentvillage-data decides what it keeps from it. |
 | `AV_MORALMOD_OWN_KEY` | *(off)* | `1`, `true`, `yes` or `on`: the Index plugin bridge's dedicated client (the MoralMod negotiator's model steps only) runs on `MORALMOD_LLM_API_KEY` instead of the tenant's key, **or the step fails** (key missing, malformed or not applicable): never the tenant's key (see "The MoralMod key"). Read on every step; the seam itself is installed only when this switch or `AV_EVENTS_NEGOTIATOR_LLM` is on at plugin load, so a switch armed later does nothing until the gateway restarts (the control plane must restart the gateway when it writes the key). Off: the tenant's key, as today. Never touches the resident's chat client. |
 | `MORALMOD_LLM_API_KEY` | *(unset)* | The MoralMod OpenRouter key (`sk-or-` and 16 to 256 of `[A-Za-z0-9_-]`, as long as the sanitiser's `openrouter_key` pattern needs; anything else counts as missing), written by the control plane. Read like the other variables (process environment, then `.env`); registered with the sanitiser at plugin load whatever the switches say; never logged or sent. |
-| `AV_INDEX_NETWORK_ID` | *(unset)* | The UUID of the Index network this box's new intents are created in (`_index_network.py`; `docs/deployment.md`, "Another community's Index network"). Set: every create names it, and an Index call of the agent's own that creates an intent, shares one in a network, or joins a network, is refused unless it names exactly this one; one that starts a network is always refused. Unset on another community's box (its recorded name, `AV_COMMUNITY_TIMEZONE`, `AV_COMMUNITY_ID` or the box image's community record says so): no intent is created (`index_network_unset`); nor where the file that records that name is there and unreadable (`index_network_community_unknown`). Not a UUID: none on any box (`index_network_invalid`). Unset otherwise: as before. Read at every create. |
+| `AV_INDEX_NETWORK_ID` | *(unset)* | The UUID of the Index network this box's new intents are created in (`_index_network.py`; `docs/deployment.md`, "Another community's Index network"). Set: every create names it, and an Index call of the agent's own that creates an intent, shares one in a network, or joins a network, is refused unless it names exactly this one; one that starts a network, or joins by an invite link (Index's MCP `join_network`), is always refused. Unset on another community's box (its recorded name, `AV_COMMUNITY_TIMEZONE`, `AV_COMMUNITY_ID` or the box image's community record says so): no intent is created (`index_network_unset`); nor where the file that records that name is there and unreadable (`index_network_community_unknown`). Not a UUID: none on any box (`index_network_invalid`). Unset otherwise: as before. Read at every create. |
 | `AV_TERMINAL_ARGS_FIX` | `1` | Any of `0`, `false`, `no`, `off` turns off the foreground `terminal` argument fix (see "Foreground `terminal` calls (DATA-312)"). **Process environment only**, read on every `pre_tool_call`; a `.env` line reaches it through Hermes's own load at gateway start. Independent of every telemetry switch. |
 | `AV_EDGEOS_CURL_GUARD` | `1` | Any of `0`, `false`, `no`, `off` turns off the refusal of hand-written calls to EdgeOS's directory and `/humans/me` (see "Hand-written EdgeOS directory and profile calls (EDGEOS-CURL-GUARD)"). **Process environment only**, read on every `pre_tool_call`. Independent of every telemetry switch. |
 | `AV_PROMPT_REFRESH` | `team` | F1 (see "Prompt refresh (F1)"). `team` (also unset or blank): on only where `AV_TEAM_TENANT` is exactly `1` once trimmed, the line the control plane writes into a team tenant's `$HERMES_HOME/.env` (control-plane `team-tenant-env.js`). `1`, `true`, `yes` or `on`: on everywhere. `0`, `false`, `no` or `off`: off. Any other value (`disabled`, `none`, a typo): off, with one WARNING per process that names the variable, not the value, like the other av-events switches, so a mistyped off never leaves it on. `prompt_refresh` in `AV_HOOKS_DISABLED` wins over all of these. Read like the other switches (process environment, then `.env`), at every turn start. Independent of every telemetry switch. **From v2.1.5** off here no longer removes the `build_turn_context` wrapper while `AV_MINIAPP_REFRESH` is on (it then runs the mini-app check only); to take the wrapper out entirely, turn both off (`AV_PROMPT_REFRESH=0` and `AV_MINIAPP_REFRESH=0`, or `prompt_refresh,miniapp_refresh` in `AV_HOOKS_DISABLED`). |
@@ -102,6 +102,9 @@ plugins/av-events/
 Every variable is read from the process environment first and then from `$HERMES_HOME/.env`, the
 same fallback `plugins/dashboard-auth-edgecity` uses. The dotfile is parsed once and memoised on its
 mtime, so a missing variable never costs a file open on the agent's hot path.
+
+A line of the dotfile that is not UTF-8 is passed over, and the variable it assigns reads as unset. Every
+other line is read. The log names the line's number and the variable, never a value.
 
 **A variable present but blank in the process environment is authoritative and does not fall through
 to the dotfile.** `AV_EVENTS_TOKEN=""` is how the control plane revokes a tenant; a stale `.env` line
@@ -2265,7 +2268,8 @@ its sources' topics, sits inside one `<village_answer>` … `</village_answer>` 
 text is NFKC, every invisible character is dropped (controls, bidi, zero-width, Unicode tag characters,
 variation selectors, private-use, unassigned), `<`/`>` become `‹`/`›` and any spelling of the tag name
 is rewritten. Else `{error, retry_after_s?, message}` with a fixed message
-(a 404 is `not_available`: the route is dark). The tenant and host come from the box only; the
+(a 404 is `not_available`: the route is dark; a 403 is `no_village_consent` or `not_enabled` when the control
+plane says so, else `http_403`). The tenant and host come from the box only; the
 arguments are a closed object.
 
 - **A withheld answer (B-120):** when the group's answer held a contact detail that cannot be passed
@@ -2352,7 +2356,8 @@ line `- [YYYY-MM-DD HH:MMZ] topic · sender: text` inside one `<village_messages
 `</village_messages>` frame under a fixed `handling` preface, each field cleaned as `ask_village`'s
 answer (newlines folded, either frame's tag name rewritten), at most 30 lines and 20,000 characters.
 Else `{error, retry_after_s?, message}` with the same codes as `ask_village` plus `limit_invalid`,
-`order_invalid` and the control plane's `not_enabled`. Not routed through the approval gate
+`order_invalid` and the control plane's `not_enabled` (a 403 is `no_village_consent` or `not_enabled`
+when the control plane says so, else `http_403`). Not routed through the approval gate
 (`NOT_GATED`). Never logged: the query, a message, the key or the tenant; one line of codes and
 counts per call.
 
@@ -2531,6 +2536,16 @@ renders them (a throwaway `MemoryStore` with the agent's limits; with `all`, als
 `_context_files_part` and `_skills_prompt`) and compared with the session's prompt. A block missing from it, or an emptied
 memory block still in it, is stale. MEMORY.md is part of the prompt in the member's private chat only (the USER.md
 gate renders both blocks for the session), so in any other session the current prompt has no MEMORY.md block.
+
+**The session rule.** Outside the member's private chat every prompt a turn uses was built through the USER.md gate, a
+restored one included, whatever `AV_PROMPT_REFRESH`, `AV_MINIAPP_REFRESH` or `AV_HOOKS_DISABLED` says. A prompt with a
+memory block title in it that this process did not see built that way is rebuilt once from Hermes's own parts and
+persisted (reason `memory_md`, `user_md`; no row write and no log line when the bytes are the same, so a cached prefix
+stays). While a rebuild cannot run (a file it reads is unreadable) or raises, the turn uses the stored prompt with its
+memory blocks as the gate renders them, each taken by the store's own rendering or its printed length; when neither
+fits, that turn alone uses the prompt up to its first block, then the memory parts and the date line rendered now. The
+rebuild is tried again at every turn until one lands. The rule never ends a turn with an error.
+
 **No verdict** when an enabled USER.md / MEMORY.md, or the cwd's AGENTS.md, exists but cannot be read the way Hermes reads it (a read error, or bytes that are
 not strict UTF-8, such as one stray byte from a file tool). Hermes would render it as empty, so a
 refresh would persist a prompt without the profile into every live session. Instead the prompt is
@@ -2622,8 +2637,9 @@ capability epoch (`tools/bot_mode_probe.py:319-431`, checked at `conversation_lo
   clear in front (`clear_skills_system_prompt_cache(clear_snapshot=True)`,
   `agent/prompt_builder.py:1129-1137`), reason `miniapps`. The rebuilt prompt carries the new stamp,
   so the next turn matches: once per change, never per turn. With F1 off (every resident today) only
-  this check runs; it is still held back by an unreadable USER.md, MEMORY.md or AGENTS.md, since the
-  rebuild re-renders them. With F1 on, one rebuild carries both (`reason=user_md,miniapps`).
+  this check and the session rule above run; this check is still held back by an unreadable USER.md,
+  MEMORY.md or AGENTS.md, since the rebuild re-renders them. With F1 on, one rebuild carries both
+  (`reason=user_md,miniapps`).
 - **A removal** moves the fingerprint too: the next turn rebuilds once, and the removed app's skill
   (unlinked by the stage helper) leaves the skills index. When the last app goes, the rebuilt prompt
   has no stamp, which matches "no app". The removed app's `village` operations are refused per call

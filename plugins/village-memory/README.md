@@ -67,7 +67,10 @@ plugins/village-memory/
   - **MEMORY.md** is part of the prompt in the member's private chat only, as `workspace/AGENTS.md` says. The
     same seam: the private chat's prompt holds the block byte for byte; the prompt of any other session (a
     group, a scheduled run, an unknown chat type), and of a session the gate has no verdict on, holds no
-    MEMORY.md block. The rule applies each time a session's prompt is built.
+    MEMORY.md block.
+  - **A restored prompt** (one Hermes takes from the session store) follows both rules: outside a private session
+    av-events has it built through this gate once in each process, whatever `AV_PROMPT_REFRESH` says, and every
+    turn's prompt has no MEMORY.md block and has USER.md as the gate renders it there.
   - **Fail closed:** a Hermes without that seam gets the store gate instead: `MemoryStore.format_for_system_prompt`
     leaves the Private entries out of the USER.md block for EVERY session (the DM still has the setup text
     under `_profile.md` "## Setup profile"). The store cannot tell the session, so MEMORY.md is part of no
@@ -182,9 +185,7 @@ plugins/village-memory/
   - `AV_VILLAGE_MEMORY` does not turn any of it off. F1 renders USER.md and MEMORY.md through the same gate
     (`village_user_gate`, `village_memory_gate`), and for a filtered session reads the prompt as stale while a
     Private mark is in or after its USER.md block, or another entry follows the gated block.
-  - **Limits:** a group prompt stored before the roll keeps the entries until it is rebuilt (its next turn
-    where F1 is on, team tenants; elsewhere its next compaction or `/new`: review-b #558 S3, a roll decision).
-    Fingerprints do not survive a restart, so a mark stripped in a DM and a restart later leave that text
+  - **Limits:** fingerprints do not survive a restart, so a mark stripped in a DM and a restart later leave that text
     unknown to the gate.
 - A file over 400,000 bytes, a symlink, a hard link, a non-regular file, or one that is not UTF-8
   gives an empty block. Nothing ever raises into Hermes.

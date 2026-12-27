@@ -63,6 +63,7 @@ Python 3.11, standard library only; the Telegram SDK is imported inside the fact
 from __future__ import annotations
 
 import asyncio
+import codecs
 import html
 import http.client
 import json
@@ -179,6 +180,11 @@ _LEDGER_LOCK = threading.RLock()
 _SEND_LOCK: Optional[asyncio.Lock] = None
 _in_flight: set = set()
 _last_read = {"at": 0.0}
+#: The nonce of the session the last answered read said is not on for the resident (`_note_not_on`), else None. Memory
+#: only: after a restart the first pass reads at once, before the elicitation cards' pass.
+_not_on = {"nonce": None}
+#: The control plane's own words for a ballot that is off: this tenant is not on its list, or the route is not there.
+BALLOT_OFF_CODES = frozenset({"not_enabled", "http_404"})
 #: (nonce, position) -> the value the card's check shows. Memory only: a restart forgets it and re-marks from the app.
 _SHOWN: dict = {}
 #: nonce -> (page, when) of the last page this box sent (memory only): a send-now press right after a send does not
@@ -208,15 +214,21 @@ def hermes_home() -> str:
 def _dotenv(home: str) -> dict:
     parsed: dict = {}
     try:
-        with open(os.path.join(home, ".env"), encoding="utf-8-sig") as handle:
-            for line in handle:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                name, _, value = line.partition("=")
-                parsed[name.strip()] = value.strip().strip("'\"")
+        with open(os.path.join(home, ".env"), "rb") as handle:
+            data = handle.read()
     except OSError:
         return {}
+    for raw in data.removeprefix(codecs.BOM_UTF8).splitlines():
+        try:
+            line = raw.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            # Not UTF-8: passed over, and the name it assigns is unset (av-events logs the line's number).
+            parsed.pop(raw.partition(b"=")[0].decode("utf-8", "replace").strip(), None)
+            continue
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, _, value = line.partition("=")
+        parsed[name.strip()] = value.strip().strip("'\"")
     return parsed
 
 
@@ -667,6 +679,13 @@ async def sync(bot: Any, adapter: Any, view: dict, make_button: Callable, make_m
     return codes
 
 
+def _note_not_on(session: Optional[dict]) -> None:
+    """The last read says this box's session has no ballot to rate in: no pool, not a participant, another pool's
+    ballot submitted, or the ballot off at the control plane. The session is kept as it is (the ballot can come back)
+    and holds no elicitation card until a read says ``open``."""
+    _not_on["nonce"] = session.get("nonce") if isinstance(session, dict) else None
+
+
 async def _sync_locked(bot: Any, adapter: Any, view: dict, make_button: Callable, make_markup: Callable,
                        home: Optional[str], now: float, count: Callable, tick: bool = True, kick: bool = False) -> None:
     with _LEDGER_LOCK:
@@ -684,7 +703,10 @@ async def _sync_locked(bot: Any, adapter: Any, view: dict, make_button: Callable
     if state in ("closed", "no_pool", "not_participant") or (state == "submitted" and not same_pool):
         if session is not None and state == "closed" and end_session(ledger, "closed", home, now):
             count("ended_closed")
+        else:
+            _note_not_on(session)
         return
+    _not_on["nonce"] = None
     if state == "submitted":
         if end_session(ledger, "submitted", home, now):
             count("ended_submitted")
@@ -1010,6 +1032,8 @@ async def pass_once(bot: Any, adapter: Any, make_button: Callable, make_markup: 
         if not reply.ok:
             if session is not None and REFUSAL_STATUS.get(reply.code) == "withdrawn":
                 end_session(ledger, "withdrawn", home, stamp)
+            elif reply.code in BALLOT_OFF_CODES:
+                _note_not_on(session)
             _log("read_failed", code=reply.code)
             return reply.code
         view = L.valid_view(reply.data)
@@ -1131,6 +1155,8 @@ async def _send_now(bot: Any, adapter: Any, make_button: Callable, make_markup: 
     if not reply.ok:
         if session is not None and REFUSAL_STATUS.get(reply.code) == "withdrawn":
             end_session(ledger, "withdrawn", home, stamp)
+        elif reply.code in BALLOT_OFF_CODES:
+            _note_not_on(session)
         _log("read_failed", code=reply.code)
         return "read_failed"
     view = L.valid_view(reply.data)
@@ -1602,12 +1628,17 @@ def release_cards(elicitation_id: str, reason: str, home: Optional[str] = None, 
 
 def ballot_holds_elicit(home: Optional[str] = None, now: Optional[float] = None) -> bool:
     """The ballot mode is busy here: a ballot page open, or a ballot session active inside its window. The
-    elicitation cards send nothing meanwhile, so the two never interleave in the resident's chat."""
+    elicitation cards send nothing meanwhile, so the two never interleave in the resident's chat. A ballot that is
+    switched off, or that the last read said is not on for the resident (`_note_not_on`), is not busy."""
     stamp = time.time() if now is None else now
     try:
+        if not ballot_on(home):
+            return False
         ledger, why = load_ledger(home)
         session = ledger.get("session") if why is None else None
         if not isinstance(session, dict):
+            return False
+        if session.get("nonce") is not None and session.get("nonce") == _not_on["nonce"]:
             return False
         if page_is_open(session, stamp):
             return True

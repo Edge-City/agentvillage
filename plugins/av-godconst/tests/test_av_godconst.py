@@ -1163,3 +1163,15 @@ def test_a_press_leaves_the_cards_first_elicitation_hold_alone(plugin, home, mon
 async def _two_checks(P, bot, server, now):
     return await asyncio.gather(P.send_now_once(bot, None, make_button, make_markup, now=now, reader=server),
                                 P.send_now_once(bot, None, make_button, make_markup, now=now, reader=server))
+
+
+def test_a_dotenv_line_that_is_not_utf8_leaves_the_others_read(plugin, monkeypatch):
+    monkeypatch.delenv(plugin.ON_SWITCH, raising=False)
+    path, switch = os.path.join(os.environ["HERMES_HOME"], ".env"), plugin.ON_SWITCH.encode()
+    with open(path, "wb") as handle:
+        handle.write(b"MY_NOTE=caf\xe9\n" + switch + b"=on\n")
+    assert plugin.ballot_on() is True
+    # The last assignment decides: one that cannot be read is not on.
+    with open(path, "wb") as handle:
+        handle.write(switch + b"=on\n" + switch + b"=\xe9\n")
+    assert plugin.ballot_on() is False

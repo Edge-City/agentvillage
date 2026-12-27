@@ -483,6 +483,49 @@ def test_a_collab_card_whose_send_timed_out_still_takes_its_tap(plugin, home, on
     assert [r["value"] for r in records(home) if r["event_type"] == "opportunity.collab_interest"] == ["yes"]
 
 
+def test_a_collab_card_bound_by_its_first_tap_can_be_changed_for_24_hours(plugin, home, on):
+    """The send failed, so card 2 has no send time of its own: its window runs from the tap that bound it."""
+    bot, nonce = tapped(plugin, home, on)
+    bot.fail = 1
+    answers = []
+    for at, data, message_id in [
+        (T0 + 60, plugin.fit_callback(3, nonce), 101),
+        (T0 + 120, plugin.collab_callback("y", nonce), 777),
+        (T0 + 180, plugin.collab_callback("n", nonce), 777),
+        (T0 + 120 + 24 * 3600 - 1, plugin.collab_callback("u", nonce), 777),
+        (T0 + 120 + 24 * 3600 + 1, plugin.collab_callback("y", nonce), 777),
+    ]:
+        query = Query(data, bot, message_id=message_id)
+        run(handler(plugin, now=at)(types.SimpleNamespace(callback_query=query)))
+        answers += query.answers
+    assert answers == ["Recorded: OK fit", "Recorded: Yes", "Recorded: No", "Recorded: Not sure yet", "This question has closed."]
+    assert plugin.epoch_from_iso(ledger(home)["cards"][OPP]["closes_at_collab"]) == pytest.approx(T0 + 120 + 24 * 3600)
+
+
+def test_a_pending_card_bound_by_its_first_tap_closes_after_24_hours(plugin, home, on):
+    """Card 1 with no message id and no send time on file: its window runs from the tap too, and a closing time
+    already on file stays as it is."""
+    bot, nonce = tapped(plugin, home, on)
+
+    def forget(closes_at):
+        def change(book):
+            book["cards"][OPP].update(message_id=None, sent_at=None, closes_at=closes_at, fit=None)
+        plugin.ledger_update(None, change)
+
+    def tap_at(at, value):
+        query = Query(plugin.fit_callback(value, nonce), bot)
+        run(handler(plugin, now=at)(types.SimpleNamespace(callback_query=query)))
+        return query.answers
+
+    forget(None)
+    assert tap_at(T0 + 60, 4) == ["Recorded: Good fit"]
+    assert plugin.epoch_from_iso(ledger(home)["cards"][OPP]["closes_at"]) == pytest.approx(T0 + 60 + 24 * 3600)
+    assert tap_at(T0 + 60 + 24 * 3600 + 1, 2) == ["This question has closed."]
+    forget(plugin.now_iso(T0 + 3600))
+    assert tap_at(T0 + 60, 5) != ["This question has closed."]
+    assert plugin.epoch_from_iso(ledger(home)["cards"][OPP]["closes_at"]) == pytest.approx(T0 + 3600)
+
+
 def test_an_older_releases_answered_planned_card_settles_at_once(plugin):
     card = {"fit": {"value": 4}, "planned": {"value": "no"}, "injected": False, "closes_at": plugin.now_iso(T0 + 24 * 3600)}
     assert plugin.ready_to_inject(card, T0 + 60)
@@ -919,6 +962,19 @@ def test_a_team_tenant_never_gets_a_card(plugin, home, on, monkeypatch):
     monkeypatch.delenv("AV_TEAM_TENANT")
     (home / ".env").write_text("AV_TEAM_TENANT=0\nexport AV_TEAM_TENANT = 1 \n")
     assert plugin.team_tenant() is True
+
+
+def test_a_dotenv_line_that_is_not_utf8_leaves_the_others_read(plugin, home, monkeypatch):
+    monkeypatch.delenv("AV_TEAM_TENANT", raising=False)
+    monkeypatch.delenv(plugin.ON_SWITCH, raising=False)
+    switch = plugin.ON_SWITCH.encode()
+    (home / ".env").write_bytes(b"MY_NOTE=caf\xe9\nAV_TEAM_TENANT=1\n" + switch + b"=on\n")
+    assert plugin.cards_on() is True
+    assert plugin.team_tenant() is True
+    # The last assignment decides: one that cannot be read is neither on nor 1.
+    (home / ".env").write_bytes(b"AV_TEAM_TENANT=1\nAV_TEAM_TENANT=\xe9\n" + switch + b"=on\n" + switch + b"=\xe9\n")
+    assert plugin.cards_on() is False
+    assert plugin.team_tenant() is False
 
 
 class RetryAfter(RuntimeError):

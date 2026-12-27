@@ -273,6 +273,22 @@ def test_default_zone_is_asia_kolkata_not_utc(plugin, monkeypatch):
     ("UTC", "2026-10-14T18:45:00Z", "Now: Wed 2026-10-14 18:45 UTC (6:45 PM)"),
     ("America/Halifax", "2026-12-01T08:05:00Z", "Now: Tue 2026-12-01 04:05 AST (4:05 AM)"),
     ("Asia/Tokyo", "2026-10-14T18:45:00Z", "Now: Thu 2026-10-15 03:45 GMT+9 (3:45 AM)"),
+    # A North American abbreviation is printed only at its North American offset, as `Intl` en-US does.
+    ("Asia/Shanghai", "2026-10-15T00:00:00Z", "Now: Thu 2026-10-15 08:00 GMT+8 (8:00 AM)"),
+    ("Asia/Taipei", "2026-10-15T00:00:00Z", "Now: Thu 2026-10-15 08:00 GMT+8 (8:00 AM)"),
+    ("Asia/Macau", "2026-10-15T00:00:00Z", "Now: Thu 2026-10-15 08:00 GMT+8 (8:00 AM)"),
+    ("Asia/Manila", "2026-10-15T00:00:00Z", "Now: Thu 2026-10-15 08:00 GMT+8 (8:00 AM)"),
+    ("America/Havana", "2026-10-14T18:45:00Z", "Now: Wed 2026-10-14 14:45 GMT-4 (2:45 PM)"),
+    ("America/Chicago", "2026-10-14T18:45:00Z", "Now: Wed 2026-10-14 13:45 CDT (1:45 PM)"),
+    ("America/Chicago", "2026-12-01T09:00:00Z", "Now: Tue 2026-12-01 03:00 CST (3:00 AM)"),
+    ("America/Mexico_City", "2026-10-14T18:45:00Z", "Now: Wed 2026-10-14 12:45 CST (12:45 PM)"),
+    ("America/Phoenix", "2026-10-14T18:45:00Z", "Now: Wed 2026-10-14 11:45 MST (11:45 AM)"),
+    ("America/Denver", "2026-10-14T18:45:00Z", "Now: Wed 2026-10-14 12:45 MDT (12:45 PM)"),
+    ("America/Anchorage", "2026-10-14T18:45:00Z", "Now: Wed 2026-10-14 10:45 AKDT (10:45 AM)"),
+    ("America/Anchorage", "2026-12-01T09:00:00Z", "Now: Tue 2026-12-01 00:00 AKST (12:00 AM)"),
+    ("Pacific/Honolulu", "2026-10-14T18:45:00Z", "Now: Wed 2026-10-14 08:45 HST (8:45 AM)"),
+    ("America/Halifax", "2026-10-14T18:45:00Z", "Now: Wed 2026-10-14 15:45 ADT (3:45 PM)"),
+    ("America/New_York", "2026-12-01T09:00:00Z", "Now: Tue 2026-12-01 04:00 EST (4:00 AM)"),
 ])
 def test_another_zone_prints_its_own_label(plugin, monkeypatch, zone, instant, expected):
     monkeypatch.setenv("HERMES_TIMEZONE", zone)
