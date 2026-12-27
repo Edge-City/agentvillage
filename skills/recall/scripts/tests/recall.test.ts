@@ -889,6 +889,24 @@ describe("knowledge kind (CX1)", () => {
     }
   });
 
+  test("a file that cannot be read is skipped: the search goes on, says partial, and keeps what the index had", () => {
+    const paths = withKnowledge();
+    const note = join(paths.home, "knowledge", "agentvillage", "note-1758300000000.md");
+    writeFileSync(note, "The marimba lives upstairs.\n");
+    expect(query(paths, { query: "marimba", env: DM }).hit_count).toBe(1);
+    writeFileSync(note, "The marimba and the celesta live upstairs.\n");
+    chmodSync(note, 0o000);
+    try {
+      const other = query(paths, { query: "aquaponics", env: DM });
+      expect(other).toMatchObject({ status: "ok", hit_count: 1, partial: true });
+      expect(query(paths, { query: "marimba", env: DM }).hit_count).toBe(1);
+      expect(rebuild(paths)).toMatchObject({ partial: true, files: { skipped: 1, removed: 0 } });
+    } finally {
+      chmodSync(note, 0o600);
+    }
+    expect(query(paths, { query: "celesta", env: DM })).toMatchObject({ hit_count: 1, partial: false });
+  });
+
   test("no saved_at: the file's mtime; a removed provider (wipe) is purged on the next pass", () => {
     const paths = withKnowledge();
     const plain = join(paths.home, "knowledge", "agentvillage", "note-plain.md");
