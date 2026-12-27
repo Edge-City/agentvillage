@@ -104,11 +104,13 @@ claude plugin install agentvillage@agentvillage-skills --config indexApiKey=<YOU
 
 ### OpenClaw
 
+In the block below, `EDGEOS_API_KEY` is the one the EdgeOS scripts read (events, RSVPs, venues, and with the control plane the directory and own profile). `EDGEOS_BEARER_TOKEN` is optional: no skill script reads it.
+
 ```bash
 openclaw plugins install agentvillage --marketplace Edge-City/agentvillage-skills
 openclaw config set mcp.servers.index '{"url":"https://protocol.index.network/mcp","transport":"streamable-http","headers":{"x-api-key":"<YOUR_API_KEY>"}}'
-openclaw config set env.vars.EDGEOS_BEARER_TOKEN '<YOUR_TOKEN>'  # Optional: human session JWT; no skill script reads it
-openclaw config set env.vars.EDGEOS_API_KEY '<YOUR_KEY>'         # Long-lived automation key for the EdgeOS scripts
+openclaw config set env.vars.EDGEOS_BEARER_TOKEN '<YOUR_TOKEN>'  # Human session JWT for EdgeOS directory and own profile
+openclaw config set env.vars.EDGEOS_API_KEY '<YOUR_KEY>'         # Long-lived automation key for events, RSVPs, venues
 openclaw gateway restart
 ```
 
@@ -128,10 +130,12 @@ hermes skills install Edge-City/agentvillage/skills/token-usage-audit --force
 
 Add to `~/.hermes/.env`:
 
+In the block below, `EDGEOS_API_KEY` is the one the EdgeOS scripts read (events, RSVPs, venues, and with the control plane the directory and own profile). `EDGEOS_BEARER_TOKEN` is optional: no skill script reads it.
+
 ```bash
 INDEX_API_KEY=<YOUR_API_KEY>
-EDGEOS_BEARER_TOKEN=<YOUR_TOKEN>   # Optional: human session JWT; no skill script reads it
-EDGEOS_API_KEY=<YOUR_KEY>          # Long-lived automation key for the EdgeOS scripts
+EDGEOS_BEARER_TOKEN=<YOUR_TOKEN>   # Human session JWT for EdgeOS directory and own profile
+EDGEOS_API_KEY=<YOUR_KEY>          # Long-lived automation key for events, RSVPs, venues
 TELEGRAM_BOT_TOKEN=<YOUR_BOT_TOKEN>        # optional, required for Agent Plaza selfie photo delivery
 TELEGRAM_HOME_CHANNEL=<numeric_chat_id>   # optional, for cron delivery
 ```
