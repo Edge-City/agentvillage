@@ -321,3 +321,21 @@ test("a job whose fire was killed is paused by the sweep: its record names a pro
   }
   expect(runs()).toEqual([]);
 });
+
+test("a fire's record whose process number another process has now is no live fire: a repeat of the slot runs, and the sweep pauses the job", () => {
+  const id = byName(EVENING).id;
+  const slot = pastSlot();
+  // This test's own process is alive and did not start then: the number was taken again after a restart.
+  const record = () => writeFileSync(fireSlotsPath(home), JSON.stringify({ version: 1, jobs: { [id]: { slot, at: new Date(Date.now() - 30_000).toISOString(), by: `${hostname()}:${process.pid}:1` } } }));
+  mkdirSync(join(home, "av-events"), { recursive: true });
+  record();
+  setRunning(id);
+  expect(sweep()).toEqual(swept(1));
+  expect(storedJobEnabled(byName(EVENING))).toBe(false);
+  expect(quiesceCommand(home, null, 1, "/nonexistent", undefined, undefined, () => []).out).toMatchObject({ busy: false });
+  record();
+  expect(fire(defaultFireContext(home), "evening", slot).out).toMatchObject({ ok: true, outcome: "succeeded", paused: true });
+  expect(runs()).toEqual([id]);
+  // The record that fire left names this process and its own start: it is told from a later one by that.
+  expect(JSON.parse(readFileSync(fireSlotsPath(home), "utf8")).jobs[id].by).toMatch(new RegExp(`^${hostname().replace(/[.]/g, "\\.")}:${process.pid}:[A-Za-z0-9-]{2,64}$`));
+});

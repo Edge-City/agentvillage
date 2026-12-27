@@ -503,10 +503,11 @@ export function parseSlot(text: string): number | null {
 /**
  * `$HERMES_HOME/av-events/sleep-fire-slots.json`, `{"version":1,"jobs":{"<id>":{slot, at, by}}}`: per job, the
  * newest `fire` that went on to run it: its slot (left out when it was given none), when and by which process
- * (`host:pid`). Written under the jobs lock just before the lock is released for the run, so a second fire of that
- * slot sees it while the first is still alive, however long its run takes (Hermes's claim lease is 300 s, the run's
- * cap 360 s, and `last_run_at` is written only when the run ends), and the pause sweep leaves the job to its fire
- * (pauseRunningJobs). Once the run ends, `last_run_at` speaks for the slot.
+ * (`host:pid:start`; the start tells it from a later process with the same pid, after a restart say). Written under
+ * the jobs lock just before the lock is released for the run, so a second fire of that slot sees it while the first
+ * is still alive, however long its run takes (Hermes's claim lease is 300 s, the run's cap 360 s, and `last_run_at`
+ * is written only when the run ends), and the pause sweep leaves the job to its fire (pauseRunningJobs). Once the run
+ * ends, `last_run_at` speaks for the slot.
  */
 export function fireSlotsPath(home: string): string {
   return join(home, "av-events", "sleep-fire-slots.json");
@@ -547,10 +548,41 @@ function slotTaken(home: string, job: StoredJob, slotMs: number, nowMs: number):
   return null;
 }
 
-/** Whether a recorded fire is still running: its process alive, within FIRE_WORST_CASE_MS and a minute. */
+/** Whether a recorded fire is still running: its process alive (and still that one), within FIRE_WORST_CASE_MS and a minute. */
 function fireLive(taken: FireSlot | undefined, nowMs: number): boolean {
   const age = nowMs - Date.parse(String(taken?.at ?? ""));
-  return Number.isFinite(age) && age >= 0 && age < FIRE_WORST_CASE_MS + 60_000 && ownerLive(taken?.by);
+  return Number.isFinite(age) && age >= 0 && age < FIRE_WORST_CASE_MS + 60_000 && ownerLive(taken?.by) && sameProcess(taken?.by);
+}
+
+/**
+ * When the process `pid` started, as one word, or null when that cannot be told: the kernel's own count
+ * (`/proc/<pid>/stat`, field 22) where there is a /proc (the box), else `ps`'s start time of that one pid.
+ */
+function processStart(pid: number): string | null {
+  try {
+    if (existsSync("/proc/self/stat")) {
+      const stat = readFileSync(`/proc/${pid}/stat`, "latin1");
+      return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] || null;
+    }
+    const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 5_000, env: { ...process.env, LC_ALL: "C" } });
+    return ps.status === 0 ? ps.stdout.trim().replace(/[^A-Za-z0-9]+/g, "-") || null : null;
+  } catch {
+    return null;
+  }
+}
+
+/** This process as a fire's record names it: `host:pid:start` (`host:pid` where the start cannot be told). */
+function thisFire(): string {
+  const start = processStart(process.pid);
+  return `${hostname()}:${process.pid}${start ? `:${start}` : ""}`;
+}
+
+/** Whether the pid a fire's record names is still the process that wrote it: false only when that pid started at another time. */
+function sameProcess(by: unknown): boolean {
+  const [host, pid, start] = String(by ?? "").split(":");
+  if (!start || host !== hostname() || !/^\d+$/.test(pid ?? "")) return true;
+  const now = processStart(Number(pid));
+  return now === null || now === start;
 }
 
 /**
@@ -720,7 +752,7 @@ function fireJob(ctx: FireContext, name: string, slotMs: number | null): Result 
     if (!settled && holdsLock(lock) && (slotMs !== null || !fireLive(readFireSlots(ctx.home)[id], clock()))) {
       const slot = slotMs === null ? {} : { slot: new Date(slotMs).toISOString() };
       try {
-        writeFireSlot(ctx.home, id, { ...slot, at: new Date(clock()).toISOString(), by: `${hostname()}:${process.pid}` });
+        writeFireSlot(ctx.home, id, { ...slot, at: new Date(clock()).toISOString(), by: thisFire() });
       } catch {
         // best effort: once the run ends, its last_run_at keeps the slot
       }
