@@ -696,11 +696,30 @@ class BridgeTest(unittest.TestCase):
   self.transport.side_effect=RuntimeError(self.config['token']);self.assertNotIn(self.config['token'],json.dumps(self.call()))
  def test_star_preview_turn_id_is_stable_and_changes_on_new_reply(self):
   args={'operation':'gold-stars.prepare','attendeeId':'550e8400-e29b-41d4-a716-446655440000','note':'Thank you','visibility':'anonymous'}
+  gate=patch.object(bridge,'gate_verified',return_value=None);gate.start();self.addCleanup(gate.stop)
   self.call(args);first=self.transport.call_args.args[1]
   self.assertEqual(first['visibility'],'anonymous');self.assertEqual(first['note'],'Thank you')
   self.call(args);self.assertEqual(first['turnId'],self.transport.call_args.args[1]['turnId'])
   self.sc._VAR_MAP['HERMES_SESSION_MESSAGE_ID'].set('10')
   self.call(args);self.assertNotEqual(first['turnId'],self.transport.call_args.args[1]['turnId'])
+ def test_star_prepare_takes_the_sibling_writes_gate_and_status_and_cancel_do_not(self):
+  draft='550e8400-e29b-41d4-a716-446655440000'
+  prepare={'operation':'gold-stars.prepare','attendeeId':draft,'note':'Thank you','visibility':'named'}
+  others=[{'operation':'gold-stars.quota'},{'operation':'gold-stars.status','draftId':draft},{'operation':'gold-stars.cancel','draftId':draft}]
+  for switch,codes in (('off',()),('unset',()),('on',('hook-missing:village',))):
+   backstop=types.SimpleNamespace(switch=lambda s=switch:s,current_codes=lambda c=codes:c)
+   with patch.object(mini.importlib,'import_module',return_value=backstop):
+    with self.subTest(switch=switch,codes=codes):
+     self.transport.reset_mock()
+     self.assertEqual(self.call(prepare),{'error':'approval_unavailable','instruction':"Preparing a Gold Star needs this agent's verified approval gate, which is unavailable now. Do not claim a star was prepared."})
+     self.transport.assert_not_called()
+     for args in others:self.assertIn('data',self.call(args))
+     self.assertEqual([c.args[1]['operation'] for c in self.transport.call_args_list],[a['operation'] for a in others])
+  # Verified: the preview is asked for, with no card and no grant.
+  self.transport.reset_mock()
+  with patch.object(mini.importlib,'import_module',return_value=types.SimpleNamespace(switch=lambda:'on',current_codes=lambda:())),patch.object(bridge,'authorize_send',side_effect=AssertionError('no grant to prepare')):
+   self.assertIn('data',self.call(prepare))
+  self.transport.assert_called_once()
  def test_send_fetches_backend_preview_and_refuses_without_authority(self):
   draft='550e8400-e29b-41d4-a716-446655440000'
   preview={'appId':'gold-stars','draftId':draft,'attendeeId':draft,'recipientName':'Someone','note':'Exact note','visibility':'named'}

@@ -337,6 +337,18 @@ describe("the output", () => {
     expect(lines(r.out).length).toBe(4);
   });
 
+  test("a profile link holding a character that does not show is left out, and the name stays", async () => {
+    for (const hidden of ["\u202e", "\u200b", "\u{E0061}", "\ufe0f", "\u115f"]) {
+      const row = { ...indexRow(OPP_A, "rejected", NAME_A, PEER_A), peer: { name: NAME_A, url: `https://index.network/u/ab${hidden}c` } };
+      const r = await run([], connected(), stub(ok(CP_ROWS.slice(0, 1)), () => listOpportunitiesText([row])).impl);
+      expect(r.out).toContain(`- ${NAME_A} — `);
+      expect(r.out).not.toContain(hidden);
+      expect(r.out).not.toContain("https://");
+    }
+    const plain = await run([], connected(), stub(ok(CP_ROWS.slice(0, 1))).impl);
+    expect(plain.out).toContain(`- [${NAME_A}](https://index.network/u/${PEER_A}) — `);
+  });
+
   test("no id is ever printed: no opportunity id, no tenant id, no UUID outside a profile link", async () => {
     const odd = [
       indexRow(OPP_A, "rejected", NAME_A, PEER_A),

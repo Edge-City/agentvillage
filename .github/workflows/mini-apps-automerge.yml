@@ -8,8 +8,9 @@
 # mini-apps-review.yml succeeded and its JSON artifact says PASS in a manifest lane (never NEEDS_HUMAN, FAIL,
 # core, gate_changed or first_party_package); test.yml's newest run succeeded with both of its checks; every
 # changed file sits in mini-apps/<id>/ or skills/<id>/ and none under .github/, the India references or the
-# bot's gate files; and the label's last "labeled" event is by a write, maintain or admin user, later than
-# the last push. Squash, through the REST merge call pinned to that commit: never --admin, never force.
+# bot's gate files; the label's last "labeled" event is by a write, maintain or admin user (its time binds
+# nothing); and an approving review by such a user, not the author, names that commit, later than its last push,
+# while no such user asks for changes. Squash, through the REST merge call pinned to that commit: never --admin, never force.
 # The full condition list, and why each holds, is the header of scripts/mini-apps-automerge.ts; its tests
 # are scripts/tests/mini-apps-automerge.test.ts.
 #
@@ -17,7 +18,8 @@
 # schedule, and a dispatch from main only); the one checkout is this workflow's own main commit, with no
 # credentials kept; bun runs main's script by explicit path with no bunfig, .env, install or tsconfig. The
 # script reads the pull request through the API only, and ignores the triggering event's payload: each run
-# sweeps every open pull request with the label.
+# lists every open pull request with the label, judges at most 30 of them (MAX_CANDIDATES; with more, from a place
+# drawn anew each run) and merges one at most.
 #
 # Triggers: the end of a bot or test run (only runs started by pull requests), every 30 minutes (a label
 # added after the checks finished), and "Run workflow" on main for an immediate sweep.

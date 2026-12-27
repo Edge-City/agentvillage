@@ -423,6 +423,13 @@ class CardAtPrepareTest(unittest.TestCase):
 
     # ---- product words (lead L19923: no delivery claim) --------------------------------------------
 
+    def test_the_tools_description_says_when_the_card_goes_out(self):
+        # The card is raised at prepare and its approval places the order: no later chat reply is asked for.
+        text = bridge.SCHEMA['description']
+        self.assertNotIn('later owner reply', text)
+        self.assertIn('preparing it raises the approval card, and only the owner approving that card places the order', text)
+        self.assertIn('forkicks.order.confirm', bridge.SCHEMA['parameters']['properties']['operation']['enum'])
+
     def test_the_words_never_claim_the_card_arrived(self):
         text = mini.ORDER_PLACED_ON_APPROVAL
         self.assertIn('"' + SAID + '"', text)

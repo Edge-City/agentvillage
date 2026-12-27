@@ -128,8 +128,9 @@ export interface RebuildOptions {
   /** Epoch ms after which no further source is processed. */
   deadline?: number;
   /**
-   * Scrub removed text from the file: `secure_delete`, FTS `optimize`, and a
-   * `VACUUM` when a non-secure pass left deletions behind. Background rebuilds
+   * Scrub removed text from the file: `secure_delete`, FTS `optimize`, a
+   * `VACUUM` when a non-secure pass left deletions behind, and an emptied
+   * write-ahead log. Background rebuilds
    * only; the query path skips it to stay fast and records that a scrub is owed.
    */
   secure?: boolean;
@@ -487,11 +488,25 @@ function insertChunks(db: Database, sourceId: string, chunks: PendingChunk[]): v
   }
 }
 
-/** Counts chunk rows deleted in this pass (re-chunking or purging). */
 interface Pass {
   stats: RebuildStats;
   deadline: number | null;
+  /** The pass scrubs what it deletes (RebuildOptions.secure). */
+  secure: boolean;
+  /** Chunk rows deleted in this pass (re-chunking or purging). */
   deleted: number;
+}
+
+/** One more scrub owed: the count goes up with each, so a rebuild clears only the debt it read before its own scrub. */
+function oweScrub(db: Database): void {
+  db.run("INSERT INTO meta(key, value) VALUES('scrub_owed', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1");
+}
+
+/** deleteSource inside the caller's transaction, counted; a pass that does not scrub records there that a scrub is owed. */
+function removeSource(db: Database, pass: Pass, sourceId: string): void {
+  const deleted = deleteSource(db, sourceId);
+  pass.deleted += deleted;
+  if (deleted > 0 && !pass.secure) oweScrub(db);
 }
 
 function pastDeadline(pass: Pass): boolean {
@@ -558,7 +573,7 @@ export function listKnowledgeSources(home: string): FileSource[] {
 
 /**
  * The local date of a knowledge file's front matter `saved_at` (§4: the
- * values are JSON strings), or null when the file has no front matter, no
+ * values are JSON strings), a date alone as written, or null when the file has no front matter, no
  * `saved_at`, or one that is not a timestamp.
  */
 export function frontMatterSavedAt(text: string): string | null {
@@ -575,6 +590,10 @@ export function frontMatterSavedAt(text: string): string | null {
       // not a JSON string: taken as written
     }
     if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}(?:T|$)/.test(value)) return null;
+    if (SINCE_RE.test(value)) {
+      const day = validSince(value); // a date alone names its day: never moved to the local zone
+      return day === "invalid" ? null : day;
+    }
     const ms = Date.parse(value);
     return Number.isNaN(ms) ? null : localDate(ms);
   }
@@ -643,7 +662,7 @@ function syncFiles(db: Database, home: string, pass: Pass): void {
   for (const { source_id } of known) {
     if (present.has(source_id)) continue;
     db.transaction(() => {
-      pass.deleted += deleteSource(db, source_id);
+      removeSource(db, pass, source_id);
     }).immediate();
     stats.files.removed++;
   }
@@ -679,7 +698,7 @@ function syncFiles(db: Database, home: string, pass: Pass): void {
         db.run("UPDATE sources SET mtime_ms = ?, size = ? WHERE source_id = ?", [mtimeMs, st.size, source.sourceId]);
         return false;
       }
-      pass.deleted += deleteSource(db, source.sourceId);
+      removeSource(db, pass, source.sourceId);
       const text = bytes.toString("utf8");
       const savedAt = source.kind === "knowledge" ? frontMatterSavedAt(text) : null;
       const pending = chunkText(text).map((chunk) => {
@@ -850,20 +869,25 @@ function syncSessions(db: Database, stateDbPath: string, epoch: number, pass: Pa
           });
         }
       }
-      db.transaction(() => {
+      const written = db.transaction(() => {
+        // Another pass wrote this session since it was read above: what that one wrote stays, and the next pass goes on from it.
+        const now = db.query("SELECT fingerprint FROM sources WHERE source_id = ?").get(sourceId) as { fingerprint: string } | null;
+        if (now?.fingerprint !== storedRow?.fingerprint) return false;
         if (append) {
           insertChunks(db, sourceId, pending);
           db.run("UPDATE sources SET fingerprint = ? WHERE source_id = ?", [printOf(current), sourceId]);
         } else {
-          pass.deleted += deleteSource(db, sourceId);
+          removeSource(db, pass, sourceId);
           insertChunks(db, sourceId, pending);
           db.run(
             "INSERT INTO sources(source_id, kind, mtime_ms, size, fingerprint) VALUES (?, 'session', NULL, NULL, ?)",
             [sourceId, printOf(current)],
           );
         }
+        return true;
       }).immediate();
-      if (append) stats.sessions.appended++;
+      if (!written) stats.sessions.unchanged++;
+      else if (append) stats.sessions.appended++;
       else stats.sessions.indexed++;
     }
     stats.sessions.status = "ok";
@@ -887,7 +911,7 @@ function purgeSessions(db: Database, present: Set<string>, pass: Pass): void {
   for (const { source_id } of known) {
     if (present.has(source_id)) continue;
     db.transaction(() => {
-      pass.deleted += deleteSource(db, source_id);
+      removeSource(db, pass, source_id);
     }).immediate();
     pass.stats.sessions.removed++;
   }
@@ -903,28 +927,25 @@ export function rebuild(paths: Paths, opts: RebuildOptions = {}): RebuildStats {
     partial: false,
   };
   const secure = opts.secure ?? true;
-  const pass: Pass = { stats, deadline: opts.deadline ?? null, deleted: 0 };
+  const pass: Pass = { stats, deadline: opts.deadline ?? null, secure, deleted: 0 };
   const db = openIndex(paths, { secure });
   try {
     syncFiles(db, paths.home, pass);
     syncSessions(db, paths.stateDb, readEpoch(paths), pass);
-    const owed = (db.query("SELECT value FROM meta WHERE key = 'scrub_owed'").get() as { value: string } | null)
-      ?.value === "1";
-    if (secure) {
-      if (pass.deleted > 0 || owed) {
-        // Merge FTS segments so removed text leaves the index b-trees; with
-        // secure_delete on, the pages freed here are zeroed.
-        db.run("INSERT INTO chunks_fts(chunks_fts) VALUES('optimize')");
-      }
-      if (owed) {
-        // Pages freed earlier by a non-secure pass still hold text: rewrite,
-        // and clear the debt only once the rewrite has reached the main file.
-        db.run("VACUUM");
-        db.run("PRAGMA wal_checkpoint(TRUNCATE)");
-        db.run("DELETE FROM meta WHERE key = 'scrub_owed'");
-      }
-    } else if (pass.deleted > 0 && !owed) {
-      db.run("INSERT OR REPLACE INTO meta(key, value) VALUES('scrub_owed', '1')");
+    const owed = (db.query("SELECT value FROM meta WHERE key = 'scrub_owed'").get() as { value: string } | null)?.value;
+    if (secure && (pass.deleted > 0 || owed !== undefined)) {
+      // Merge FTS segments so removed text leaves the index b-trees; with
+      // secure_delete on, the pages freed here are zeroed.
+      db.run("INSERT INTO chunks_fts(chunks_fts) VALUES('optimize')");
+      // Pages freed earlier by a non-secure pass still hold text: rewrite.
+      if (owed !== undefined) db.run("VACUUM");
+      // The write-ahead log still holds the pages as they were: empty it. While
+      // another connection reads, it may not be: the scrub is then owed. The
+      // debt read above is cleared only once the log is empty, and not when
+      // another pass has added to it since.
+      const { busy } = db.query("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number };
+      if (busy !== 0) oweScrub(db);
+      else if (owed !== undefined) db.run("DELETE FROM meta WHERE key = 'scrub_owed' AND value = ?", [owed]);
     }
     stats.chunks = (db.query("SELECT COUNT(*) AS n FROM chunks").get() as { n: number }).n;
   } finally {

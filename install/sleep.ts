@@ -22,7 +22,7 @@
  * goes to stderr. Exit codes: 0 done; 1 a step failed; 2 refused before
  * anything changed (for `fire`, also `run-paused`); 4 `busy` (another job
  * command holds the jobs lock; for quiesce, also work running; for hold and, under
- * sleep mode, fire, also Hermes going down: `draining`). `fire`'s codes
+ * sleep mode, fire, also a gateway state that cannot be read: `state-unreadable`). `fire`'s codes
  * per run outcome: RUN_EXIT and docs/sleep-mode.md; quiesce's: quiesceCommand.
  * `wake` always exits 0: it may not hold up a wake.
  *

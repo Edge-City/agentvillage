@@ -1,7 +1,8 @@
 """av-godconst pure logic: pages, texts, callback data, the read's shape. Standard library only, no I/O.
 
 Nothing here keeps a statement's text or a rating value: texts and values pass through these functions on their way
-to Telegram and are never returned into the ledger. The ledger holds positions, message ids and keyed marks.
+to Telegram and are never returned into the ledger. The ledger holds ids, positions, message ids and
+which positions are rated: no rating value and no mark or hash of one.
 """
 
 from __future__ import annotations

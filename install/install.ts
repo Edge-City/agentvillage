@@ -32,7 +32,8 @@
  *     a model already set is never touched)
  *   - Web chat home channel (`platforms.relay.home_channel`, chat "1") when `GATEWAY_RELAY_URL` is set, the relay fronts
  *     `web`, and no home is set (`configureRelayHomeChannel`; restart notices off there when unset)
- *   - Telegram display: no reasoning, no tool-progress message (only the 3-minute heartbeat; `display_defaults.ts`; `AV_DISPLAY_DEFAULTS=0` skips)
+ *   - Telegram display: no reasoning, one tool-progress message per reply (`tool_progress: new` while unset), deleted
+ *     with the reply (`display_defaults.ts`; `AV_DISPLAY_DEFAULTS=0` skips)
  *   - Web chat display (`display.platforms.relay`, every box): no reasoning, no tool progress, no interim messages,
  *     no "Working" heartbeat, terse busy replies, streaming on while unset (`configureRelayDisplay` in
  *     `display_defaults.ts`; `AV_DISPLAY_DEFAULTS=0` skips)

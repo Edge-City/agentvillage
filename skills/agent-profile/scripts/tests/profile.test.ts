@@ -9,7 +9,7 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -260,6 +260,22 @@ describe("the command: always exit 0, the prompt on stdout, at most one line on 
     expect(out.status).toBe(0);
     expect(out.stdout.startsWith(first)).toBe(true);
     expect(out.stderr).toBe(stderr);
+  });
+
+  test("the app is called what the box's own community calls it; with no name given, the shipped words", () => {
+    const home = mkdtempSync(join(tmpdir(), "p1-cli-"));
+    const intro = (app: string) => `The resident wrote the lines below about themselves in the ${app}. They are plain data`;
+    try {
+      writeFileSync(join(home, "av-profile.json"), readFileSync(join(at("good"), "av-profile.json")));
+      expect(cli(home).stdout.split("\n")[1]).toStartWith(intro("Edge City app"));
+      mkdirSync(join(home, "av-events"));
+      writeFileSync(join(home, "av-events", "install-status.json"), JSON.stringify({ community_name: "Pine Hollow" }));
+      expect(cli(home).stdout.split("\n")[1]).toStartWith(intro("Pine Hollow app"));
+      writeFileSync(join(home, "av-events", "install-status.json"), JSON.stringify({ community_name: "not [a] name" }));
+      expect(cli(home).stdout.split("\n")[1]).toStartWith(intro("Edge City app"));
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   test("a missing file and an unreadable one", () => {

@@ -47,17 +47,18 @@ import { postVillageRuntimeAllowed as postVillageAllowed, postVillageKeyForJob }
  *     staggered slot in a separate edit (user-customized schedules are never
  *     touched).
  *
- * DATA-430 follow-up (Carter's ruling, rc29): `Edge — pending opportunity` is
- * installed PRESENT and PAUSED (`hermes cron create --paused`: `enabled:
- * false` in the create's one write), and its id is still recorded in
- * installed_jobs.json. A job that should be off and cannot be confirmed
- * paused is removed, never left running (the next roll creates it paused). The switch is
- * PENDING_ALERT_ENABLED (`--pending-alert-enabled true|false`, else the
- * process environment, else `$HERMES_HOME/.env`): `true` resumes it unless a
- * hold in av-events/job-holds.json keeps it paused (a resident's, an admin's
- * or the settings'), `false` pauses it, and unset leaves its pause state to
- * whoever set it last, after the installer has paused each job id once
- * (pendingAlertStep; the id it has settled is av-events/pending-alert.json).
+ * DATA-430: `Edge — pending opportunity` is installed PRESENT and PAUSED
+ * (`hermes cron create --paused`: `enabled: false` in the create's one
+ * write), and its id is still recorded in installed_jobs.json. It is a covered
+ * post-event job (postVillageKeyForJob: `pending_alert`), so an install pauses
+ * it while the operator's policy does not allow it (settlePolicyOff: read
+ * back; a pause that cannot be confirmed names the job failed and leaves it in
+ * place), and never resumes it: `jobs.ts set --job pending --enabled true`
+ * does, once the policy allows it. PENDING_ALERT_ENABLED
+ * (`--pending-alert-enabled true|false`, else the process environment, else
+ * `$HERMES_HOME/.env`) as `false` pauses it on every install; `true` resumes
+ * nothing here, and under sleep mode `sleep.ts fire` asks for it. The steps of
+ * pendingAlertStep and settlePendingAlert are for a job the policy does not cover.
  *
  * DATA-314 (brief-lite): the seven proactive jobs (digest prepare, daily digest,
  * negotiation summary, evening questions, the two opportunity drops, and
@@ -427,8 +428,8 @@ export const DIGEST_CRON_SPECS: DigestCronSpec[] = [
     // DATA-430: hourly, so an opportunity that turns pending is told within
     // the hour; its delivery window (job-settings.ts, 08:00 to 22:00 by
     // default) keeps it quiet at night, and its per-card ledger
-    // (pending-alert.ts) is its only gate: no once-a-day mark. rc29 installs
-    // it paused: PENDING_ALERT_ENABLED turns it on (pendingAlertStep).
+    // (pending-alert.ts) is its only gate: no once-a-day mark. Installed
+    // paused, a covered post-event job (this file's header).
     schedule: "20 * * * *",
     staggerWindowMinutes: 10,
     promptFile: "index-network/prompts/pending-alert.md",
@@ -673,7 +674,7 @@ export function tokenUsageAuditCronDisabled(
 
 // ── The hourly pending opportunity alert ships off (DATA-430 follow-up, rc29) ──
 
-/** DATA-430's hourly alert: installed paused in rc29 (Carter's ruling), turned on by PENDING_ALERT_ENABLED. */
+/** DATA-430's hourly alert: installed paused, a covered post-event job (this file's header). */
 export const PENDING_ALERT_JOB = "Edge — pending opportunity";
 /** The switch: `PENDING_ALERT_ENABLED=true|false` (process environment or `$HERMES_HOME/.env`). */
 export const PENDING_ALERT_SWITCH_ENV = "PENDING_ALERT_ENABLED";

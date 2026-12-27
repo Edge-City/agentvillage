@@ -481,6 +481,21 @@ class DispatchTest(Base):
             self.assertEqual(self.confirm()['instruction'], mc.ACTION_APPROVE_IN_BOT)
             self.assertFalse((self.draft_dir() / (DRAFT + '.await')).exists())
 
+    def test_a_closed_card_is_called_closed_never_waiting_for_a_tap(self):
+        self.prepare()
+        waiting = (mc.ACTION_APPROVE_IN_BOT, mc.ACTION_PLACED_ON_APPROVAL, *mc.ACTION_NO_TELEGRAM_FORMS.values())
+        for code, status in ((1, 'rejected'), (1, 'revoked'), (1, 'withdrawn'), (1, 'not-registered'), (3, 'expired'), (7, 'void')):
+            with self.subTest(status=status):
+                self.daemon.wait = Mock(return_value=answer(code, ok=True, task=TASK, status=status))
+                response = self.confirm()
+                self.assertNotIn(response['instruction'], waiting)
+                self.assertEqual(response, {'error': 'approval_card_closed', 'instruction': mc.ACTION_CARD_CLOSED})
+                self.assertFalse((self.draft_dir() / (DRAFT + '.await')).exists())
+        self.assertIn('nothing was done', mc.ACTION_CARD_CLOSED)
+        self.assertNotIn(mini.APPROVALS_CHAT_URL, mc.ACTION_CARD_CLOSED)
+        self.daemon.start.assert_not_called()
+        self.assertEqual(self.confirms(), [])
+
     def test_no_telegram_the_agent_is_not_sent_to_the_bot(self):
         self.prepare()
         with no_telegram():
