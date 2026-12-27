@@ -226,7 +226,8 @@ def _dotenv_switch() -> str:
         return cached
     value = ""
     try:
-        with open(path, encoding="utf-8-sig") as handle:
+        # A byte that is not UTF-8 spoils its own word only; every other line is read.
+        with open(path, encoding="utf-8-sig", errors="replace") as handle:
             for line in handle:
                 stripped = line.strip()
                 if stripped.startswith("export "):

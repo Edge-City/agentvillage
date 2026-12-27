@@ -21,6 +21,9 @@ afterAll(() => rmSync(work, { recursive: true, force: true }));
 const ch = (code: number): string => String.fromCodePoint(code);
 const T = "TELEGRAM_BOT_TOKEN";
 
+/** Text whose every character is one byte of the file. */
+const latin1 = (text: string): Buffer => Buffer.from(text, "latin1");
+
 /** What `.env` holds: text, raw bytes, a directory, or nothing. */
 type DotEnv = string | Buffer | "dir" | null;
 
@@ -75,6 +78,15 @@ const VECTORS: [string, string | undefined, DotEnv][] = [
   ["the file, empty", undefined, ""],
   ["the file, bad UTF-8 elsewhere", undefined, Buffer.concat([Buffer.from("A="), Buffer.from([0xff, 0xfe]), Buffer.from(`\n${T}=\n`)])],
   ["the file, bad UTF-8 in the value", undefined, Buffer.concat([Buffer.from(`${T}=`), Buffer.from([0xc3]), Buffer.from("\n")])],
+  ["the file, bad UTF-8 elsewhere, no token line", undefined, latin1("A=\xe9\n")],
+  ["the file, bad UTF-8 elsewhere, then the token", undefined, latin1(`A=\xe9\n${T}=placeholder-token\n`)],
+  ["the file, bad UTF-8 in a comment", undefined, latin1(` \t# \xe9 ${T}=x\n`)],
+  ["the file, bad UTF-8 in a comment after a no-break space", undefined, latin1(`\xc2\xa0# \xe9\n`)],
+  ["the file, bad UTF-8 in the value, then a blank one", undefined, latin1(`${T}=\xe9\n${T}=\n`)],
+  ["the file, a value, then one with bad UTF-8", undefined, latin1(`${T}=placeholder-token\n ${T} =\xe9\n`)],
+  ["the file, bad UTF-8 in a name", undefined, latin1(`${T}\xe9=\n${T}=\n`)],
+  ["the file, bad UTF-8 and no equals sign", undefined, latin1("\xe9\n")],
+  ["the file, a BOM first, bad UTF-8 elsewhere", undefined, latin1(`\xef\xbb\xbf${T}=placeholder-token\r\nA=\xe9\r\n`)],
   ["the file, an encoded surrogate", undefined, Buffer.concat([Buffer.from(`${T}=`), Buffer.from([0xed, 0xa0, 0x80]), Buffer.from("\n")])],
   ["the file, bad UTF-8 but the environment decides", "", Buffer.from([0xff, 0xfe])],
   ["the file is a directory", undefined, "dir"],
@@ -124,7 +136,7 @@ test("the TypeScript read: today's box, no token, a failed read", () => {
   mkdirSync(home, { recursive: true });
   expect(telegramOffered(home, { [T]: "placeholder-token" })).toBe(true);
   expect(telegramOffered(home, {})).toBe(false);
-  // Not UTF-8: av-events' read raises there, and unsure is Telegram.
+  // A line whose name cannot be read may be the token's, and unsure is Telegram.
   writeFileSync(join(home, ".env"), Buffer.from([0x80]));
   expect(telegramOffered(home, {})).toBe(true);
   // An environment that throws on read: Telegram.

@@ -921,6 +921,19 @@ def test_a_team_tenant_never_gets_a_card(plugin, home, on, monkeypatch):
     assert plugin.team_tenant() is True
 
 
+def test_a_dotenv_line_that_is_not_utf8_leaves_the_others_read(plugin, home, monkeypatch):
+    monkeypatch.delenv("AV_TEAM_TENANT", raising=False)
+    monkeypatch.delenv(plugin.ON_SWITCH, raising=False)
+    switch = plugin.ON_SWITCH.encode()
+    (home / ".env").write_bytes(b"MY_NOTE=caf\xe9\nAV_TEAM_TENANT=1\n" + switch + b"=on\n")
+    assert plugin.cards_on() is True
+    assert plugin.team_tenant() is True
+    # The last assignment decides: one that cannot be read is neither on nor 1.
+    (home / ".env").write_bytes(b"AV_TEAM_TENANT=1\nAV_TEAM_TENANT=\xe9\n" + switch + b"=on\n" + switch + b"=\xe9\n")
+    assert plugin.cards_on() is False
+    assert plugin.team_tenant() is False
+
+
 class RetryAfter(RuntimeError):
     def __init__(self, seconds):
         super().__init__("flood")
