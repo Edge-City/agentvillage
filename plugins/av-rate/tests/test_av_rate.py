@@ -715,6 +715,35 @@ def test_a_card_is_written_ahead_of_its_send_and_never_sent_twice(plugin, home, 
     assert pickup(plugin, failing) == {"sent": 1}
 
 
+def test_a_pending_card_answered_before_the_next_pickup_is_still_recorded_as_asked(plugin, home, on):
+    """The gateway stopped between the send and the save, and the resident tapped the card before the next pass."""
+    path = stage(home, plugin)
+    staged = path.read_text()
+    bot = Bot()
+    pickup(plugin, bot)
+    (asked,) = records(home)
+    for name in os.listdir(home / "av-events" / "proactive" / "rating-events"):
+        os.unlink(home / "av-events" / "proactive" / "rating-events" / name)
+
+    def before_the_save(book):
+        book["cards"][OPP].update(message_id=None, sent_at=None, closes_at=None, pid=1)
+
+    plugin.ledger_update(None, before_the_save)
+    path.write_text(staged)
+    os.chmod(path, 0o600)
+    nonce = ledger(home)["cards"][OPP]["nonce"]
+    run(handler(plugin, now=T0 + 60)(types.SimpleNamespace(callback_query=Query(plugin.fit_callback(4, nonce), bot))))
+    sent = len(bot.sent)
+    assert pickup(plugin, bot, now=T0 + 120) == {"stage_resolved_pending": 1}
+    assert len(bot.sent) == sent and not path.exists()
+    assert [r for r in records(home) if r["event_type"] == "opportunity.rating_asked" and r["card"] == "fit"] == [asked]
+    card = ledger(home)["cards"][OPP]
+    assert card["message_id"] == 101 and card["fit"]["value"] == 4 and card["sent_at"] == plugin.now_iso(T0)
+    assert plugin.epoch_from_iso(card["closes_at"]) == pytest.approx(T0 + 60 + 24 * 3600)
+    stage(home, plugin)
+    assert pickup(plugin, bot, now=T0 + 180) == {"stage_dropped_already_asked": 1}
+
+
 def test_evicted_cards_leave_tombstones_that_stay_asked(plugin, home, on, monkeypatch):
     monkeypatch.setattr(plugin, "LEDGER_MAX_CARDS", 2)
     ids = [f"{i}b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d" for i in range(4)]

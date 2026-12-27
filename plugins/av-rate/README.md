@@ -82,7 +82,8 @@ count (`marts.proactive_messages_per_resident_day`, rule `proactive_ceiling_v2`)
   tap during a send keeps its answer.
 - Write-ahead: the card is on the ledger before `send_message`; the message id is filled after;
   the stage is unlinked last. A pending card found later with no message id (a crash between send
-  and save, or another process's) is kept as asked and never re-sent (`stage_resolved_pending`).
+  and save, or another process's) is kept as asked and never re-sent (`stage_resolved_pending`);
+  one whose first tap came before that pick-up is too, and keeps the tap's message id and window.
 - A failed send withdraws the reservation; after 3 failed attempts across pick-ups the stage is
   dropped (`stage_dropped_send_failed`); a Telegram 429 waits its `retry_after`
   (`send_rate_limited`, then `deferred_rate_limited`).
