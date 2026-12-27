@@ -93,7 +93,7 @@ import { execFileSync } from "node:child_process";
 import YAML from "yaml";
 
 import { readFlag } from "./args";
-import { dotenvFileValue, dumpConfig, sleepModeOn } from "./config";
+import { dotenvFileValue, sleepModeOn, writeConfig } from "./config";
 import { upsertEnvVar } from "./env";
 import { hermesBin, hermesExecEnv } from "./hermes_cli";
 import { HERMES_TIMEOUT_MS, HermesTimeout, hermesAvailable, hermesRunner } from "../skills/index-network/scripts/hermes-cli";
@@ -179,7 +179,7 @@ function writeMcpServerEntry(apiKey: string, telegramHandle: string): void {
     headers: buildIndexMcpHeaders(apiKey, telegramHandle),
   };
   doc.mcp_servers = mcpServers;
-  writeFileSync(configPath, dumpConfig(doc));
+  writeConfig(doc);
   console.log("→ wrote mcp_servers.index in config.yaml");
 }
 

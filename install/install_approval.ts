@@ -531,7 +531,9 @@ function unmergeable(why: string): ApprovalInstallError {
  * `hooks` and `plugins` (and a top-level `<<`). The `yaml` package keeps `<<`
  * as a literal key while Hermes (PyYAML) merges it, so what this installer
  * sees and what Hermes runs would differ; an alias under the gate can carry
- * values defined outside it. Both are refused rather than interpreted.
+ * values defined outside it. Both are refused rather than interpreted. A
+ * top-level key that is itself an alias is refused when it names `hooks`,
+ * `plugins` or `<<`, or no plain name at all.
  */
 export function mergeOrAliasPaths(text: string): string[] {
   const found: string[] = [];
@@ -559,6 +561,11 @@ export function mergeOrAliasPaths(text: string): string[] {
   const root = doc.contents;
   if (isMap(root)) {
     for (const pair of root.items) {
+      if (isAlias(pair.key)) {
+        const named = pair.key.resolve(doc);
+        if (!isScalar(named) || ["hooks", "plugins", "<<"].includes(String(named.value))) found.push("<alias key>");
+        continue;
+      }
       const name = isScalar(pair.key) ? String(pair.key.value) : "?";
       if (name === "<<") found.push("<<");
       if (name === "hooks" || name === "plugins") walk(pair.value, name);

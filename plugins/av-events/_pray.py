@@ -34,6 +34,7 @@ import urllib.parse
 from typing import Any, Callable, Optional
 
 from . import _record_intention as _ri
+from . import _user_md_gate
 from ._core import env
 
 #: The control plane's origin, as the control plane writes it into the box's .env.
@@ -64,6 +65,16 @@ CONTACT = (
 _VARIATION_SELECTORS = ((0xFE00, 0xFE0F), (0xE0100, 0xE01EF))
 _ALSO_INVISIBLE = frozenset({0x034F, 0x115F, 0x1160, 0x180B, 0x180C, 0x180D, 0x180F, 0x2800, 0x3164, 0xFFA0,
                              0x2028, 0x2029})
+
+
+def for_community(schema: dict) -> dict:
+    """`schema` with the sharing label its description names (Edge City India 2026) replaced by the one of this box's
+    community (`_user_md_gate.community_audience`). `schema` itself on a box of the default community, and on one whose
+    community file cannot be used."""
+    audience = _user_md_gate.community_audience()
+    if audience is None or audience == _user_md_gate.DEFAULT_AUDIENCE:
+        return schema
+    return {**schema, "description": schema["description"].replace(_user_md_gate.DEFAULT_AUDIENCE[1], audience[1])}
 
 
 def invisible(ch: str) -> bool:

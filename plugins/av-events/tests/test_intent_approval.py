@@ -2150,3 +2150,117 @@ def test_a_failed_telegram_read_keeps_the_chat_line(tctx, serve, index, mods, mo
     iid, captured, update, confirm, stated = _the_four_replies(tctx, serve)
     assert captured["message"].endswith(CHAT_LINE) and update["message"] == PENDING + CHAT_LINE
     assert confirm["message"] == AWAITING + CHAT_LINE and stated["message"].endswith(STATED_ASKED + CHAT_LINE)
+
+
+# --------------------------------------------------------------------------
+# More open proposals than one pass reads
+# --------------------------------------------------------------------------
+
+
+def _open_and_file(mods, count: int) -> list[str]:
+    ids = [f"019a0000-0000-7000-8000-{n:012d}" for n in range(count)]
+    for n, iid in enumerate(ids):
+        assert mods.ia.open_entry(iid, cls=INFERRED, text=f"{TEXT}, week {n}", source="ambient", norm_hash=None,
+                                  inline=False) is None
+        assert mods.ia.advance(iid, emit=False).state == "requested"
+    return ids
+
+
+def test_a_yes_past_the_pass_limit_is_read_by_the_next_pass(tctx, serve, index, mods, monkeypatch):
+    """A pass reads at most MAX_PER_PASS open proposals; the next one goes on from there, oldest first again after
+    the newest, so every open proposal is read in turn."""
+    monkeypatch.setattr(mods.ia, "MAX_PER_PASS", 3)
+    ids = _open_and_file(mods, 7)
+    serve.grant(f"{INFERRED}:{ids[-1]}")
+    for _ in range(3):
+        before = len(serve.calls)
+        poll(mods)
+        waited = [c for c in serve.calls[before:] if c["verb"] == "wait"]
+        assert len({c["positionals"][0] for c in waited}) <= 3
+    assert entry(mods, ids[-1])["approval"]["state"] == "published"
+    assert all(entry(mods, iid)["approval"]["state"] == "requested" for iid in ids[:-1])
+    assert len(index.creates()) == 1
+
+
+def test_the_turn_goes_on_when_the_last_proposal_read_has_ended(tctx, serve, index, mods, monkeypatch):
+    monkeypatch.setattr(mods.ia, "MAX_PER_PASS", 2)
+    ids = _open_and_file(mods, 5)
+    serve.reject(f"{INFERRED}:{ids[1]}")  # the last one the first pass reads ends there
+    serve.grant(f"{INFERRED}:{ids[3]}")
+    poll(mods)
+    assert entry(mods, ids[1])["approval"]["state"] == "rejected"
+    poll(mods)
+    assert entry(mods, ids[3])["approval"]["state"] == "published"
+
+
+# --------------------------------------------------------------------------
+# A withdraw while the card is being filed
+# --------------------------------------------------------------------------
+
+
+def _unfiled(tctx, serve, mods) -> str:
+    serve.down = True
+    iid = call(tctx, {"text": TEXT, "source": "ambient"})["intention_id"]
+    serve.down = False
+    assert entry(mods, iid)["approval"]["state"] == "unfiled"
+    mods.ia.end_inline(iid)
+    return iid
+
+
+def _left_nothing_open(serve, index, mods, iid: str) -> None:
+    assert entry(mods, iid)["approval"]["state"] == "withdrawn"
+    assert serve._by_key(f"{INFERRED}:{iid}")["state"] == "withdrawn"
+    poll(mods)
+    assert index.requests == []
+
+
+def test_a_card_filed_just_before_the_withdraw_is_taken_back(tctx, serve, index, mods, monkeypatch):
+    """The pass files the card between the withdraw's read of the entry and its write."""
+    iid = _unfiled(tctx, serve, mods)
+    real, raced = mods.ia._set_state, []
+
+    def set_state(intention_id, expect, state, **kw):
+        if state == "withdrawn" and not raced:
+            raced.append(True)
+            poll(mods)
+        return real(intention_id, expect, state, **kw)
+
+    monkeypatch.setattr(mods.ia, "_set_state", set_state)
+    call(tctx, {"action": "withdraw", "intention_id": iid}, tool_call_id="w1")
+    assert raced
+    _left_nothing_open(serve, index, mods, iid)
+
+
+def test_a_card_filed_just_after_the_withdraw_is_taken_back(tctx, serve, index, mods, monkeypatch):
+    """The withdraw is written while the pass waits for the daemon's answer to the card it filed."""
+    iid = _unfiled(tctx, serve, mods)
+    real, raced = mods.ap.propose, []
+
+    def propose(*args, **kw):
+        answer = real(*args, **kw)
+        if not raced:
+            raced.append(True)
+            assert mods.ia.withdraw_local(iid) is None
+        return answer
+
+    monkeypatch.setattr(mods.ap, "propose", propose)
+    poll(mods)
+    assert raced
+    _left_nothing_open(serve, index, mods, iid)
+
+
+def test_a_pass_that_loses_to_another_pass_leaves_the_card(tctx, serve, index, mods, monkeypatch):
+    iid = _unfiled(tctx, serve, mods)
+    real, raced = mods.ap.propose, []
+
+    def propose(*args, **kw):
+        answer = real(*args, **kw)
+        if not raced:
+            raced.append(True)
+            mods.ia.advance(iid, emit=False)
+        return answer
+
+    monkeypatch.setattr(mods.ap, "propose", propose)
+    poll(mods)
+    assert raced and entry(mods, iid)["approval"]["state"] == "requested"
+    assert serve._by_key(f"{INFERRED}:{iid}")["state"] == "requested" and "withdraw" not in serve.verbs()

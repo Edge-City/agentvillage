@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import YAML from "yaml";
 
+import { writeFileWhole } from "./env";
 import { hermesHome } from "./paths";
 import { SLEEP_MODE_ENV, TRUTHY, dotenvFileValue, dotenvValue, sleepModeOn } from "./sleep_switch";
 import { COMMUNITY_TIMEZONE_VAR, DEFAULT_COMMUNITY_TIMEZONE, communityTimeZone, communityTimeZoneRaw, refusedCommunityTimeZone } from "../skills/index-network/scripts/community";
@@ -86,9 +87,12 @@ export function dumpConfig(doc: Record<string, unknown>): string {
   return out.toString();
 }
 
-/** Write `$HERMES_HOME/config.yaml` from `doc` through `dumpConfig`, the one writer every installer step uses. */
+/**
+ * Write `$HERMES_HOME/config.yaml` from `doc` through `dumpConfig`, the one writer every installer step uses. The file is
+ * written whole (env.ts `writeFileWhole`): a reader finds the old file or the new one.
+ */
 export function writeConfig(doc: Record<string, unknown>): void {
-  writeFileSync(join(hermesHome(), "config.yaml"), dumpConfig(doc));
+  writeFileWhole(join(hermesHome(), "config.yaml"), dumpConfig(doc));
 }
 
 function configuredMaxTokens(): number {

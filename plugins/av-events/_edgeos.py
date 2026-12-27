@@ -1024,7 +1024,7 @@ def _valid_pending(value: Any) -> bool:
     participant = value.get("participant_id")
     return (
         valid_id(value.get("action_id"))
-        and value.get("action_class") in CONFIRMS
+        and isinstance(value.get("action_class"), str) and value["action_class"] in CONFIRMS
         and isinstance(at, (int, float)) and not isinstance(at, bool)
         and isinstance(value.get("reversal"), bool)
         and (reverses is None or valid_id(reverses))

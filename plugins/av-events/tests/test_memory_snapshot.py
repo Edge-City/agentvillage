@@ -1342,3 +1342,41 @@ def test_a_401_or_other_failure_keeps_the_upload_memory(collector, backup_env):
         collector.backup_uploader = Uploads(results=[status])
         assert collector.snapshot_once(now=NOW + 60) == "failed"
         assert json.loads((backup_env / "av-events" / "backup.json").read_text()) == before
+
+
+def _latest_manifest(collector) -> dict:
+    return json.loads(collector.backup_uploader.by_prefix("manifest.")[-1]["body"])
+
+
+def test_a_daily_folder_that_is_a_link_makes_the_snapshot_partial(collector, backup_env):
+    """It is still not followed; the manifest says that something was left out."""
+    write_tree(backup_env, {"MEMORY.md": b"top\n", "elsewhere/2026-09-20.md": b"- a day\n"})
+    os.symlink(backup_env / "elsewhere", backup_env / "memory")
+    assert collector.snapshot_once(now=NOW) == "uploaded"
+    manifest = _latest_manifest(collector)
+    assert [f["path"] for f in manifest["files"]] == ["MEMORY.md"]
+    assert manifest["partial"] is True
+    assert manifest["skipped"] == {"count": 1, "reasons": {"parent_not_directory": 1}}
+    assert collector.snapshot_once(now=NOW + 400) == "unchanged"
+
+
+def test_a_daily_folder_that_cannot_be_listed_makes_the_snapshot_partial(collector, backup_env, monkeypatch):
+    write_tree(backup_env, {"MEMORY.md": b"top\n", "memory/2026-09-20.md": b"- a day\n"})
+    real, daily = os.listdir, str(backup_env / "memory")
+
+    def listdir(path="."):
+        if str(path) == daily:
+            raise PermissionError(13, "no")
+        return real(path)
+
+    monkeypatch.setattr(backup_mod().os, "listdir", listdir)
+    assert collector.snapshot_once(now=NOW) == "uploaded"
+    manifest = _latest_manifest(collector)
+    assert manifest["partial"] is True
+    assert manifest["skipped"] == {"count": 1, "reasons": {"unreadable": 1}}
+
+
+def test_no_daily_folder_is_a_whole_snapshot(collector, backup_env):
+    write_tree(backup_env, {"MEMORY.md": b"top\n"})
+    assert collector.snapshot_once(now=NOW) == "uploaded"
+    assert _latest_manifest(collector)["partial"] is False

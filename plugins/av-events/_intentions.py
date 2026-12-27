@@ -441,12 +441,13 @@ def _resolved_id(arg_id: str, result_id: Optional[str]) -> tuple[str, bool]:
     """(the id to record, whether the result describes the same intent).
 
     Index accepts a short id prefix for `intentId` and answers with the full
-    id, so a result id that extends the argument is the same intent and is
-    the one recorded. A result naming a different intent is ignored.
+    id, so a result id that extends the argument, in capitals or not, is the
+    same intent and is the one recorded. A result naming a different intent is
+    ignored.
     """
     if result_id is None:
         return arg_id, True
-    if result_id == arg_id or result_id.startswith(arg_id):
+    if result_id.lower().startswith(arg_id.lower()):
         return result_id, True
     return arg_id, False
 
@@ -784,7 +785,7 @@ def plan_index_plugin(tool: str, args: dict, result: Any, *, cron: bool = False)
         # A short prefix (Index resolves it) joins nothing by itself: only the
         # full id the result names for it may become the join key.
         result_id = result_intent_id(payload)
-        if result_id is None or not result_id.startswith(arg_id):
+        if result_id is None or not result_id.lower().startswith(arg_id.lower()):
             return []
     allowed = INDEX_INTENT_TOOLS[tool]
     calls = plan_index(INDEX_PLUGIN_TOOLS[tool], clean, payload, cron=cron)
@@ -810,11 +811,15 @@ def plan(tool_name: Any, args: Any, result: Any, status: Any, *, cron: bool = Fa
         if not result_succeeded(status, None):
             return []
         return plan_index_plugin(tool, safe_args, result, cron=cron)
-    payload = unwrap_result(result)
-    if not result_succeeded(status, payload):
+    payload, outer = unwrap_result(result), _first_json(result)
+    # A failure may be said in the tool's own answer or beside it, in the object around it.
+    if not result_succeeded(status, payload) or not result_succeeded(status, outer):
         return []
     if kind == "record":
-        return plan_record(safe_args, payload, _first_json(result), cron=cron, trust_result=server is None)
+        return plan_record(safe_args, payload, outer, cron=cron, trust_result=server is None)
+    if not isinstance(payload, dict):
+        # Index answers a write that was done with an object: a text, or an answer too long to read, names none.
+        return []
     return plan_index(tool, safe_args, payload, cron=cron)
 
 
