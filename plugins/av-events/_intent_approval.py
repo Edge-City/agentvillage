@@ -147,8 +147,6 @@ MAX_EXPIRED_REPROPOSALS = 2
 MAX_VOID_REPROPOSALS = 10
 MAX_STEPS = 10
 MAX_PER_PASS = 50
-#: The last proposal a pass read when more were open than one pass takes: the next pass goes on after it.
-_read_to: Optional[str] = None
 #: A tool call that is advancing an entry itself keeps the poller off it.
 INLINE_GRACE_S = 90.0
 #: A claim covers two daemon calls (the re-read and `start`) of at most
@@ -864,6 +862,10 @@ def reopen(intention_id: str) -> bool:
 
 
 # ---- The pass and the poller ----------------------------------------------
+
+
+#: The last proposal a pass read when more were open than one pass takes: the next pass goes on after it.
+_read_to: Optional[str] = None
 
 
 def run_intent_pass(execute: bool = True) -> None:
