@@ -139,8 +139,8 @@ def card_value_fits(value, lines=False):
 #   items[i]              exactly {itemId, optionIds, qty}, equal to quote.lines[i] (bound);
 #   fulfilment            exactly type (shown), locationId (equal to the quote's location id when it names one), date
 #                         (shown), deliveryAddress (shown; only for delivery);
-#   note                  text the agent writes to the café: NOT on the card: a known gap,
-#                         accepted for now (the resident does not see on the card a note the agent sends).
+#   note                  text the agent writes to the café;
+#                         not shown on the card
 FULFILMENT_KEYS = frozenset({"type", "locationId", "date", "deliveryAddress"})
 # No phantom lines: the Order row puts ONE item per line, joined with U+000A, so a separator
 # inside a name cannot fake a line, and no text may hold a line break of its own: control/format characters (Cc, Cf,
