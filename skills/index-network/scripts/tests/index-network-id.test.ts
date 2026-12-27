@@ -172,8 +172,9 @@ describe("a box told its community by another sign than its name", () => {
       bytes(`${line}\nAV_COMMUNITY_TIMEZONE=Asia/Kolkata\n`);
       // The setting's own bad line reads as a value that is no id.
       expect({ line, got: indexNetwork(home) }).toEqual({ line, got: { id: null, code: /INDEX_NETWORK_ID /.test(line) ? "index_network_invalid" : "index_network_community_unknown" } });
+      // After a blank id line too: the last line that names the id is the one read, as Hermes loads the file.
       bytes(`AV_INDEX_NETWORK_ID=\n${line}\nAV_COMMUNITY_TIMEZONE=Asia/Kolkata\n`);
-      expect({ line, got: indexNetwork(home) }).toEqual({ line, got: { id: null, code: "index_network_community_unknown" } });
+      expect({ line, got: indexNetwork(home) }).toEqual({ line, got: { id: null, code: /INDEX_NETWORK_ID /.test(line) ? "index_network_invalid" : "index_network_community_unknown" } });
     }
   });
   test("the default community's own zone and a blank id are no sign", () => {
