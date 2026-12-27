@@ -653,7 +653,7 @@ function holderLock(pid: number): string {
 const UNKNOWN_CMDLINES: [CmdlineCase, string][] = [
   ["unreadable", `unreadable (mode 000${asRoot ? "; skipped: root reads it" : ""})`],
   ["absent", "absent (no /proc entry: the holder went away mid-read)"],
-  ["empty", "empty (a zombie, or a process mid-exec)"],
+  ["empty", "empty (a process mid-exec)"],
   ["past the bound", "past the 64 KiB bound (read, but not whole)"],
 ];
 
@@ -665,6 +665,22 @@ for (const [how, name] of UNKNOWN_CMDLINES) {
       expect(probe(proc, ["alive", String(pid)])).toBe(true);
       expect(probe(proc, ["take", events])).toEqual({ held: false, attempt: HOLDER_ATTEMPT });
       expect(readFileSync(join(events, "install.lock"), "utf8")).toBe(raw);
+      expect(leftovers()).toEqual([]);
+    });
+  }, 60_000);
+}
+
+for (const [state, alive] of [["Z", false], ["X", false], ["S", true], ["R", true], ["", true]] as const) {
+  test(`a holder whose cmdline is empty and whose /proc stat says ${state || "nothing readable"} ${alive ? "keeps the lock" : "has ended and only waits to be collected: takeLock takes the lock"}`, () => {
+    withLiveHolder((pid) => {
+      const proc = fakeProc(pid, "empty");
+      // The name in the brackets may hold anything, a bracket and a letter too.
+      writeFileSync(join(proc, String(pid), "stat"), state ? `${pid} (bun) S (x) ${state} 1 ${pid} ${pid} 0 -1 4194560 0 0\n` : "");
+      const raw = holderLock(pid);
+      expect(probe(proc, ["alive", String(pid)])).toBe(alive);
+      expect(probe(proc, ["take", events])).toMatchObject(alive ? { held: false, attempt: HOLDER_ATTEMPT } : { held: true });
+      if (alive) expect(readFileSync(join(events, "install.lock"), "utf8")).toBe(raw);
+      else expect(readJson(join(events, "install.lock"))).toMatchObject({ attempt: "probe-1" });
       expect(leftovers()).toEqual([]);
     });
   }, 60_000);

@@ -261,7 +261,8 @@ export function writeFileAtomic(dir: string, name: string, text: string, mode: n
 
 /**
  * Whether `pid` may be a live installer other than this process. It is not only when the pid is unusable or
- * this process, is gone (kill gives ESRCH), or is live with a /proc cmdline read whole, non-empty and naming
+ * this process, is gone (kill gives ESRCH), has ended and only waits for its parent to collect it (an empty
+ * cmdline and a /proc stat that says so), or is live with a /proc cmdline read whole, non-empty and naming
  * no install/install.ts; a holder that cannot be identified (any other kill error, a cmdline unreadable,
  * empty or past the bound) is alive.
  */
@@ -280,11 +281,18 @@ export function installerAlive(pid: unknown): boolean {
   if (proc === null || !proc.isDirectory()) return true;
   const max = 1 << 16;
   const cmdline = readSmallFile(join(PROC_ROOT, String(pid), "cmdline"), max);
+  if (cmdline?.length === 0 && ended(pid)) return false;
   if (cmdline === null || cmdline.length === 0 || cmdline.length > max) return true;
   return cmdline
     .toString("utf8")
     .split("\0")
     .some((arg) => arg === "install/install.ts" || arg.endsWith("/install/install.ts"));
+}
+
+/** Whether /proc's stat of `pid` says it has ended (`Z` a zombie, `X` dead): the word after the last bracket of its name. */
+function ended(pid: number): boolean {
+  const stat = readSmallFile(join(PROC_ROOT, String(pid), "stat"), 4096)?.toString("latin1") ?? "";
+  return /^\) [ZXx] /.test(stat.slice(stat.lastIndexOf(")")));
 }
 
 /** The most of a lock file that is read; a longer one cannot be read whole. */
