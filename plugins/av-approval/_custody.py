@@ -98,6 +98,8 @@ SURFACES = ("provider", FOREGROUND[0], EXECUTE_CODE[0])
 
 OFF_LINE = ("av-approval: custody off (config.yaml av_approval.custody: false); INDEX_API_KEY, "
             "AV_EVENTS_TOKEN and AV_BACKUP_TOKEN reach agent-run code")
+STILL_FMT = ("av-approval: custody off (config.yaml av_approval.custody: false), but this process still withholds the "
+             "service keys from agent-run code ({covered}) until the gateway restarts")
 APPLIED_FMT = "av-approval: custody: {n} names withheld from agent-run code ({covered})"
 UNCOVERED_FMT = "av-approval: custody: NOT covered: {missing}; those children still receive the service keys"
 SHRUNK_FMT = ("av-approval: custody: custody_keys.json does not mark {names} strip (edited or unreadable); "
@@ -258,12 +260,37 @@ def probe(importer: Callable[[str], Any], surface: str) -> bool:
     return True
 
 
+def still_withheld(importer: Callable[[str], Any]) -> list[str]:
+    """The surfaces an earlier pass of this process covers. Custody switched off in config.yaml takes none of
+    them away; only a restart does. Changes nothing."""
+    found = []
+    for surface, module_name, attr in (FOREGROUND, EXECUTE_CODE):
+        try:
+            if getattr(getattr(importer(module_name), attr), WRAPPED_MARK, False) and probe(importer, surface):
+                found.append(surface)
+        except Exception:  # noqa: BLE001 - no such module or builder: not covered
+            pass
+    try:
+        if FLOOR <= set(importer("agent.terminal_env_registry").plugin_strip_env_keys()):
+            found.append("provider")
+    except Exception:  # noqa: BLE001
+        pass
+    return [s for s in SURFACES if s in found]
+
+
 def install(*, importer: Callable[[str], Any] = importlib.import_module) -> dict[str, bool]:
     """Apply custody; returns which surfaces are covered. Logs one line, plus a warning per problem."""
     covered = {surface: False for surface in SURFACES}
     try:
         if switch(importer) == "off":
-            logger.warning(OFF_LINE)
+            held = still_withheld(importer)
+            if not held:
+                logger.warning(OFF_LINE)
+                return covered
+            covered.update(dict.fromkeys(held, True))
+            logger.warning(STILL_FMT.format(covered=", ".join(held)))
+            if len(held) < len(SURFACES):
+                logger.warning(UNCOVERED_FMT.format(missing=", ".join(s for s in SURFACES if not covered[s])))
             return covered
         names, unmarked = effective_names()
         if unmarked:
@@ -303,6 +330,7 @@ __all__ = [
     "MANIFEST_PATH",
     "OFF_LINE",
     "PROVIDER_NAME",
+    "STILL_FMT",
     "SURFACES",
     "UNCOVERED_FMT",
     "effective_names",
@@ -311,6 +339,7 @@ __all__ = [
     "make_provider",
     "probe",
     "scrub",
+    "still_withheld",
     "strip_names",
     "switch",
     "wrap",
