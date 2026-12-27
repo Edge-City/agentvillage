@@ -132,7 +132,8 @@ def valid_record(data: Any) -> Optional[dict]:
         return None
     if not (isinstance(counterpart, str) and USER_ID.fullmatch(counterpart)):
         return None
-    if (data["reason_code"], data["stage"]) not in PAIRS:
+    pair = (data["reason_code"], data["stage"])
+    if not all(isinstance(code, str) for code in pair) or pair not in PAIRS:
         return None
     if type(length) is not int or not 0 <= length <= HEADLINE_LENGTH_MAX:
         return None
