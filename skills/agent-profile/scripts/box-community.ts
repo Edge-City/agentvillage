@@ -185,32 +185,50 @@ const pyStrip = (text: string): string => text.replace(PY_OUTER_SPACE, "");
  * with an optional byte order mark, lines split at `\n`, `\r\n` or `\r`, each stripped; a blank line, a `#` line or a
  * line with no `=` skipped; the name before the first `=` stripped, the value after it stripped and then cleared of
  * `'` and `"` at both ends; the last line naming it wins; then stripped once more (`env`). A file that cannot be opened
- * or read: "". Bytes that are not UTF-8 throw (av-events' read raises there too).
+ * or read: "". A line that is not UTF-8 is passed over, a `#` line aside; null when that line is the last one naming
+ * `name`, or when its own name cannot be read, so it may be.
  */
-function dotenvValueAsAvEvents(home: string, name: string): string {
+function dotenvValueAsAvEvents(home: string, name: string): string | null {
   let bytes: Buffer;
   try {
     bytes = readFileSync(join(home, ".env"));
   } catch {
     return "";
   }
-  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  let value = "";
-  for (const raw of text.split(/\r\n|\r|\n/)) {
-    const line = pyStrip(raw);
+  // Lines are cut as single bytes and decoded one by one.
+  const decode = (line: string): string | null => {
+    try {
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.from(line, "latin1"));
+    } catch {
+      return null;
+    }
+  };
+  let value: string | null = "";
+  let unnamed = false;
+  for (const raw of bytes.toString("latin1").replace(/^\xef\xbb\xbf/, "").split(/\r\n|\r|\n/)) {
+    const read = decode(raw);
+    if (read === null) {
+      if (/^[ \t\v\f]*#/.test(raw)) continue;
+      const unread = decode(raw.split("=")[0]!);
+      if (unread === null) unnamed = true;
+      else if (pyStrip(unread) === name) value = null;
+      continue;
+    }
+    const line = pyStrip(read);
     if (!line || line.startsWith("#") || !line.includes("=")) continue;
     const at = line.indexOf("=");
     if (pyStrip(line.slice(0, at)) === name) value = pyStrip(line.slice(at + 1)).replace(/^['"]+|['"]+$/g, "");
   }
-  return pyStrip(value);
+  return unnamed || value === null ? null : pyStrip(value);
 }
 
 /**
  * True when this box offers Telegram: the TypeScript twin of av-events' one read (plugins/av-events/_core.py
  * `telegram_offered`), the same variable read the same way. A non-empty `TELEGRAM_BOT_TOKEN`: the process environment
  * when the name is there at all (blank there is no token and is not looked past), else `$HERMES_HOME/.env`. Only its
- * presence is used: the value is never returned, kept or logged. Any failure: true (a box keeps today's words). Never
- * throws. install/tests/telegram_offered_python.test.ts holds the two reads to one vector list.
+ * presence is used: the value is never returned, kept or logged. Any failure, or a line of that file that may be the
+ * token's and cannot be read: true (a box keeps today's words). Never throws.
+ * install/tests/telegram_offered_python.test.ts holds the two reads to one vector list.
  */
 export function telegramOffered(home: string, env: Record<string, string | undefined> = process.env): boolean {
   try {

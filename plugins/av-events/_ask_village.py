@@ -56,10 +56,11 @@ a prompt, rows, an instruction) is dropped. Else `{error, retry_after_s?,
 message}` with a fixed message: never the request, the key or the upstream
 body. The app's and cp's codes pass through (`question_invalid`,
 `window_invalid`, `store_empty`, `too_large`, `model_failed`, `busy`,
-`disabled`, `rate_limited`, `no_village_consent` (403), `answer_withheld`
+`disabled`, `rate_limited`, `no_village_consent` and `not_enabled` (403), `answer_withheld`
 (422), ...; the cp's `body_invalid`, `upstream_unavailable` and
 `upstream_timeout` read as `invalid_body`, `unavailable`); 404 is
-`not_available` (the cp route is dark), 401 `unauthorized`.
+`not_available` (the cp route is dark), 401 `unauthorized`, and a 403 with any
+other code or none `http_403`: consent is named only when the cp names it.
 `answer_withheld` (B-120) means the group's answer held a contact detail that
 cannot be passed on, and its cited sources come back as quoted content exactly
 like an answer's (`handling`, `sources`: the `<village_answer>` frame holding
@@ -127,14 +128,14 @@ FORBIDDEN = re.compile(r"[\x00-\x1f\x7f-\x9f‪-‮⁦-⁩]")
 #: The codes passed through from the app (app#247) and the cp (release, CLAIMS L6493).
 PASSED_CODES = frozenset({
     "disabled", "unauthorized", "question_invalid", "window_invalid", "store_empty", "too_large",
-    "model_failed", "busy", "rate_limited", "no_village_consent", "body_invalid", "unavailable",
+    "model_failed", "busy", "rate_limited", "no_village_consent", "not_enabled", "body_invalid", "unavailable",
     "answer_withheld",
 })
 #: B-120 (app#401, cp#301): the group's answer held a contact detail; the body carries the cited sources.
 WITHHELD = "answer_withheld"
 #: The cp's own codes that mean the same to the agent as one of ours (release's village-ask.js CP_CODES).
 ALIASES = {"body_invalid": "invalid_body", "upstream_unavailable": "unavailable", "upstream_timeout": "unavailable"}
-DEFAULT_CODES = {400: "invalid_body", 401: "unauthorized", 403: "no_village_consent", 404: "not_available",
+DEFAULT_CODES = {400: "invalid_body", 401: "unauthorized", 404: "not_available",
                  413: "too_large", 422: "question_invalid", 429: "rate_limited",
                  502: "unavailable", 503: "unavailable", 504: "unavailable"}
 
@@ -194,6 +195,7 @@ MESSAGES: dict[str, str] = {
     "window_invalid": "Not sent: window is 24h, 7d or all.",
     "not_configured": "Asking about the village group is not set up on this agent. Nothing was sent.",
     "not_available": "Asking about the village group is not available yet.",
+    "not_enabled": "Asking about the village group is not switched on for this agent yet.",
     "unauthorized": "Not answered: this agent's credentials were refused. Do not retry.",
     "no_village_consent": "Not answered: your resident's village consent is not in force, so the group cannot be asked.",
     "store_empty": "The village group has no messages in that window yet.",

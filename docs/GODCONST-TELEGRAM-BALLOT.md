@@ -411,7 +411,9 @@ open descriptor: a regular file, owned by the box user, not group- or world-writ
 The page is shown only when it passes, `now < expires_ms`, its elicitation has no tombstone here, and:
 
 - the ballot mode is not busy: no ballot page open and no ballot session `active` inside its window (a stopped,
-  finished or ended ballot does not hold).
+  finished or ended ballot does not hold; nor does one switched off on the box, or one the last read said is not on
+  for the resident: `no_pool`, `not_participant`, another pool submitted, `not_enabled`, or a 404 with no code. Its
+  session is kept, and holds again when a read says `open`).
 
 The hold applies to every elicitation send, the pass's and the one after a tap, and ends nothing. A pending
 av-elicit opener no longer holds the cards (it did before cards first); the opener waits for the cards instead.

@@ -352,6 +352,14 @@ export interface LeaseKeeper {
   stop(): void;
 }
 
+/**
+ * `stop` waits at most this long for a renewal under way: a touch's whole lock wait (LEASE_LOCK_WAIT_MS) and a second
+ * for its few system calls on a slow machine.
+ */
+export const KEEPER_STOP_WAIT_MS = LEASE_LOCK_WAIT_MS + 1_000;
+/** The word a keeper and its thread share, two bits: a renewal is under way; stop was called. A renewal begins only from 0. */
+const KEEPER_RENEWING = 1, KEEPER_STOPPED = 2;
+
 type KeeperData = { avSleepLeaseKeeper: true; home: string; everyMs: number; aheadMs: number; stop: Int32Array };
 
 /**
@@ -359,8 +367,9 @@ type KeeperData = { avSleepLeaseKeeper: true; home: string; everyMs: number; ahe
  * earlier stays). From a worker thread of this process: the commands that hold the lease are synchronous (a `hermes
  * cron run` blocks this thread for minutes), so a timer on this thread would not fire while they wait. The thread dies
  * with the process, so a command killed outright stops renewing and its lease ends at most `aheadMs` later. A failed
- * renewal is said once on stderr and changes nothing else. A renewal already under way when `stop` is called may
- * still land a moment after.
+ * renewal is said once on stderr and changes nothing else. A stopped keeper leaves no lock behind: `stop` begins no
+ * further renewal and waits for one under way (KEEPER_STOP_WAIT_MS at most) before it ends the thread, since a thread
+ * ended inside withLeaseLock would not remove the lock. So no renewal lands after `stop` returns.
  */
 export function keepLease(home: string, everyMs: number = LEASE_TOUCH_MS, aheadMs: number = FIRE_LEASE_MS): LeaseKeeper {
   const stop = new Int32Array(new SharedArrayBuffer(4));
@@ -377,7 +386,13 @@ export function keepLease(home: string, everyMs: number = LEASE_TOUCH_MS, aheadM
     stop() {
       if (stopped) return;
       stopped = true;
-      Atomics.store(stop, 0, 1);
+      Atomics.or(stop, 0, KEEPER_STOPPED);
+      const quit = Date.now() + KEEPER_STOP_WAIT_MS;
+      while (Atomics.load(stop, 0) & KEEPER_RENEWING) {
+        const left = quit - Date.now();
+        if (left <= 0) break;
+        Atomics.wait(stop, 0, KEEPER_RENEWING | KEEPER_STOPPED, left);
+      }
       void worker.terminate();
     },
   };
@@ -388,7 +403,7 @@ if (!isMainThread && (workerData as KeeperData | null)?.avSleepLeaseKeeper === t
   const { home, everyMs, aheadMs, stop } = workerData as KeeperData;
   let said = false;
   const timer = setInterval(() => {
-    if (Atomics.load(stop, 0) === 1) {
+    if (Atomics.compareExchange(stop, 0, 0, KEEPER_RENEWING) !== 0) {
       clearInterval(timer);
       return;
     }
@@ -397,6 +412,9 @@ if (!isMainThread && (workerData as KeeperData | null)?.avSleepLeaseKeeper === t
     } catch (err) {
       if (!said) process.stderr.write(`sleep lease: a keep-awake renewal failed (${leaseErrorCode(err)})\n`);
       said = true;
+    } finally {
+      Atomics.and(stop, 0, ~KEEPER_RENEWING);
+      Atomics.notify(stop, 0);
     }
   }, everyMs);
 }

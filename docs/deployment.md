@@ -504,9 +504,10 @@ one on every create, and creates no intent without it:
   `index_create_intent` of Index's Hermes plugin, is refused by av-events'
   `pre_tool_call` unless `networkIds` is exactly that id;
 - so is a call that shares an intent that exists in another network
-  (`index_add_intent_to_network`), or joins one (`index_join_network`, Index's
-  `join_network`), or starts one (`index_create_network`): the person can do
-  that themselves on Index;
+  (`index_add_intent_to_network`), or joins one (`index_join_network`): its
+  `networkId` must be exactly that id. A join by an invite link (Index's
+  `join_network`) and a call that starts a network (`index_create_network`) are
+  always refused: the person can do that themselves on Index;
 - the installer writes it into the Index skill's words.
 Unset on such a box, each of these refuses with `index_network_unset`; a value
 that is not a UUID is `index_network_invalid` on any box and stops the

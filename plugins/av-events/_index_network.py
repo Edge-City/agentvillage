@@ -16,11 +16,10 @@ every create, or makes none. `network()` is the one Python reader; its TypeScrip
 Two places use it. `_record_intention.publish_intent` adds the id to the plugin's own create. `safe_directive`, in this
 plugin's `pre_tool_call`, refuses the agent's own calls of Index's tools, by MCP or by Index's Hermes plugin, that would
 put an intent in another network: a create unless `networkIds` is exactly that id; sharing an intent that exists
-(`index_add_intent_to_network`), or joining a network (`index_join_network`, `join_network`,
-`create_network_membership`), unless `networkId` is it; starting a network (`index_create_network`, `create_network`),
-always, since whoever starts one is in it; and an update that names networks unless they are exactly it (Index's takes
-none today). Index's MCP join takes an invite link, which does not say which network it is for, so it is always refused
-here.
+(`index_add_intent_to_network`), or joining a network (`index_join_network`, `create_network_membership`), unless
+`networkId` is it; starting a network (`index_create_network`, `create_network`), always, since whoever starts one is in
+it; and an update that names networks unless they are exactly it (Index's takes none today). Index's MCP join
+(`join_network`) takes an invite link, which does not say which network it is for, so it is always refused here.
 
 It refuses rather than rewrites: the approval gate judges the arguments the agent sent, so the call a person approves
 must already be the call that runs. The refusal of a create gives the id, so the agent can send the call again. The
@@ -47,9 +46,11 @@ COMMUNITY_UNKNOWN = "index_network_community_unknown"
 CODES = frozenset({UNSET, INVALID, COMMUNITY_UNKNOWN})
 #: What starting a network does. No call of it can name this box's network, so it is never let through.
 STARTED = "started"
+#: Index's MCP join, by an invite link: no call of it can say which network the link is for, so it is never let through.
+_INVITE_JOIN = "join_network"
 #: Calls that name one network in `networkId`, and what each does: Index's Hermes plugin's, then by MCP or bare.
 _NETWORK_TOOLS = {"index_add_intent_to_network": "shared", "index_join_network": "joined", "index_create_network": STARTED}
-_MCP_NETWORK_TOOLS = {"add_intent_to_network": "shared", "create_intent_index": "shared", "join_network": "joined",
+_MCP_NETWORK_TOOLS = {"add_intent_to_network": "shared", "create_intent_index": "shared", _INVITE_JOIN: "joined",
                       "create_network_membership": "joined", "create_network": STARTED}
 
 
@@ -98,10 +99,8 @@ def _named_networks(tool_name: Any, args: Any) -> Optional[tuple[str, Any]]:
     server, tool = split_tool_name(tool_name)
     single = (_NETWORK_TOOLS.get(tool) if server is None else None) or (
         _MCP_NETWORK_TOOLS.get(tool) if server in (None, INDEX_SERVER) else None)
-    if single == STARTED:
-        return single, None
     if single is not None:
-        return single, [values.get("networkId")]
+        return single, None if single == STARTED or tool == _INVITE_JOIN else [values.get("networkId")]
     if classify_tool(tool_name) != "index":
         return None
     act = INDEX_PLUGIN_TOOLS.get(tool, tool)
