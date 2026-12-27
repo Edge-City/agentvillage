@@ -1090,3 +1090,36 @@ def test_event_id_is_stable_across_a_retried_flush(plugin, ctx, monkeypatch, av)
         # Delivered once; nothing left to send twice.
         collector.tick()
         assert ingest.request_count == 2
+
+
+# --------------------------------------------------------------------------
+# A write whose own answer does not say it worked
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("result", [
+    json.dumps({"result": "Error: no such intent"}),
+    "Error: no such intent",
+    json.dumps({"result": None}),
+    json.dumps({"result": json.dumps({"success": False, "note": "x" * (256 * 1024)})}),
+], ids=["text", "bare-text", "nothing", "longer-than-is-read"])
+@pytest.mark.parametrize("tool,args", [
+    ("archive_intent", {"intentId": UUID_ID, "confirm": True}),
+    ("pause_intent", {"intentId": UUID_ID}),
+    ("update_intent", {"intentId": UUID_ID, "description": DESCRIPTION}),
+])
+def test_an_index_write_whose_answer_cannot_be_read_records_nothing(live, ctx, av, tool, args, result):
+    """As a create: only an answer that can be read as Index's own object says the write was done."""
+    fire_tool(ctx, f"mcp__index__{tool}", args, result)
+    assert intention_events(av, live) == []
+
+
+@pytest.mark.parametrize("args", [
+    {"action": "withdraw", "intention_id": "local-1"},
+    {"action": "update", "intention_id": "local-1", "text": DESCRIPTION},
+    {"action": "capture", "text": DESCRIPTION},
+])
+@pytest.mark.parametrize("extra", [{"success": False}, {"error": "not_found"}])
+def test_a_failure_said_beside_the_result_text_records_nothing(live, ctx, av, args, extra):
+    record(ctx, args, json.dumps({"result": "Not done.", "intention_id": "local-1", **extra}))
+    assert intention_events(av, live) == []

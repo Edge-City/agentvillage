@@ -810,11 +810,15 @@ def plan(tool_name: Any, args: Any, result: Any, status: Any, *, cron: bool = Fa
         if not result_succeeded(status, None):
             return []
         return plan_index_plugin(tool, safe_args, result, cron=cron)
-    payload = unwrap_result(result)
-    if not result_succeeded(status, payload):
+    payload, outer = unwrap_result(result), _first_json(result)
+    # A failure may be said in the tool's own answer or beside it, in the object around it.
+    if not result_succeeded(status, payload) or not result_succeeded(status, outer):
         return []
     if kind == "record":
-        return plan_record(safe_args, payload, _first_json(result), cron=cron, trust_result=server is None)
+        return plan_record(safe_args, payload, outer, cron=cron, trust_result=server is None)
+    if not isinstance(payload, dict):
+        # Index answers a write that was done with an object: a text, or an answer too long to read, names none.
+        return []
     return plan_index(tool, safe_args, payload, cron=cron)
 
 
