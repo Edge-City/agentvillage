@@ -225,8 +225,9 @@ export type ResetStep = [name: string, run: () => void];
 
 /**
  * The reset, in order. With `--wipe-user` the gateway is stopped before the
- * previous user's state is removed and started again after, so a live process
- * cannot recreate the buffer or the key between the two.
+ * previous user's files and state are removed and started again after, so a
+ * turn still running cannot write a note, the buffer or the key back between
+ * the two.
  */
 export function resetSteps(wipeUser: boolean): ResetStep[] {
   const steps: ResetStep[] = [
@@ -236,12 +237,13 @@ export function resetSteps(wipeUser: boolean): ResetStep[] {
     ["removeIndexMcpEntry", removeIndexMcpEntry],
     ["removeSoulFile", removeSoulFile],
     ["removeEdgeSkills", removeEdgeSkills],
+  ];
+  if (wipeUser) steps.push(["stopGateway", stopGateway]);
+  steps.push(
     ["removeProjectFiles", () => removeProjectFiles(wipeUser)],
     ["resetRecall", () => resetRecall(wipeUser)],
-  ];
-  if (wipeUser) {
-    steps.push(["stopGateway", stopGateway], ["removeWipeUserState", () => removeWipeUserState()]);
-  }
+  );
+  if (wipeUser) steps.push(["removeWipeUserState", () => removeWipeUserState()]);
   steps.push(["restartGateway", restartGateway]);
   return steps;
 }
