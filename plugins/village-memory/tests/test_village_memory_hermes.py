@@ -108,7 +108,8 @@ av_gate = importlib.util.module_from_spec(spec); spec.loader.exec_module(av_gate
 os.environ["HERMES_SESSION_PLATFORM"] = "telegram"
 os.environ["HERMES_SESSION_CHAT_TYPE"] = "group"
 report["miss_raw_has_setup"] = "kelp sensors" in miss
-report["miss_group"] = av_gate.transform_memory_result(tool_name="memory", result=miss, session_id="tg-group")
+report["miss_group"] = av_gate.transform_memory_result(tool_name="memory", result=miss, session_id="tg-group", args={
+    "action": "replace", "target": "user", "old_text": "no such text", "content": "x"})
 report["strip_block"] = av_gate.memory_write_directive(tool_name="memory", args={
     "action": "replace", "target": "user", "old_text": "[Edge City profile, written at setup]", "content": "x"})
 os.environ["HERMES_SESSION_CHAT_TYPE"] = "dm"
@@ -305,7 +306,8 @@ report["dm_copy"] = run(store, "tg-dm", [{"action": "add", "target": "memory", "
 set_session({"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_CHAT_TYPE": "group"})
 report["s1r3_group"] = run(store, "tg-group", [{"action": "remove", "target": "memory", "old_text": "no such note here"}])[0]
 
-# The restart residual: a group's own right guess reads back until the set is gone, then it is hidden.
+# The restart residual: a group's own right guess reads back until the set is gone, then it is hidden (on
+# MEMORY.md a wrong one too).
 residual = {}
 for name, guess in (("right", spec["right"]), ("wrong", spec["wrong"])):
     gate._self_written_digests().clear()
@@ -394,8 +396,8 @@ def test_real_hermes_oracle_matrix_and_the_self_written_exemption(tmp_path, h):
             assert "<guess>" in json.loads(shapes["add-user"][0])[1]
     assert json.loads(report["dm_copy"][0][1])["success"] is True
     (s1r3,) = report["s1r3_group"]
-    assert s1r3[0] == "ran" and json.loads(s1r3[1])["current_entries"] == ["Likes kites."]
-    assert report["residual"] == {"right": [True, True, False, False], "wrong": [True, True, True, True]}
+    assert s1r3[0] == "ran" and json.loads(s1r3[1])["current_entries"] == []
+    assert report["residual"] == {"right": [True, True, False, False], "wrong": [True, True, False, True]}
 
 
 _PROMPT_DRIVER = r'''
@@ -486,6 +488,96 @@ def test_memory_md_is_part_of_the_private_chats_prompt_only(tmp_path, h, copy, p
         assert report["user_block"] in prompt, name
         if name not in held:
             assert "MEMORY (your personal notes)" not in prompt and "synthetic note" not in prompt, name
+
+
+_MATCH_DRIVER = r'''
+import importlib.util, json, os, sys
+from pathlib import Path
+home, copy = Path(sys.argv[1]), sys.argv[2]
+try:
+    from tools.memory_tool import MemoryStore, memory_tool
+    from plugins.memory import load_memory_provider
+except Exception as exc:
+    print(json.dumps({"import_error": f"{type(exc).__name__}: {exc}"}))
+    sys.exit(0)
+if copy == "village-memory":
+    gate = sys.modules[type(load_memory_provider("village-memory")).__module__]
+else:
+    spec = importlib.util.spec_from_file_location("av_user_md_gate_match", home / "plugins/av-events/_user_md_gate.py")
+    gate = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = gate
+    spec.loader.exec_module(gate)
+    gate.install_user_md_gate()
+os.environ["HERMES_SESSION_PLATFORM"] = "telegram"
+report = {}
+for chat_type in ("group", "dm"):
+    os.environ["HERMES_SESSION_CHAT_TYPE"] = chat_type
+    for action, extra in (("replace", {"content": "Likes kites."}), ("remove", {})):
+        store = MemoryStore(memory_char_limit=2200, user_char_limit=24000)
+        store.load_from_disk()
+        args = {"action": action, "target": "memory", "old_text": "Synthetic note", **extra}
+        assert gate.memory_write_directive(tool_name="memory", args=args, session_id="s-" + chat_type) is None
+        raw = memory_tool(store=store, **args)
+        out = gate.transform_memory_result(tool_name="memory", args=args, result=raw, session_id="s-" + chat_type)
+        report[f"{chat_type}-{action}"] = {"raw": json.loads(raw), "seen": json.loads(raw if out is None else out)}
+    # Every other answer that carries stored entries, one store through all the calls.
+    store = MemoryStore(memory_char_limit=400, user_char_limit=24000)
+    store.load_from_disk()
+    answers = []
+    for args in ({"action": "add", "target": "memory", "content": "Meets on Fridays."},
+                 {"action": "remove", "target": "memory", "old_text": "no such text"},
+                 {"action": "add", "target": "memory", "content": "Filler text. " * 60},
+                 {"action": "replace", "target": "memory", "old_text": "note one", "content": "Likes kites."},
+                 {"target": "memory", "operations": [{"action": "remove", "old_text": "note two"}]},
+                 {"action": "remove", "target": "memory", "old_text": "Fridays"}):
+        assert gate.memory_write_directive(tool_name="memory", args=args, session_id="s-" + chat_type) is None
+        raw = memory_tool(store=store, **args)
+        out = gate.transform_memory_result(tool_name="memory", args=args, result=raw, session_id="s-" + chat_type)
+        answers.append({"raw": json.loads(raw), "seen": json.loads(raw if out is None else out)})
+    report[f"{chat_type}-answers"] = answers
+    report[f"{chat_type}-stored"] = store.memory_entries
+    (home / "memories" / "MEMORY.md").write_text("\n§\n".join(json.loads(sys.argv[3])), encoding="utf-8")
+report["mask"] = gate.MEMORY_LEFT_OUT if hasattr(gate, "MEMORY_LEFT_OUT") else None
+print(json.dumps(report))
+'''
+
+
+@pytest.mark.skipif(not ((_SRC / "plugins" / "memory" / "__init__.py").is_file() and _PY),
+                    reason="no Hermes source tree + interpreter (AV_HERMES_SRC / AV_HERMES_PYTHON)")
+@pytest.mark.parametrize("copy", ["village-memory", "av-events"])
+def test_the_memory_tool_answers_with_only_what_was_written_outside_a_private_chat(tmp_path, h, copy):
+    """Hermes's own memory tool and store, for each copy of the gate. Outside a private chat a MEMORY.md answer
+    holds the entries such a session wrote itself and no other, and one about an `old_text` that fits more than
+    one entry says so and names none. The writes land; a private chat gets Hermes's own answers."""
+    home = tmp_path / ".hermes"
+    shutil.copytree(h.PLUGIN_DIR, home / "plugins" / "village-memory", ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    (home / "plugins" / "av-events").mkdir(parents=True)
+    shutil.copy(h.AV_EVENTS_DIR / "_user_md_gate.py", home / "plugins" / "av-events" / "_user_md_gate.py")
+    (home / "config.yaml").write_text("memory:\n  provider: village-memory\n", encoding="utf-8")
+    (home / "memories").mkdir()
+    notes = ["Synthetic note one.", "Synthetic note two, which runs on for well over eighty characters so that it is a long one."]
+    (home / "memories" / "MEMORY.md").write_text("\n§\n".join(notes), encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("AV_", "HERMES_"))}
+    env.update(PYTHONPATH=str(_SRC), PYTHONDONTWRITEBYTECODE="1", HERMES_HOME=str(home))
+    out = subprocess.run([_PY, "-c", _MATCH_DRIVER, str(home), copy, json.dumps(notes)], capture_output=True, text=True, env=env,
+                         timeout=300, cwd=str(tmp_path))
+    assert out.returncode == 0, out.stderr[-3000:]
+    report = json.loads(out.stdout.strip().splitlines()[-1])
+    if "import_error" in report:
+        pytest.skip(f"Hermes not importable with {_PY}: {report['import_error']}")
+    for action in ("replace", "remove"):
+        assert len(report[f"group-{action}"]["raw"]["matches"]) == 2  # Hermes's own answer, before the gate
+        assert report[f"group-{action}"]["seen"] == {
+            "success": False, "error": "Multiple entries matched 'Synthetic note'. Be more specific."}
+        assert report[f"dm-{action}"]["seen"] == report[f"dm-{action}"]["raw"]
+    assert all(answer["seen"] == answer["raw"] for answer in report["dm-answers"])
+    assert report["group-stored"] == report["dm-stored"] == ["Likes kites."]
+    keys = ("current_entries", "replaced_entry", "removed_entry", "removed_entries")
+    shown = [{k: answer["seen"][k] for k in keys if k in answer["seen"]} for answer in report["group-answers"]]
+    mask = report["mask"]
+    assert shown == [{}, {"current_entries": ["Meets on Fridays."]}, {"current_entries": ["Meets on Fridays."]},
+                     {"replaced_entry": mask}, {"removed_entries": {"1": mask}}, {"removed_entry": "Meets on Fridays."}]
+    assert "MEMORY.md" in mask and "Synthetic note" not in json.dumps([a["seen"] for a in report["group-answers"]])
 
 
 _CANARY = Path(__file__).resolve().parents[3] / "scripts" / "check-user-md-gate.py"

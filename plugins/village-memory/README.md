@@ -120,30 +120,40 @@ plugins/village-memory/
     The same refusal meets a USER.md add whose text has a line that opens (after Python's and
     JavaScript's whitespace) with the app's tags mark or the setup mark (`opens_app_entry`, R2): Hermes
     would append it, and the Index readers take the LAST entry starting with the mark (as the app and the
-    cp keep it), so the appended one would stand as the app's tags entry. A note naming the mark inside a line, and every MEMORY.md write, go through as before.
+    cp keep it), so the appended one would stand as the app's tags entry. A note naming the mark inside a line goes
+    through. A text on either target that holds Hermes's block separator or a block title (`MEMORY (your
+    personal notes)`, `USER PROFILE (who the user is)`) is refused with "That text carries a heading of the
+    memory blocks themselves. Write the note without it." Every other unmarked MEMORY.md
+    write goes through.
     `transform_tool_result`
-    leaves Private entries out of every result (`current_entries`, `matches`, `replaced_entry`,
-    `removed_entry`, `replaced_entries`, ...), USER.md and MEMORY.md alike, by marks and fingerprints,
+    leaves Private entries out of every result (`current_entries`, `replaced_entry`, `removed_entry`,
+    `replaced_entries`, ...), USER.md and MEMORY.md alike, by marks and fingerprints,
     except a self-written entry (below), and makes an add's reply the same whether or not Hermes found
     the text already stored (ov#565 S1-r4 (a)): "Entry already exists (no duplicate added)." reads
     "Entry added.", and `usage`, `entry_count` and the current char count in Hermes's text are left out
     of every result, so no later result shows by the store's size whether an add was deduped (dropped,
     not set to a constant: no figure is better than a wrong one; only Hermes's ACP display shows them,
-    and only when present). A call whose target is unknown counts as USER.md. A DM keeps
+    and only when present). A call whose target is unknown counts as USER.md; the result of a call whose
+    arguments cannot be read is held to the MEMORY.md rule too. A DM keeps
     Hermes's own tool. "Private" needs positive evidence: a direct chat type or an explicit local surface
     from Hermes's session context, else Hermes's own session row for the session id; empty or unknown
     (`thread`, `forum`, `supergroup`, anything else) is not private, and cron never is.
+  - **MEMORY.md in the memory tool's answers:** outside a private session a MEMORY.md result holds the entries
+    such a session wrote itself (below) and the call's own text, and no other entry: a list leaves the others
+    out, a single entry reads "[left out: a MEMORY.md entry; this is not a private chat with your human]". An
+    answer that `old_text` fits more than one entry says so and names no entry (Hermes's `matches` is left
+    out). Adds, replaces and removes on MEMORY.md all work there.
   - **Fingerprints:** an entry this process has seen marked (load_from_disk, the prompt gate) is still
     Private after its mark is gone, for the prompt gate and every memory-tool result (not the write
     check): each line of 24 characters or more, by sha256, in memory only. One set per process, on
     Hermes's `MemoryStore` class (`village_private_line_digests`), read by both copies of the gate
     (ov#563 N4-d).
   - **Self-written entries** (review-b ov#565 S1-r3, S1-r4 (b)): when a session that is not private
-    writes a text (an allowed call's `content` or `new_text`, in the call or a batch op) that holds a
-    fingerprinted line, the write check records the digest of that WHOLE text, stripped as Hermes stores
-    an entry, with the store Hermes writes it to (`village_self_written_digests`, on the same class, at
-    most 65,536, oldest dropped; only texts holding a Private line are recorded, so a chatty group's
-    other notes never take a place). An entry that holds a fingerprint is left out unless its whole
+    writes a text (an allowed call's `content` or `new_text`, in the call or a batch op) to MEMORY.md, or one
+    that holds a fingerprinted line to USER.md, the write check records the digest of that WHOLE text,
+    stripped as Hermes stores an entry, with the store Hermes writes it to (`village_self_written_digests`,
+    on the same class, at most 65,536 for each store, oldest dropped, so MEMORY.md notes never take a USER.md
+    text's place). An entry that holds a fingerprint is left out unless its whole
     stripped text is such a recorded text of the same store, or a text the call itself carries
     (`content`, `new_text`, `old_text`); never line by line. Hermes's own text in a result (an error that
     echoes `old_text`) is judged with the call's texts cut out. So a group's own note (USER.md or
@@ -154,8 +164,9 @@ plugins/village-memory/
     the entries it shows.
   - **Residuals:**
     - Restart (review-b ov#565 N1-r4): the record is in memory only, so after a restart a text a group
-      wrote earlier that holds a Private line is hidden again, from its results and its next prompt (one
-      bit per restart, and only for a text that group already wrote).
+      wrote to USER.md earlier that holds a Private line is hidden again, from its results and its next prompt
+      (one bit per restart, and only for a text that group already wrote). The MEMORY.md texts it wrote are
+      hidden from its results again too, each alike.
     - MEMORY.md substring edits (N2-r4, round-1 S4, owned by data, since v2.1.23): a group's MEMORY.md
       replace or remove whose `old_text` is part of a DM-made MEMORY.md entry succeeds (and changes that
       entry) where a wrong guess finds no match. The entry itself stays out of the result.
