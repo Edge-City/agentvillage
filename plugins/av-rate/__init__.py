@@ -103,6 +103,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import codecs
 import hashlib
 import hmac
 import html
@@ -261,15 +262,21 @@ def hermes_home() -> str:
 def _dotenv(home: str) -> dict[str, str]:
     parsed: dict[str, str] = {}
     try:
-        with open(os.path.join(home, ".env"), encoding="utf-8-sig") as handle:
-            for line in handle:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                name, _, value = line.partition("=")
-                parsed[name.strip()] = value.strip().strip("'\"")
+        with open(os.path.join(home, ".env"), "rb") as handle:
+            data = handle.read()
     except OSError:
         return {}
+    for raw in data.removeprefix(codecs.BOM_UTF8).splitlines():
+        try:
+            line = raw.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            # Not UTF-8: passed over, and the name it assigns is unset (av-events logs the line's number).
+            parsed.pop(raw.partition(b"=")[0].decode("utf-8", "replace").strip(), None)
+            continue
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, _, value = line.partition("=")
+        parsed[name.strip()] = value.strip().strip("'\"")
     return parsed
 
 
@@ -293,7 +300,7 @@ def team_tenant(home: Optional[str] = None) -> bool:
         return raw.strip() == "1"
     value: Optional[str] = None
     try:
-        with open(os.path.join(home or hermes_home(), ".env"), encoding="utf-8") as handle:
+        with open(os.path.join(home or hermes_home(), ".env"), encoding="utf-8", errors="replace") as handle:
             for line in handle.read().split("\n"):
                 match = re.match(r"^\s*(?:export\s+)?AV_TEAM_TENANT\s*=(.*)$", line.rstrip("\r"))
                 if match:

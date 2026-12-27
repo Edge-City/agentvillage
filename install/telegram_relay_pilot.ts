@@ -19,9 +19,10 @@
  * Every name the pilot shares with the control plane is one constant: the switch, the path, the host pin and the real
  * token's form live in install/nap-state-paths.ts (the restore reads them too) and are re-exported here.
  */
-import { chmodSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { disableTelegramLinkPreviews, keepTelegramBacklogOnColdBoot, readConfig, writeConfig } from "./config";
+import { writeFileWhole } from "./env";
 import { patchHermesTelegramSends, type TelegramSendsPatchStatus } from "./hermes_runtime_patches";
 import { TELEGRAM_BOTFATHER_FORM, TELEGRAM_BOTFATHER_FORM_IN_TEXT, TELEGRAM_BOTFATHER_SOURCE, RELAY_PILOT_HOSTS, RELAY_PILOT_PATH, TELEGRAM_BOT_API_BASE_ENV, pilotBaseFrom } from "./nap-state-paths";
 import { hermesHome } from "./paths";
@@ -145,8 +146,8 @@ const ENV_ASSIGNMENT = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/;
 /**
  * Switch on only: every line of `$HERMES_HOME/.env` that holds a bot token of the real form anywhere
  * (`TELEGRAM_BOTFATHER_FORM_IN_TEXT`: an assignment of any key, a token inside a longer value, a comment) is taken out, so
- * the relay token is the only bot token the file holds. Every other line is kept byte for byte; the file keeps its
- * mode and is replaced whole (a temp file beside it, then a rename). Nothing is written when nothing matches. Prints
+ * the relay token is the only bot token the file holds. Every other line is kept byte for byte; the file is
+ * written whole and keeps its mode and owner (env.ts `writeFileWhole`). Nothing is written when nothing matches. Prints
  * a count and the key names of the assignments, never a value. Off or invalid: the file is not read. The nap restore
  * does the same over what it brings back (install/restore-state.ts). Returns the count of lines removed.
  */
@@ -181,15 +182,7 @@ export function removeRealTelegramTokens(sw: RelayPilotSwitch, home: string = he
   if (removed === 0) return 0;
   const NL = Buffer.from([0x0a]);
   const out = Buffer.concat(kept.flatMap((b, k) => (k === 0 ? [b] : [NL, b])));
-  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.av-tmp`);
-  try {
-    writeFileSync(tmp, out, { mode: 0o600 });
-    chmodSync(tmp, statSync(path).mode & 0o7777);
-    renameSync(tmp, path);
-  } catch (error) {
-    rmSync(tmp, { force: true });
-    throw error;
-  }
+  writeFileWhole(path, out);
   const named = names.size ? ` (${[...names].sort().join(", ")})` : "";
   console.log(`→ Telegram relay pilot on: removed ${removed} .env line(s) holding a bot token of the real form${named}`);
   return removed;

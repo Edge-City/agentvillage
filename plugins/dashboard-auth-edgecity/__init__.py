@@ -72,11 +72,14 @@ def _env(name: str) -> str:
         return value
     path = os.path.join(os.environ.get("HERMES_HOME", os.path.expanduser("~/.hermes")), ".env")
     try:
-        prefix = f"{name}="
-        with open(path, encoding="utf-8") as handle:
-            for line in handle:
+        # A line that is not UTF-8 leaves the others read; its own variable is unset.
+        prefix = f"{name}=".encode()
+        with open(path, "rb") as handle:
+            for line in handle.read().splitlines():
                 if line.startswith(prefix):
-                    return line[len(prefix) :].strip().strip("'\"")
+                    return line[len(prefix) :].decode("utf-8").strip().strip("'\"")
+    except UnicodeDecodeError:
+        return ""
     except OSError:
         pass
     return ""

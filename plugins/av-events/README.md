@@ -103,6 +103,9 @@ Every variable is read from the process environment first and then from `$HERMES
 same fallback `plugins/dashboard-auth-edgecity` uses. The dotfile is parsed once and memoised on its
 mtime, so a missing variable never costs a file open on the agent's hot path.
 
+A line of the dotfile that is not UTF-8 is passed over, and the variable it assigns reads as unset. Every
+other line is read. The log names the line's number and the variable, never a value.
+
 **A variable present but blank in the process environment is authoritative and does not fall through
 to the dotfile.** `AV_EVENTS_TOKEN=""` is how the control plane revokes a tenant; a stale `.env` line
 must not be able to undo that. Only a variable that is *absent* falls back.
