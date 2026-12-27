@@ -229,3 +229,45 @@ def test_a_failed_backup_with_events_left_and_the_time_spent_is_an_error(av, plu
 ])
 def test_outcome(av, out, expected):
     assert load_quiesce(av).outcome(out) == expected
+
+
+def test_the_exit_is_the_one_of_the_line_it_printed(av, monkeypatch):
+    """The work goes on while the line is written: the exit still goes by what the line says."""
+    q = load_quiesce(av)
+    written, done = threading.Event(), threading.Event()
+
+    class SlowBackup:
+        plugin_disabled = False
+
+        class config:
+            active, backup_configured = False, True
+
+        def snapshot_once(self, timeout):
+            assert written.wait(10)
+            return "failed"
+
+    def work(collector, deadline, out):
+        try:
+            return real(collector, deadline, out)
+        finally:
+            done.set()
+
+    class Out:
+        lines: list = []
+
+        def write(self, text):
+            self.lines.append(text)
+
+        def flush(self):
+            written.set()
+            assert done.wait(10)
+
+    real, codes = q.quiesce, []
+    monkeypatch.setattr(q, "quiesce", work)
+    monkeypatch.setattr(q, "load_plugin", lambda: type("Plugin", (), {"Collector": SlowBackup}))
+    monkeypatch.setattr(q.sys, "stdout", Out())
+    monkeypatch.setattr(q.os, "_exit", codes.append)
+    q.main(["--budget", "0.05"])
+    said = json.loads("".join(Out.lines))
+    assert (said["backup"], said["timedOut"]) == ("running", True)
+    assert codes == [q.outcome(said)] == [q.EXIT_TIMEOUT]
