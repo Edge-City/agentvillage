@@ -441,12 +441,13 @@ def _resolved_id(arg_id: str, result_id: Optional[str]) -> tuple[str, bool]:
     """(the id to record, whether the result describes the same intent).
 
     Index accepts a short id prefix for `intentId` and answers with the full
-    id, so a result id that extends the argument is the same intent and is
-    the one recorded. A result naming a different intent is ignored.
+    id, so a result id that extends the argument, in capitals or not, is the
+    same intent and is the one recorded. A result naming a different intent is
+    ignored.
     """
     if result_id is None:
         return arg_id, True
-    if result_id == arg_id or result_id.startswith(arg_id):
+    if result_id.lower().startswith(arg_id.lower()):
         return result_id, True
     return arg_id, False
 
@@ -784,7 +785,7 @@ def plan_index_plugin(tool: str, args: dict, result: Any, *, cron: bool = False)
         # A short prefix (Index resolves it) joins nothing by itself: only the
         # full id the result names for it may become the join key.
         result_id = result_intent_id(payload)
-        if result_id is None or not result_id.startswith(arg_id):
+        if result_id is None or not result_id.lower().startswith(arg_id.lower()):
             return []
     allowed = INDEX_INTENT_TOOLS[tool]
     calls = plan_index(INDEX_PLUGIN_TOOLS[tool], clean, payload, cron=cron)

@@ -1123,3 +1123,19 @@ def test_an_index_write_whose_answer_cannot_be_read_records_nothing(live, ctx, a
 def test_a_failure_said_beside_the_result_text_records_nothing(live, ctx, av, args, extra):
     record(ctx, args, json.dumps({"result": "Not done.", "intention_id": "local-1", **extra}))
     assert intention_events(av, live) == []
+
+
+@pytest.mark.parametrize("given", [UUID_ID.upper(), UUID_ID[:8].upper(), UUID_ID[:13].upper()])
+@pytest.mark.parametrize("tool", ["archive_intent", "pause_intent", "update_intent"])
+def test_an_id_given_in_capitals_is_recorded_as_index_writes_it(live, ctx, av, tool, given):
+    """So the event has the same id as the capture it belongs to."""
+    fire_tool(ctx, f"mcp__index__{tool}", {"intentId": given, "description": DESCRIPTION},
+              index_mcp({"intentId": UUID_ID, "url": "u"}, "structured"))
+    [event] = intention_events(av, live)
+    assert event["intention_id"] == event["payload"]["index_intent_id"] == UUID_ID
+
+
+@pytest.mark.parametrize("given", [UUID_ID.upper(), UUID_ID[:8].upper()])
+def test_the_index_plugins_update_reads_an_id_in_capitals_the_same_way(live, ctx, av, given):
+    fire_tool(ctx, "index_update_intent", {"intentId": given, "description": DESCRIPTION}, json.dumps({"intentId": UUID_ID}))
+    assert [e["intention_id"] for e in intention_events(av, live)] == [UUID_ID]
