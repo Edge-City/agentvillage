@@ -122,8 +122,11 @@ for the resident) the shim re-asks every 5 s for up to 235 s
 (`APPROVAL_HOOK_WAIT_S`), inside Hermes's 300 s entry timeout. 235 s is under
 the 240 s the approval request lives, so the shim never asks again after the
 request it opened has lapsed: a post after the lapse would open a second
-request and a second card that no tool call waits on. The agent's own retry
-would do the same, so when the final answer is a lapse (`hook-timeout` or
+request and a second card that no tool call waits on. It reads its clock again
+just before each re-ask, so a shim that wakes late from a pause (a box under
+load, or suspended) and finds the 235 s over, or finds no clock, posts nothing
+and ends with the block it holds. The agent's own retry
+would open a second request too, so when the final answer is a lapse (`hook-timeout` or
 `hook-expired`) the agent reads the overlay's sentence after that code word
 ("The request lapsed with no answer. Do not make this same call again in
 this turn. ..."), not the core's "run the command again", and the shim notes the

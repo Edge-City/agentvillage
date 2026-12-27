@@ -84,6 +84,11 @@
 #     again), and the call is remembered; the SAME call in the same turn is
 #     then refused at once with the same sentence, without a request. Every
 #     other answer is replayed as before. See "A LAPSED REQUEST" below.
+#   - A LATE WAKE (2026-12-27). A re-ask is posted only while the window is
+#     known to be open. The clock is read at the top of the attempt and again
+#     just before the post; at or past the deadline, or with no clock to go
+#     by (DATA-378), the shim posts nothing and ends with the block it holds.
+#     It only ever removes a post, and what stands in its place is a block.
 # The Agent Village sandbox has one unix user, so the shim runs "by hand"
 # there (no /opt/approval/hook-home, no setuid launcher; skills/approval/
 # README.md says why). install/install_approval.ts installs this file as
@@ -159,7 +164,10 @@
 # image's 280 s the effective human window is about 280 s, inside Hermes's
 # 300 s per-entry timeout. A clock that reads 0 or below its last read during
 # the wait ends it as the deadline does, and the attempts are capped at
-# WAIT_S/5 + 2 whatever the clock says (DATA-378).
+# WAIT_S/5 + 2 whatever the clock says (DATA-378). A pause can end long after
+# its 5 s (a box under load, or suspended), when the question may be gone and
+# the same bytes would open a new one; so a shim that wakes at or past the end
+# of its window asks nothing more.
 #
 # A FIRST POST THAT TIMED OUT (HOSTED-14). The facade's own hook wait must sit
 # well under MAX_TIME (12 s for the 25 s default). When it does not, the first
@@ -899,8 +907,9 @@ verdict_sh() {
 }
 
 # A re-post that fails (the window's last seconds cut a request short, or the
-# facade went away mid-wait) ends the wait with the facade's own last block,
-# which is already a refusal: nothing on this path can turn into an allow.
+# facade went away mid-wait), or one the end of the window stops (window_open),
+# ends the wait with the facade's own last block, which is already a refusal:
+# nothing on this path can turn into an allow.
 # After a first post that timed out, no facade block may exist yet; then the
 # transport failure itself is the block.
 HAVE_LAST=0
@@ -936,14 +945,23 @@ clock_read() {
   CLK=$(now_ms)
   if [ "$CLK" -gt 0 ] && [ "$CLK" -ge "$NOW" ]; then NOW=$CLK; else LOST=1; fi
 }
+# Before a re-ask, after clock_read: returns only while the window is known to
+# be open. Past it the open question may have lapsed, and a post would open a
+# second one. Every other way out is a block: the facade's own last one, or,
+# when the first post timed out and none has come, the transport reason.
+window_open() {
+  [ "$LOST" = 0 ] && [ "$NOW" -lt "$DEADLINE" ] && return 0
+  [ "$HAVE_LAST" = 1 ] || block "$FIRST_TIMEOUT"
+  retry_failed "the wait is over"
+}
 attempt=0
 while :; do
   attempt=$((attempt + 1))
   mt=$MAX_TIME
   if [ "$attempt" -gt 1 ]; then
     clock_read
+    window_open
     left=$(( (DEADLINE - NOW) / 1000 ))
-    [ "$LOST" = 0 ] || left=0
     [ "$left" -lt "$mt" ] && mt=$left
     [ "$mt" -ge 1 ] || mt=1
   fi
@@ -957,6 +975,7 @@ while :; do
     set --
   fi
   clock_read
+  [ "$attempt" -eq 1 ] || window_open
   P0=$NOW
   # `%{size_download}` is the bytes curl wrote to the body file: the sh
   # reading of the verdict compares it with what the shell read (DATA-380),
