@@ -13,6 +13,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import * as fs from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -888,6 +889,29 @@ describe("M3: the live self-check and --check", () => {
     expect(bytes(home)).toEqual(before);
     expect(existsSync(approvalSurfacePath())).toBe(false);
     expect(errors.join("")).toBe("");
+  });
+
+  test("a failed install puts .env back through a temporary file: nothing writes at its path", () => {
+    const home = tenant();
+    chmodSync(join(home, ".env"), 0o640);
+    const before = bytes(home);
+    fakeHermes({ run_once: { returncode: 0, stdout: "{}", parsed: null, error: null, timed_out: false } });
+    const written: string[] = [];
+    const write = fs.writeFileSync;
+    const spy = spyOn(fs, "writeFileSync").mockImplementation((...args: Parameters<typeof fs.writeFileSync>) => {
+      written.push(String(args[0]));
+      return write(...args);
+    });
+    try {
+      failsWith("live-call-allowed");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(written.length).toBeGreaterThan(0);
+    expect(written).not.toContain(join(home, ".env"));
+    expect(bytes(home)).toEqual(before);
+    expect(statSync(join(home, ".env")).mode & 0o7777).toBe(0o640);
+    expect(readdirSync(home).filter((name) => name.startsWith(".env"))).toEqual([".env"]);
   });
 
   test("a block the shim made on its own (facade unreachable) fails", () => {

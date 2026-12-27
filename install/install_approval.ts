@@ -119,7 +119,7 @@ import { fileURLToPath } from "node:url";
 import YAML, { isAlias, isMap, isScalar, isSeq } from "yaml";
 
 import { dotenvFileValue, dumpConfig, envOrDotenv, readConfig, writeConfig } from "./config";
-import { upsertEnvVar } from "./env";
+import { upsertEnvVar, writeFileWhole } from "./env";
 import { hermesBin } from "./hermes_cli";
 import { hermesHome, skillsDir } from "./paths";
 import { copyPluginTree } from "./plugin_copy";
@@ -865,7 +865,7 @@ function removeEnvLines(names: string[]): number {
   const lines = text.split("\n");
   const kept = lines.filter((line) => !pattern.test(line));
   const removed = lines.length - kept.length;
-  if (removed > 0) writeFileAtomic(path, kept.join("\n"), statSync(path).mode & 0o777);
+  if (removed > 0) writeFileWhole(path, kept.join("\n"));
   return removed;
 }
 
@@ -1348,9 +1348,10 @@ function snapshot(path: string): string | null {
   return existsSync(path) ? readFileSync(path, "utf8") : null;
 }
 
+/** Put a file back as `snapshot` found it, written whole (env.ts `writeFileWhole`); one that was not there goes. */
 function restore(path: string, bytes: string | null): void {
   if (bytes === null) rmSync(path, { force: true });
-  else writeFileSync(path, bytes);
+  else writeFileWhole(path, bytes);
 }
 
 /**
