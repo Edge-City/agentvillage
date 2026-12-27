@@ -792,6 +792,13 @@ describe("session store resilience", () => {
   });
 });
 
+test("the skill says where a search's results go, as the README does", () => {
+  const skill = readFileSync(join(import.meta.dir, "..", "..", "SKILL.md"), "utf8").replace(/\s+/g, " ");
+  expect(skill).not.toContain("nothing leaves the sandbox");
+  expect(skill).toContain("same language model");
+  expect(skill).toContain("One event per search leaves the sandbox");
+});
+
 describe("knowledge kind (CX1)", () => {
   const KNOWLEDGE_FIXTURE = join(import.meta.dir, "fixtures", "knowledge");
 
