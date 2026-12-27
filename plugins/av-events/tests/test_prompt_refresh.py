@@ -326,6 +326,7 @@ class FakeDB:
 class FakeAgent:
     def __init__(self, db, session_id="tg-dm-1", platform="telegram"):
         self.session_id, self.platform, self._session_db = session_id, platform, db
+        self._chat_type = "dm"  # the member's private chat, as the gateway hands it (gateway/run.py:4279)
         self._memory_store = FakeMemoryStore()
         self._memory_store.load_from_disk()
         self._memory_enabled = self._user_profile_enabled = True
@@ -1359,7 +1360,7 @@ def test_a_group_prompt_stored_before_the_gate_is_refreshed_once(hermes, caplog)
         got = run_turn(hermes.loop, agent, "hi", HISTORY)["system"]
         again = run_turn(hermes.loop, agent, "hi again", HISTORY)["system"]
     assert "kelp sensors" not in got and "Name: Test Resident" in got and again == got
-    assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["user_md"]
+    assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["user_md,memory_md"]
 
 
 @pytest.mark.parametrize("order", ["setup-last", "setup-middle", "setup-first"])
@@ -1381,7 +1382,7 @@ def test_a_stored_group_prompt_whose_gated_block_is_a_substring_is_still_refresh
         got = run_turn(hermes.loop, agent, "hi", HISTORY)["system"]
         again = run_turn(hermes.loop, agent, "hi again", HISTORY)["system"]
     assert "kelp sensors" not in got and "Likes kites" in got and again == got
-    assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["user_md"]
+    assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["user_md,memory_md"]
 
 
 def test_a_failing_gate_reads_as_stale_and_the_rebuild_fails_closed(hermes, caplog, monkeypatch):
@@ -1436,6 +1437,64 @@ def test_a_group_whose_user_md_is_only_the_setup_profile_has_no_user_block_and_i
     assert not refresh_lines(caplog)
 
 
+# ---- MEMORY.md is part of the prompt in the member's private chat only ---------------------------------
+
+MEMORY_TITLE = "MEMORY (your personal notes)"
+
+
+def test_a_group_prompt_has_no_memory_md_block_and_is_stable(hermes, caplog):
+    """F1's exact test renders MEMORY.md through the same gate: a group turn is current without the block, and
+    a change of MEMORY.md is no reason to rebuild a group's prompt."""
+    agent = gated_agent(hermes, "tg-group-memory", "group")
+    first = run_turn(hermes.loop, agent, "hello", [])["system"]
+    assert MEMORY_TITLE not in first and "Prefers short replies" not in first and "Name: Test Resident" in first
+    with caplog.at_level(logging.INFO, logger="av-events"):
+        for turn_agent in (agent, gated_agent(hermes, "tg-group-memory", "group")):
+            assert run_turn(hermes.loop, turn_agent, "hi", HISTORY)["system"] == first
+        write("memories/MEMORY.md", "Prefers long replies")
+        assert run_turn(hermes.loop, agent, "and now?", HISTORY)["system"] == first
+    assert not refresh_lines(caplog) and hermes.db.writes == 1
+
+
+def test_a_stored_group_prompt_is_brought_to_the_same_shape_once(hermes, caplog):
+    write("memories/USER.md", "Name: Test Resident")
+    old = FakeAgent(hermes.db, "tg-group-memory-2")
+    old._memory_manager = FakeMemoryManager()
+    old._chat_type = "dm"  # a stored prompt with both blocks
+    assert MEMORY_TITLE in run_turn(hermes.loop, old, "hello", [])["system"]
+    agent = gated_agent(hermes, "tg-group-memory-2", "group")
+    pr(hermes.plugin).reset()  # a new process
+    with caplog.at_level(logging.INFO, logger="av-events"):
+        got = run_turn(hermes.loop, agent, "hi", HISTORY)["system"]
+        again = run_turn(hermes.loop, agent, "hi again", HISTORY)["system"]
+    assert MEMORY_TITLE not in got and "Name: Test Resident" in got and again == got
+    assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["memory_md"]
+
+
+def test_a_private_chat_keeps_memory_md_and_follows_its_changes(hermes, caplog):
+    agent = gated_agent(hermes, "tg-dm-memory", "dm")
+    first = run_turn(hermes.loop, agent, "hello", [])["system"]
+    assert MEMORY_TITLE in first and "Prefers short replies" in first
+    write("memories/MEMORY.md", "Prefers long replies")
+    with caplog.at_level(logging.INFO, logger="av-events"):
+        got = run_turn(hermes.loop, agent, "and now?", HISTORY)["system"]
+    assert "Prefers long replies" in got
+    assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["memory_md"]
+
+
+def test_a_memory_gate_with_no_verdict_reads_as_stale(hermes, monkeypatch):
+    """As for USER.md: no verdict means a rebuild, and the build itself decides."""
+    agent = gated_agent(hermes, "tg-group-memory-3", "group")
+    first = run_turn(hermes.loop, agent, "hello", [])["system"]
+    sp = sys.modules["agent.system_prompt"]
+
+    def broken(_agent, _block):
+        raise RuntimeError("no verdict")
+
+    monkeypatch.setattr(sp._memory_parts, "village_memory_gate", broken)
+    assert pr(hermes.plugin)._memory_reasons(agent, first) == ["memory_md"]
+
+
 # ---- lead L32765 R1: the tags entry outside a private session is an allowlist --------------------------
 
 TAGS_ENTRY = "\n".join([
@@ -1470,7 +1529,7 @@ def test_a_group_prompt_still_holding_a_dropped_tags_line_is_refreshed_once(herm
         again = run_turn(hermes.loop, agent, "hi again", HISTORY)["system"]
     assert "Housing co-op search" not in got and "seed library (setup, public)" in got and again == got
     assert "Likes kites" in got
-    assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["user_md"]
+    assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["user_md,memory_md"]
 
 
 def test_a_group_session_with_the_allowlisted_tags_entry_is_not_stale_every_turn(hermes, caplog):
