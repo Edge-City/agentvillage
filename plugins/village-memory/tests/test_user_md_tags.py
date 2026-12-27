@@ -674,7 +674,7 @@ def test_a_memory_md_result_quoting_a_dropped_line_is_left_out_in_a_group(g, gro
     raw = _memory_result(success=False, error="x", current_entries=[f"A DM note:\n{DROPPED}", "Other note"])
     out = json.loads(g.transform_memory_result(tool_name="memory", result=raw, session_id="tg-group",
                                                args={"action": "add", "target": "memory", "content": "y"}))
-    assert out["current_entries"] == ["Other note"]
+    assert out["current_entries"] == []  # nor any MEMORY.md entry this group did not write
 
 
 def test_the_load_gate_fingerprints_the_dropped_lines(g):

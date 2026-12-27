@@ -57,8 +57,9 @@ def test_register_installs_the_gate_without_the_provider(plugin, ctx, hermes_sea
 def test_register_wires_the_memory_result_filter(plugin, ctx, hermes_seams):
     plugin.register(ctx)
     raw = json.dumps({"success": False, "current_entries": [SETUP, "Prefers calls before noon."]})
-    (out,) = ctx.fire("transform_tool_result", tool_name="memory", args={}, result=raw, session_id="tg-group")
-    assert "kelp" not in out and json.loads(out)["current_entries"] == ["Prefers calls before noon."]
+    for args, kept in (({"target": "user"}, ["Prefers calls before noon."]), ({"target": "memory"}, []), ({}, [])):
+        (out,) = ctx.fire("transform_tool_result", tool_name="memory", args=args, result=raw, session_id="tg-group")
+        assert "kelp" not in out and json.loads(out)["current_entries"] == kept
     assert ctx.fire("transform_tool_result", tool_name="terminal", args={}, result=raw, session_id="tg-group") == []
 
 
