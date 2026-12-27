@@ -144,7 +144,7 @@ this channel. That is the reason for the departure from av-rate, which does inje
 | Window | At `rating_closes_at` the box ends the session (tombstone) and answers later taps "Rating has closed." without calling out. The web page keeps working until the owner's Close (`GC-ASYNC-WINDOW`). |
 | Close | The owner's Close (rating to closed) makes the app refuse every tap (`409 pool_not_rating`): "Rating has closed." That refusal, or the next read, ends the session. No message is sent at close (open question 3). |
 | Submit | `[Submit my ratings]` on the header, on the last card of each page and on the final line. It asks to confirm, then `POST .../ballot/submit {pool_sha256}`: the app's `submitBallotFor` WITHOUT ratings, so the submitted ballot is the server's latest merged draft (page and Telegram), channel `telegram`, partial allowed (at least one rating, else "Rate at least one statement before you submit."). Telegram-only raters thus reach the submitted electorate (the primary analysis), not only `draft_ballots`. B7's after-submit hook runs as for the page. Submitting on the web page ends the cards the same way (`409 submitted` on the next tap or read). |
-| Stop / opt-out | `[Stop these cards]` on the header: no more pages, taps still save, one line confirms, and the button becomes `[Resume these cards]`. Owner level: `GODCONST_BALLOT_TENANTS=none` (no new cards anywhere), or the app flag off (every tap then answers "Rating by Telegram is off right now..."). |
+| Stop / opt-out | `[Stop these cards]` on the header: no more pages, taps still save, one line confirms, and the button becomes `[Resume these cards]`. Owner level: `GODCONST_BALLOT_TENANTS=none` (no new cards anywhere; a rating tap then answers "Rating by Telegram is off right now..."), or the app flag off (a tap then answers "Could not save that..."). |
 | Taps | Owner only: the box's own resident in their own DM (av-vote's rule: the home channel's ids, `TELEGRAM_HOME_CHANNEL`, Hermes's approved pairings; private chat, `chat == user`). A card from an earlier pool (another nonce) answers "This card is from an earlier ballot." |
 | Send now (DATA-541) | The resident presses "Rate in Telegram" on the web app's home page: app -> control plane -> the control plane writes `$HERMES_HOME/av-godconst/send-now` (as the hermes user, atomically: a dotfile then a rename; 0600 in the 0700 directory; content `{"at": "<ISO-8601 UTC>"}`, nothing private; a repeat press overwrites it). The box looks for it every 10 s (`SEND_NOW_CHECK_S`, its own job beside the 60 s pass). Found: it is claimed (renamed away, then deleted) before anything else, so one marker is one send; one whose `at` (its mtime when unreadable) is older than 15 min is dropped with no send (`send_now_stale`). Ballot off: logged, nothing else. Otherwise a read now (the 5 / 10 min poll bypassed; it stands for the pass's next read) and a sync that **overrides the daytime hours and an earlier Stop for this one send**: a pool open with no session starts (header and first page) at any hour; a stopped session resumes (as Resume does; the header's button reads Stop again) and sends; an active page with unrated statements has those cards **re-posted** as new messages at the bottom of the chat (the ledger's message ids move to them, so a web change re-marks the new copies; the old copies keep saving, same nonce and position, and a tap on one re-marks the new copy on the next read); a rated page brings the next one; with nothing left to card, the final line ("All N statements rated" / "You rated X of N", with `[Submit my ratings]`) goes now, at any hour, if it was not sent yet (also when everything was rated on the web before any card), and is **re-posted** at the bottom if it was, so the press lands on the Submit button. Nothing is sent when the session is undeliverable, or the read is submitted / closed / not_participant / no_pool, or the ballot ended on this box. A page or final line this box sent under 60 s ago (`REPOST_GRACE_S`) is not re-posted, and the send lock and ledger lock are the pass's, so a press racing a pass or a tap sends once. Log: `outcome=send_now_<code>` (`started`, `resumed`, `reposted`, `sent`, `final`, `final_reposted`, `just_sent`, `undeliverable`, `submitted`, `closed`, `not_participant`, `no_pool`, `ended`, `stale`, `off`, ...), codes only. |
 
@@ -176,9 +176,9 @@ changed: [id]}, "telegram")`.
   - The page adopts the server's merged ballot from every save reply, for every statement it has not changed since,
     so Telegram's ratings show on the page.
 
-  The result is last write wins **per statement**, in both directions. One window remains: a tap made after the page
-  opened its review and before the resident pressed Submit is not in the submit body (the page submits its own set).
-  It is documented; closing it means submitting without `ratings` after a flush (open question 6).
+  The result is last write wins **per statement**, in both directions. The page's Submit saves what is
+  pending and then submits without `ratings`, so the server submits its latest merged draft: a tap made while the
+  page is at its review is in the ballot.
 - **Answers:** `{state: "saved", unchanged, revision, ratings, progress}`. Refusals are `{error: code}`:
   - `409`: `stale_pool`, `pool_not_rating`, `submitted`;
   - `422`: `bad_rating`;
@@ -222,7 +222,7 @@ not changed here.
 | Box offline, gateway restarting | No pass, no taps answered (Telegram shows the spinner, then nothing). Nothing is lost: the ballot lives in the app. On restart the next pass reads and goes on from the ledger. The page always works. |
 | Bot blocked or chat gone | `sendMessage` fails. The page is retried on the next passes, and after 3 failed passes in a row the session is `undeliverable` and nothing more is sent. |
 | Control plane or app down, timeout | Read: the pass logs a code and tries at the next poll. Tap: "Could not save that. Tap again, or use the Constitution page." The card is unchanged, and nothing is saved twice (the merge is idempotent). |
-| The app's route off (flag unset) | The control plane maps the app's 404 to `502 upstream_unavailable`; the box answers "Could not save...". With the cp flag off, the route is the plain 404 and the box answers "Rating by Telegram is off right now...". |
+| The app's route off (flag unset) | The control plane maps the app's 404 to `502 upstream_unavailable`; the box answers "Could not save...". With the cp flag off, the route is the plain 404, which carries no code, and the box answers "Could not save..." too. |
 | Withdrawal mid-window | The control plane (`research_consent_required`) or the app (`consent_withdrawn`) refuses the next read or tap. The box settles `withdrawn` and sends nothing more. The app's withdrawal scrub deletes the revisions as before. The cards already in the chat stay, holding text only; the box keeps no value. |
 | Pool closed or re-seeded meanwhile | `409 pool_not_rating` / `stale_pool` on the tap ("Rating has closed."). The read settles `closed`. A new pool gets a new session (new nonce), and old cards answer "from an earlier ballot". |
 | Ledger unreadable or tampered with (not 0600, foreign owner, bad JSON) | Nothing is sent or overwritten. Taps answer "from an earlier ballot". Logged `ledger_<code>`. |
@@ -382,8 +382,8 @@ and call `residentOrder`, so both surfaces share one code path.
    08:00. The reply to the resident's own tap goes at once.
 5. **Channel in the door events.** The export carries it (feat/godconst-ballot-channel). Default: no event field.
    Alternative: proposal 5.1.
-6. **The submit race on the page** (a Telegram tap after the page opened its review). Default: accepted and
-   documented. Alternative: the page submits without `ratings` after a flush, so the server uses its merged draft.
+6. **The submit race on the page** (a Telegram tap after the page opened its review): settled. The page submits
+   without `ratings` after a flush, so the server uses its merged draft (section 4).
 7. **Header wording**: "Your agent does not see these cards" is true of this channel. Default: keep it; it answers
    the question residents will ask. Drop it if the lead prefers not to raise the agent at all.
 8. **Page size.** Default: one pair per page (`PAIRS_PER_PAGE = 1`). Two pairs per page halves the number of round

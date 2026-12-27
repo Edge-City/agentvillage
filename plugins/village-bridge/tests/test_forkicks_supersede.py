@@ -1132,6 +1132,29 @@ class SupersedeTest(unittest.TestCase):
         self.assertEqual(self.confirms_sent(), [])
         self.assertEqual(self.phase_of(D1), 'gone')
 
+    def test_a_spent_grant_while_the_quote_lives_and_for_kicks_not_installed_claims_nothing_about_the_order(self):
+        # The agent's confirm spent the grant and may have placed the order (its answer never came back). For Kicks is
+        # then not installed: the pass closes the draft as before, with the line that claims nothing about the order.
+        self.prepare(D1)
+        self.daemon.tap(D1)
+        self.lose_the_pass_start_answer(D1)
+        starts = self.daemon.start.call_count
+        with patch.object(bridge, 'installed', return_value=False):
+            self.run_pass(); self.run_pass()
+        self.assertEqual(self.sent, [('42', self.UNCONFIRMED_LINE)])
+        self.assertEqual(self.phase_of(D1), 'gone')
+        self.assertEqual((self.confirms_sent(), self.daemon.start.call_count), ([], starts))
+
+    def test_this_passs_own_start_with_for_kicks_not_installed_still_says_it_was_not_placed(self):
+        # The pass started the draft itself just now and sent no confirm: nothing can have been placed.
+        self.prepare(D1)
+        self.daemon.tap(D1)
+        with patch.object(bridge, 'installed', return_value=False):
+            self.run_pass(); self.run_pass()
+        self.assertEqual(self.sent, [('42', self.REFUSED_LINE)])
+        self.assertEqual((self.phase_of(D1), self.confirms_sent()), ('gone', []))
+        self.daemon.start.assert_called_once()
+
     # ---- release ov#472 S2: an unreadable wait inside the close's lock hold closes nothing (approval L20892) ---------
 
     def unreadable_on_second_read(self):

@@ -16,6 +16,7 @@ import {
   villageDayBounds,
   parseOpportunityTranscript,
   portalEventsBase,
+  resolveIndexApiKey,
   selectEvents,
 } from "../build-daily-brief-context";
 import { FAKE_MCP_URL, FIXTURE, indexMcpFake, listOpportunitiesText, type ToolHandler } from "./index-mcp-fake";
@@ -268,6 +269,68 @@ describe("build-daily-brief-context helpers", () => {
   test("formatVillageTime renders Goa time with its zone's label, IST", () => {
     expect(formatVillageTime("2026-10-15T16:30:00Z")).toBe("10:00 PM IST");
     expect(formatVillageTime("2026-10-16T03:30:00Z")).toBe("9:00 AM IST");
+  });
+
+  test("an event whose start cannot be read is left out of the brief, and the rest of the day stays", async () => {
+    const event = (id: string, start_time: unknown, over: Record<string, unknown> = {}) => ({ id, title: `Session ${id}`, start_time, tags: ["AI"], ...over });
+    const day = [
+      event("e1", "to be decided"), event("e2", "2026-10-14T04:00:00Z", { highlighted: true }), event("e3", null), null,
+      event("e4", "to be decided", { highlighted: true }), event("e5", "2026-10-14T06:00:00Z"),
+    ];
+    const picked = selectEvents(day as Parameters<typeof selectEvents>[0], ["AI"]);
+    expect(picked.highlightedEvents.map((e) => [e.id, e.timeLocal])).toEqual([["e2", "9:30 AM IST"]]);
+    expect(picked.interestEvents.map((e) => [e.id, e.timeLocal])).toEqual([["e5", "11:30 AM IST"]]);
+
+    const originalFetch = globalThis.fetch;
+    const names = ["EDGEOS_API_KEY", "AV_POPUP_ID", "EDGEOS_API_BASE", "INDEX_API_KEY", "EDGE_AGENT_CONTROL_PLANE_URL", "HERMES_HOME"] as const;
+    const saved = names.map((name) => [name, process.env[name]] as const);
+    const home = mkdtempSync(join(tmpdir(), "brief-events-"));
+    for (const name of names) delete process.env[name];
+    Object.assign(process.env, { EDGEOS_API_KEY: "example-not-a-key", AV_POPUP_ID: "22222222-2222-4222-8222-222222222222", EDGEOS_API_BASE: "https://edgeos.test/api/v1", HERMES_HOME: home });
+    globalThis.fetch = (async (input: RequestInfo | URL) =>
+      String(input).startsWith("https://edgeos.test/") ? Response.json({ results: day }) : new Response("unavailable", { status: 503 })) as typeof fetch;
+    try {
+      const context = await buildDailyBriefContext({ date: "2026-10-14", userFiles: [], stateFile: join(home, "memory", "heartbeat-state.json") });
+      expect(context.diagnostics.calendarSource).toBe("edgeos");
+      expect(context.diagnostics.rsvpSource).toBe("edgeos");
+      expect(context.highlightedEvents.map((e) => e.id)).toEqual(["e2"]);
+      expect(context.rsvpEvents.map((e) => e.id)).toEqual(["e2", "e5"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("resolveIndexApiKey: the environment, else .env as Hermes loads it (the last line, without its comment)", () => {
+    const saved = { INDEX_API_KEY: process.env.INDEX_API_KEY, HERMES_HOME: process.env.HERMES_HOME };
+    const home = mkdtempSync(join(tmpdir(), "brief-key-"));
+    const read = (text: string) => {
+      writeFileSync(join(home, ".env"), text);
+      return resolveIndexApiKey();
+    };
+    try {
+      delete process.env.INDEX_API_KEY;
+      process.env.HERMES_HOME = home;
+      expect(resolveIndexApiKey()).toBeUndefined();
+      expect(read("INDEX_API_KEY=example-one\n")).toBe("example-one");
+      expect(read("export INDEX_API_KEY='example-one'\nOTHER=1\n")).toBe("example-one");
+      expect(read("INDEX_API_KEY=example-one\nINDEX_API_KEY=\"example-two\" # renewed\n")).toBe("example-two");
+      expect(read("INDEX_API_KEY=example-one # first\n")).toBe("example-one");
+      expect(read("INDEX_API_KEY=example-one\nINDEX_API_KEY=\n")).toBeUndefined();
+      expect(read("# INDEX_API_KEY=example-one\n")).toBeUndefined();
+      process.env.INDEX_API_KEY = " example-env ";
+      expect(resolveIndexApiKey()).toBe("example-env");
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   test("villageDayBounds uses the IST (UTC+5:30) calendar day", () => {

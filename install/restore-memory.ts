@@ -4,8 +4,8 @@
  *
  * The control plane runs this on a recreated sandbox **before the gateway
  * starts**, then emits `memory.restored` from the JSON line it prints. This
- * script emits no event itself. **On `status: "error"` the control plane must
- * not start the gateway**: the sandbox does not hold the tenant's memory, and
+ * script emits no event itself. **On `status: "refused"` or `"error"` (exit 1)
+ * the control plane must not start the gateway**: the sandbox does not hold the tenant's memory, and
  * the marker below keeps the plugin from uploading over the real backup.
  *
  *   bun install/restore-memory.ts --tenant <id> [--home <dir>] [--manifest <YYYY-MM-DD>/manifest.<sha256>.json]

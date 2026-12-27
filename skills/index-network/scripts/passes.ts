@@ -230,11 +230,13 @@ function cleanName(raw: unknown): string | null {
 
 /**
  * A peer's profile link, when it is plain https (no userinfo), at most 512 characters, holds nothing that
- * could end or nest the markdown link, and does not carry the opportunity id; else null (the name stays).
+ * could end or nest the markdown link and no character that does not show (FORMAT), and does not carry the
+ * opportunity id; else null (the name stays).
  */
 function peerLink(raw: unknown, opportunityId: string): string | null {
   if (typeof raw !== "string" || raw.length > 512 || !/^https:\/\//i.test(raw)) return null;
   if (/[\s()[\]<>"'`\\]/.test(raw) || CONTROL.test(raw)) return null;
+  if (raw !== raw.replace(FORMAT, "").replace(LONE_SURROGATE, "")) return null;
   let url: URL;
   try {
     url = new URL(raw);

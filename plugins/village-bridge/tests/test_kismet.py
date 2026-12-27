@@ -419,6 +419,32 @@ class KismetTest(unittest.TestCase):
             self.assertIn('data', self.send('kismet.delete', {}))
             self.assertFalse((self.home / kis.SHOWN).exists()); self.assertFalse((self.home / kis.DRAFTS).exists())
 
+    def test_a_date_shown_after_two_hundred_others_can_still_be_answered(self):
+        old = ['00000000-0000-4000-8000-%012d' % n for n in range(1, kis.SHOWN_MAX + 1)]
+        self.show(*old)
+        folder = self.home / kis.SHOWN
+        self.assertEqual(len(list(folder.iterdir())), kis.SHOWN_MAX)
+        for age, date_id in enumerate(reversed(old)):  # old[0] was shown first
+            os.utime(folder / (date_id + '.json'), (1_700_000_000 - age, 1_700_000_000 - age))
+        (folder / 'keep.txt').write_text('not a record of this plugin')
+        fresh, still = '00000000-0000-4000-9000-000000000001', old[0]
+        first_shown = (folder / (still + '.json')).read_text()
+        self.show(fresh, still)
+        with self.gate():
+            for date_id in (fresh, still):  # `still` is in the new summary, so its record is not the one that makes room
+                self.transport.return_value = frame('kismet.decide', fixture('kismet.decide', 'live-success-pass.json'))
+                self.assertIn('data', self.call({'operation': 'kismet.decide', 'arguments': {'dateId': date_id, 'decision': 'pass'}}), date_id)
+        self.assertEqual((folder / (still + '.json')).read_text(), first_shown)
+        names = {item.name for item in folder.iterdir()}
+        self.assertEqual(len(names - {'keep.txt'}), kis.SHOWN_MAX)  # still at most this many records
+        self.assertEqual({d for d in old if d + '.json' not in names}, {old[1]})  # the oldest one not in the new summary
+        self.assertIn('keep.txt', names)
+        # A date whose record made room is refused until a summary shows it again.
+        self.transport.reset_mock()
+        with self.gate():
+            self.assertEqual(self.call({'operation': 'kismet.decide', 'arguments': {'dateId': old[1], 'decision': 'pass'}})['error'], 'date_not_found')
+        self.transport.assert_not_called()
+
     # ---- argument checks ---------------------------------------------------------------------------------------------
     def test_resident_identifying_keys_are_refused_at_any_depth_before_any_call(self):
         bad = [

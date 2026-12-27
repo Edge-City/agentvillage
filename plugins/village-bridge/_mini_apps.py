@@ -213,8 +213,8 @@ ORDER_CARD_NOT_RAISED = ("The approval card for this order could not be raised, 
 ORDER_APPROVAL_REFUSED = ("The approval check refused this order, so nothing was ordered. Tell the owner plainly that it "
                           "was not placed; never say it was.")
 ORDER_APPROVAL_UNAVAILABLE = ("The approval check could not run just now, so nothing was ordered by this request. Tell the "
-                              "owner plainly that it is not placed; never say it was. Retry forkicks.order.confirm with this "
-                              "SAME draftId later; never prepare another order.")
+                              "owner plainly that you couldn't check this order just now; never say it was placed or that it "
+                              "wasn't. Retry forkicks.order.confirm with this SAME draftId later; never prepare another order.")
 # S2 (review-a RA41, lead L20080): a confirm that reads this draft's card as declined, withdrawn, expired or void.
 # No new card is raised for a draft (one card per draft), so the agent never points at a card that is gone.
 ORDER_CARD_CLOSED = ("This draft's approval card was declined, withdrawn or expired, so nothing was ordered. Tell the "

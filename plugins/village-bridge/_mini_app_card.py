@@ -38,7 +38,7 @@ from pathlib import Path
 
 from ._forkicks import (CARD_VALUE_MAX, SUMMARY_HTML_MAX_BYTES, SUMMARY_MAX_BYTES, canonical, card_name_fakes_line,
                         card_value_fits)
-from ._mini_apps import APPROVALS_CHAT_LINE, approval_modules, instruction_for_box, projection
+from ._mini_apps import APPROVALS_CHAT_LINE, CARD_CLOSED_STATES, approval_modules, instruction_for_box, projection
 
 PARENT_CLASS = "marketplace.app.action"
 SHOWN = ("item", "total", "when", "shared")
@@ -105,6 +105,9 @@ ACTION_CARD_REFUSED = ("This draft cannot be shown whole on a plain approval car
                        "done. Tell the owner; do not retry it or prepare it again in another form.")
 ACTION_UNDECLARED = ("This app has no approval card for that action, so it cannot run here. Nothing was sent. Do not retry "
                      "it; tell the owner the app does not support it yet.")
+#: A confirm that reads its draft's card as closed: one card per draft, so no card is waiting and none will come.
+ACTION_CARD_CLOSED = ("This action's approval card was declined, withdrawn or expired, so nothing was done. Tell the owner it "
+                      "was not done. Do not retry this draft; prepare a new one only if the owner asks.")
 ACTION_UNCLEAR = ("Do not claim it was done. To retry a confirm, use the SAME draftId; never prepare another draft after an "
                   "uncertain confirm.")
 ACTION_CONFIRMATION_REQUIRED = "Show the exact saved preview and wait for a new owner reply confirming it."
@@ -451,6 +454,8 @@ def authorize_action(record, app_id, operation, draft_id, declaration, on_reques
     if answer.doc.get("state") == "executed":
         return proof, None  # an earlier start of this draft: the cp re-reads the grant; the app replays its receipt
     granted = ap.wait(task)
+    if granted.status in CARD_CLOSED_STATES:
+        return None, {"error": "approval_card_closed", "instruction": ACTION_CARD_CLOSED}
     if granted.exit_code != 0 or granted.status != "granted":
         tracked = on_requested(task) if on_requested is not None and granted.exit_code == 6 else None
         return None, {"error": "approval_required", "instruction": action_instruction_for_box(tracked or ACTION_APPROVE_IN_BOT)}
