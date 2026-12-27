@@ -86,6 +86,8 @@ the provider block and the built-in snapshot move together. Outside a private se
 USER.md gate (review-b L32588) leaves the setup-profile entry out of the prompt's USER.md block; the exact
 test renders USER.md through the same gate (`village_user_gate` on the wrapped `_memory_parts`), so a
 group turn is not stale, and a group prompt stored before the gate is rebuilt once (reason `user_md`).
+MEMORY.md is part of the prompt in the member's private chat only: the exact test renders it through
+`village_memory_gate`, so outside a private session the current prompt is one with no MEMORY.md block.
 
 MINIAPP-PICKUP (v2.1.5, `_miniapp_epoch.py`): the same wrapper also runs for every resident while
 `AV_MINIAPP_REFRESH` is on (the default; independent of `AV_PROMPT_REFRESH`). The pre-filter adds the
@@ -154,6 +156,7 @@ PROFILE_BLOCK_MARK = "═" * 46 + "\nRESIDENT PROFILE (village-memory: knowledge
 #: The USER.md gate's attribute on `agent.system_prompt._memory_parts` and its Private entry marks
 #: (`_user_md_gate.py`, the same block as plugins/village-memory).
 USER_GATE_ATTR = _user_md_gate.USER_GATE_ATTR
+MEMORY_GATE_ATTR = _user_md_gate.MEMORY_GATE_ATTR
 PRIVATE_ENTRY_MARKS = _user_md_gate.PRIVATE_ENTRY_MARKS
 MEMORY_SOURCES = ("user_md", "memory_md")
 #: Hermes's names: the module whose global the turn loop calls, and the seams the refresh uses.
@@ -411,12 +414,13 @@ def _memory_header(target: str) -> Optional[str]:
         return None
 
 
-def _user_gate() -> Optional[Callable[[Any, str], str]]:
-    """village-memory's USER.md gate (`village_user_gate` on the wrapped `system_prompt._memory_parts`):
-    outside a private session the prompt carries USER.md without the setup-profile entry, so the exact
-    test renders it the same way (else every group turn would read as stale). None when not installed."""
+def _block_gate(attr: str) -> Optional[Callable[[Any, str], str]]:
+    """The gate's render of one memory block (`village_user_gate`, `village_memory_gate` on the wrapped
+    `system_prompt._memory_parts`): outside a private session the prompt carries USER.md without the
+    setup-profile entry and no MEMORY.md, so the exact test renders both the same way (else every group
+    turn would read as stale). None when not installed."""
     try:
-        gate = getattr(importlib.import_module("agent.system_prompt")._memory_parts, USER_GATE_ATTR, None)
+        gate = getattr(importlib.import_module("agent.system_prompt")._memory_parts, attr, None)
     except Exception:  # noqa: BLE001
         return None
     return gate if callable(gate) else None
@@ -447,19 +451,20 @@ def _memory_reasons(agent: Any, prompt: str) -> list:
         user_profile_enabled=getattr(store, "user_profile_enabled", True),
     )
     fresh.load_from_disk()
-    gate = _user_gate()
+    gates = {"user": _block_gate(USER_GATE_ATTR), "memory": _block_gate(MEMORY_GATE_ATTR)}
     reasons = []
     for target, flag, reason in (("user", "_user_profile_enabled", "user_md"), ("memory", "_memory_enabled", "memory_md")):
         if not getattr(agent, flag, False):
             continue
         block = (fresh.format_for_system_prompt(target) or "").strip()
-        if target == "user" and block and gate is not None:
+        gate = gates[target]
+        if block and gate is not None:
             try:
                 gated = (gate(agent, block) or "").strip()
             except Exception:  # noqa: BLE001 - the gate's verdict is unknown: rebuild (the build fails closed)
                 reasons.append(reason)
                 continue
-            if gated != block and _setup_profile_left(prompt, gated):
+            if target == "user" and gated != block and _setup_profile_left(prompt, gated):
                 reasons.append(reason)
                 continue
             block = gated

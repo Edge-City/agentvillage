@@ -2,7 +2,8 @@
 
 Hermes core puts `memories/USER.md` into every session's prompt (`agent/system_prompt.py`
 `_memory_parts`). `register()` wraps that seam: a session that is not private gets the USER.md block
-without the app's raw setup-profile entry; a private one is untouched. Hermes is not imported here
+without the app's raw setup-profile entry; a private one is untouched. MEMORY.md is part of the prompt in
+the member's private chat only, as workspace/AGENTS.md says. Hermes is not imported here
 (a stand-in `agent.system_prompt`); `test_village_memory_hermes.py` drives the real one. Synthetic
 fixtures only.
 """
@@ -190,7 +191,7 @@ def test_a_shared_or_cron_session_gets_user_md_without_the_setup_profile(vm, her
                                                                           platform, agent_context):
     vm.register(h.FakeCtx())
     parts = hermes_sp._memory_parts(fake_agent(session, chat_type, platform, agent_context))
-    assert parts == [MEMORY_BLOCK, user_block(NOTE, TAGS)]
+    assert parts == [user_block(NOTE, TAGS)]
     assert not any(MARK in p or "kelp sensors" in p for p in parts)
 
 
@@ -204,14 +205,14 @@ def test_a_private_session_keeps_user_md_byte_for_byte(vm, hermes_sp, session, h
 
 def test_only_the_setup_profile_leaves_a_group_block_and_an_empty_block_goes(vm, hermes_sp, session, h):
     vm.register(h.FakeCtx())
-    assert hermes_sp._memory_parts(fake_agent(session, "group", user=user_block(SETUP))) == [MEMORY_BLOCK]
+    assert hermes_sp._memory_parts(fake_agent(session, "group", user=user_block(SETUP))) == []
 
 
 def test_the_kill_switch_does_not_reopen_the_entry(vm, hermes_sp, session, h, monkeypatch):
     """`AV_VILLAGE_MEMORY=off` empties the profile block; the USER.md gate is privacy and stays."""
     monkeypatch.setenv("AV_VILLAGE_MEMORY", "off")
     vm.register(h.FakeCtx())
-    assert hermes_sp._memory_parts(fake_agent(session, "group")) == [MEMORY_BLOCK, user_block(NOTE, TAGS)]
+    assert hermes_sp._memory_parts(fake_agent(session, "group")) == [user_block(NOTE, TAGS)]
 
 
 def test_a_failing_gate_never_costs_the_build_and_fails_closed(vm, hermes_sp, session, h, monkeypatch, caplog):
@@ -223,8 +224,44 @@ def test_a_failing_gate_never_costs_the_build_and_fails_closed(vm, hermes_sp, se
     monkeypatch.setattr(vm, "agent_is_private", boom)
     with caplog.at_level("DEBUG", logger="av-user-md-gate"):
         parts = hermes_sp._memory_parts(fake_agent(session, "group"))
-    assert parts == [MEMORY_BLOCK]  # the part holding the mark is left out whole
+    assert parts == []  # the part holding the mark is left out whole, and so is MEMORY.md
     assert "RuntimeError" in caplog.text and "resident text" not in caplog.text
+
+
+@pytest.mark.parametrize(("chat_type", "platform", "agent_context", "private"), SESSIONS)
+@pytest.mark.parametrize("provider", [True, False])
+def test_memory_md_is_part_of_the_private_chats_prompt_only(vm, hermes_sp, session, h, chat_type, platform,
+                                                            agent_context, private, provider):
+    """workspace/AGENTS.md: "`MEMORY.md`: curated memories, main session only", in every session kind, with
+    this plugin's provider on the agent and without it (Hermes's own facts decide then)."""
+    if not provider and agent_context == "cron" and platform != "cron":
+        pytest.skip("Hermes takes agent_context from the platform")
+    vm.register(h.FakeCtx())
+    parts = hermes_sp._memory_parts(fake_agent(session, chat_type, platform, agent_context, provider=provider))
+    assert (MEMORY_BLOCK in parts) is private
+    assert any("The village meets on Fridays." in p for p in parts) is private
+    assert any(NOTE in p for p in parts)  # USER.md stays
+
+
+def test_the_memory_md_block_is_told_by_hermess_own_render(vm, hermes_sp, session, h):
+    """By the title Hermes gives it, or as the very block its store renders; a USER.md entry or a provider
+    block that quotes the title is not it."""
+    agent = fake_agent(session, "group")
+    assert vm._is_memory_part(agent, MEMORY_BLOCK)
+    quoting = user_block(f"Quotes a title: {MEMORY_BLOCK}")
+    for part in (quoting, f"RESIDENT PROFILE\n{MEMORY_BLOCK}", "", None, 7):
+        assert not vm._is_memory_part(agent, part), part
+    agent._memory_store.format_for_system_prompt = lambda target: "A new title\nnotes" if target == "memory" else quoting
+    assert vm._is_memory_part(agent, "A new title\nnotes") and not vm._is_memory_part(agent, quoting)
+    vm.register(h.FakeCtx())
+    assert hermes_sp._memory_parts(agent) == [quoting]
+
+
+def test_a_failing_gate_leaves_memory_md_out(vm, hermes_sp, session, h, monkeypatch):
+    """With no verdict on the session, the build keeps USER.md's shared entries and leaves MEMORY.md out."""
+    vm.register(h.FakeCtx())
+    monkeypatch.setattr(vm, "agent_is_private", lambda _agent: (_ for _ in ()).throw(RuntimeError("no verdict")))
+    assert hermes_sp._memory_parts(fake_agent(session, "group", user=user_block(NOTE))) == [user_block(NOTE)]
 
 
 def test_f1_renders_through_the_same_gate(vm, hermes_sp, session, h):
@@ -235,9 +272,14 @@ def test_f1_renders_through_the_same_gate(vm, hermes_sp, session, h):
     block = user_block(SETUP, NOTE, TAGS)
     assert gate(fake_agent(session, "group"), block) == user_block(NOTE, TAGS)
     assert gate(fake_agent(session, "dm"), block) is block
+    memory_gate = getattr(hermes_sp._memory_parts, "village_memory_gate")
+    assert memory_gate(fake_agent(session, "group"), MEMORY_BLOCK) == ""
+    assert memory_gate(fake_agent(session, "dm"), MEMORY_BLOCK) is MEMORY_BLOCK
     av_gate = (h.AV_EVENTS_DIR / "_user_md_gate.py").read_text(encoding="utf-8")
     assert f'USER_GATE_ATTR = "{vm.USER_GATE_ATTR}"' in av_gate
-    assert "USER_GATE_ATTR = _user_md_gate.USER_GATE_ATTR" in (h.AV_EVENTS_DIR / "_prompt_refresh.py").read_text(encoding="utf-8")
+    refresh = (h.AV_EVENTS_DIR / "_prompt_refresh.py").read_text(encoding="utf-8")
+    assert "USER_GATE_ATTR = _user_md_gate.USER_GATE_ATTR" in refresh
+    assert "MEMORY_GATE_ATTR = _user_md_gate.MEMORY_GATE_ATTR" in refresh
 
 
 def test_without_hermes_register_installs_nothing_and_logs_no_warning(vm, h, caplog, monkeypatch):
@@ -250,7 +292,8 @@ def test_without_hermes_register_installs_nothing_and_logs_no_warning(vm, h, cap
 
 def test_a_hermes_without_the_seam_fails_closed_for_every_session(vm, h, caplog, monkeypatch):
     """Review-b #558 S1: no `_memory_parts` seam means the store's USER.md block leaves the Private entries
-    out for EVERY session (the DM keeps the setup text under _profile.md), with one WARNING."""
+    out for EVERY session (the DM keeps the setup text under _profile.md), with one WARNING. The store cannot
+    tell the session, so MEMORY.md is part of no prompt on such a Hermes."""
 
     class Store:
         def __init__(self, user):
@@ -274,7 +317,7 @@ def test_a_hermes_without_the_seam_fails_closed_for_every_session(vm, h, caplog,
     block = Store(user_block(SETUP, NOTE, TAGS))
     assert block.format_for_system_prompt("user") == user_block(NOTE, TAGS)  # whatever the session
     assert Store(user_block(SETUP)).format_for_system_prompt("user") is None
-    assert block.format_for_system_prompt("memory") == MEMORY_BLOCK
+    assert block.format_for_system_prompt("memory") is None
 
 
 def test_a_hermes_with_neither_seam_warns_once_and_says_none(vm, h, caplog, monkeypatch):

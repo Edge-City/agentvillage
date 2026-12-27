@@ -2262,6 +2262,20 @@ class BridgeTest(unittest.TestCase):
    # A year range or a short number is not a phone number.
    for args in [disc(about='five years at fintech startups, 2019-2024'),disc(goals='ship v1 by 2026-12-01'),disc(about='a team of 4, 120 users')]:
     with self.subTest(args=args):self.assertIn('data',self.call(args))
+ def test_dreamstarter_discover_reads_a_number_the_same_however_it_is_spaced(self):
+  # A no-break space, any dash, a slash, square brackets, full-width or another script's digits, an invisible mark.
+  self.ds_home()
+  disc=lambda text:{'operation':'dreamstarter.discover','arguments':{'about':text}}
+  with self.gate():
+   for text in ['call 555\u00a0010\u00a019999','call 555\u2013010\u201319999','call 555/010/19999','call [555] 010-19999','call 555\u2009010\u202f19999',
+                'call 555\u2011010\u221219999','call 555\t010\t19999','call \uff15\uff15\uff15\uff0d\uff10\uff11\uff10\uff0d\uff11\uff19\uff19\uff19\uff19',
+                'call \u096b\u096b\u096b \u0966\u0967\u0966 \u0967\u096f\u096f\u096f\u096f','call 555\u200b010\u206019999','call av-test\uff20example.org']:
+    with self.subTest(text=text):self.assertEqual(self.call(disc(text)),{'error':'dreamstarter_contact_details','instruction':bridge.DS_CONTACT})
+   self.transport.assert_not_called()
+   for text in ['at fintech startups, 2019\u20132024','from 27/12/2026','open 24/7 [since 2019]','first 2019\nthen 2020\nthen 2021']:
+    with self.subTest(text=text):self.assertIn('data',self.call(disc(text)))
+    # The check reads the text; what is sent stays the owner's own.
+    self.assertEqual(self.transport.call_args.args[1]['arguments']['about'],text)
  def test_dreamstarter_writes_need_the_verified_gate_and_carry_only_the_trusted_turn(self):
   self.ds_home()
   with patch.object(bridge,'authorize_send',side_effect=AssertionError('no daemon grant for a DreamStarter send')):

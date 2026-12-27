@@ -341,6 +341,101 @@ class ManagedPairsTest(unittest.TestCase):
         self.items.append({"cursor": "3", "kind": "post.redacted", "threadId": "thread_a", "postId": "post_b"})
         self.assertIsNone(managed.poll(self.home, self.transport, {}, mini.installed))
 
+    POST_B = {"kind": "incoming", "roomId": "room_a", "threadId": "thread_a", "postId": "post_b"}
+
+    def a_new_post_after_the_baseline(self):
+        self.items = [{"cursor": "1", "kind": "room.status", "threadId": "thread_a", "postId": "post_a"}]
+        self.assertIsNone(managed.poll(self.home, self.transport, {}, mini.installed))
+        self.next_slot()
+        self.items.append({"cursor": "2", "kind": "post.created", "threadId": "thread_a", "postId": "post_b"})
+
+    def answering(self, operation, answer, calls=None):
+        """The usual transport, except that `operation` gives `answer` (an exception is raised)."""
+        def transport(config, payload):
+            if payload["operation"] != operation:
+                return self.transport(config, payload)
+            if calls is not None:
+                calls.append(payload)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return transport
+
+    def test_a_post_whose_read_failed_is_read_again_on_the_next_poll(self):
+        for answer in (TimeoutError(), {"error": "connection_or_request_refused"}, {"error": "zzz_rate_limited"}, None):
+            with self.subTest(answer=answer):
+                self.setUp()
+                self.a_new_post_after_the_baseline()
+                self.assertIsNone(managed.poll(self.home, self.answering("zzz.read_thread", answer), {}, mini.installed))
+                with managed.locked_state(self.home) as state:
+                    self.assertEqual((state["rooms"]["room_a"]["cursor"], state["failures"]), ("1", 1))
+                    self.assertGreater(state["retryAt"], managed.datetime.now(managed.timezone.utc).timestamp())
+                self.next_slot()
+                self.assertEqual(managed.poll(self.home, self.transport, {}, mini.installed), self.POST_B)
+
+    def test_a_post_that_cannot_be_read_is_passed(self):
+        # zzz.bot's own answer about this post settles it at once; anything else after eight polls that failed in a row.
+        for answer, polls in (({"error": "zzz_not_found"}, 1), ({"error": "zzz_invalid"}, 1), ({"error": "response_too_large"}, 1),
+                              ({"error": "connection_or_request_refused"}, 9)):
+            with self.subTest(answer=answer):
+                self.setUp()
+                self.a_new_post_after_the_baseline()
+                calls = []
+                for _ in range(polls):
+                    self.next_slot()
+                    self.assertIsNone(managed.poll(self.home, self.answering("zzz.read_thread", answer, calls), {}, mini.installed))
+                self.assertEqual(len(calls), polls)
+                with managed.locked_state(self.home) as state:
+                    self.assertEqual((state["rooms"]["room_a"]["cursor"], state["failures"]), ("2", 0))
+
+    def test_a_failed_last_pair_check_keeps_the_post_and_the_first_introduction(self):
+        def last_check_fails():
+            seen = []
+            def transport(config, payload):
+                if payload["operation"] == "zzz.pairs":
+                    seen.append(True)
+                    if len(seen) == 2:
+                        raise TimeoutError()
+                return self.transport(config, payload)
+            return transport
+        self.assertIsNone(managed.poll(self.home, last_check_fails(), {}, mini.installed))
+        self.next_slot()
+        self.assertEqual(managed.poll(self.home, self.transport, {}, mini.installed), {"kind": "bootstrap", "roomId": "room_a"})
+        self.setUp()
+        self.a_new_post_after_the_baseline()
+        self.assertIsNone(managed.poll(self.home, last_check_fails(), {}, mini.installed))
+        self.next_slot()
+        self.assertEqual(managed.poll(self.home, self.transport, {}, mini.installed), self.POST_B)
+
+    def test_one_rooms_failed_read_does_not_hold_the_other_room(self):
+        other = {"roomId": "room_b", "requestId": "req_b", "consentEpoch": 1, "status": "agent_messaging_enabled"}
+        with managed.locked_state(self.home) as state:
+            state["rooms"] = {room: {"requestId": request, "consentEpoch": 1, "cursor": "1", "baseline": False}
+                              for room, request in (("room_a", "req_a"), ("room_b", "req_b"))}
+        def transport(_config, payload):
+            if payload["operation"] == "zzz.pairs":
+                return {"kind": "zzz.pairs", "pairs": [self.pair, other]}
+            if payload["operation"] == "zzz.changes":
+                thread = payload["room"].replace("room", "thread")
+                return {"kind": "zzz.changes", "items": [{"cursor": "2", "kind": kinds[payload["room"]], "threadId": thread, "postId": "post_b"}],
+                        "nextCursor": None}
+            if payload["thread"] == "thread_a":
+                raise TimeoutError()
+            return {"kind": "zzz.thread", "posts": [{"id": "post_b", "isOwn": False}]}
+        def places():
+            with managed.locked_state(self.home) as state:
+                return {room: entry["cursor"] for room, entry in state["rooms"].items()}, state["failures"]
+        kinds = {"room_a": "post.created", "room_b": "room.status"}
+        self.assertIsNone(managed.poll(self.home, transport, {}, mini.installed))
+        self.assertEqual(places(), ({"room_a": "1", "room_b": "2"}, 1))
+        self.next_slot()
+        with managed.locked_state(self.home) as state:
+            state["rooms"]["room_b"]["cursor"] = "1"
+        kinds["room_b"] = "post.created"
+        self.assertEqual(managed.poll(self.home, transport, {}, mini.installed),
+                         {"kind": "incoming", "roomId": "room_b", "threadId": "thread_b", "postId": "post_b"})
+        self.assertEqual(places(), ({"room_a": "1", "room_b": "2"}, 1))
+
     def test_revocation_and_epoch_change_cancel_pending_reply(self):
         self.items = [{"cursor": "1", "kind": "room.status", "threadId": "thread_a", "postId": "post_a"}]
         managed.poll(self.home, self.transport, {}, mini.installed)

@@ -52,12 +52,23 @@ class ApprovalTest(unittest.TestCase):
         self.ap.start.assert_not_called()
 
     def test_pending_rejected_revoked_expired_never_start(self):
-        for status in ("requested", "rejected", "revoked", "expired", "executed", "void"):
-            self.ap.wait.return_value = answer(dict(status=status), 7)
-            grant, refusal = mini.authorize_send(self.preview, self.draft)
-            self.assertIsNone(grant)
-            self.assertEqual(refusal["error"], "approval_required")
+        for status, code in (("requested", 6), ("executed", 7), ("rejected", 1), ("revoked", 1), ("withdrawn", 1),
+                             ("not-registered", 1), ("expired", 3), ("void", 7)):
+            with self.subTest(status=status):
+                self.ap.wait.return_value = answer(dict(status=status), code)
+                grant, refusal = mini.authorize_send(self.preview, self.draft)
+                self.assertIsNone(grant)
+                if status in ("requested", "executed"):
+                    self.assertEqual(refusal, {"error": "approval_required", "instruction": mini.APPROVE_IN_BOT})
+                else:
+                    # The card is closed: no card is waiting, and this draft gets no second one.
+                    self.assertEqual(refusal, {"error": "approval_card_closed", "instruction": mini.STAR_CARD_CLOSED})
         self.ap.start.assert_not_called()
+
+    def test_a_closed_card_is_never_called_waiting(self):
+        self.assertIn("nothing was sent", mini.STAR_CARD_CLOSED)
+        self.assertNotIn("approve", mini.STAR_CARD_CLOSED.lower())
+        self.assertNotIn(mini.APPROVALS_CHAT_URL, mini.STAR_CARD_CLOSED)
 
     def autonomous(self, **extra):
         self.ap.propose.side_effect = lambda cls, key, summary, payload: answer(dict(ok=True, task="propose:" + "a" * 32, decision="autonomous", state=None, seq=None, payload_hash=hashlib.sha256(payload.encode()).hexdigest(), **extra))
