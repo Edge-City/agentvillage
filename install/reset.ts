@@ -10,7 +10,7 @@
  *   bun install/reset.ts --wipe-user
  */
 
-import { existsSync, lstatSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import YAML from "yaml";
@@ -23,7 +23,7 @@ import {
   skillsDir,
   targetWorkspace,
 } from "./paths";
-import { dumpConfig } from "./config";
+import { writeConfig } from "./config";
 import { RECALL_SKILL, resetRecall } from "./install_recall";
 import { describeResult, regenerateKnowledgeIndex } from "./knowledge-index";
 
@@ -100,7 +100,7 @@ function removeIndexMcpEntry(): void {
 
   delete mcpServers.index;
   if (Object.keys(mcpServers).length === 0) delete doc.mcp_servers;
-  writeFileSync(configPath, dumpConfig(doc));
+  writeConfig(doc);
   console.log("→ removed mcp_servers.index from config.yaml");
 }
 
