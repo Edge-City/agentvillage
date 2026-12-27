@@ -50,6 +50,9 @@
  *     `display.platforms.line`, where Hermes reads a relayed LINE chat's (`configureLineSlashAccess`,
  *     `configureLineDisplay`); no `enabled` key, so Hermes's own LINE adapter never starts. A failed gate is recorded
  *     and reported as `relay_slash_access_failed`. Otherwise nothing is written or printed
+ *   - Every other platform Hermes knows (`OTHER_PLATFORMS`, and `line` on a box with no LINE chat): a chat there is
+ *     offered only /help and /whoami (`configureOtherPlatformsSlashAccess`); no platform starts for its lists.
+ *     A failure is recorded and reported as `relay_slash_access_failed`
  *   - Telegram backlog kept across gateway restarts (`platforms.telegram.extra.drop_pending_on_cold_boot: false`, only when unset;
  *     forced over any value under `AV_SLEEP_MODE`, docs/sleep-mode.md)
  *   - Under `AV_SLEEP_MODE` only: Hermes's Telegram adapter patched so a 409 from the doorbell webhook keeps the backlog
@@ -146,6 +149,7 @@ import {
   configureModelFallback,
   configureModelFromEnv,
   configureLineSlashAccess,
+  configureOtherPlatformsSlashAccess,
   configureRelayHomeChannel,
   configureRelaySlashAccess,
   configureSlashAccess,
@@ -564,8 +568,10 @@ function main(): void {
   const webSlashAccessFailed = configureRelaySlashAccess();
   // A relay that fronts LINE chats too: the same gate where Hermes reads a LINE chat's (off: nothing written or printed).
   const lineSlashAccessFailed = configureLineSlashAccess();
+  // Every other platform Hermes knows, which this installer does not serve: only /help and /whoami.
+  const otherSlashAccessFailed = configureOtherPlatformsSlashAccess();
   // Recorded and reported as the one relay chat step, the web chat's reason first.
-  const relaySlashAccessFailed = webSlashAccessFailed ?? lineSlashAccessFailed;
+  const relaySlashAccessFailed = webSlashAccessFailed ?? lineSlashAccessFailed ?? otherSlashAccessFailed;
   // A relay that fronts the web chat: its home channel (cron deliveries; no "No home channel" notice each turn).
   configureRelayHomeChannel();
   // SEC-6 half 2: the model observer's local list; fail loud like the step above.
@@ -758,7 +764,9 @@ function main(): void {
     console.log(relaySlashAccessFailedLine(relaySlashAccessFailed));
     console.error(webSlashAccessFailed
       ? "error: web chat slash access was not configured (a web chat can run /model); see the line above"
-      : "error: LINE chat slash access was not configured (a LINE chat can run /model); see the line above");
+      : lineSlashAccessFailed
+        ? "error: LINE chat slash access was not configured (a LINE chat can run /model); see the line above"
+        : "error: other platforms' slash access was not configured; see the line above");
     process.exitCode = 1;
   }
   if (modelAllowFailed) {

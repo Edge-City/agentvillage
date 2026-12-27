@@ -974,8 +974,87 @@ const SLASH_PLATFORM_WORDS = {
 /** `configureSlashAccess` for one platform: the four keys under `platforms.<platform>.extra`. */
 function configurePlatformSlashAccess(platform: keyof typeof SLASH_PLATFORM_WORDS): string | null {
   const words = SLASH_PLATFORM_WORDS[platform];
+  const want = slashAccessKeys(platform === RELAY_LINE_PLATFORM ? LINE_SLASH_LEFT_OUT : []);
+  return writeSlashAccess(() => [[platform, want]], words.step, ` (${words.open})`,
+    () => `${words.who} may run ${want.user_allowed_commands.length} commands; /model and config commands are admin-only`);
+}
+
+/**
+ * Every platform Hermes v2026.9.24 knows and the installer does not serve: its `Platform` names (gateway/config.py)
+ * and its bundled platform plugins' folders (`plugins/platforms/`), less `telegram`, `relay` and `line`. A test holds
+ * this table to Hermes's own at the pin, so a platform a later Hermes adds is added here with the pin that brings it. A
+ * relay frame naming a platform Hermes does not know is a `relay` chat (gateway/relay/ws_transport.py `_event_from_wire`).
+ */
+export const OTHER_PLATFORMS: readonly string[] = Object.freeze([
+  "a2a", "api_server", "bluebubbles", "buzz", "dingtalk", "discord", "email", "feishu", "google_chat", "homeassistant",
+  "irc", "local", "matrix", "mattermost", "msgraph_webhook", "ntfy", "photon", "qqbot", "raft", "signal", "simplex",
+  "slack", "sms", "teams", "webhook", "wecom", "wecom_callback", "weixin", "whatsapp", "whatsapp_cloud", "yuanbao",
+]);
+
+/** The commands every chat keeps under Hermes's gating (gateway/slash_access.py `_ALWAYS_ALLOWED_FOR_USERS`). */
+export const SLASH_FLOOR: readonly string[] = Object.freeze(["help", "whoami"]);
+
+/**
+ * A chat on a platform the installer does not serve is offered only `/help` and `/whoami`, in private and in a group.
+ * Hermes reads a chat's lists from `platforms.<the chat's platform>.extra` alone (gateway/slash_access.py
+ * `policy_for_source`; there is no default or wildcard entry), so the four keys are written for each of
+ * `OTHER_PLATFORMS`, by the same machinery as Telegram's and with the same fail-loud cases; install.ts reports a
+ * failure as the relay chats' (`relay_slash_access_failed`). A block of lists starts no platform, and no `enabled` key
+ * is written but one: Hermes counts WhatsApp as set up once its block holds any setting (plugins/platforms/whatsapp
+ * `_is_connected`, gateway/config_env.py `_plugin_is_configured`), so where nobody set WhatsApp up its block says
+ * `enabled: false`. Where somebody did (`WHATSAPP_ENABLED` on, or a setting of its own in the file), it is as they left it.
+ *
+ * `line` is among them on a box whose relay fronts no LINE chat (`relayFrontsLine`), unless an earlier install wrote
+ * LINE's own lists (`configureLineSlashAccess`): those stay.
+ *
+ * @returns null when the lists are written, else why they are not.
+ */
+export function configureOtherPlatformsSlashAccess(env: NodeJS.ProcessEnv = process.env): string | null {
+  const strictest = () => ({
+    allow_admin_from: [SLASH_NO_ADMIN],
+    group_allow_admin_from: [SLASH_NO_ADMIN],
+    user_allowed_commands: [...SLASH_FLOOR],
+    group_user_allowed_commands: [...SLASH_FLOOR],
+  });
+  const lineIsListed = (doc: Record<string, unknown>): boolean => {
+    const line = isMapping(doc.platforms) ? doc.platforms[RELAY_LINE_PLATFORM] : undefined;
+    const admins = isMapping(line) && isMapping(line.extra) ? line.extra.allow_admin_from : undefined;
+    return Array.isArray(admins) && admins.length === 1 && admins[0] === SLASH_NO_ADMIN;
+  };
+  return writeSlashAccess(
+    (doc) => [...OTHER_PLATFORMS, ...(relayFrontsLine(env) || lineIsListed(doc) ? [] : [RELAY_LINE_PLATFORM])]
+      .map((platform) => [platform, strictest(), platform === "whatsapp" && whatsappUnset(doc, env) ? { enabled: false } : {}]),
+    "other platforms' slash access", "",
+    (count) => `a chat on any of the ${count} platforms this installer does not serve may run /help and /whoami`,
+  );
+}
+
+/**
+ * True when nobody set WhatsApp up on this box: `WHATSAPP_ENABLED` is not on, and no block of it holds a setting Hermes
+ * counts (the three keys below stay out of `extra`, gateway/config.py `PlatformConfig._TYPED_KEYS`).
+ */
+function whatsappUnset(doc: Record<string, unknown>, env: NodeJS.ProcessEnv): boolean {
+  const on = [dotenvFileValue("WHATSAPP_ENABLED"), env.WHATSAPP_ENABLED]
+    .some((value) => ["true", "1", "yes", "on"].includes((value ?? "").trim().toLowerCase()));
+  const gateway = isMapping(doc.gateway) ? doc.gateway : {};
+  const blocks = [doc, gateway, doc.platforms, gateway.platforms].map((parent) => (isMapping(parent) ? parent.whatsapp : undefined));
+  const empty = (value: unknown): boolean => !isMapping(value) || Object.keys(value).length === 0;
+  const uncounted = ["reply_to_mode", "home_channel", "channel_overrides"];
+  return !on && blocks.every((block) => empty(block)
+    || Object.entries(block as object).every(([key, value]) => uncounted.includes(key) || (key === "extra" && empty(value))));
+}
+
+/**
+ * Write the four keys, and any `block` keys given beside them, for each platform `lists` names, in one read and one
+ * write of config.yaml: `platforms.<name>.extra`, the promoted top-level copy, and the keys deleted from every block
+ * Hermes reads over it. Nothing is written when any of them cannot be.
+ */
+function writeSlashAccess(
+  lists: (doc: Record<string, unknown>) => Array<[platform: string, want: SlashAccessLists, block?: Record<string, unknown>]>,
+  step: string, open: string, done: (count: number) => string,
+): string | null {
   const fail = (why: string): string => {
-    console.log(`→ error: ${why}; ${words.step} NOT configured (${words.open})`);
+    console.log(`→ error: ${why}; ${step} NOT configured${open}`);
     return why;
   };
   let doc: unknown;
@@ -991,6 +1070,25 @@ function configurePlatformSlashAccess(platform: keyof typeof SLASH_PLATFORM_WORD
   const merge = findMergeKey(doc);
   if (merge !== null) return fail(`YAML merge key "<<" under ${merge}`);
 
+  const before = JSON.stringify(doc);
+  const wanted = lists(doc);
+  const removed: string[] = [];
+  for (const [platform, want, block] of wanted) {
+    const why = gatePlatform(doc, platform, want, removed, block);
+    if (why) return fail(why);
+  }
+  if (JSON.stringify(doc) !== before) writeConfig(doc);
+  for (const line of removed) console.log(`→ ${step}: removed ${line}`);
+  console.log(`→ ${step}: ${done(wanted.length)}`);
+  return null;
+}
+
+type SlashAccessLists = Record<(typeof SLASH_ACCESS_KEYS)[number], string[]>;
+
+/** Set one platform's four keys in `doc` (not written here), each key deleted elsewhere told in `removed`; else why not. */
+function gatePlatform(
+  doc: Record<string, unknown>, platform: string, want: SlashAccessLists, removed: string[], also: Record<string, unknown> = {},
+): string | null {
   const section = (parent: Record<string, unknown>, name: string, path: string): Record<string, unknown> | string => {
     const value = parent[name] ?? {};
     if (!isMapping(value)) return `${path} is not a mapping`;
@@ -998,14 +1096,12 @@ function configurePlatformSlashAccess(platform: keyof typeof SLASH_PLATFORM_WORD
     return value;
   };
   const rawPlatforms = section(doc, "platforms", "platforms");
-  if (typeof rawPlatforms === "string") return fail(rawPlatforms);
+  if (typeof rawPlatforms === "string") return rawPlatforms;
   const rawBlock = section(rawPlatforms, platform, `platforms.${platform}`);
-  if (typeof rawBlock === "string") return fail(rawBlock);
+  if (typeof rawBlock === "string") return rawBlock;
   const rawExtra = section(rawBlock, "extra", `platforms.${platform}.extra`);
-  if (typeof rawExtra === "string") return fail(rawExtra);
+  if (typeof rawExtra === "string") return rawExtra;
 
-  const before = JSON.stringify(doc);
-  const removed: string[] = [];
   // A competing block (and its `extra`): delete our four keys. A non-mapping block or `extra` is
   // ignored by Hermes, so it is left alone; a merge key could hide one of the keys, so it fails.
   const strip = (block: unknown, path: string): string | null => {
@@ -1014,7 +1110,7 @@ function configurePlatformSlashAccess(platform: keyof typeof SLASH_PLATFORM_WORD
     for (const key of SLASH_ACCESS_KEYS) {
       if (key in block) {
         delete block[key];
-        removed.push(`${path}.${key}`);
+        removed.push(`${path}.${key} (Hermes would read it over platforms.${platform})`);
       }
     }
     return null;
@@ -1028,16 +1124,12 @@ function configurePlatformSlashAccess(platform: keyof typeof SLASH_PLATFORM_WORD
   ];
   for (const [block, path] of competing) {
     const why = strip(block, path) ?? (isMapping(block) ? strip(block.extra, `${path}.extra`) : null);
-    if (why) return fail(why);
+    if (why) return why;
   }
 
-  const want = slashAccessKeys(platform === RELAY_LINE_PLATFORM ? LINE_SLASH_LEFT_OUT : []);
-  const next: Record<string, unknown> = { ...rawBlock, extra: { ...rawExtra, ...want } };
+  const next: Record<string, unknown> = { ...rawBlock, ...also, extra: { ...rawExtra, ...want } };
   for (const key of SLASH_ACCESS_KEYS) if (key in rawBlock) next[key] = want[key];
   doc.platforms = { ...rawPlatforms, [platform]: next };
-  if (JSON.stringify(doc) !== before) writeConfig(doc);
-  for (const path of removed) console.log(`→ ${words.step}: removed ${path} (Hermes would read it over platforms.${platform})`);
-  console.log(`→ ${words.step}: ${words.who} may run ${want.user_allowed_commands.length} commands; /model and config commands are admin-only`);
   return null;
 }
 
