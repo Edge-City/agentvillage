@@ -2528,6 +2528,16 @@ renders them (a throwaway `MemoryStore` with the agent's limits; with `all`, als
 `_context_files_part` and `_skills_prompt`) and compared with the session's prompt. A block missing from it, or an emptied
 memory block still in it, is stale. MEMORY.md is part of the prompt in the member's private chat only (the USER.md
 gate renders both blocks for the session), so in any other session the current prompt has no MEMORY.md block.
+
+**The session rule.** Outside the member's private chat every prompt a turn uses was built through the USER.md gate, a
+restored one included, whatever `AV_PROMPT_REFRESH`, `AV_MINIAPP_REFRESH` or `AV_HOOKS_DISABLED` says. A prompt with a
+memory block title in it that this process did not see built that way is rebuilt once from Hermes's own parts and
+persisted (reason `memory_md`, `user_md`; no row write and no log line when the bytes are the same, so a cached prefix
+stays). While a rebuild cannot run (a file it reads is unreadable) or raises, the turn uses the stored prompt with its
+memory blocks as the gate renders them, each taken by the store's own rendering or its printed length; when neither
+fits, that turn alone uses the prompt up to its first block, then the memory parts and the date line rendered now. The
+rebuild is tried again at every turn until one lands. The rule never ends a turn with an error.
+
 **No verdict** when an enabled USER.md / MEMORY.md, or the cwd's AGENTS.md, exists but cannot be read the way Hermes reads it (a read error, or bytes that are
 not strict UTF-8, such as one stray byte from a file tool). Hermes would render it as empty, so a
 refresh would persist a prompt without the profile into every live session. Instead the prompt is
@@ -2619,8 +2629,9 @@ capability epoch (`tools/bot_mode_probe.py:319-431`, checked at `conversation_lo
   clear in front (`clear_skills_system_prompt_cache(clear_snapshot=True)`,
   `agent/prompt_builder.py:1129-1137`), reason `miniapps`. The rebuilt prompt carries the new stamp,
   so the next turn matches: once per change, never per turn. With F1 off (every resident today) only
-  this check runs; it is still held back by an unreadable USER.md, MEMORY.md or AGENTS.md, since the
-  rebuild re-renders them. With F1 on, one rebuild carries both (`reason=user_md,miniapps`).
+  this check and the session rule above run; this check is still held back by an unreadable USER.md,
+  MEMORY.md or AGENTS.md, since the rebuild re-renders them. With F1 on, one rebuild carries both
+  (`reason=user_md,miniapps`).
 - **A removal** moves the fingerprint too: the next turn rebuilds once, and the removed app's skill
   (unlinked by the stage helper) leaves the skills index. When the last app goes, the rebuilt prompt
   has no stamp, which matches "no app". The removed app's `village` operations are refused per call
