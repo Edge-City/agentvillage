@@ -26,7 +26,9 @@ NETWORK = "3f1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
 OTHER = "7b8c9d0e-1f2a-4b3c-9d4e-5f6a7b8c9d0e"
 COMMUNITY = "Harbor Commons"
 DIRECT = ["mcp__index__create_intent", "index_create_intent", "create_intent"]
-JOIN = ["index_join_network", "join_network", "mcp__index__join_network", "mcp__index__create_network_membership"]
+JOIN = ["index_join_network", "mcp__index__create_network_membership"]
+#: Index's MCP join, which takes an invite link.
+INVITE_JOIN = ["join_network", "mcp__index__join_network"]
 START = ["index_create_network", "create_network", "mcp__index__create_network"]
 SHARE = ["index_add_intent_to_network", "add_intent_to_network", "mcp__index__add_intent_to_network",
          "mcp__index__create_intent_index"]
@@ -183,7 +185,7 @@ def test_any_sign_of_another_community_is_enough(home, index, plugin, mod, monke
     else:
         monkeypatch.setenv("AV_COMMUNITY_TIMEZONE", "Asia/Tokyo" if sign == "zone" else "Tokyo")
     assert ri.publish_intent(TEXT) == (None, "index_network_unset")
-    for tool in DIRECT + SHARE + JOIN + START:
+    for tool in DIRECT + SHARE + JOIN + INVITE_JOIN + START:
         got = pre_tool_call(plugin, tool, {"description": TEXT, "networkId": OTHER, "networkIds": [OTHER]})
         assert got["action"] == "block" and "index_network_unset" in got["message"], tool
         assert "the community's team has to set it" in got["message"] and "Agent Village" not in got["message"]
@@ -238,6 +240,26 @@ def test_starting_a_network_is_refused_whatever_it_names(home, index, plugin, mo
     monkeypatch.setenv("AV_INDEX_NETWORK_ID", NETWORK)
     got = pre_tool_call(plugin, tool, args)
     assert got["action"] == "block" and "nothing was started" in got["message"] and "themselves on Index" in got["message"]
+
+
+@pytest.mark.parametrize("tool", INVITE_JOIN)
+def test_a_join_by_invite_is_always_refused(home, index, plugin, monkeypatch, tool):
+    """An invite link does not say which network it is for."""
+    calls = [{"inviteLink": "https://index.network/l/abc", **named} for named in
+             ({}, {"networkId": NETWORK}, {"networkId": OTHER}, {"networkIds": [NETWORK]})] + [{"networkId": NETWORK}, None]
+    for args in calls:
+        assert pre_tool_call(plugin, tool, args) is None  # the default community: as before
+    own_box(home)
+    for value, code in ((None, "index_network_unset"), ("harbor", "index_network_invalid")):
+        if value is not None:
+            monkeypatch.setenv("AV_INDEX_NETWORK_ID", value)
+        for args in calls:
+            assert code in pre_tool_call(plugin, tool, args)["message"]
+    monkeypatch.setenv("AV_INDEX_NETWORK_ID", NETWORK)
+    for args in calls:
+        got = pre_tool_call(plugin, tool, args)
+        assert got is not None and got["action"] == "block", args
+        assert "nothing was joined" in got["message"] and "themselves on Index" in got["message"]
 
 
 # ---- A create the agent makes with Index's own tools ----------------------------------------------------------------
@@ -300,7 +322,6 @@ def test_the_refusal_stands_with_telemetry_off_and_when_the_check_fails(home, in
 
 @pytest.mark.parametrize("tool", SHARE + JOIN)
 def test_sharing_into_or_joining_another_network_is_refused(home, index, plugin, monkeypatch, tool):
-    """Index's MCP join takes an invite and no id, so it can never name this one."""
     args = {"intentId": INTENT, "networkId": OTHER}
     assert pre_tool_call(plugin, tool, args) is None  # the default community: as before
     own_box(home)
