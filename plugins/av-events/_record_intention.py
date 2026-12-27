@@ -92,12 +92,15 @@ unknown ancestry) is `unknown`. Either way the capture is held as ambient.
 [Reversal F3: gate on `_is_cron_session` over the collector again. Reversal
 R10: the cron/subagent denylist, any other seen platform may publish.]
 
-**`publish=false` always wins (DATA-311).** An explicit `publish=false` with
-its reason is honoured for every source and in every lineage, before the
-ambient hold: the capture is local, never proposed, held or published. The
-lineage still sets `source` to ambient; the local capture carries no `held_*`
-code. `confirm` refuses it (`confirm_not_held`) and an update never gives it a
-held hash. [Reversal: none; it is a privacy fix.]
+**A reason to stay local always wins (DATA-311).** A capture that carries a
+`reason` (`participant_asked` | `personal`) stays local, whether or not
+`publish` is given, for every source and in every lineage, before the
+ambient hold: it is never proposed, held or published. `publish=false` needs a
+reason, and any other reason is refused before anything is sent. The lineage
+still sets `source` to ambient; the local capture carries no `held_*` code.
+`confirm` refuses it (`confirm_not_held`) and an update never gives it a held
+hash. An `update` of a published id that carries such a reason is not sent to
+Index, which keeps the old wording. [Reversal: none.]
 
 **Held explicit captures leave a trace (M3).** When the lineage turns a
 requested `message`/`onboarding`/`note` into ambient, the event carries
@@ -154,12 +157,12 @@ words). Both are
 written, and a v2 hash counts only on an entry that still carries its v1 (a
 save drops a v2 left alone), so whatever drops v1 drops the pair. They are
 replaced when the held intention is updated and dropped when it is withdrawn.
-A capture that would publish (explicit source, `publish` true, a session that
+A capture that would publish (explicit source, no local reason, a session that
 may publish) whose normalised text matches a held entry under either hash is
 recorded locally, not refused:
 the event is emitted with `publish_refused="held_ambient_exists"` and the agent
-is told a held intention is published only through confirmation. A personal
-(`publish=false`) capture is never checked. DATA-447: with approval off, an
+is told a held intention is published only through confirmation. A capture
+with a local reason is never checked. DATA-447: with approval off, an
 update of a published id whose new text matches a held entry the same way is
 not mirrored either: the event says `publish_refused="held_ambient_exists"`,
 Index keeps the old wording and the map entry is unchanged (with approval on,
@@ -395,9 +398,9 @@ TOOL_SCHEMA: dict = {
             "confirmed_in_chat": {"type": "string", "enum": list(CHAT_CONFIRMATIONS),
                                   "description": "Only with source=message, for your words the resident adopted: yes (they said yes, or edited them, after you asked once), silence (no answer by the next message you send them on your own; the tool holds it for their approval and never publishes it on your word), standing (a go-ahead without asking that they gave in this conversation and have not taken back). Only their own reply in this conversation counts. Leave it out for their own words."},
             "publish": {"type": "boolean",
-                        "description": "Default true. false only when the resident asked or the content is personal; then reason is required. Honoured for every source, ambient included: it stays local and is never proposed or published."},
+                        "description": "Default true. false only when the resident asked or the content is personal; then reason is required. Honoured for every source, ambient included: it stays local and is never proposed or published. A capture given a reason stays local, whether or not publish is given."},
             "reason": {"type": "string", "enum": sorted(LOCAL_REASONS),
-                       "description": "Why an explicit intention stays local. Required when publish is false."},
+                       "description": "Only when the intention must stay local: why. Required when publish is false. A capture given a reason stays local, whether or not publish is given; an update given one is not sent to Index."},
             "intention_id": {"type": "string", "description": "The id a capture returned. Required for update, withdraw and confirm."},
         },
         "additionalProperties": False,
@@ -552,6 +555,11 @@ def _bool(value: Any) -> Optional[bool]:
 
 def _blank(value: Any) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _reason(value: Any) -> Optional[str]:
+    """The `reason` a call carries, stripped and lower-cased; None when blank."""
+    return None if _blank(value) else str(value).strip().lower()
 
 
 def _has_lone_surrogate(text: str) -> bool:
@@ -1547,14 +1555,22 @@ def _capture(args: dict, held: Optional[str]) -> dict:
         if parsed is None:
             return _refuse("publish_invalid")
         publish = parsed
+    # DATA-311: a reason to stay local decides, whether or not `publish` is given.
+    reason = _reason(args.get("reason"))
+    if reason is not None:
+        if reason not in LOCAL_REASONS:
+            return _refuse("reason_invalid")
+        publish = False
+    elif not publish:
+        return _refuse("reason_required")
     norm = held_norm_hash(text)
 
     # `action` tells the observer what was done when the call left it to the default.
     result: dict[str, Any] = {"success": True, "action": "capture", "source": source}
     if confirmed is not None:
         # Kept when the capture is held as ambient (held_cron, held_unknown,
-        # held_silence), so the event says what the agent passed. publish=false
-        # keeps it too (DATA-311 still wins: local, never proposed).
+        # held_silence), so the event says what the agent passed. A local
+        # capture keeps it too (DATA-311 still wins: local, never proposed).
         result["confirmed_in_chat"] = confirmed
     norm_v2 = held_norm_hash_v2(text)
     approval_on = _approval_on()
@@ -1562,17 +1578,12 @@ def _capture(args: dict, held: Optional[str]) -> dict:
     # publish (a personal capture is never checked, a held one is held anyway).
     held_refused = held_refusal(norm, norm_v2) if publish and source != RESTRICTIVE_SOURCE else None
     if not publish:
-        # DATA-311: an explicit `publish=false` is honoured for every source and
-        # in every lineage, before the ambient hold: nothing the caller marked
-        # do-not-publish is proposed, held for approval or published. The
-        # lineage still decides `source` (ambient above); it only never turns
-        # a local capture into a held one. No `held_*` code: nothing was asked
-        # to publish, so nothing was held back.
-        if _blank(args.get("reason")):
-            return _refuse("reason_required")
-        reason = str(args.get("reason")).strip().lower()
-        if reason not in LOCAL_REASONS:
-            return _refuse("reason_invalid")
+        # DATA-311: a reason to stay local is honoured for every source and in
+        # every lineage, before the ambient hold: nothing that carries one is
+        # proposed, held for approval or published. The lineage still decides
+        # `source` (ambient above); it only never turns a local capture into a
+        # held one. No `held_*` code: nothing was asked to publish, so nothing
+        # was held back.
         intention_id = uuid7()
         result.update(intention_id=intention_id, index_intent_id=None, published=False, local_reason=reason)
         result["message"] = f"Recorded locally, not published to Index (intention_id {intention_id}, reason {reason})."
@@ -2012,6 +2023,9 @@ def _update_or_withdraw(action: str, args: dict, held: Optional[str]) -> dict:
             # without the resident seeing them. Local only; capture the new
             # wording to propose it.
             code = "approval_required"
+        elif action == "update" and _reason(args.get("reason")) in LOCAL_REASONS:
+            # New words that carry a reason to stay local are not sent to Index.
+            result["local_reason"] = _reason(args.get("reason"))
         elif action == "update":
             # DATA-447: the capture path's R9/DATA-387 check, on new words. A
             # held ambient text never reaches Index around the resident's
@@ -2032,6 +2046,11 @@ def _update_or_withdraw(action: str, args: dict, held: Optional[str]) -> dict:
         result["message"] = f"{verb} intention {intention_id} (kept locally; it is not on Index)."
     elif already_archived and action == "withdraw":
         result["message"] = f"{verb} intention {intention_id}; it was already withdrawn on Index."
+    elif result.get("local_reason") is not None:
+        result["message"] = (
+            f"{verb} intention {intention_id} locally only (reason {result['local_reason']}): the new wording was "
+            "not sent to Index, and Index still has the old wording. Do not publish it another way."
+        )
     elif code is None:
         result["message"] = f"{verb} intention {intention_id} here and on Index."
     elif code == "held_ambient_exists":
