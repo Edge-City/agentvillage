@@ -14,9 +14,11 @@ Python 3.11, standard library only. See README.md for the contract.
 
 from __future__ import annotations
 
+import codecs
 import errno
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -174,10 +176,23 @@ _DOTENV_LOCK = threading.Lock()
 #: (path, mtime_ns) -> parsed mapping. Hermes memoises `$HERMES_HOME/.env` on
 #: its mtime for the same reason: config resolution sits on the hot path and a
 #: miss would otherwise cost one file open per missing variable per hook.
-_DOTENV_CACHE: dict[tuple[str, int], dict[str, str]] = {}
+_DOTENV_CACHE: dict[tuple[str, int], dict[Optional[str], Optional[str]]] = {}
+#: A line `_read_dotenv` could not read is logged here. Its own logger: a script that loads this module and
+#: sets up no logging prints nothing, while the gateway's log gets the line.
+_dotenv_logger = logging.getLogger("av-events.dotenv")
+if not _dotenv_logger.handlers:
+    _dotenv_logger.addHandler(logging.NullHandler())
+#: The names that log line may show: a variable's usual shape, so no piece of a value is ever taken for one.
+_LOGGED_NAME = re.compile(r"(?:export\s+)?([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)")
 
 
-def _read_dotenv() -> dict[str, str]:
+def _read_dotenv() -> dict[Optional[str], Optional[str]]:
+    """The assignments in `$HERMES_HOME/.env`, the last one of a name winning.
+
+    A line that is not UTF-8 is passed over and logged once per file version, by its number and, when it can be
+    read, its variable's name; never a value. The name it assigns maps to None, so an older value of it is not
+    used; None as the name stands for such a line whose name cannot be read either.
+    """
     path = os.path.join(hermes_home(), ".env")
     try:
         mtime = os.stat(path).st_mtime_ns
@@ -188,17 +203,31 @@ def _read_dotenv() -> dict[str, str]:
         cached = _DOTENV_CACHE.get(key)
     if cached is not None:
         return cached
-    parsed: dict[str, str] = {}
+    parsed: dict[Optional[str], Optional[str]] = {}
     try:
-        with open(path, encoding="utf-8-sig") as handle:
-            for line in handle:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                name, _, value = line.partition("=")
-                parsed[name.strip()] = value.strip().strip("'\"")
+        with open(path, "rb") as handle:
+            data = handle.read()
     except OSError:
         return {}
+    for number, raw in enumerate(data.removeprefix(codecs.BOM_UTF8).splitlines(), 1):
+        try:
+            line = raw.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            if raw.lstrip().startswith(b"#"):
+                continue
+            try:
+                unread = raw.partition(b"=")[0].decode("utf-8").strip()
+            except UnicodeDecodeError:
+                unread = None
+            parsed[unread] = None
+            shown = _LOGGED_NAME.fullmatch(unread or "")
+            _dotenv_logger.warning("av-events: .env line %d%s is not UTF-8 and was not read", number,
+                                   f" ({shown[1]})" if shown else "")
+            continue
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, _, value = line.partition("=")
+        parsed[name.strip()] = value.strip().strip("'\"")
     with _DOTENV_LOCK:
         _DOTENV_CACHE.clear()  # only the current mtime is ever interesting
         _DOTENV_CACHE[key] = parsed
@@ -217,7 +246,7 @@ def env(name: str) -> str:
     raw = os.environ.get(name)
     if raw is not None:
         return raw.strip()
-    return _read_dotenv().get(name, "").strip()
+    return (_read_dotenv().get(name) or "").strip()
 
 
 def env_flag_disabled(name: str) -> bool:
@@ -247,11 +276,17 @@ TELEGRAM_TOKEN_ENV = "TELEGRAM_BOT_TOKEN"
 def telegram_offered() -> bool:
     """THE read of whether this box offers Telegram: a non-empty `TELEGRAM_BOT_TOKEN` through `env` (the process
     environment, else `$HERMES_HOME/.env`; blank in the process environment is no token). Only its presence is used:
-    the value is never returned, kept or logged. Any failure: True (a box keeps today's words). Never raises.
+    the value is never returned, kept or logged. Any failure, or a line of that file that may be the token's and
+    cannot be read: True (a box keeps today's words). Never raises.
     av-events' approval answers use it directly, av-display loads this module by path and calls it, and village-bridge
     calls it through Hermes's module name for av-events, so the three never disagree."""
     try:
-        return bool(env(TELEGRAM_TOKEN_ENV))
+        if env(TELEGRAM_TOKEN_ENV):
+            return True
+        if TELEGRAM_TOKEN_ENV in os.environ:
+            return False
+        dotenv = _read_dotenv()
+        return None in dotenv or dotenv.get(TELEGRAM_TOKEN_ENV, "") is None
     except Exception:  # noqa: BLE001 - unsure is Telegram: today's words
         return True
 

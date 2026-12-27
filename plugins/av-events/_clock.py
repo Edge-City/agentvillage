@@ -18,8 +18,8 @@ The line mirrors ov#347's `nowLine` in `skills/edgeos/scripts/events.ts` exactly
 then `$HERMES_HOME/.env`, as the installer reads it); unset, blank or a name the runtime does not
 know, it is the community's (`AV_COMMUNITY_TIMEZONE`, `community_zone`), else Asia/Kolkata. The label
 is `IST` for Asia/Kolkata and otherwise what `Intl` en-US `short`
-prints: the North American abbreviations (`EDT`, `PST`, `ADT`, ...), `UTC`, else
-`GMT+H[:MM]` (checked against `nowLine` for 20 zones x 5 instants: identical).
+prints: the North American abbreviations (`EDT`, `PST`, `ADT`, ...) at their North American offsets
+(Shanghai's `CST` is `GMT+8`), `UTC`, else `GMT+H[:MM]` (checked against `nowLine` for 20 zones x 5 instants: identical).
 
 `with_clock_line` sits outside the telemetry guard (like DATA-444 and DATA-312): `AV_EVENTS_ENABLED=0`,
 no token, or `pre_llm_call` in `AV_HOOKS_DISABLED` do not stop it. Its one switch is `clock_line`
@@ -56,11 +56,14 @@ DEFAULT_ZONE = "Asia/Kolkata"
 #: Asia/Kolkata without tzdata: +05:30 all year (India has no DST).
 _IST_FIXED = timezone(timedelta(hours=5, minutes=30), "IST")
 
-#: The abbreviations `Intl.DateTimeFormat("en-US", {timeZoneName: "short"})` prints as such;
-#: every other zone prints `GMT+H[:MM]` (or `GMT` at offset zero, `UTC` for UTC itself).
-_US_SHORT = frozenset({
-    "EST", "EDT", "CST", "CDT", "MST", "MDT", "PST", "PDT", "AKST", "AKDT", "HST", "HDT", "AST", "ADT",
-})
+#: The abbreviations `Intl.DateTimeFormat("en-US", {timeZoneName: "short"})` prints as such, each with its
+#: hours from UTC; every other zone prints `GMT+H[:MM]` (or `GMT` at offset zero, `UTC` for UTC itself). The
+#: offset is checked because other zones use the same letters: CST is also Shanghai's, Taipei's and Havana's,
+#: PST also Manila's.
+_US_SHORT = {
+    "EST": -5, "EDT": -4, "CST": -6, "CDT": -5, "MST": -7, "MDT": -6, "PST": -8, "PDT": -7,
+    "AKST": -9, "AKDT": -8, "HST": -10, "HDT": -9, "AST": -4, "ADT": -3,
+}
 _UTC_NAMES = frozenset({"UTC", "Etc/UTC", "Etc/UCT", "UCT", "Etc/Universal", "Universal", "Zulu", "Etc/Zulu"})
 
 #: English weekday abbreviations, independent of the process locale (`%a` is not).
@@ -110,9 +113,9 @@ def _label(local: datetime, name: str) -> str:
     if name in _UTC_NAMES:
         return "UTC"
     abbr = local.tzname() or ""
-    if abbr in _US_SHORT:
-        return abbr
     offset = local.utcoffset() or timedelta(0)
+    if abbr in _US_SHORT and offset == timedelta(hours=_US_SHORT[abbr]):
+        return abbr
     minutes = int(offset.total_seconds() // 60)
     if minutes == 0:
         return "GMT"

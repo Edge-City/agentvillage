@@ -103,6 +103,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import codecs
 import hashlib
 import hmac
 import html
@@ -261,15 +262,21 @@ def hermes_home() -> str:
 def _dotenv(home: str) -> dict[str, str]:
     parsed: dict[str, str] = {}
     try:
-        with open(os.path.join(home, ".env"), encoding="utf-8-sig") as handle:
-            for line in handle:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                name, _, value = line.partition("=")
-                parsed[name.strip()] = value.strip().strip("'\"")
+        with open(os.path.join(home, ".env"), "rb") as handle:
+            data = handle.read()
     except OSError:
         return {}
+    for raw in data.removeprefix(codecs.BOM_UTF8).splitlines():
+        try:
+            line = raw.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            # Not UTF-8: passed over, and the name it assigns is unset (av-events logs the line's number).
+            parsed.pop(raw.partition(b"=")[0].decode("utf-8", "replace").strip(), None)
+            continue
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, _, value = line.partition("=")
+        parsed[name.strip()] = value.strip().strip("'\"")
     return parsed
 
 
@@ -293,7 +300,7 @@ def team_tenant(home: Optional[str] = None) -> bool:
         return raw.strip() == "1"
     value: Optional[str] = None
     try:
-        with open(os.path.join(home or hermes_home(), ".env"), encoding="utf-8") as handle:
+        with open(os.path.join(home or hermes_home(), ".env"), encoding="utf-8", errors="replace") as handle:
             for line in handle.read().split("\n"):
                 match = re.match(r"^\s*(?:export\s+)?AV_TEAM_TENANT\s*=(.*)$", line.rstrip("\r"))
                 if match:
@@ -904,7 +911,8 @@ def planned_closed(card: dict, now: float) -> bool:
 
 
 def collab_closed(card: dict, now: float) -> bool:
-    """Card 2's own window, 24 h from its own send; before card 2 is sent, card 1's window."""
+    """Card 2's own window, 24 h from its own send, or from the tap that bound it when its send reported failure;
+    before card 2 has a message, card 1's window."""
     if card.get("collab_message_id") is None:
         return is_closed(card, now)
     closes = epoch_from_iso(card.get("closes_at_collab"))
@@ -919,6 +927,8 @@ def card_closed(card: dict, kind: str, now: float) -> bool:
 
 #: The ledger field holding each card's Telegram message id.
 MESSAGE_FIELD = {CARD_FIT: "message_id", CARD_PLANNED: "planned_message_id", CARD_COLLAB: "collab_message_id"}
+#: The ledger field holding the closing time of each card that can bind on a tap.
+CLOSES_FIELD = {CARD_FIT: "closes_at", CARD_COLLAB: "closes_at_collab"}
 
 
 def card_message_matches(card: dict, kind: str, message_id: Any) -> bool:
@@ -1454,6 +1464,8 @@ def make_handler(adapter: Any = None, *, make_button: Callable[[str, str], Any],
                     return ("closed", None), False
                 if card_kind in (CARD_FIT, CARD_COLLAB) and entry.get(MESSAGE_FIELD[card_kind]) is None:
                     entry[MESSAGE_FIELD[card_kind]] = message_id
+                    if epoch_from_iso(entry.get(CLOSES_FIELD[card_kind])) is None:
+                        entry[CLOSES_FIELD[card_kind]] = now_iso(now + WINDOW_S)
                 # The first answer to card 1, whatever the rating, sends card 2.
                 first = card_kind == CARD_FIT and not entry.get("fit")
                 label, _value, revision = record_tap(ledger, opportunity_id, card_kind, choice, now, home)

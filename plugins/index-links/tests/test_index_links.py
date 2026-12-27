@@ -473,3 +473,12 @@ def test_signed_accept_links_become_the_intro_page_without_the_signature(plugin,
 def test_decline_links_still_stay_on_index(plugin):
     url = "https://index.network/o/opp1?action=decline&viewer=v1&sig=s1"
     assert hook(plugin, f"[pass]({url})") is None
+
+
+def test_a_dotenv_line_that_is_not_utf8_does_not_stop_the_rewrite(plugin, tmp_path):
+    env = tmp_path / ".env"
+    env.write_bytes(b"MY_NOTE=caf\xe9\n")
+    assert hook(plugin, f"Tap {ACCEPT}") == f"Tap {ACCEPT_OUT}"
+    env.write_bytes(b"MY_NOTE=caf\xe9\nAV_INDEX_LINKS=off\n")
+    os.utime(env, ns=(1, 1))
+    assert hook(plugin, f"Tap {ACCEPT}") is None

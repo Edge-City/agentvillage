@@ -377,9 +377,27 @@
     },
     {
       "status": 403,
+      "body": {
+        "error": "not_enabled"
+      },
+      "tool": {
+        "error": "not_enabled"
+      }
+    },
+    {
+      "status": 403,
+      "body": {
+        "error": "something_else"
+      },
+      "tool": {
+        "error": "http_403"
+      }
+    },
+    {
+      "status": 403,
       "body": {},
       "tool": {
-        "error": "no_village_consent"
+        "error": "http_403"
       }
     },
     {

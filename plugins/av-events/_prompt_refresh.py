@@ -89,6 +89,14 @@ group turn is not stale, and a group prompt stored before the gate is rebuilt on
 MEMORY.md is part of the prompt in the member's private chat only: the exact test renders it through
 `village_memory_gate`, so outside a private session the current prompt is one with no MEMORY.md block.
 
+THE SESSION RULE. Outside the member's private chat every prompt a turn uses was built through the USER.md gate, one
+restored from the session store included, whatever `AV_PROMPT_REFRESH`, `AV_MINIAPP_REFRESH` or `AV_HOOKS_DISABLED`
+says. A prompt with a memory block title anywhere that this process did not see built that way is rebuilt once from
+Hermes's own parts and persisted (`rebuild_due`; one row write at most, none when the bytes are the same). When that
+rebuild cannot run or raises, the turn uses the stored prompt with its memory blocks as the gate renders them
+(`_hold_to_the_rule`), and the rebuild is tried again at every turn until one lands. Only a turn that compared the
+prompt with the files, or a rebuild that landed, records their digests as verified.
+
 MINIAPP-PICKUP (v2.1.5, `_miniapp_epoch.py`): the same wrapper also runs for every resident while
 `AV_MINIAPP_REFRESH` is on (the default; independent of `AV_PROMPT_REFRESH`). The pre-filter adds the
 installed-apps fingerprint (`miniapps`); the exact test compares the `Mini-apps epoch` stamp frozen in
@@ -117,6 +125,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -172,6 +181,15 @@ _SEEN: "OrderedDict[str, Dict[str, str]]" = OrderedDict()
 _ENTRIES: "OrderedDict[str, Tuple[str, ...]]" = OrderedDict()
 #: Sessions whose rebuilt prompt did not reach the row: re-persisted and read back before recording.
 _UNPERSISTED: "OrderedDict[str, None]" = OrderedDict()
+#: Sessions outside the member's private chat: the sha256 of the prompt this process saw built through the gate, and
+#: those whose rebuild has not landed yet, with the sha256 of the bare form in use meanwhile (the session rule).
+_PROVEN: "OrderedDict[str, str]" = OrderedDict()
+_REBUILD_DUE: "OrderedDict[str, str]" = OrderedDict()
+#: How Hermes opens a memory block (`MemoryStore._render_block`): the separator and the title; then the size of its
+#: text and the separator again. The size is bounded: a longer figure is no size.
+_BLOCK_TITLES = {target: f"{_user_md_gate.USER_BLOCK_SEPARATOR}\n{title}" for target, title in (
+    ("memory", _user_md_gate.MEMORY_BLOCK_TITLE), ("user", _user_md_gate.USER_BLOCK_TITLE))}
+_BLOCK_HEAD = re.compile("═{46}\\n[^\\n]{1,60}? \\[(?:[0-9]{1,3}% — )?(?P<size>[0-9][0-9,]{0,11})/[0-9][0-9,]{0,11} chars\\]\\n═{46}\\n")
 _LOCK = threading.Lock()
 #: One WARNING per process for each repeating failure, then DEBUG.
 _LATCHED: set = set()
@@ -599,6 +617,179 @@ def stale_reasons(agent: Any, prompt: str) -> list:
     return reasons
 
 
+# ---- the session rule: a prompt outside the member's private chat ---------------------------------------
+
+
+def _shared_session(agent: Any) -> bool:
+    """Not the member's private chat, by the USER.md gate's own judgement (no verdict counts as shared)."""
+    try:
+        return not _user_md_gate.agent_is_private(agent)
+    except Exception:  # noqa: BLE001 - the prompt build fails closed the same way
+        return True
+
+
+def _gated() -> bool:
+    """A build on this Hermes goes through the USER.md gate (its seam, or the store gate)."""
+    if _block_gate(MEMORY_GATE_ATTR) is not None:
+        return True
+    try:
+        render = importlib.import_module("tools.memory_tool_store").MemoryStore.format_for_system_prompt
+        return bool(getattr(render, _user_md_gate.SNAPSHOT_GATE_ATTR, False))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _title_at(prompt: str, start: int = 0) -> Tuple[int, str]:
+    """(where, target) of the first text from `start` on that reads like the opening of a memory block; -1 for none."""
+    found = [(at, target) for target, title in _BLOCK_TITLES.items() if (at := prompt.find(title, start)) >= 0]
+    return min(found, default=(-1, ""))
+
+
+def _prompt_digest(prompt: str) -> str:
+    return hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest()
+
+
+def _prove(agent: Any) -> None:
+    """The agent's prompt was just built through the gate: the session's prompt from here on."""
+    if not isinstance(agent._cached_system_prompt, str) or not _shared_session(agent) or not _gated():
+        return
+    with _LOCK:
+        _REBUILD_DUE.pop(agent.session_id, None)
+        _PROVEN[agent.session_id] = _prompt_digest(agent._cached_system_prompt)
+        _PROVEN.move_to_end(agent.session_id)
+        while len(_PROVEN) > MAX_SESSIONS:
+            _PROVEN.popitem(last=False)
+
+
+def rebuild_due(agent: Any, prompt: Any) -> bool:
+    """Outside the member's private chat: `prompt` holds a memory block title anywhere and is not one this process saw
+    built through the gate, or an earlier rebuild did not land. Never raises: with no verdict it is due."""
+    try:
+        if not isinstance(prompt, str) or not prompt or not _shared_session(agent):
+            return False
+        with _LOCK:
+            due, proven = agent.session_id in _REBUILD_DUE, _PROVEN.get(agent.session_id)
+        return due or (_title_at(prompt)[0] >= 0 and proven != _prompt_digest(prompt))
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _mark_due(session_id: str, bare: str = "") -> None:
+    with _LOCK:
+        _REBUILD_DUE[session_id] = bare
+        _REBUILD_DUE.move_to_end(session_id)
+        while len(_REBUILD_DUE) > MAX_SESSIONS:
+            _REBUILD_DUE.popitem(last=False)
+
+
+def _can_rebuild(agent: Any) -> bool:
+    """A build now goes through the gate, and no file it reads is unreadable (Hermes would render that one empty)."""
+    try:
+        return _gated() and not unreadable_sources(agent)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _block_end(agent: Any, prompt: str, at: int, target: str) -> Optional[int]:
+    """Where the `target` block opening at `at` ends: the length of the store's own rendering when that is what stands
+    there, else the length Hermes prints in the block's title line ("[P% - N/L chars]"). The prompt ends there or its
+    next part starts there; None when it does not, or when there is no such length."""
+    ends = []
+    try:
+        render = agent._memory_store.format_for_system_prompt(target)
+        if isinstance(render, str) and render.strip() and prompt.startswith(render.strip(), at):
+            ends.append(at + len(render.strip()))
+    except Exception:  # noqa: BLE001 - the printed length may still say
+        pass
+    head = _BLOCK_HEAD.match(prompt, at)
+    if head is not None:
+        ends.append(head.end() + int(head.group("size").replace(",", "")))
+    return next((end for end in ends if end == len(prompt) or prompt.startswith("\n\n", end)), None)
+
+
+def _joined(*parts: Any) -> str:
+    return "\n\n".join(p.strip("\n") for p in parts if isinstance(p, str) and p.strip())
+
+
+def _known_form(agent: Any, prompt: str) -> Optional[str]:
+    """`prompt` with each memory block, taken by its own extent, as the gate renders it outside a private chat: none
+    for MEMORY.md, `shared_user_block` for USER.md, every other byte kept. None when an extent is not known, or when
+    anything but what the gate rendered is left from the first block on."""
+    first, _target = _title_at(prompt)
+    done, rest, rendered = prompt[:first], prompt[first:], []
+    while (found := _title_at(rest))[0] >= 0:
+        at, target = found
+        end = _block_end(agent, rest, at, target)
+        if end is None:
+            return None
+        shared = _user_md_gate.shared_user_block(rest[at:end]) if target == "user" else ""
+        rendered.append(rest[:at])
+        done, rest = _joined(done, rest[:at], shared), rest[end:]
+    rendered.append(rest)
+    if any(_user_md_gate.holds_private_mark(text) or _user_md_gate.holds_tags_entry(text) for text in rendered):
+        return None
+    return _joined(done, rest)
+
+
+def _bare_form(agent: Any, prompt: str) -> str:
+    """`prompt` up to its first memory block title, then the memory parts and the date line as Hermes renders them now
+    through the gate, as far as they render."""
+    first, _target = _title_at(prompt)
+    parts: List[Any] = []
+    try:
+        system_prompt = importlib.import_module("agent.system_prompt")
+        if _gated():
+            parts += system_prompt._memory_parts(agent)
+        parts.append(system_prompt._timestamp_line(agent))
+    except Exception:  # noqa: BLE001 - what rendered so far
+        pass
+    return _joined(prompt[:first] if first >= 0 else prompt, *parts)
+
+
+def _hold_to_the_rule(agent: Any, loop: Any, system_message: Any) -> None:
+    """The last step before a turn uses its prompt (`_held_form`). Never raises: whatever goes wrong there, the turn
+    uses the prompt up to its first memory block title."""
+    try:
+        _held_form(agent, loop, system_message)
+    except Exception as exc:  # noqa: BLE001 - never the stored form, never an error for the turn
+        _latched_log("rule", "av-events: prompt_refresh session rule failed (%s)", type(exc).__name__)
+        prompt = getattr(agent, "_cached_system_prompt", None)
+        if isinstance(prompt, str) and _shared_session(agent) and _title_at(prompt)[0] >= 0:
+            agent._cached_system_prompt = prompt[:_title_at(prompt)[0]].rstrip("\n")
+
+
+def _held_form(agent: Any, loop: Any, system_message: Any) -> None:
+    """Outside the member's private chat, a prompt still due for a rebuild
+    is used in its known form (which the session's row gets too) or, when a block's extent is not known, for this turn
+    alone in its bare form; the rebuild is tried again at the next turn."""
+    prompt = getattr(agent, "_cached_system_prompt", None)
+    if not rebuild_due(agent, prompt):
+        return
+    with _LOCK:
+        bare = _REBUILD_DUE.get(agent.session_id, "")
+    _mark_due(agent.session_id, bare)
+    if not isinstance(prompt, str) or _title_at(prompt)[0] < 0:
+        return
+    try:
+        if bare and bare == _prompt_digest(prompt):
+            return  # the bare form an earlier turn made: for the agent alone, never the row
+        form = _known_form(agent, prompt)
+    except Exception:  # noqa: BLE001 - as an extent that is not known
+        form = None
+    if form is None:
+        form = _bare_form(agent, prompt)
+        _put_back(agent, form, system_message)
+        _mark_due(agent.session_id, _prompt_digest(form))
+        return
+    if form != prompt:
+        _put_back(agent, form, system_message)
+    if not _row_holds(agent, form):
+        try:
+            loop._persist_system_prompt(agent, _PERSIST_FAILED)
+        except Exception as exc:  # noqa: BLE001 - the turn's prompt is right; written again at the next turn
+            _latched_log("rule", "av-events: prompt_refresh persist failed (%s)", type(exc).__name__)
+
+
 # ---- the refresh ---------------------------------------------------------------------------------
 
 
@@ -625,14 +816,18 @@ def _clear_skills_cache() -> None:
 
 def refresh(agent: Any, loop: Any, system_message: Any, history: Any, *, clear_skills: bool = False) -> bool:
     """The Bot Chat branch (conversation_loop.py:716-727), memory reloaded first. True when persisted.
-    `clear_skills` (a mini-app change): the skills-index cache is cleared first, as that branch does."""
+    `clear_skills` (a mini-app change): the skills-index cache is cleared first, as that branch does. A rebuild
+    that gives the bytes the agent and the row already hold writes nothing."""
     if clear_skills:
         _clear_skills_cache()
+    before = agent._cached_system_prompt
     agent._invalidate_system_prompt()
     rebuilt = agent._build_system_prompt(system_message)
     if not isinstance(rebuilt, str) or not rebuilt.strip():
         raise ValueError("empty rebuild")
     agent._cached_system_prompt = rebuilt
+    if rebuilt == before and _row_holds(agent, rebuilt):
+        return True
     loop.stage_surface_switch_note(agent, rebuilt, history)
     loop._persist_system_prompt(agent, _PERSIST_FAILED)
     return _row_holds(agent, rebuilt)
@@ -656,11 +851,13 @@ def persist_again(agent: Any, loop: Any, prompt: str) -> bool:
     return _row_holds(agent, prompt)
 
 
-def _failed(session_id: str, digests: Dict[str, str], what: str, exc: BaseException, *, once: bool = False) -> None:
+def _failed(session_id: str, digests: Dict[str, str], what: str, exc: BaseException, *, once: bool = False,
+            give_up: bool = True) -> None:
     """A check or rebuild that raised. The same change (these digests) is tried again at the next
     turn, up to `RETRY_TURNS` turns, with a DEBUG line each; then it is given up (recorded, so the
     pre-filter skips it until a file changes again) with one WARNING. A transient error therefore
-    does not freeze a vote note out of the session, and a persistent one costs a bounded retry."""
+    does not freeze a vote note out of the session, and a persistent one costs a bounded retry. With
+    `give_up` False (the session rule) it is tried at every turn, the WARNING once per process."""
     key = tuple(sorted(digests.items()))
     with _LOCK:
         previous = _FAILURES.get(session_id)
@@ -675,8 +872,9 @@ def _failed(session_id: str, digests: Dict[str, str], what: str, exc: BaseExcept
         except BaseException:  # noqa: BLE001
             pass
         return
-    _warn(what, exc, once=once)
-    _record(session_id, digests)
+    _warn(what, exc, once=once or not give_up)
+    if give_up:
+        _record(session_id, digests)
 
 
 def _reasons(agent: Any, prompt: str, *, memory: bool, apps: bool) -> list:
@@ -693,15 +891,17 @@ def _reasons(agent: Any, prompt: str, *, memory: bool, apps: bool) -> list:
     return reasons
 
 
-def check_and_refresh(agent: Any, loop: Any, system_message: Any, history: Any, digests: Dict[str, str], *,
-                      memory: bool = True, apps: bool = False) -> None:
+def check_and_refresh(agent: Any, loop: Any, system_message: Any, history: Any,
+                      digests: Optional[Dict[str, str]], *, memory: bool = True, apps: bool = False) -> None:
     """The exact test and, when stale, the refresh. `memory`: USER.md / MEMORY.md (and with `all`,
     AGENTS.md and skills; with D3 the profile), the F1 switch. `apps`: the installed mini-apps
-    (MINIAPP-PICKUP, its own switch)."""
+    (MINIAPP-PICKUP, its own switch). With both, one or neither: the session rule (`rebuild_due`). `digests` None:
+    this turn compares nothing with the files, so nothing is recorded as verified."""
     prompt = getattr(agent, "_cached_system_prompt", None)
     session_id = getattr(agent, "session_id", None)
     if not isinstance(prompt, str) or not prompt or not isinstance(session_id, str) or not session_id:
         return
+    due = rebuild_due(agent, prompt)
     try:
         reasons = _reasons(agent, prompt, memory=memory, apps=apps)
     except Unreadable as exc:
@@ -714,8 +914,12 @@ def check_and_refresh(agent: Any, loop: Any, system_message: Any, history: Any, 
         if isinstance(exc, _INTERRUPTS):
             raise
         # A marked session skips the pre-filter, so a check that keeps raising would WARN every turn.
-        _failed(session_id, digests, "check", exc, once=_unpersisted(session_id))
+        _failed(session_id, digests or {}, "check", exc, once=_unpersisted(session_id))
         return
+    if due and not _can_rebuild(agent):
+        return  # nothing verified, nothing recorded: `_hold_to_the_rule` decides what this turn uses
+    if due and not reasons:
+        reasons = ["memory_md" if _BLOCK_TITLES["memory"] in prompt else "user_md"]
     if not reasons:
         if _unpersisted(session_id):
             # A cached agent kept the rebuilt prompt while its row kept the old bytes (a persist
@@ -730,7 +934,8 @@ def check_and_refresh(agent: Any, loop: Any, system_message: Any, history: Any, 
             if not landed:
                 return  # still marked, not recorded: checked again next turn
             _mark_unpersisted(session_id, False)
-        _record(session_id, digests)
+        if digests is not None:
+            _record(session_id, digests)
         return
     try:
         apps_before = _miniapp_epoch.fingerprint() if MINIAPPS in reasons else None
@@ -742,8 +947,9 @@ def check_and_refresh(agent: Any, loop: Any, system_message: Any, history: Any, 
         _put_back(agent, prompt, system_message)
         if isinstance(exc, _INTERRUPTS):
             raise
-        _failed(session_id, digests, "rebuild", exc)
+        _failed(session_id, digests or {}, "rebuild", exc, give_up=not due)
         return
+    _prove(agent)
     if MINIAPPS in reasons:
         # The rebuilt prompt must carry the current stamp, or the next turn would rebuild again.
         try:
@@ -754,8 +960,10 @@ def check_and_refresh(agent: Any, loop: Any, system_message: Any, history: Any, 
         # `village` tool re-saved (`_skill_change_note.py`); never raises.
         _skill_change_note.after_rebuild(agent, prompt)
     _mark_unpersisted(session_id, not persisted)
-    if persisted:
+    if persisted and digests is not None:
         _record(session_id, digests)
+    if due and agent._cached_system_prompt == prompt:
+        return  # the same bytes: nothing changed for the session
     try:
         logger.info("av-events: prompt_refresh reason=%s session=%s", ",".join(reasons), _session_tag(session_id))
     except BaseException:  # noqa: BLE001
@@ -797,15 +1005,17 @@ def _wrap(original: Callable, signature: inspect.Signature, loop: Any, collector
     def _plan(args: tuple, kwargs: dict) -> Optional[tuple]:
         """(bound arguments, agent, digests, memory, apps) when this turn needs the exact test, else
         None. `memory`: the F1 switch (`enabled`); `apps`: MINIAPP-PICKUP's (`_miniapp_epoch.active`),
-        on for every resident by default. Either one runs the wrapper."""
+        on for every resident by default. Either one runs the wrapper, and so does the session rule outside the
+        member's private chat; `digests` is None when that rule is all the turn checks."""
         collector = collector_ref()
         memory = enabled(collector)
         apps = _miniapp_epoch.active(collector)
-        if not memory and not apps:
-            return None
         bound = signature.bind(*args, **kwargs)
         agent = _turn_agent(bound)
         if agent is None:
+            return None
+        shared = _shared_session(agent)
+        if not memory and not apps and not shared:
             return None
         digests = file_digests(agent) if memory else {}
         if apps:
@@ -815,10 +1025,25 @@ def _wrap(original: Callable, signature: inspect.Signature, loop: Any, collector
             # them, so an own memory write in this turn is acknowledged rather than refreshed next turn.
             if getattr(agent, "_cached_system_prompt", None) is None:
                 _record(agent.session_id, digests)
-            return None
-        if _recorded(agent.session_id) == digests and not _unpersisted(agent.session_id):
-            return None
+                return (bound, agent, None, False, False) if shared else None
+            if not shared:
+                return None
+        nothing_new = (not memory and not apps) or _recorded(agent.session_id) == digests
+        if nothing_new and not _unpersisted(agent.session_id):
+            cached = getattr(agent, "_cached_system_prompt", None)
+            if not shared or (cached and not rebuild_due(agent, cached)):
+                return None
+            return bound, agent, None, False, False
         return bound, agent, digests, memory, apps
+
+    def _rule_alone(args: tuple, kwargs: dict) -> Optional[tuple]:
+        """The plan of a turn whose own plan raised: the session rule alone."""
+        try:
+            bound = signature.bind(*args, **kwargs)
+            agent = _turn_agent(bound)
+            return (bound, agent, None, False, False) if agent is not None and _shared_session(agent) else None
+        except Exception:  # noqa: BLE001 - not a call Hermes's own function takes either
+            return None
 
     def build_turn_context(*args: Any, **kwargs: Any) -> Any:
         try:
@@ -827,7 +1052,7 @@ def _wrap(original: Callable, signature: inspect.Signature, loop: Any, collector
             if isinstance(exc, _INTERRUPTS):
                 raise
             _warn("gate", exc, once=True)
-            plan = None
+            plan = _rule_alone(args, kwargs)
         if plan is None:
             return original(*args, **kwargs)
 
@@ -840,15 +1065,20 @@ def _wrap(original: Callable, signature: inspect.Signature, loop: Any, collector
 
         def restore_or_build_system_prompt(agent_: Any, system_message: Any, conversation_history: Any) -> None:
             state["ran"] = True
-            if held is not None and agent_ is agent and agent_.session_id == held_session:
-                agent_._cached_system_prompt = held  # a cached agent: exactly the bytes it had
-            else:
-                hermes_restore(agent_, system_message, conversation_history)
-            if apps:
-                # SKILL-CHANGE-NOTE (review-b M1): the chat's saved overlay tools re-saved once per session
-                # per process, whatever changed (`_skill_change_note.first_restore`; never raises).
-                _skill_change_note.first_restore(agent_)
-            check_and_refresh(agent_, loop, system_message, conversation_history, digests, memory=memory, apps=apps)
+            try:
+                if held is not None and agent_ is agent and agent_.session_id == held_session:
+                    agent_._cached_system_prompt = held  # a cached agent: exactly the bytes it had
+                else:
+                    hermes_restore(agent_, system_message, conversation_history)
+                    if not conversation_history:
+                        _prove(agent_)  # a session's first prompt: Hermes built it just now
+                if apps:
+                    # SKILL-CHANGE-NOTE (review-b M1): the chat's saved overlay tools re-saved once per session
+                    # per process, whatever changed (`_skill_change_note.first_restore`; never raises).
+                    _skill_change_note.first_restore(agent_)
+                check_and_refresh(agent_, loop, system_message, conversation_history, digests, memory=memory, apps=apps)
+            finally:
+                _hold_to_the_rule(agent_, loop, system_message)
 
         if held is not None:
             agent._cached_system_prompt = None  # so build_turn_context calls the restore slot (:1085)
@@ -1076,6 +1306,8 @@ def reset() -> None:
         _SEEN.clear()
         _ENTRIES.clear()
         _UNPERSISTED.clear()
+        _PROVEN.clear()
+        _REBUILD_DUE.clear()
         _LATCHED.clear()
         _FAILURES.clear()
 

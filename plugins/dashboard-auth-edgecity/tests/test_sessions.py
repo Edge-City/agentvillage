@@ -81,3 +81,13 @@ def test_authorization_outage_fails_closed_without_destroying_session(provider, 
         auth.verify_session(access_token=session.access_token)
     monkeypatch.setattr(module, "_post_json", lambda *args: (200, {"ok": True}))
     assert auth.verify_session(access_token=session.access_token).user_id == "owner-id"
+
+
+def test_a_dotenv_line_that_is_not_utf8_leaves_the_others_read(tmp_path, monkeypatch, load_plugin):
+    module = load_plugin()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for name in ("TENANT_ID", "CONTROL_PLANE_URL", "LANDING_URL"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / ".env").write_bytes(b"LANDING_URL=\xe9\r\nMY_NOTE=caf\xe9\r\nTENANT_ID='tenant-a'\r\nCONTROL_PLANE_URL=http://127.0.0.1:8080\r\n")
+    auth = module.EdgeCityDashboardAuth()
+    assert (auth._tenant_id, auth._cp, auth._landing) == ("tenant-a", "http://127.0.0.1:8080", "")

@@ -47,7 +47,9 @@ folded, topic and sender at most 80 code points, text at most 2000, at most
 30 lines and 20,000 code points in all (a line past that is dropped and
 `more` is set). `terms` only as plain word tokens. Every other field is
 dropped. Else `{error, retry_after_s?, message}` with a fixed message: never
-the request, the key or the upstream body.
+the request, the key or the upstream body. A 403 is `no_village_consent` or
+`not_enabled` when the cp says so, else `http_403`: consent is named only when
+the cp names it.
 
 **Nothing private is logged.** One log line per call with codes and counts:
 never the query, a message, the key or the tenant.
@@ -105,7 +107,7 @@ PASSED_CODES = frozenset({
 })
 #: The cp's own codes that mean the same to the agent as one of ours.
 ALIASES = {"body_invalid": "invalid_body", "upstream_unavailable": "unavailable", "upstream_timeout": "unavailable"}
-DEFAULT_CODES = {400: "invalid_body", 401: "unauthorized", 403: "no_village_consent", 404: "not_available",
+DEFAULT_CODES = {400: "invalid_body", 401: "unauthorized", 404: "not_available",
                  413: "too_large", 422: "store_empty", 429: "rate_limited",
                  502: "unavailable", 503: "unavailable", 504: "unavailable"}
 

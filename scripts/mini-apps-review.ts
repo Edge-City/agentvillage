@@ -100,7 +100,8 @@ export const HUMAN_CODES = Object.freeze(new Set(["core_path", "baseline_skill",
   "path_status_unknown", "path_mode_unusual", "binary_unscanned", "base_manifest_missing", "base_manifest_unexpected", "base_unparseable",
   "base_invalid", "catalog_unreadable", "catalog_unlisted", "check_not_run", "needs_card_downgrade", "needs_card_removed",
   "needs_card_replaced", "needs_card_review", "cross_app_target", "cross_app_host", "oauth_review", "context_ceiling_above_private", "events_review",
-  "events_entering_everyone", "visibility_raise_multi_step", "visibility_raise_with_major", "author_not_owner", "owner_changed", "first_party_package"]));
+  "events_entering_everyone", "visibility_raise_multi_step", "visibility_raise_with_major", "author_not_owner", "owner_changed", "service_address_changed",
+  "first_party_package"]));
 /**
  * First-party packages (lead ASK CLAIMS L21092, ov#441): a CLOSED allow-list of app ids whose runtime package
  * under skills/<id>/<dir>/ is overlay code written and reviewed here, so a change there is core, the human
@@ -716,10 +717,13 @@ export function evaluate(src: Source, validator: Validator): Report {
   // The lane is the WIDEST of the merge base's, the base tip's and the head's visibility (release S2, review-b
   // N-d): lowering an app out of a lane never moves its review into a narrower one, and lowering it out of
   // everyone takes the human read.
+  // A lowered or a raised visibility is compared with what the base holds now, as the owners are: the base tip's
+  // manifest, or the merge base's when the tip has none that reads.
+  const heldVisibility = (tm ?? bm)?.visibility;
   if (laneId) {
     const to = VISIBILITY.indexOf(hm?.visibility), from = bm ? VISIBILITY.indexOf(bm.visibility) : -1, atTip = tm ? VISIBILITY.indexOf(tm.visibility) : -1;
     lane = to < 0 ? "core" : (VISIBILITY[Math.max(to, from, atTip)] as Lane);
-    if (bm?.visibility === "everyone" && to >= 0 && hm.visibility !== "everyone") {
+    if (heldVisibility === "everyone" && to >= 0 && hm.visibility !== "everyone") {
       add({ code: "visibility_lowered_from_everyone", severity: "S", file: manifestPath!, text: `visibility everyone -> ${hm.visibility} takes the app away from every resident: the human read (judged in the everyone lane)` });
     }
   }
@@ -942,14 +946,17 @@ export function evaluate(src: Source, validator: Validator): Report {
   if (laneId && head.ok && !baseKnown) skip("lane_rules", `${baseWhy}: the one-step visibility rule could not run`);
   if (laneId && head.ok && baseKnown) {
     ran.add("lane_rules");
-    const from = bm ? VISIBILITY.indexOf(bm.visibility) : -1, to = VISIBILITY.indexOf(hm.visibility);
-    if (to >= 0 && to - from > 1) add({ code: "visibility_raise_multi_step", severity: "S", file: manifestPath!, text: `visibility ${bm?.visibility ?? "(new)"} -> ${hm.visibility} is more than one step` });
+    const from = VISIBILITY.indexOf(heldVisibility), to = VISIBILITY.indexOf(hm.visibility);
+    if (to >= 0 && to - from > 1) add({ code: "visibility_raise_multi_step", severity: "S", file: manifestPath!, text: `visibility ${heldVisibility ?? "(new)"} -> ${hm.visibility} is more than one step` });
     if (to >= 0 && to > from && from >= 0 && (bump.level === "major" || actual === "major")) add({ code: "visibility_raise_with_major", severity: "S", file: manifestPath!, text: `visibility raised to ${hm.visibility} in the same pull request as a major bump` });
     if (hm.service?.auth?.mode === "oauth" && canon(hm.service.auth) !== canon(bm?.service?.auth)) add({ code: "oauth_review", severity: "S", file: manifestPath!, text: "an oauth auth block is new or changed: the human read (a client registration and env vars)" });
     // Any auth-mode change (none -> app-token included) is the human read (review-b N2).
     if (bm && canon(hm.service?.auth?.mode) !== canon(bm.service?.auth?.mode)) add({ code: "auth_mode_review", severity: "S", file: manifestPath!, text: `service.auth.mode ${String(bm.service?.auth?.mode)} -> ${String(hm.service?.auth?.mode)}: an auth-mode change is the human read` });
+    // service.baseUrl is where every operation's call goes, a card's too: a change to an app's address (its host or its
+    // path) is the human read in every lane. A new app's first address is not a change (the app itself is core).
+    if (bm && canon(hm.service?.baseUrl) !== canon(bm.service?.baseUrl)) add({ code: "service_address_changed", severity: "S", file: manifestPath!, text: "this pull request changes the app's service.baseUrl, where its calls go: the human read" });
     const events = isObject(hm.events) && Object.keys(hm.events).length > 0;
-    const entering = hm.visibility === "everyone" && bm?.visibility !== "everyone";
+    const entering = hm.visibility === "everyone" && heldVisibility !== "everyone";
     if (events && (canon(hm.events) !== canon(bm?.events) || entering)) {
       add({ code: hm.visibility === "everyone" ? "events_entering_everyone" : "events_review", severity: "S", file: manifestPath!, text: "an events block is new or changed, or enters the everyone lane: a data release is the data seat's read (§6.5)" });
     }
