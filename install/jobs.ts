@@ -897,7 +897,10 @@ function addCommand(ctx: GuardedContext, req: AddRequest, applied: string[]): Co
       if (postVillageKeyForAction(key) && storedJobEnabled(created)) return failed("post-village-paused-readback-mismatch", { applied: [...applied] });
       if (sleep && storedJobEnabled(created)) return failed("sleep-paused-readback-mismatch", { applied: [...applied] });
       // Listed so that switching sleep mode off runs it (install_index.ts resumeSleepPaused); a covered job keeps its own gate.
-      if (sleep && !postVillageKeyForAction(key)) recordSleepPaused(ctx.home, [created.id]);
+      if (sleep && !postVillageKeyForAction(key)) {
+        ctx.guard(0);
+        recordSleepPaused(ctx.home, [created.id]);
+      }
       if (rawSchedule(created) !== cron.expr) return failed("schedule-readback-mismatch", { applied: [...applied] });
       writeIds(ctx, [...readInstalledIds(ctx.home), id]);
       result = "created";

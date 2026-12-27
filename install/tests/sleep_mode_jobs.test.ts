@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 
 import { DIGEST_CRON_SPECS, SLEEP_PAUSED_REASON, readSleepPaused, reconcileDigestCronJobs, storedJobEnabled, templateJobName } from "../install_index";
-import { EXIT, type JobsContext, runJobsCommand } from "../jobs";
+import { EXIT, type JobsContext, jobsLockPath, runJobsCommand } from "../jobs";
 import { runPauseJob } from "../../skills/index-network/scripts/pause-job";
 
 // v3 sleep mode (docs/sleep-mode.md): no path the overlay offers may put an Edge job back on Hermes's
@@ -95,6 +95,25 @@ test("add: under sleep mode the template job is created paused, with sleep mode'
   expect(jobsCmd("add", "--template", "evening-ask", "--schedule", "0 19 * * *")).toMatchObject({ code: EXIT.done });
   expect(storedJobEnabled(byName(templateJobName("evening-ask")))).toBe(true);
   expect(existsSync(join(home, "av-events/sleep-paused.json"))).toBe(false);
+});
+
+test("add: the jobs lock lost while Hermes creates the job: the list of paused jobs is left as the new holder has it; switched off, the job runs", () => {
+  process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]);
+  const list = join(home, "av-events/sleep-paused.json");
+  const held = readFileSync(list, "utf8");
+  const base = ctx();
+  const takeover: JobsContext = { ...base, hermes: (args) => {
+    base.hermes(args);
+    if (args[1] === "create") writeFileSync(jobsLockPath(home), JSON.stringify({ token: "another-command", pid: 1, at: new Date().toISOString() }));
+  } };
+  expect(quiet(() => runJobsCommand(["add", "--template", "evening-ask", "--schedule", "0 19 * * *"], takeover)))
+    .toMatchObject({ code: EXIT.failed, out: { ok: false, error: "lock-lost", applied: ["create"] } });
+  expect(readFileSync(list, "utf8")).toBe(held);
+  // The job still carries sleep mode's reason, so the switch back finds it without the list.
+  delete process.env.AV_SLEEP_MODE;
+  expect(reconcile()).toEqual([]);
+  expect(storedJobEnabled(byName(templateJobName("evening-ask")))).toBe(true);
 });
 
 test("add: a Hermes that ignores --paused under sleep mode is a named failure", () => {
