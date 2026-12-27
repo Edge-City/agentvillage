@@ -877,6 +877,16 @@ export function evaluate(src: Source, validator: Validator): Report {
       downgraded = true;
       add({ code: "needs_card_downgrade", severity: "S", file: manifestPath!, text: `${op.name} (${op.class}) calls ${keys.find(k => cardKeys.has(k))}, which a needs-card op calls (at the merge base, the base tip or head): a card-less alias is a downgrade, core` });
     }
+    // The prepare op a needs-card op names (at the merge base, the base tip or head) makes the preview the card shows:
+    // adding, changing or removing it is the human read, as for the needs-card op itself.
+    const cardPrepares = new Set<string>();
+    for (const list of [bo, tipOps, ho]) {
+      for (const op of list.values()) if (op.class === "needs-card" && typeof op.approval?.prepare === "string") cardPrepares.add(op.approval.prepare);
+    }
+    for (const name of cardPrepares) {
+      const was = bo.get(name), now = ho.get(name);
+      if (canon(was) !== canon(now)) add({ code: "needs_card_review", severity: "S", file: manifestPath!, text: `${name} is the prepare op a needs-card op names, ${!was ? "added" : !now ? "removed" : "changed"} in this pull request: the human read (§5, §6.5)` });
+    }
     // A needs-card op at the merge base with no op of that name at head is removed: the human read in every lane,
     // never a PASS (review-b S, the two-pull-request split: PR1 removes the card, PR2 adds a write on its target).
     const removed = [...bo.values()].filter(op => op.class === "needs-card" && !ho.has(op.name));

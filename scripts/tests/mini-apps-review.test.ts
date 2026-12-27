@@ -846,6 +846,36 @@ describe("approval classes", () => {
     const r = pr(m => { m.operations[2].approval.summary = ["Order"]; m.version = "2.0.0"; });
     expect([has(r, "needs_card_review", "S"), r.verdict]).toEqual([true, "NEEDS_HUMAN"]);
   });
+  test("a changed prepare op that a needs-card op names needs the card review, in every lane", () => {
+    const edits: [string, (op: any) => void][] = [
+      ["target", op => { op.target = { tool: "quote_two" }; }],
+      ["input", op => { op.input = { type: "object", properties: { item: { type: "string" } }, additionalProperties: false }; }],
+      ["budget", op => { op.timeoutMs = 20000; }],
+    ];
+    for (const visibility of ["sandbox", "admins", "everyone"]) {
+      for (const [why, edit] of edits) {
+        const r = pr(m => { edit(m.operations[1]); m.version = "2.0.0"; }, { base: tooledManifest(visibility) });
+        expect([visibility, why, r.findings.filter(f => f.code === "needs_card_review").map(f => [f.severity, f.text.split(" ")[0]]), r.verdict, noM(r)])
+          .toEqual([visibility, why, [["S", "tinyshop.order.prepare"]], "NEEDS_HUMAN", []]);
+      }
+    }
+    // An unchanged pair is quiet, and so is a changed prepare op that no card names.
+    const same = pr(patch, { base: tooledManifest("everyone") });
+    expect([has(same, "needs_card_review"), same.verdict]).toEqual([false, "PASS"]);
+    const loose = tooledManifest("everyone");
+    loose.operations.push({ name: "tinyshop.gift.prepare", class: "prepare", target: { tool: "gift_quote" } });
+    const r = pr(m => { m.operations[3].target.tool = "gift_quote_two"; m.version = "2.0.0"; }, { base: loose });
+    expect([has(r, "needs_card_review"), r.verdict]).toEqual([false, "PASS"]);
+  });
+  test("a card that main gained after the fork counts: a change to the prepare op it names needs the card review", () => {
+    const base = tooledManifest("everyone");
+    base.operations.push({ name: "tinyshop.gift.prepare", class: "prepare", target: { tool: "gift_quote" } });
+    const atTip = clone(base);
+    atTip.operations.push({ name: "tinyshop.gift.confirm", class: "needs-card", target: { tool: "gift_order" }, maxRequestBytes: 65536, timeoutMs: 60000, approval: { prepare: "tinyshop.gift.prepare" } });
+    expect(V.validateManifest(atTip).errors ?? []).toEqual([]);
+    const r = pr(m => { m.operations[3].target.tool = "gift_quote_two"; m.version = "2.0.0"; }, { base, tip: { [MP]: json(atTip) } });
+    expect([has(r, "needs_card_review", "S"), r.verdict]).toEqual([true, "NEEDS_HUMAN"]);
+  });
   test("the template render is reported as not run (N), never as a pass", () => {
     const r = pr(patch);
     const t = r.findings.filter(x => x.code === "template_render_not_run");

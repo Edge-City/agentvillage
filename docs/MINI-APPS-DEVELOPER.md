@@ -394,7 +394,7 @@ Plan for a person to read these. The bot flags the ones a diff can show as `NEED
 - A new app. The bot treats a new app as `core` in Phase 0.
 - A change to `service.auth.mode`, or a new or changed `oauth` block. The first OAuth client needs a person to register it and set the environment variables.
 - A change to the app's `owner`. When `main` names an `owner.github`, a pull request by anybody else too.
-- A `needs-card` op added or changed.
+- A `needs-card` op added or changed, or the `prepare` op it names.
 - A `data.context.ceiling` above `private` that is new in the pull request. For an `everyone` app the ceiling may not go above `village`; `public` there is a `FAIL`.
 - A new or changed `events` block, or one that enters the `everyone` lane. A data release is a data-team matter.
 
