@@ -99,7 +99,8 @@ export const MAX_REVIEWERS = 10;
 export const MAX_FILES = 3000;
 export const MAX_ARTIFACT_BYTES = 5 * 1024 * 1024;
 const MAX_PAGES = 30;
-const MAX_CANDIDATES = 30;
+/** How many pull requests one run judges: each takes about 16 API reads, twice for one that is merged. */
+export const MAX_CANDIDATES = 30;
 export const CONDITIONS = Object.freeze(["switch_on", "pr_open", "not_draft", "base_main", "head_pinned", "files_complete", "files_in_scope",
   "no_forbidden_path", "review_run_green", "review_verdict_pass", "review_lane_mini_app", "ci_green", "label_present", "label_by_writer",
   "approved_at_head"] as const);
@@ -308,7 +309,7 @@ function tryGet(io: Io, path: string): unknown {
 function pages(io: Io, path: string): unknown[] | null {
   const out: unknown[] = [];
   for (let p = 1; p <= MAX_PAGES; p++) {
-    const page = tryGet(io, `${path}?per_page=100&page=${p}`);
+    const page = tryGet(io, `${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${p}`);
     if (!Array.isArray(page)) return null;
     out.push(...page);
     if (page.length < 100) return out;
@@ -378,11 +379,15 @@ export function clean(s: unknown): string {
 }
 
 /**
- * Every open pull request carrying the label, judged twice, merged when both reads say yes at the same sha.
+ * The open pull requests carrying the label, each judged, and judged again before a merge: merged when both reads
+ * say yes at the same sha. The list is read to its last page. A run judges MAX_CANDIDATES of them at most, so that it
+ * ends within the job's time and the API's allowance: with no more than that, all of them, the lowest number first;
+ * with more, those from a place in the list that `pick` draws anew each run (and on from the list's start after its
+ * end), so every one gets its turn whatever the others do.
  * Exit 0: done (including "disabled" and "nothing to merge"); 1: a read of the candidate list or a merge
  * failed; 2: bad arguments.
  */
-export function sweep(io: Io, repo: string, env: Record<string, string | undefined>): number {
+export function sweep(io: Io, repo: string, env: Record<string, string | undefined>, pick: (count: number) => number = count => Math.floor(Math.random() * count)): number {
   if (env[SWITCH_VAR] !== "1") {
     io.log(`mini-apps automerge: disabled (repository variable ${SWITCH_VAR} is not 1): nothing read, nothing merged`);
     return 0;
@@ -391,14 +396,16 @@ export function sweep(io: Io, repo: string, env: Record<string, string | undefin
     io.log("mini-apps automerge: refused: --repo must be owner/name");
     return 2;
   }
-  const issues = tryGet(io, `repos/${repo}/issues?state=open&labels=${encodeURIComponent(LABEL)}&per_page=100`);
-  if (!Array.isArray(issues)) {
+  const issues = pages(io, `repos/${repo}/issues?state=open&labels=${encodeURIComponent(LABEL)}`);
+  if (!issues) {
     io.log("mini-apps automerge: could not list the labeled pull requests; nothing merged");
     return 1;
   }
-  const numbers = [...new Set(issues.filter(i => isObj(i) && isObj(i.pull_request) && safeInt(i.number)).map(i => (i as Obj).number as number))]
-    .sort((a, b) => a - b).slice(0, MAX_CANDIDATES);
-  io.log(`mini-apps automerge: enabled; ${numbers.length} open pull request(s) carry the label`);
+  const labeled = [...new Set(issues.filter(i => isObj(i) && isObj(i.pull_request) && safeInt(i.number)).map(i => (i as Obj).number as number))]
+    .sort((a, b) => a - b);
+  const start = labeled.length > MAX_CANDIDATES ? pick(labeled.length) : 0;
+  const numbers = [...labeled.slice(start), ...labeled.slice(0, start)].slice(0, MAX_CANDIDATES);
+  io.log(`mini-apps automerge: enabled; ${labeled.length} open pull request(s) carry the label${numbers.length < labeled.length ? `; this run judges ${numbers.length}, from #${numbers[0]} on` : ""}`);
   let rc = 0;
   for (const n of numbers) {
     const first = decide(gather(io, repo, n, env[SWITCH_VAR]));

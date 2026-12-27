@@ -30,6 +30,7 @@ const CRUNS = P(`actions/workflows/389000001/runs?head_sha=${H}&event=pull_reque
 const CJOBS = P("actions/runs/39983043342/jobs?filter=latest&per_page=100");
 const BASE = "a4974244dcd156149fe53cd47f30ceae76876a3f";
 const HEADPULLS = P("pulls?state=all&head=someone-outside%3Ahello-board&per_page=100");
+const LABELED = P("issues?state=open&labels=mini-app%3Aautomerge&per_page=100&page=1");
 const COMPARE = P(`compare/${BASE}...main?per_page=1`);
 
 type Fix = Record<string, any>;
@@ -509,8 +510,7 @@ function withSecondPr(f: Fix): Fix {
   const g = JSON.parse(text);
   const out = { ...g, ...f };
   out._artifact_json = { ...f._artifact_json, ...g._artifact_json };
-  const issues = P("issues?state=open&labels=mini-app%3Aautomerge&per_page=100");
-  out[issues] = [...f[issues], ...g[issues].filter((i: any) => i.number === 902)];
+  out[LABELED] = [...f[LABELED], ...g[LABELED].filter((i: any) => i.number === 902)];
   return out;
 }
 
@@ -550,6 +550,65 @@ describe("Fold 1, review-b S1 (ov#477): one merge per run", () => {
     const calls = newCalls();
     A.sweep(fakeIo(f, calls), REPO, { MINI_APPS_AUTOMERGE: "1" });
     expect(calls.merge).toEqual([[REPO, 902, "6a1c2b7a9d4e5f60718293a4b5c6d7e8f0000002"]]);
+  });
+});
+
+/** #901, which passes, behind `ahead` older labeled pull requests that do not merge; the list in pages of 100. */
+function behind(ahead: number, mut?: (f: Fix) => void): Fix {
+  return fixture((f) => {
+    const [entry] = f[LABELED];
+    const all = [...Array.from({ length: ahead }, (_, i) => ({ ...structuredClone(entry), number: i + 1 })), entry];
+    for (let page = 1; page <= Math.floor(all.length / 100) + 1; page++) f[LABELED.replace(/1$/, String(page))] = all.slice((page - 1) * 100, page * 100);
+    mut?.(f);
+  });
+}
+describe("the sweep reads every labeled pull request", () => {
+  const ON = { MINI_APPS_AUTOMERGE: "1" };
+  const judged = (calls: Calls) => new Set(calls.log.flatMap((l) => l.match(/ pr=#(\d+) /)?.[1] ?? []).map(Number));
+  test("the list is read to its last page", () => {
+    const calls = newCalls();
+    A.sweep(fakeIo(behind(100), calls), REPO, ON);
+    expect(calls.get.filter((g) => g.includes("/issues?"))).toEqual([LABELED, LABELED.replace(/1$/, "2")]);
+    expect(calls.log.join("\n")).toContain("101 open pull request(s) carry the label");
+  });
+  test("up to 30 are all judged, the lowest number first", () => {
+    const calls = newCalls();
+    expect(A.sweep(fakeIo(behind(29), calls), REPO, ON)).toBe(0);
+    expect([...judged(calls)]).toEqual([...Array.from({ length: 29 }, (_, i) => i + 1), 901]);
+    expect(calls.merge).toEqual([[REPO, 901, H]]);
+  });
+  test("with more than 30, each run judges 30 from another place in the list, and every one gets its turn", () => {
+    const seen = new Map<number, number>();
+    for (let start = 0; start < 45; start++) {
+      const calls = newCalls();
+      expect(A.sweep(fakeIo(behind(44, (f) => { report(f).verdict = "NEEDS_HUMAN"; }), calls), REPO, ON, () => start)).toBe(0);
+      expect([start, judged(calls).size]).toEqual([start, 30]);
+      for (const n of judged(calls)) seen.set(n, (seen.get(n) ?? 0) + 1);
+    }
+    expect([seen.size, new Set(seen.values())]).toEqual([45, new Set([30])]);
+  });
+  test("a pull request that passes is merged however many before it do not", () => {
+    // The place is drawn anew each run: 30 of 45 places reach #901, so 100 runs without it do not happen.
+    const calls = newCalls();
+    for (let run = 0; run < 100 && !calls.merge.length; run++) A.sweep(fakeIo(behind(44), calls), REPO, ON);
+    expect(calls.merge).toEqual([[REPO, 901, H]]);
+  });
+  test("one merge a run at most, whatever the place it starts from", () => {
+    const f = withSecondPr(behind(44));
+    for (let start = 0; start < 46; start++) {
+      const calls = newCalls();
+      A.sweep(fakeIo(f, calls), REPO, ON, () => start);
+      expect([start, calls.merge.length <= 1]).toEqual([start, true]);
+    }
+  });
+  test("a page of the list that cannot be read: no pull request is read, nothing merges, exit 1", () => {
+    for (const bad of [undefined, null, { message: "Server Error" }]) {
+      const calls = newCalls();
+      const f = behind(100, (x) => { x[LABELED.replace(/1$/, "2")] = bad; });
+      expect(A.sweep(fakeIo(f, calls), REPO, ON)).toBe(1);
+      expect([calls.merge, calls.get.filter((g) => g.includes("/pulls/"))]).toEqual([[], []]);
+      expect(calls.log.join("\n")).toContain("could not list");
+    }
   });
 });
 

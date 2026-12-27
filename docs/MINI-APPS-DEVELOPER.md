@@ -375,7 +375,7 @@ The verdict is one of three words:
 - `FAIL`. A finding you must fix. The job is red.
 - `NEEDS_HUMAN`. A person must read the change. The job stays green. Do not read green as approval.
 
-The report holds a `lane` (`sandbox`, `admins`, `everyone` or `core`), a list of findings and a list of checks that ran. A finding has a `code`, a severity and a text, and usually a file and a line. A severity `M` fails. A severity `S` whose code is on the bot's always-human list (for example `new_app`, `core_path`, `author_not_owner`, `owner_changed`, `needs_card_review`, `oauth_review`, `auth_mode_review`, `context_ceiling_above_private`, `events_review`) needs a human in every lane, `sandbox` included. Any other `S` passes in `sandbox` and needs a human in `admins` and `everyone`.
+The report holds a `lane` (`sandbox`, `admins`, `everyone` or `core`), a list of findings and a list of checks that ran. A finding has a `code`, a severity and a text, and usually a file and a line. A severity `M` fails. A severity `S` whose code is on the bot's always-human list (for example `new_app`, `core_path`, `author_not_owner`, `owner_changed`, `service_address_changed`, `needs_card_review`, `oauth_review`, `auth_mode_review`, `context_ceiling_above_private`, `events_review`) needs a human in every lane, `sandbox` included. Any other `S` passes in `sandbox` and needs a human in `admins` and `everyone`.
 
 The bot is not a required check. A pull request can edit the workflow file and run its own copy. Treat the bot as a mirror to check yourself in, not as a gate.
 
@@ -392,8 +392,10 @@ Plan for a person to read these. The bot flags the ones a diff can show as `NEED
 
 - Any path outside your own `mini-apps/<id>/` and `skills/<id>/`, or a skill that ships on every box (Gold Stars is one). That is `core`.
 - A new app. The bot treats a new app as `core` in Phase 0.
+- A change to `service.baseUrl`, its host or its path.
 - A change to `service.auth.mode`, or a new or changed `oauth` block. The first OAuth client needs a person to register it and set the environment variables.
 - A change to the app's `owner`. When `main` names an `owner.github`, a pull request by anybody else too.
+- A `visibility` lowered from `everyone`, raised by more than one step, or raised together with a major version change. It is compared with the one `main` holds now.
 - A `needs-card` op added or changed, or the `prepare` op it names.
 - A `data.context.ceiling` above `private` that is new in the pull request. For an `everyone` app the ceiling may not go above `village`; `public` there is a `FAIL`.
 - A new or changed `events` block, or one that enters the `everyone` lane. A data release is a data-team matter.
