@@ -648,6 +648,34 @@ describe("query-path budget and scrubbing", () => {
     expect(res.hit_count).toBe(1);
   });
 
+  /** The names of the index's files that hold `word`. */
+  const filesWith = (paths: Paths, word: string) =>
+    readdirSync(dirname(paths.index)).filter((name) => readFileSync(join(dirname(paths.index), name)).includes(word));
+
+  test("a note removed before a background rebuild is in none of the index's files after it", () => {
+    const paths = workspace();
+    writeFileSync(join(paths.home, "memory", "2026-09-22.md"), "- axolotlsecret plans\n");
+    rebuild(paths, { secure: true });
+    rmSync(join(paths.home, "memory", "2026-09-22.md"));
+    rebuild(paths, { secure: true });
+    expect(filesWith(paths, "axolotlsecret")).toEqual([]);
+  });
+
+  test("a rebuild that could not empty the log because a reader held it leaves the scrub to the next one", () => {
+    const paths = workspace();
+    writeFileSync(join(paths.home, "memory", "2026-09-22.md"), "- axolotlsecret plans\n");
+    rebuild(paths, { secure: true });
+    const reader = new Database(paths.index);
+    reader.run("BEGIN");
+    reader.query("SELECT COUNT(*) FROM chunks").get();
+    rmSync(join(paths.home, "memory", "2026-09-22.md"));
+    rebuild(paths, { secure: true }); // waits out its busy timeout
+    reader.run("COMMIT");
+    reader.close();
+    rebuild(paths, { secure: true });
+    expect(filesWith(paths, "axolotlsecret")).toEqual([]);
+  }, 20_000);
+
   test("a large session store: growth is appended and an unchanged query stays within budget", () => {
     const paths = workspace();
     const store = makeStateDb(paths.stateDb);

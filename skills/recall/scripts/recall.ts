@@ -128,8 +128,9 @@ export interface RebuildOptions {
   /** Epoch ms after which no further source is processed. */
   deadline?: number;
   /**
-   * Scrub removed text from the file: `secure_delete`, FTS `optimize`, and a
-   * `VACUUM` when a non-secure pass left deletions behind. Background rebuilds
+   * Scrub removed text from the file: `secure_delete`, FTS `optimize`, a
+   * `VACUUM` when a non-secure pass left deletions behind, and an emptied
+   * write-ahead log. Background rebuilds
    * only; the query path skips it to stay fast and records that a scrub is owed.
    */
   secure?: boolean;
@@ -919,20 +920,19 @@ export function rebuild(paths: Paths, opts: RebuildOptions = {}): RebuildStats {
     syncSessions(db, paths.stateDb, readEpoch(paths), pass);
     const owed = (db.query("SELECT value FROM meta WHERE key = 'scrub_owed'").get() as { value: string } | null)
       ?.value === "1";
-    if (secure) {
-      if (pass.deleted > 0 || owed) {
-        // Merge FTS segments so removed text leaves the index b-trees; with
-        // secure_delete on, the pages freed here are zeroed.
-        db.run("INSERT INTO chunks_fts(chunks_fts) VALUES('optimize')");
-      }
-      if (owed) {
-        // Pages freed earlier by a non-secure pass still hold text: rewrite,
-        // and clear the debt only once the rewrite has reached the main file.
-        db.run("VACUUM");
-        db.run("PRAGMA wal_checkpoint(TRUNCATE)");
-        db.run("DELETE FROM meta WHERE key = 'scrub_owed'");
-      }
-    } else if (pass.deleted > 0 && !owed) {
+    if (secure && (pass.deleted > 0 || owed)) {
+      // Merge FTS segments so removed text leaves the index b-trees; with
+      // secure_delete on, the pages freed here are zeroed.
+      db.run("INSERT INTO chunks_fts(chunks_fts) VALUES('optimize')");
+      // Pages freed earlier by a non-secure pass still hold text: rewrite.
+      if (owed) db.run("VACUUM");
+      // The write-ahead log still holds the pages as they were: empty it. While
+      // another connection reads, it may not be: the scrub is then owed, and the
+      // debt is cleared only once the log is empty.
+      const { busy } = db.query("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number };
+      if (busy === 0) db.run("DELETE FROM meta WHERE key = 'scrub_owed'");
+      else db.run("INSERT OR REPLACE INTO meta(key, value) VALUES('scrub_owed', '1')");
+    } else if (!secure && pass.deleted > 0 && !owed) {
       db.run("INSERT OR REPLACE INTO meta(key, value) VALUES('scrub_owed', '1')");
     }
     stats.chunks = (db.query("SELECT COUNT(*) AS n FROM chunks").get() as { n: number }).n;
