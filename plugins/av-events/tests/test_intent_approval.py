@@ -1749,6 +1749,64 @@ def test_data311_the_lineage_still_downgrades_a_claimed_stated_source(tctx, serv
 
 
 # --------------------------------------------------------------------------
+# A capture that carries a reason to stay local stays local, whether or not
+# publish is given: never proposed, held for approval or published.
+# --------------------------------------------------------------------------
+
+PUBLISH_NOT_FALSE = [pytest.param({}, id="absent"), pytest.param({"publish": None}, id="null"),
+                     pytest.param({"publish": True}, id="true"), pytest.param({"publish": "true"}, id="true-text")]
+
+
+@pytest.mark.parametrize("extra", PUBLISH_NOT_FALSE)
+@pytest.mark.parametrize("reason", ["participant_asked", "personal", " Personal "])
+@pytest.mark.parametrize("source", ["message", "note", "onboarding", "ambient"])
+def test_a_capture_with_a_local_reason_stays_local(tctx, serve, index, mods, av, plugin, source, reason, extra):
+    serve.autonomy[INFERRED] = "autonomous"
+    code = reason.strip().lower()
+    out = call(tctx, {"text": PERSONAL, "source": source, "reason": reason, **extra})
+    _assert_local(out, code)
+    assert out["message"] == (f"Recorded locally, not published to Index (intention_id {out['intention_id']}, "
+                              f"reason {code}).")
+    assert entry(mods, out["intention_id"]) == {"published": False, "source": source, "local_reason": code}
+    poll(mods)
+    assert serve.calls == [] and index.requests == []
+    [event] = events(av, plugin)
+    assert event["event_type"] == "intention.captured"
+    assert event["payload"]["local_reason"] == code and event["payload"]["publish_refused"] is None
+
+
+@pytest.mark.parametrize("extra", PUBLISH_NOT_FALSE)
+@pytest.mark.parametrize("session,lineage", HELD_SESSIONS)
+def test_a_capture_with_a_local_reason_stays_local_in_a_held_session(tctx, serve, index, mods, session, lineage, extra):
+    serve.autonomy[INFERRED] = "autonomous"
+    out = call(tctx, {"text": PERSONAL, "source": "message", "reason": "personal", **extra}, session=session)
+    _assert_local(out)
+    assert out["source"] == "ambient"
+    poll(mods)
+    assert serve.calls == [] and index.requests == []
+    out = call(tctx, {"action": "confirm", "intention_id": out["intention_id"]}, tool_call_id="c2")
+    assert out["success"] is False and out["error"] == "confirm_not_held"
+    assert serve.calls == [] and index.requests == []
+
+
+@pytest.mark.parametrize("extra", [*PUBLISH_NOT_FALSE, pytest.param({"publish": False}, id="false")])
+@pytest.mark.parametrize("source", ["message", "ambient"])
+def test_a_capture_with_an_unknown_reason_is_refused(tctx, serve, index, mods, av, plugin, source, extra):
+    out = call(tctx, {"text": PERSONAL, "source": source, "reason": "shy", **extra})
+    assert out["success"] is False and out["error"] == "reason_invalid"
+    assert serve.calls == [] and index.requests == [] and events(av, plugin) == []
+    assert mods.ri._load_map() == {}
+
+
+@pytest.mark.parametrize("extra", PUBLISH_NOT_FALSE)
+@pytest.mark.parametrize("reason", [None, "", "  "])
+def test_a_capture_with_a_blank_reason_publishes_as_one_without(tctx, serve, index, extra, reason):
+    out = call(tctx, {"text": TEXT, "source": "message", "reason": reason, **extra})
+    assert out["published"] is True and "local_reason" not in out
+    assert {p["flags"]["--class"] for p in serve.proposals()} == {STATED_CLASS}
+
+
+# --------------------------------------------------------------------------
 # DATA-410 refutation 2 (M15): a held marker capture is proposed as inferred
 # --------------------------------------------------------------------------
 

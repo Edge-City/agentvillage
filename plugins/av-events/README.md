@@ -522,7 +522,7 @@ approval, so the event has `source` `ambient`; under an inferred class set to au
 resident's own policy publishes it at once, like any ambient capture), `standing` (a go-ahead without asking, given in this conversation). A held
 capture keeps the marker; read it with `source`, not with `publish_refused`, which is usually
 `held_cron`, `held_unknown` or `held_silence` but can be another code (an approval outcome) or null
-(`publish=false`, which the marker does not change: the capture stays local). It is a code the
+(a capture with a local `reason`, which the marker does not change: it stays local). It is a code the
 tool decided, never text; the data side's intention payloads are open (`additionalProperties:
 true`), so it is stored as sent until staged.
 
@@ -621,14 +621,15 @@ records only through `record_intention` with `source=ambient`, and records nothi
 |---|---|---|
 | `capture`, source `message`/`onboarding`/`note`, in a session that may publish | `POST /api/intents {description: text, sourceType: "agentvillage"}`, no `sourceId` | `intention_id` = `index_intent_id` = Index's id (corroborated by id, no back-reference needed) |
 | same, Index refused, unreachable, or the hourly cap reached | tried, or not when capped | local uuid v7, `publish_refused` = code |
-| `capture`, `publish=false`, `reason`, any source, in any session | none | local uuid v7, `local_reason` = reason, never proposed (in a held session `source=ambient`, no `held_*` code) |
-| `capture`, source `ambient` | none | local uuid v7, `source=ambient`, held, unless `publish=false` (kept local) |
-| `capture`, source `message`, `confirmed_in_chat=silence`, in a session that may publish | none | local uuid v7, `source=ambient`, held, `publish_refused="held_silence"`, the marker kept, unless `publish=false` (kept local) |
-| `capture`, explicit source, in a held session | none | local uuid v7, `source=ambient`, `publish_refused` `held_cron` or `held_unknown`, unless `publish=false` (kept local) |
+| `capture`, `reason` `participant_asked` or `personal`, whether or not `publish` is given, any source, in any session | none | local uuid v7, `local_reason` = reason, never proposed (in a held session `source=ambient`, no `held_*` code) |
+| `capture`, source `ambient` | none | local uuid v7, `source=ambient`, held, unless it carries a local `reason` (kept local) |
+| `capture`, source `message`, `confirmed_in_chat=silence`, in a session that may publish | none | local uuid v7, `source=ambient`, held, `publish_refused="held_silence"`, the marker kept, unless it carries a local `reason` (kept local) |
+| `capture`, explicit source, in a held session | none | local uuid v7, `source=ambient`, `publish_refused` `held_cron` or `held_unknown`, unless it carries a local `reason` (kept local) |
 | `capture` that would publish, of text already held as ambient (case, whitespace, punctuation, quotes, dashes and full-width forms ignored; DATA-387) | none | local uuid v7, `publish_refused="held_ambient_exists"` |
 | `capture` that would publish while the held check cannot read the map (unreadable, or corrupt and first met by this check, which sets it aside; DATA-448), approval on or off | none, nothing proposed | local uuid v7, `publish_refused="map_unreadable"`, told not to publish it another way and to capture it again only if the resident stated the words in this conversation (otherwise again as ambient) |
 | `update` / `withdraw` of an id it published | `PATCH /api/intents/{id} {description}` / `PATCH /api/intents/{id}/archive` (no body) | `index_intent_id` set; a failed mirror adds `publish_refused` |
 | `update` of a published id in a held session | none | `publish_refused` `held_cron` or `held_unknown`, `source=ambient` |
+| `update` of a published id with a local `reason`, approval off | none | `local_reason` = reason, `index_intent_id` set, Index keeps the old wording, the map entry unchanged (approval on: `approval_required`, nothing sent) |
 | `update` of a published id to text held as ambient (matched as for a capture; DATA-447), approval off | none | `publish_refused="held_ambient_exists"`, `index_intent_id` set, Index keeps the old wording, the map entry unchanged |
 | `update` of a published id while the held check cannot read the map (as for a capture; DATA-448), approval off | none | `publish_refused="map_unreadable"`, `index_intent_id` set, Index keeps the old wording, told to make the update again shortly (approval on: `approval_required`, unchanged) |
 | `withdraw` of a published id in a held session | none | refused (`success: false`, no event): `held_cron` or `held_unknown` |
@@ -659,9 +660,11 @@ chain is `held_cron`; anything else (`api_server`, `webhook`, `batch`, `acp`, `c
 an empty platform, a plugin platform, an unseen session, a subagent of unknown ancestry) is
 `held_unknown`.
 
-**`publish=false` always wins (DATA-311).** An explicit `publish=false` (with its reason) is
-honoured for every source and in every lineage: nothing a caller marks do-not-publish is ever
-proposed, held for approval or published, whatever the session. A held session still turns the
+**A reason to stay local always wins (DATA-311).** A capture that carries a reason to stay local
+(`participant_asked` or `personal`) stays local, whether or not `publish` is given, for every
+source and in every lineage: it is never proposed, held for approval or published, whatever the
+session. `publish=false` needs one of the two reasons (`reason_required`), and any other reason is
+refused (`reason_invalid`) before anything is sent. A held session still turns the
 source into `ambient`, so it cannot pass an inferred want off as a stated one; only the publish
 decision is taken first, and `update`, `confirm` (refused `confirm_not_held`) and the approval
 poller never turn such a local intention into a proposed one.

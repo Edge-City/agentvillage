@@ -765,6 +765,66 @@ def test_publish_false_with_a_reason_is_local(tctx, index, av, plugin, reason):
     assert payload["publish_refused"] is None
 
 
+PUBLISH_NOT_FALSE = [pytest.param({}, id="absent"), pytest.param({"publish": None}, id="null"),
+                     pytest.param({"publish": True}, id="true"), pytest.param({"publish": "true"}, id="true-text")]
+
+
+@pytest.mark.parametrize("extra", PUBLISH_NOT_FALSE)
+@pytest.mark.parametrize("reason", ["participant_asked", "personal", " Personal "])
+def test_a_capture_with_a_local_reason_stays_local(tctx, index, av, plugin, ri, reason, extra):
+    """Whether or not publish is given, as with publish=false: same answer, record and event."""
+    code = reason.strip().lower()
+    out = call(tctx, {"text": TEXT, "source": "message", "reason": reason, **extra})
+    said = call(tctx, {"text": TEXT, "source": "message", "reason": reason, "publish": False}, tool_call_id="c2")
+    assert index.requests == []
+    assert out["published"] is False and out["local_reason"] == code
+    iid, other = out["intention_id"], said["intention_id"]
+    assert {**out, "intention_id": other, "message": out["message"].replace(iid, other)} == said
+    assert ri.lookup(iid) == ri.lookup(other) == {"published": False, "source": "message", "local_reason": code}
+    first, second = intention_events(av, plugin)
+    assert first["event_type"] == "intention.captured" and first["payload"] == second["payload"]
+
+
+@pytest.mark.parametrize("extra", [*PUBLISH_NOT_FALSE, pytest.param({"publish": False}, id="false")])
+@pytest.mark.parametrize("reason", ["shy", ["personal"], True])
+def test_a_capture_with_an_unknown_reason_is_refused(tctx, index, av, plugin, ri, reason, extra):
+    out = call(tctx, {"text": TEXT, "source": "message", "reason": reason, **extra})
+    assert out == {"success": False, "error": "reason_invalid", "message": ri.REFUSALS["reason_invalid"]}
+    assert index.requests == [] and intention_events(av, plugin) == [] and ri._load_map() == {}
+
+
+@pytest.mark.parametrize("extra", [*PUBLISH_NOT_FALSE, pytest.param({"publish": False}, id="false")])
+@pytest.mark.parametrize("reason", ["participant_asked", "personal"])
+def test_an_update_with_a_local_reason_is_not_sent_to_index(tctx, index, av, plugin, ri, reason, extra):
+    """Index keeps the wording it has."""
+    pub = call(tctx, {"text": TEXT, "source": "message"})
+    assert pub["published"] is True
+    before = ri.lookup(INDEX_ID)
+    index.requests.clear()
+    out = call(tctx, {"action": "update", "intention_id": INDEX_ID, "text": TEXT + " indoors", "reason": reason,
+                      **extra}, tool_call_id="c2")
+    assert index.requests == []
+    assert out["success"] is True and out["published"] is True and out["index_intent_id"] == INDEX_ID
+    assert out["local_reason"] == reason and "publish_refused" not in out
+    assert "locally only" in out["message"] and "Index still has the old wording" in out["message"]
+    assert ri.lookup(INDEX_ID) == before
+    event = intention_events(av, plugin)[-1]
+    assert event["event_type"] == "intention.updated" and event["payload"]["local_reason"] == reason
+
+
+def test_a_withdrawal_with_a_local_reason_still_archives_on_index(tctx, index, ri):
+    call(tctx, {"text": TEXT, "source": "message"})
+    index.requests.clear()
+    out = call(tctx, {"action": "withdraw", "intention_id": INDEX_ID, "reason": "participant_asked"}, tool_call_id="c2")
+    assert out["success"] is True and "publish_refused" not in out and len(index.requests) == 1
+    assert ri.lookup(INDEX_ID)["archived"] is True
+
+
+def test_the_schema_says_a_reason_keeps_a_capture_local(ri):
+    text = ri.TOOL_SCHEMA["parameters"]["properties"]["reason"]["description"]
+    assert "A capture given a reason stays local, whether or not publish is given" in text
+
+
 def test_publish_false_as_a_string(tctx, index):
     out = call(tctx, {"text": TEXT, "source": "message", "publish": "false", "reason": "personal"})
     assert out["published"] is False and index.requests == []
