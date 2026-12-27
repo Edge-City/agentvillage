@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { REVIEWED_MINI_APPS, zzzMarkerOnDisk, zzzMarkerScan } from "../install_miniapps";
-import { OWNED_FILE_MAX_BYTES, reconcileZzzManagedJob, ZZZ_JOB_NAME, ZZZ_JOB_SCRIPT, ZZZ_JOB_TOOLSETS, ZZZ_SHIPPED_SHA256, zzzShippedFile } from "../zzz_managed_job";
+import { OWNED_FILE_MAX_BYTES, reconcileZzzManagedJob, ZZZ_JOB_NAME, ZZZ_JOB_SCRIPT, ZZZ_JOB_TOOLSETS, ZZZ_SHIPPED_SHA256, ZZZ_UPDATING_REASON, zzzShippedFile } from "../zzz_managed_job";
 import { withSymlinkPlantedAfterCheck } from "./plant_after_check";
 
 const fake = join(import.meta.dir, "fake_hermes.ts");
@@ -1113,6 +1113,31 @@ test("post-village fresh stage stays paused and permitted reinstall preserves th
   expect(stage(projection).status).toBe(0); expect(jobs()).toHaveLength(1); expect(jobs()[0]).toMatchObject({ id, enabled: false });
   expect(JSON.parse(readFileSync(registry, "utf8")).zzzJobId).toBe(id);
 });
+
+test("a job an install left paused half-way through its update runs again at the next one: only with the policy's key, and only on that install's own reason", () => {
+  const { home, stage, jobs } = fakeBox();
+  mkdirSync(join(home, "av-events"));
+  expect(stage(projection).status).toBe(0);
+  const id = jobs()[0].id;
+  const policy = join(home, "av-events/post-village-policy.json"), allowed = '{"version":1,"enabled":["zzz_pairs"]}';
+  const pausedWith = (paused_reason: unknown) => writeFileSync(join(home, "cron/jobs.json"), JSON.stringify({ jobs: [{ ...jobs()[0], enabled: false, state: "paused", paused_reason }] }));
+  // The policy has it off: it stays paused, and the reason goes, so the key given back later does not run it.
+  pausedWith(ZZZ_UPDATING_REASON);
+  expect(stage(projection).status).toBe(0); expect(jobs()[0]).toMatchObject({ id, enabled: false, paused_reason: null });
+  writeFileSync(policy, allowed);
+  expect(stage(projection).status).toBe(0); expect(jobs()[0]).toMatchObject({ id, enabled: false });
+  // A member's or an operator's hold, and a pause with no reason or another one: it stays paused.
+  pausedWith(ZZZ_UPDATING_REASON);
+  writeFileSync(join(home, "av-events/job-holds.json"), JSON.stringify({ version: 1, holds: { [id]: "paused" }, by: { [id]: "resident" } }));
+  expect(stage(projection).status).toBe(0); expect(jobs()[0]).toMatchObject({ id, enabled: false });
+  rmSync(join(home, "av-events/job-holds.json"));
+  for (const reason of [null, undefined, "Configuring ZZZ tool scope", ""]) {
+    pausedWith(reason);
+    expect(stage(projection).status).toBe(0); expect(jobs()[0]).toMatchObject({ id, enabled: false });
+  }
+  pausedWith(ZZZ_UPDATING_REASON);
+  expect(stage(projection).status).toBe(0); expect(jobs()).toHaveLength(1); expect(jobs()[0]).toMatchObject({ id, enabled: true });
+}, 60_000);
 
 test("v3-10 sleep mode: a previously enabled ZZZ pairs job stays on the ticker only with the policy's own key, whatever the clock; sleep mode off as before", () => {
   const { home, stage, jobs } = fakeBox();

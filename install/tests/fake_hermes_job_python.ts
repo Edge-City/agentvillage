@@ -43,7 +43,7 @@ if (request.action === "remove") {
   if (old && !safe) jobs.splice(jobs.indexOf(old), 1);
   const job = safe ? old : { id: randomBytes(6).toString("hex"), name: request.name };
   Object.assign(job, { prompt: request.prompt, script: request.script,
-    enabled_toolsets: request.toolsets, enabled: request.keep_paused !== true, no_agent: true, workdir: null,
+    enabled_toolsets: request.toolsets, enabled: request.keep_paused !== true, paused_reason: null, no_agent: true, workdir: null,
     deliver: "local", failure_deliver: "local", schedule: safe && request.post_village ? old.schedule : { kind: "cron", expr: request.schedule, display: request.schedule },
     repeat: safe && request.post_village ? old.repeat : { times: null, completed: 0 }, skills: [], skill: null, context_from: null,
     monitor_script: null, monitor_url: null });

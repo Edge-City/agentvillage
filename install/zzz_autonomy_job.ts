@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { hermesBin, hermesExecEnv } from "./hermes_cli";
 import { hermesAvailable } from "../skills/index-network/scripts/hermes-cli";
-import { jobApi, jobPython, OWNED_FILE_MAX_BYTES, parseHermesJobs, replaceFileNoFollow } from "./zzz_managed_job";
+import { jobApi, jobPython, OWNED_FILE_MAX_BYTES, parseHermesJobs, replaceFileNoFollow, ZZZ_UPDATING_REASON, zzzJobRuns } from "./zzz_managed_job";
 
 export const AUTONOMY_GATE = "zzz-autonomy-runner";
 export const AUTONOMY_JOB_NAME = "Edge — zzz event autonomy";
@@ -258,9 +258,12 @@ export function reconcileAutonomyJob(home: string, installed: boolean): void {
   const id = jobs[0]?.id;
   if (id !== undefined && (typeof id !== "string" || !ID.test(id))) throw new Error("zzz_autonomy_job_invalid");
   // A confirmed job on any phase is left as it is (lead L41427): no Hermes call, no re-phase. Only an absent or
-  // unconfirmed job is installed, on the current token's phase.
-  if (!(jobs.length === 1 && confirmed(jobs[0], prompt, zzzTickerAllowed(home, "zzz_event_autonomy"))))
+  // unconfirmed job is installed, on the current token's phase; and one an install that was cut off left paused is
+  // finished (zzzJobRuns).
+  const cutOff = jobs[0]?.enabled === false && zzzJobRuns(jobs[0]);
+  if (cutOff || !(jobs.length === 1 && confirmed(jobs[0], prompt, zzzTickerAllowed(home, "zzz_event_autonomy"))))
     jobApi(python, home, {action:"install",...(id?{id}:{}),name:AUTONOMY_JOB_NAME,prompt,
-      script:AUTONOMY_JOB_SCRIPT,schedule,toolsets:["no_mcp"],post_village:true,accepted_schedules:[0,1,2,3,4].map((phase)=>`${phase}-59/5 * * * *`),keep_paused:!zzzTickerAllowed(home,"zzz_event_autonomy") || jobs[0]?.enabled !== true});
+      script:AUTONOMY_JOB_SCRIPT,schedule,toolsets:["no_mcp"],post_village:true,accepted_schedules:[0,1,2,3,4].map((phase)=>`${phase}-59/5 * * * *`),updating_reason:ZZZ_UPDATING_REASON,
+      keep_paused:!zzzTickerAllowed(home,"zzz_event_autonomy") || !zzzJobRuns(jobs[0])});
   verifyAutonomyJob(home,true,script);
 }
