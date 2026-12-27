@@ -11,6 +11,7 @@ Hermes is never imported.
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import sys
@@ -99,6 +100,23 @@ AV_ENV_VARS = (
 )
 
 
+#: Every collector built since the running test began (`senders_end_with_their_test`).
+_COLLECTORS: list[Any] = []
+
+
+def _note_collectors(module) -> None:
+    """Have the loaded plugin's `Collector` add each one built to `_COLLECTORS`."""
+    cls = sys.modules[f"{module.__name__}._collector"].Collector
+    init = cls.__init__
+
+    @functools.wraps(init)
+    def noted(self, *args: Any, **kwargs: Any) -> None:
+        init(self, *args, **kwargs)
+        _COLLECTORS.append(self)
+
+    cls.__init__ = noted
+
+
 def load_plugin():
     """Import the plugin the way `PluginManager._load_directory_module` does."""
     parent = MODULE_NAME.rsplit(".", 1)[0]
@@ -123,6 +141,7 @@ def load_plugin():
     module.__path__ = [str(PLUGIN_DIR)]  # type: ignore[attr-defined]
     sys.modules[MODULE_NAME] = module
     spec.loader.exec_module(module)
+    _note_collectors(module)
     return module
 
 
@@ -279,6 +298,25 @@ def telegram_box(monkeypatch):
     """Every test starts on a box as every box is today, with Telegram (a placeholder bot token in the process
     environment, which `_core.telegram_offered` reads before any `.env`): approval replies keep their chat line."""
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "placeholder-token")
+
+
+@pytest.fixture(autouse=True)
+def senders_end_with_their_test(monkeypatch):
+    """Every collector a test built is retired, and its threads have ended, before the next test starts.
+
+    A flusher left running keeps offering its unsent batch to the closed port of its own test's ingest, and a later
+    test's server may be given that port. Takes `monkeypatch` so that the test's environment is still in place here.
+    """
+    yield
+    threads = []
+    while _COLLECTORS:
+        collector = _COLLECTORS.pop()
+        threads += [t for t in (collector._thread, collector._backup_thread) if t is not None]
+        collector.retire()
+    for thread in threads:
+        # Longer than one send can take (`_core.HTTP_TIMEOUT_S`).
+        thread.join(15)
+        assert not thread.is_alive(), f"{thread.name} outlived its test"
 
 
 @pytest.fixture()

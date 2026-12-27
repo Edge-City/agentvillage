@@ -393,15 +393,20 @@ describe("as a process: the switch is read from the environment and from $HERMES
     server.stop(true);
   });
 
+  /** The place of a create's line in the profile. welcome.ts sends the creates at once, so they may arrive in any order. */
+  const lineOf = (body: Record<string, unknown> | undefined) => (LINES as readonly unknown[]).indexOf(body?.description);
+
+  /** One run of the script. `bodies`: every create it sent, in line order. Index's fake names each line's own id: 0x101 for the first. */
   async function spawnSeed(env: Record<string, string>, dotenv?: string) {
     rows = [];
     fake = indexMcpFake({
       tools: {
         list_intents: () => `Your signals:\n\n${JSON.stringify({ success: true, intents: rows, pagination: { limit: 20, offset: 0, count: rows.length } }, null, 2)}`,
       },
-      create: (body, n) => {
-        rows.push({ id: idFor(0x100 + n), summary: String(body.description), status: "active" });
-        return createdReply(idFor(0x100 + n));
+      create: (body) => {
+        const id = idFor(0x101 + lineOf(body));
+        rows.push({ id, summary: String(body.description), status: "active" });
+        return createdReply(id);
       },
     });
     const home = mkdtempSync(join(tmpdir(), "av-welcome-seed-tag-proc-"));
@@ -420,7 +425,7 @@ describe("as a process: the switch is read from the environment and from $HERMES
       });
       const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
       const marker = JSON.parse(readFileSync(join(home, SEED_MARKER), "utf8")) as { ids: string[] };
-      const bodies = fake.calls.filter((c) => c.name === CREATE_CALL).map((c) => c.arguments);
+      const bodies = fake.calls.filter((c) => c.name === CREATE_CALL).map((c) => c.arguments).sort((a, b) => lineOf(a) - lineOf(b));
       return { stdout, stderr, code, marker, bodies };
     } finally {
       rmSync(home, { recursive: true, force: true });
