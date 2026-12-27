@@ -1664,10 +1664,7 @@ def _capture(args: dict, held: Optional[str]) -> dict:
             intention_id = uuid7()
             result.update(intention_id=intention_id, index_intent_id=None, published=False, publish_refused=code)
             if code == "rejected":
-                tail = (
-                    "Index did not accept it, most likely as too vague. Ask the resident one clarifying "
-                    "question; if they clarify, capture the clarified version. Do not retry with a paraphrase."
-                )
+                tail = REJECTED_TAIL
             elif code == AMBIGUOUS:
                 # B1: the request may have landed. Never say Index could not take it.
                 tail = (
@@ -1761,11 +1758,15 @@ NO_NETWORK_TAIL = (
     "team has to set it. It is recorded; do not retry it or publish it another way."
 )
 
+#: Index's 422 on a create: the request itself was not valid (`status_code`). Other words would not change that.
+REJECTED_TAIL = (
+    "Index refused the request as not valid. It is recorded; do not retry it, and do not ask the resident to rephrase it."
+)
+
 
 def _index_tail(code: str) -> str:
     if code == "rejected":
-        return ("Index did not accept it, most likely as too vague. Ask the resident one clarifying "
-                "question; if they clarify, capture the clarified version. Do not retry with a paraphrase.")
+        return REJECTED_TAIL
     if code == AMBIGUOUS:
         return ("Whether Index took it is unknown: no usable answer came back, and it may already be on "
                 "Index. It is recorded; do not retry it.")
@@ -1941,10 +1942,7 @@ def _confirm(args: dict) -> dict:
         return _refuse("approval_expired")
     elif outcome.state == "index_rejected":
         result["publish_refused"] = outcome.code
-        result["message"] = (
-            "The resident approved it, but Index did not accept it, most likely as too vague. Ask the resident "
-            "one clarifying question; if they clarify, capture the clarified version."
-        )
+        result["message"] = f"The resident approved it. {REJECTED_TAIL}"
     elif outcome.state == "ambiguous":
         result["publish_refused"] = outcome.code
         result["message"] = f"The resident approved it. {_index_tail(AMBIGUOUS)}"
