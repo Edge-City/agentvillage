@@ -16,6 +16,7 @@ import {
   villageDayBounds,
   parseOpportunityTranscript,
   portalEventsBase,
+  resolveIndexApiKey,
   selectEvents,
 } from "../build-daily-brief-context";
 import { FAKE_MCP_URL, FIXTURE, indexMcpFake, listOpportunitiesText, type ToolHandler } from "./index-mcp-fake";
@@ -299,6 +300,34 @@ describe("build-daily-brief-context helpers", () => {
       for (const [name, value] of saved) {
         if (value === undefined) delete process.env[name];
         else process.env[name] = value;
+      }
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("resolveIndexApiKey: the environment, else .env as Hermes loads it (the last line, without its comment)", () => {
+    const saved = { INDEX_API_KEY: process.env.INDEX_API_KEY, HERMES_HOME: process.env.HERMES_HOME };
+    const home = mkdtempSync(join(tmpdir(), "brief-key-"));
+    const read = (text: string) => {
+      writeFileSync(join(home, ".env"), text);
+      return resolveIndexApiKey();
+    };
+    try {
+      delete process.env.INDEX_API_KEY;
+      process.env.HERMES_HOME = home;
+      expect(resolveIndexApiKey()).toBeUndefined();
+      expect(read("INDEX_API_KEY=example-one\n")).toBe("example-one");
+      expect(read("export INDEX_API_KEY='example-one'\nOTHER=1\n")).toBe("example-one");
+      expect(read("INDEX_API_KEY=example-one\nINDEX_API_KEY=\"example-two\" # renewed\n")).toBe("example-two");
+      expect(read("INDEX_API_KEY=example-one # first\n")).toBe("example-one");
+      expect(read("INDEX_API_KEY=example-one\nINDEX_API_KEY=\n")).toBeUndefined();
+      expect(read("# INDEX_API_KEY=example-one\n")).toBeUndefined();
+      process.env.INDEX_API_KEY = " example-env ";
+      expect(resolveIndexApiKey()).toBe("example-env");
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
       }
       rmSync(home, { recursive: true, force: true });
     }

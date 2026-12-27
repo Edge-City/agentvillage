@@ -34,7 +34,7 @@ import {
   pruneDeliveryLog,
   readDeliveryLog,
 } from "./delivery-state";
-import { DEFAULT_AUDIENCE, DEFAULT_COMMUNITY_TIMEZONE, communityAudience, communityTimeZone } from "./community";
+import { DEFAULT_AUDIENCE, DEFAULT_COMMUNITY_TIMEZONE, communityAudience, communityTimeZone, dotenvValue } from "./community";
 import { callIndexTool, indexMcpUrl, toolJsonArray, toolJsonObject } from "./index-mcp";
 import { envOrDotenv } from "./proactive-text";
 import { writeStateFile } from "./state-file";
@@ -49,27 +49,21 @@ import { zoneLabel } from "../../edgeos/scripts/events";
  * execute_code child (plugins/av-approval/_custody.py), and Hermes's cron
  * scripts did not reliably carry it before that either. So the persisted
  * $HERMES_HOME/.env, written during tenant provisioning, is the normal source;
- * the environment wins only where something still sets it (a local run).
+ * the environment wins only where something still sets it (a local run). The
+ * file is read as Hermes loads it (community.ts dotenvValue): the last line
+ * naming the key, without its quotes or a comment after it.
  */
 export function resolveIndexApiKey(): string | undefined {
   const fromEnv = process.env.INDEX_API_KEY?.trim();
   if (fromEnv) return fromEnv;
 
   const hermesHome = process.env.HERMES_HOME?.trim() || process.cwd();
-  const envFile = join(hermesHome, ".env");
-  if (!existsSync(envFile)) return undefined;
-
   try {
-    for (const line of readFileSync(envFile, "utf8").split("\n")) {
-      const match = line.match(/^\s*(?:export\s+)?INDEX_API_KEY\s*=\s*(.*)$/);
-      if (!match?.[1]) continue;
-      const value = match[1].trim().replace(/^["']|["']$/g, "");
-      if (value) return value;
-    }
+    return dotenvValue(readFileSync(join(hermesHome, ".env"), "utf8"), "INDEX_API_KEY", process.env)?.trim() || undefined;
   } catch {
-    // unreadable .env — treat as unavailable
+    // no .env, or unreadable: treat as unavailable
+    return undefined;
   }
-  return undefined;
 }
 
 const DEFAULT_EDGEOS_BASE = "https://api.edgeos.world/api/v1";
