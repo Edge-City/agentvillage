@@ -165,6 +165,7 @@ REFUSAL_TEXT = {
     "submitted": SUBMITTED, "pool_not_rating": CLOSED, "stale_pool": CLOSED, "closed": CLOSED,
     "consent_withdrawn": WITHDRAWN, "research_grant_required": WITHDRAWN, "research_consent_required": WITHDRAWN,
     "not_enabled": OFF, "not_found": WITHDRAWN, "unauthorized": OFF,
+    "http_404": OFF,  # no such route at the control plane: its switch is off (the app's own 404 is not_found)
 }
 #: The refusal codes that end this box's session for the pool, and how.
 REFUSAL_STATUS = {
@@ -1369,7 +1370,7 @@ async def _submit(query: Any, message: Any, kind: str, session: dict, ledger: di
             if read.code in REFUSAL_STATUS:
                 await _refused(query, read, session, ledger, home)
             else:
-                await _answer(query, FAILED)
+                await _answer(query, REFUSAL_TEXT.get(read.code, FAILED))
             return
         if view["state"] != "open":
             await _answer(query, SUBMITTED if view["state"] == "submitted" else CLOSED)

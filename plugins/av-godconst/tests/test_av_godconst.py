@@ -459,6 +459,21 @@ def test_old_cards_bad_buttons_and_refusals(plugin, home):
     assert tap(plugin, bot, server, card, 4).answers == ["Your ballot is submitted, so rating is closed for you."]
 
 
+@pytest.mark.parametrize("refusal", [(404, "not found"), (403, "not_enabled")])
+def test_with_rating_by_telegram_off_every_button_says_so_and_nothing_ends(plugin, home, refusal):
+    """The control plane's two answers while its switch is off: the unknown-route 404 (its `error` is no code) and
+    `not_enabled`."""
+    bot, server = Bot(), Server(plugin)
+    start(plugin, bot, server)
+    card, nonce = bot.cards()[0], json.loads(ledger_text(home))["session"]["nonce"]
+    server.refuse = refusal
+    for data in (None, f"gcb:s:{nonce}", f"gcb:y:{nonce}"):  # a rating, Submit, Yes submit
+        assert tap(plugin, bot, server, card, 4, data=data).answers == [plugin.OFF]
+    assert json.loads(ledger_text(home))["session"]["status"] == "active"
+    server.refuse = (502, "upstream_unavailable")
+    assert tap(plugin, bot, server, card, 4, data=f"gcb:s:{nonce}").answers == [plugin.FAILED]
+
+
 def test_withdrawal_and_close_settle_the_session_without_a_message(plugin, home):
     bot, server = Bot(), Server(plugin)
     start(plugin, bot, server)
