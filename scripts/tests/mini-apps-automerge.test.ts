@@ -19,6 +19,8 @@ const PR = P("pulls/901");
 const FILES = P("pulls/901/files?per_page=100&page=1");
 const TIMELINE = P("issues/901/timeline?per_page=100&page=1");
 const PERM = P("collaborators/village-maintainer/permission");
+const REVIEWS = P("pulls/901/reviews?per_page=100&page=1");
+const RPERM = P("collaborators/village-reviewer/permission");
 const RWF = P("actions/workflows/mini-apps-review.yml");
 const RRUNS = P(`actions/workflows/389688889/runs?head_sha=${H}&event=pull_request&per_page=100`);
 const RJOBS = P("actions/runs/39983043256/jobs?filter=latest&per_page=100");
@@ -37,6 +39,7 @@ const fixture = (mut?: (f: Fix) => void): Fix => {
   return f;
 };
 const report = (f: Fix) => f._artifact_json["12514640863"];
+const approval = (f: Fix) => f[REVIEWS].find((r: any) => r.user?.login === "village-reviewer");
 const labeled = (f: Fix) => f[TIMELINE].find((e: any) => e.event === "labeled");
 
 type Calls = { get: string[]; artifact: number[]; merge: [string, number, string][]; log: string[] };
@@ -274,33 +277,111 @@ describe("decide: each single condition false => no merge", () => {
     onlyFalse(decideFor(fixture((f) => { f[PERM].user.login = "someone-else"; })), "label_by_writer");
     onlyFalse(decideFor(fixture((f) => { labeled(f).actor.type = "Bot"; })), "label_by_writer");
   });
-  test("the label was added before the last push", () => {
-    onlyFalse(decideFor(fixture((f) => { labeled(f).created_at = "2026-10-23T15:50:00Z"; })), "label_after_push");
-    onlyFalse(decideFor(fixture((f) => { labeled(f).created_at = "2026-10-23T15:59:57Z"; })), "label_after_push");
+  test("the merge takes only a head an approving review names", () => {
+    onlyFalse(decideFor(fixture((f) => { f[REVIEWS] = []; })), "approved_at_head");
+    for (const commit of [OLD, null, undefined, H.toUpperCase()]) onlyFalse(decideFor(fixture((f) => { approval(f).commit_id = commit; })), "approved_at_head");
+    for (const state of ["COMMENTED", "CHANGES_REQUESTED", "DISMISSED", "PENDING", undefined]) onlyFalse(decideFor(fixture((f) => { approval(f).state = state; })), "approved_at_head");
   });
-  test("a force push after the label invalidates it (even when the old runs are older)", () => {
-    onlyFalse(decideFor(fixture((f) => {
-      f[TIMELINE].push({ actor: { login: "someone-outside", type: "User" }, created_at: "2026-10-23T16:20:00Z", event: "head_ref_force_pushed" });
-    })), "label_after_push");
+  test("the approval is by a person with a write role who did not open the pull request", () => {
+    for (const role of ["read", "triage", "none", undefined]) onlyFalse(decideFor(fixture((f) => { f[RPERM].role_name = role; })), "approved_at_head");
+    for (const role of ["maintain", "admin"]) expect(decideFor(fixture((f) => { f[RPERM].role_name = role; })).merge).toBe(true);
+    onlyFalse(decideFor(fixture((f) => { delete f[RPERM]; })), "approved_at_head");
+    onlyFalse(decideFor(fixture((f) => { f[RPERM].user.login = "someone-else"; })), "approved_at_head");
+    onlyFalse(decideFor(fixture((f) => { approval(f).user.type = "Bot"; })), "approved_at_head");
+    onlyFalse(decideFor(fixture((f) => { approval(f).user = null; })), "approved_at_head");
+    onlyFalse(decideFor(fixture((f) => { f[PR].user.login = "Village-Reviewer"; })), "approved_at_head");
+    onlyFalse(decideFor(fixture((f) => { f[PR].user = null; })), "approved_at_head");
   });
-  test("a newer run for the head (a push back to an old sha) after the label invalidates it", () => {
+  test("a reviewer's last decision counts; a later comment leaves an approval standing", () => {
+    const then = (state: string, over: any = {}) => fixture((f) => { f[REVIEWS].push({ ...structuredClone(approval(f)), id: 6300000002, state, submitted_at: "2026-10-23T16:07:00Z", ...over }); });
+    onlyFalse(decideFor(then("CHANGES_REQUESTED")), "approved_at_head");
+    onlyFalse(decideFor(then("DISMISSED")), "approved_at_head");
+    onlyFalse(decideFor(then("APPROVED", { commit_id: OLD })), "approved_at_head");
+    expect(decideFor(then("COMMENTED")).merge).toBe(true);
+    // An approval by somebody without a write role neither counts nor takes away one that does.
+    const outsider = { user: { login: "passer-by", id: 5, type: "User" } };
+    expect(decideFor(then("APPROVED", outsider)).merge).toBe(true);
+    onlyFalse(decideFor((() => { const f = then("APPROVED", outsider); f[REVIEWS].shift(); return f; })()), "approved_at_head");
+  });
+  test("a writer's standing change request holds the merge until that writer approves or it is dismissed", () => {
+    const asks = (role: unknown, over: any = {}, mut: (f: Fix) => void = () => {}) => fixture((f) => {
+      f[REVIEWS].unshift({ ...structuredClone(approval(f)), id: 1, state: "CHANGES_REQUESTED", submitted_at: "2026-10-23T15:45:00Z", commit_id: OLD, user: { login: "second-reviewer", id: 6, type: "User" }, ...over });
+      f[P("collaborators/second-reviewer/permission")] = { permission: "x", role_name: role, user: { login: "second-reviewer", id: 6, type: "User" } };
+      mut(f);
+    });
+    // Whatever commit it names, and before or after the approval.
+    for (const role of ["write", "maintain", "admin"]) {
+      for (const over of [{}, { commit_id: H }, { commit_id: null }]) onlyFalse(decideFor(asks(role, over)), "approved_at_head");
+    }
+    onlyFalse(decideFor(asks("write", {}, (f) => { f[REVIEWS].reverse(); })), "approved_at_head");
+    // Their own later approval, even of an older commit, or a dismissal ends it; a comment does not.
+    const later = (state: string) => asks("write", {}, (f) => { f[REVIEWS].push({ ...structuredClone(f[REVIEWS][0]), id: 9, state, submitted_at: "2026-10-23T16:08:00Z" }); });
+    expect(decideFor(later("APPROVED")).merge).toBe(true);
+    expect(decideFor(asks("write", { state: "DISMISSED" })).merge).toBe(true);
+    onlyFalse(decideFor(later("COMMENTED")), "approved_at_head");
+    // Somebody known to have no write role does not hold the merge.
+    for (const role of ["read", "triage", "none"]) expect(decideFor(asks(role)).merge).toBe(true);
+  });
+  test("a change request whose author's role is not known holds the merge", () => {
+    const by = (login: string | null, n = 1, role?: string) => fixture((f) => {
+      for (let i = 0; i < n; i++) {
+        const user = login === null ? null : { login: `${login}-${i}`, id: i, type: "User" };
+        f[REVIEWS].unshift({ ...structuredClone(approval(f)), id: i + 1, state: "CHANGES_REQUESTED", user });
+        if (role && user) f[P(`collaborators/${user.login}/permission`)] = { permission: role, role_name: role, user };
+      }
+    });
+    onlyFalse(decideFor(by("passer-by")), "approved_at_head"); // the permission cannot be read
+    onlyFalse(decideFor(by("passer-by", 1, "a-custom-role")), "approved_at_head");
+    onlyFalse(decideFor(by(null)), "approved_at_head"); // the account is gone
+    onlyFalse(decideFor(by("not a login", 1, "read")), "approved_at_head");
+    // As many as the lookup cap are looked up; more than that hold the merge, and none is looked up.
+    expect(decideFor(by("passer-by", A.MAX_REVIEWERS, "read")).merge).toBe(true);
+    const calls = newCalls();
+    onlyFalse(A.decide(A.gather(fakeIo(by("passer-by", A.MAX_REVIEWERS + 1, "read"), calls), REPO, 901, "1")), "approved_at_head");
+    expect(calls.get.filter((g) => g.includes("/collaborators/passer-by"))).toEqual([]);
+    // A review that is not an object cannot be judged.
+    onlyFalse(decideFor(fixture((f) => { f[REVIEWS].push("x"); })), "approved_at_head");
+  });
+  test("the approval is later than every recorded change of the head or the base", () => {
+    for (const at of ["2026-10-23T15:50:00Z", "2026-10-23T15:59:57Z", "tomorrow", undefined]) {
+      onlyFalse(decideFor(fixture((f) => { approval(f).submitted_at = at; })), "approved_at_head");
+    }
+    for (const event of ["head_ref_force_pushed", "head_ref_restored", "reopened", "base_ref_changed", "base_ref_force_pushed", "automatic_base_change_succeeded"]) {
+      onlyFalse(decideFor(fixture((f) => {
+        f[TIMELINE].push({ actor: { login: "someone-outside", type: "User" }, created_at: "2026-10-23T16:20:00Z", event });
+      })), "approved_at_head");
+      // Before the approval it changes nothing; with a time that cannot be read there is no merge.
+      const at = (created_at: unknown) => fixture((f) => { f[TIMELINE].splice(1, 0, { actor: { login: "someone-outside", type: "User" }, created_at, event }); });
+      expect(decideFor(at("2026-10-23T16:01:00Z")).merge).toBe(true);
+      onlyFalse(decideFor(at("yesterday")), "approved_at_head");
+    }
     onlyFalse(decideFor(fixture((f) => {
       const later = { ...structuredClone(f[CRUNS].workflow_runs[0]), id: 39983100000, run_number: 2211, created_at: "2026-10-23T16:30:00Z" };
       f[CRUNS].workflow_runs.unshift(later);
       f[P("actions/runs/39983100000/jobs?filter=latest&per_page=100")] = structuredClone(f[CJOBS]);
       for (const j of f[P("actions/runs/39983100000/jobs?filter=latest&per_page=100")].jobs) j.run_id = 39983100000;
-    })), "label_after_push");
+    })), "approved_at_head");
+  });
+  test("the approval, not the label's time, binds the head: a label older than the last push still asks for the merge", () => {
+    expect(decideFor(fixture((f) => { labeled(f).created_at = "2026-10-23T15:50:00Z"; })).merge).toBe(true);
+  });
+  test("the reviews cannot be read", () => {
+    onlyFalse(decideFor(fixture((f) => { delete f[REVIEWS]; })), "approved_at_head");
+    onlyFalse(decideFor(fixture((f) => { f[REVIEWS] = { message: "x" }; })), "approved_at_head");
+  });
+  test("the permissions of the newest approvers are read, a bounded number of them", () => {
+    const f = fixture((f) => { for (let i = 0; i < 40; i++) f[REVIEWS].unshift({ ...structuredClone(approval(f)), id: i + 1, user: { login: `passer-by-${i}`, id: i, type: "User" } }); });
+    const calls = newCalls();
+    expect(A.decide(A.gather(fakeIo(f, calls), REPO, 901, "1")).merge).toBe(true);
+    expect(calls.get.filter((g) => g.includes("/collaborators/passer-by")).length).toBe(A.MAX_REVIEWERS - 1);
   });
   test("the last label event is an unlabel (the label list and the timeline disagree)", () => {
     onlyFalse(decideFor(fixture((f) => {
       f[TIMELINE].push({ actor: { login: "village-maintainer", type: "User" }, created_at: "2026-10-23T16:11:00Z", event: "unlabeled", label: { name: "mini-app:automerge" } });
-    })), "label_by_writer", "label_after_push");
+    })), "label_by_writer");
   });
   test("the timeline cannot be read", () => {
-    onlyFalse(decideFor(fixture((f) => { delete f[TIMELINE]; })), "label_by_writer", "label_after_push");
-  });
-  test("a malformed timestamp fails closed", () => {
-    onlyFalse(decideFor(fixture((f) => { labeled(f).created_at = "tomorrow"; })), "label_after_push");
+    onlyFalse(decideFor(fixture((f) => { delete f[TIMELINE]; })), "label_by_writer", "approved_at_head");
   });
 });
 

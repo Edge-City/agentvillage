@@ -593,7 +593,7 @@ The plain rule for a partner today: a read-only public MCP relay is the only sha
 | The ONE generic approval card (four strings `item`, `total`, `when`, `shared`) | **Ships dark.** Merged on the box (ov#458, in v2.1.13), the control plane (cp#352) and the app's drafts (app#533). The dispatcher's draft seam still returns "unavailable", so a `prepare` or `needs-card` op is refused before any call. Only For Kicks and Gold Stars have a card, each through its own code. | Wiring the seam, then per-app review. |
 | For Kicks checkout on its own member row (ov#457) | **Open, a draft.** The checkout still proposes the parent class `marketplace.app.action`. | Review and a roll. |
 | Manifest push for the sandbox lane (cp#367) | **Merged, behind a switch.** It serves only while `MINI_APPS_MANIFEST_PUSH=1` and the manifest catalog are on. This guide does not claim it is on. | An Edge City setting. |
-| Conformance (ov#422), the review bot (ov#423) and the mini-app merge Action (ov#477) | **Merged.** Conformance and the bot are advisory. The merge Action does nothing unless the repository variable `MINI_APPS_AUTOMERGE` is `1`, and it never merges a `core` lane, which every new app is. | Nothing for a partner. |
+| Conformance (ov#422), the review bot (ov#423) and the mini-app merge Action (ov#477) | **Merged.** Conformance and the bot are advisory. The merge Action does nothing unless the repository variable `MINI_APPS_AUTOMERGE` is `1`, and it never merges a `core` lane, which every new app is. It merges only the commit that a person with write access, other than the author, has approved, while no such person asks for changes. | Nothing for a partner. |
 
 Source:
 - `release/RC-MANIFEST.md:79` (v2.2.5 = `6ebb72de`); `git tag` (v2.2.5 is the newest tag).
