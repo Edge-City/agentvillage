@@ -185,7 +185,7 @@ INJECT_CLAIM_S = 600
 PENDING_MAX_AGE_S = 10 * 60
 STAGE_MAX_BYTES = 4096
 LEDGER_MAX_BYTES = 512 * 1024
-#: Cards kept on the ledger at most; the oldest closed ones go first, leaving a tombstone.
+#: Cards kept on the ledger at most; the oldest sent go first, open or closed, leaving a tombstone.
 LEDGER_MAX_CARDS = 500
 #: Id-only tombstones kept at most (the oldest go first).
 EVICTED_MAX = 5000
@@ -858,7 +858,7 @@ def load_ledger(home: Optional[str] = None) -> tuple[dict, Optional[str]]:
 
 
 def save_ledger(ledger: dict, home: Optional[str] = None) -> None:
-    """Write the ledger. Over LEDGER_MAX_CARDS the oldest closed cards are evicted, each leaving an
+    """Write the ledger. Over LEDGER_MAX_CARDS the oldest sent cards are evicted, open or closed, each leaving an
     id-only tombstone in `evicted` (capped at EVICTED_MAX, oldest first), so an evicted card stays
     "asked" for the trigger (rating-cards.ts readRatedIds reads both)."""
     cards = ledger["cards"]

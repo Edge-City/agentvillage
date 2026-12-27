@@ -83,11 +83,11 @@ All hosts read credentials from environment variables. Set these before installi
 | Variable              | Source                                                                                               | Required |
 | --------------------- | ---------------------------------------------------------------------------------------------------- | -------- |
 | `INDEX_API_KEY`       | Index Network signup (BYOA page or [agent-ee26.edgecity.live](https://agent-ee26.edgecity.live/)) | Yes      |
-| `EDGEOS_BEARER_TOKEN` | EdgeOS email-OTP onboarding flow                                                                     | Yes for EdgeOS directory and own profile |
-| `EDGEOS_API_KEY`      | EdgeOS email-OTP onboarding flow (`eos_live_...` key)                                                | Optional; needed for EdgeOS events, RSVPs, venues |
+| `EDGEOS_BEARER_TOKEN` | EdgeOS email-OTP onboarding flow                                                                     | No; no skill script reads it |
+| `EDGEOS_API_KEY`      | EdgeOS email-OTP onboarding flow (`eos_live_...` key)                                                | Optional; needed for EdgeOS events, RSVPs, venues, directory and own profile |
 
 
-`INDEX_API_KEY` is required for the Index Network MCP server. `EDGEOS_BEARER_TOKEN` is required for EdgeOS directory and own-profile recipes. `EDGEOS_API_KEY` is only needed for EdgeOS event, RSVP, and venue recipes.
+`INDEX_API_KEY` is required for the Index Network MCP server. `EDGEOS_API_KEY` is needed for the EdgeOS scripts: events, RSVPs and venues, and, through the Agent Village control plane (`CONTROL_PLANE_URL` and `TENANT_ID`), the directory and own profile. No skill script reads `EDGEOS_BEARER_TOKEN`.
 
 ### BYOA flow
 
@@ -100,9 +100,11 @@ claude plugin marketplace add Edge-City/agentvillage-skills
 claude plugin install agentvillage@agentvillage-skills --config indexApiKey=<YOUR_API_KEY> --config edgeosToken=<YOUR_TOKEN> --config edgeosApiKey=<YOUR_KEY>
 ```
 
-`--config` values are stored in the plugin's `userConfig`. `indexApiKey` is wired to the Index Network MCP server header. A SessionStart hook exports `EDGEOS_API_KEY` and `EDGEOS_BEARER_TOKEN` into every session via `CLAUDE_ENV_FILE`, so the edgeos skill's curl recipes work without manual shell exports.
+`--config` values are stored in the plugin's `userConfig`. `indexApiKey` is wired to the Index Network MCP server header. A SessionStart hook exports `EDGEOS_API_KEY` and `EDGEOS_BEARER_TOKEN` into every session via `CLAUDE_ENV_FILE`, so the edgeos skill's scripts work without manual shell exports.
 
 ### OpenClaw
+
+In the block below, `EDGEOS_API_KEY` is the one the EdgeOS scripts read (events, RSVPs, venues, and with the control plane the directory and own profile). `EDGEOS_BEARER_TOKEN` is optional: no skill script reads it.
 
 ```bash
 openclaw plugins install agentvillage --marketplace Edge-City/agentvillage-skills
@@ -128,6 +130,8 @@ hermes skills install Edge-City/agentvillage/skills/token-usage-audit --force
 
 Add to `~/.hermes/.env`:
 
+In the block below, `EDGEOS_API_KEY` is the one the EdgeOS scripts read (events, RSVPs, venues, and with the control plane the directory and own profile). `EDGEOS_BEARER_TOKEN` is optional: no skill script reads it.
+
 ```bash
 INDEX_API_KEY=<YOUR_API_KEY>
 EDGEOS_BEARER_TOKEN=<YOUR_TOKEN>   # Human session JWT for EdgeOS directory and own profile
@@ -145,16 +149,16 @@ mcp_servers:
     headers:
       x-api-key: <YOUR_API_KEY>
       x-index-surface: telegram
-      x-index-telegram-username: handle  # optional; resident-confirmed bare Telegram handle forwarded on Telegram-surface MCP calls
+      x-index-telegram-username: <handle>  # optional; resident-confirmed bare Telegram handle, sent on the agent's own Index MCP calls
 ```
 
 For workspace, installer, and cron jobs:
 
 ```bash
 bun install/install.ts --index-api-key <KEY>
-# add --telegram-handle handle when this runtime serves the user over Telegram and the resident confirmed that handle
-# add --edgeos-bearer-token for EdgeOS directory and own-profile recipes
-# add --edgeos-api-key for EdgeOS event, RSVP, and venue recipes
+# add --telegram-handle <handle> when this runtime serves the user over Telegram and the resident confirmed that handle
+# add --edgeos-api-key for the EdgeOS scripts
+# --edgeos-bearer-token is still taken and stored; no skill script reads it
 # re-onboard: add --wipe-user
 ```
 
@@ -194,7 +198,7 @@ Configure an HTTP MCP server with the following settings:
 }
 ```
 
-Set `EDGEOS_BEARER_TOKEN` for EdgeOS directory and own-profile recipes. Set `EDGEOS_API_KEY` as well if the agent supports EdgeOS event, RSVP, or venue recipes.
+Set `EDGEOS_API_KEY` if the agent runs the EdgeOS scripts (events, RSVPs, venues, and, with `CONTROL_PLANE_URL` and `TENANT_ID`, the directory and own profile).
 
 For Hermes with workspace + installer, use [agentvillage](https://github.com/Edge-City/agentvillage). For OpenClaw, use [agentvillage](https://github.com/Edge-City/agentvillage).
 

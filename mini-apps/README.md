@@ -137,7 +137,10 @@ app's base, base-tip and head `visibility` lane (lowering an app out of
 `everyone` takes the human read). Anything else is core and goes to the human
 gate, including a new app, listing a new id in `catalog.json`, any baseline
 skill (`gold-stars` among them), and an app whose baseUrl host or op target is
-another app's. Removing a needs-card op always takes the human read. CI runs
+another app's. These always take the human read: removing a needs-card op;
+adding or changing one, or the `prepare` op it names; a change to the app's
+`service.baseUrl` (its host or its path) or to its `owner`; and a pull request
+by anybody but the `owner.github` that the base names. CI runs
 the bot from the base commit's tree with the pull request as data only (git
 objects, never checked out or executed). It also reads the base branch's
 current tip as data, so a needs-card op that main gained after the fork still

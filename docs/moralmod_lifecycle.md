@@ -48,7 +48,7 @@ The plugin's original Python sidecar retains its per-home lock, process supervis
 
 `index/moralmod/active.json` records installation only: `selected: "unverified", ready: false`. Installation is not proof of Index seat ownership; current signed evidence checks the selected agent and executor fence before each decision effect. No automatic selection or real resident activation is performed by the installer.
 
-Morning discovery uses the existing Hermes scheduling callback and signed per-intent wake authority. The managed runtime records safe exception details before saving an unknown outcome; it adds no timer and does not automatically retry uncertain work. OFF residents do not run this runtime. Hosted Index and fresh scientific acceptance remain separate live gates.
+Morning discovery uses the existing Hermes scheduling callback and signed per-intent wake authority. The managed runtime records safe exception details before saving an unknown outcome; it adds no timer and does not automatically retry uncertain work. The managed `morning.py` runs for an account whose Index `notificationPreferences` leave `morningBrief` out: missing means on, `false` means off, and preferences that cannot be read hold it (`install/moralmod_morning.ts`). OFF residents do not run this runtime. Hosted Index and fresh scientific acceptance remain separate live gates.
 
 ## The release pin
 
