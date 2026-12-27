@@ -133,8 +133,10 @@ future stamp from a writer whose clock is ahead is kept), and no writer deletes
 another's live stamps, so concurrent writers never exceed the cap. Over the cap
 the capture is local with `publish_refused="rate_capped"`. A count that cannot
 be read refuses as `rate_unavailable` (fail closed); a count that was read but
-cannot be saved proceeds on the in-memory count, and `rate_count_failed` is
-logged once per process. An attempt counts whether or not Index accepts it.
+cannot be saved proceeds on the in-memory count, which the process keeps until
+a save writes it, and `rate_count_failed` is logged once per process. Until
+then the cap holds per process, and a restart starts from the attempts the map
+holds. An attempt counts whether or not Index accepts it.
 [Reversal M1: none needed; it is a correctness fix. Reversal L2: fail closed on
 a save failure too. Cap: set it very large.]
 
@@ -1104,6 +1106,11 @@ def held_reason(session_id: Optional[str]) -> Optional[str]:
 
 _MAP_LOCK = threading.Lock()
 
+#: Publish attempts counted by this process that no save has written yet (the
+#: map could not be saved). Read and changed only under `_Locked`; the next
+#: save that works writes them, and a restart before one forgets them.
+_UNSAVED_PUBLISHES: list[float] = []
+
 
 class MapUnreadable(Exception):
     """The map exists but could not be read: never overwrite it."""
@@ -1189,6 +1196,7 @@ def _load_locked(*, strict: bool = False) -> tuple[dict[str, dict], list[float]]
 
 
 def _save_locked(entries: dict[str, dict], publishes: list[float]) -> None:
+    """Write the map, with the attempts no earlier save could write. Call under `_Locked`."""
     for entry in entries.values():
         # DATA-387: a v2 held hash lives only beside its v1, so whatever drops
         # the v1 (publish, rejection, withdrawal) drops the pair.
@@ -1200,8 +1208,10 @@ def _save_locked(entries: dict[str, dict], publishes: list[float]) -> None:
     try:
         os.fchmod(fd, FILE_MODE)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump({"v": 1, "intentions": entries, "publishes": publishes}, handle, separators=(",", ":"))
+            json.dump({"v": 1, "intentions": entries, "publishes": [*publishes, *_UNSAVED_PUBLISHES]}, handle,
+                      separators=(",", ":"))
         os.replace(tmp, path)
+        _UNSAVED_PUBLISHES.clear()
     except BaseException:
         try:
             os.unlink(tmp)
@@ -1478,7 +1488,10 @@ def reserve_publish() -> Optional[str]:
     is older than the window; a stamp in the future (another writer's clock
     ahead of ours) is kept, so no writer ever deletes another's attempts.
     L2: when the count was read but cannot be saved, the attempt proceeds on
-    the in-memory count, and the failure is logged once per process.
+    the in-memory count, and the failure is logged once per process. That count
+    is kept for as long as the process lives (`_UNSAVED_PUBLISHES`), so the cap
+    holds in this process until a save works. A restart before then starts from
+    the attempts the map holds, and another process counts its own.
     """
     cap = rate_cap()
     try:
@@ -1490,9 +1503,10 @@ def reserve_publish() -> Optional[str]:
                 return "rate_unavailable"
             now = float(_clock())
             recent = [t for t in publishes if t > now - RATE_WINDOW_S]
-            if len(recent) >= cap:
+            _UNSAVED_PUBLISHES[:] = [t for t in _UNSAVED_PUBLISHES if t > now - RATE_WINDOW_S]
+            if len(recent) + len(_UNSAVED_PUBLISHES) >= cap:
                 return "rate_capped"
-            recent.append(now)
+            _UNSAVED_PUBLISHES.append(now)
             try:
                 _save_locked(entries, recent)
             except Exception as exc:  # noqa: BLE001

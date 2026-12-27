@@ -684,8 +684,10 @@ nothing. [Reversal: mirror withdrawals from any session, as before.]
 **Rate cap.** `AV_RECORD_INTENTION_MAX_PUBLISH_PER_HOUR` (default 20) Index create attempts per
 rolling hour per tenant, counted across processes in the map under its lock, with the clock read
 inside the lock and no writer dropping another's live stamps. Over it: `rate_capped`. A count that
-cannot be read: `rate_unavailable`; one that was read but cannot be saved proceeds, and
-`rate_count_failed` is logged once per process.
+cannot be read: `rate_unavailable`; one that was read but cannot be saved is kept in the process
+until a save writes it, so the cap still holds there, and `rate_count_failed` is logged once per
+process. Until then other processes do not see those attempts, and a restart starts from the ones
+the map holds.
 
 `publish_refused` codes: `no_key`, `url_refused`, `index_network_unset`, `index_network_invalid`,
 `index_network_community_unknown` (no usable `AV_INDEX_NETWORK_ID`; nothing sent), `rate_capped`, `rate_unavailable`, `redirect`,

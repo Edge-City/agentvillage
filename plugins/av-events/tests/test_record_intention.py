@@ -8,6 +8,7 @@ it: the handler's own return value is handed to `post_tool_call`.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import http.client
 import io
@@ -19,10 +20,12 @@ import sys
 import re
 import socket
 import ssl
+import tempfile
 import threading
 import urllib.error
 import urllib.parse
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -1980,6 +1983,85 @@ def test_rate_cap_is_shared_through_the_map(ri, index, on, monkeypatch):
     Path(ri.map_path()).parent.mkdir(parents=True, exist_ok=True)
     Path(ri.map_path()).write_text(json.dumps({"v": 1, "intentions": {}, "publishes": [4_000.0]}), encoding="utf-8")
     assert ri.reserve_publish() == "rate_capped"
+
+
+class FullDisk:
+    """The map's own `tempfile`: no file can be made while `full`."""
+
+    def __init__(self) -> None:
+        self.full = True
+
+    def mkstemp(self, *args: Any, **kwargs: Any) -> Any:
+        if self.full:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return tempfile.mkstemp(*args, **kwargs)
+
+
+@pytest.fixture()
+def full_disk(ri, monkeypatch):
+    disk = FullDisk()
+    monkeypatch.setattr(ri, "tempfile", disk)
+    return disk
+
+
+def _stamps(ri) -> list[float]:
+    return json.loads(Path(ri.map_path()).read_text(encoding="utf-8"))["publishes"]
+
+
+def test_the_rate_cap_holds_while_the_map_cannot_be_saved(tctx, index, ri, monkeypatch, full_disk):
+    """The attempts are counted in the process, and leave the window like saved ones."""
+    now = [1_000_000.0]
+    monkeypatch.setattr(ri, "_clock", lambda: now[0])
+    monkeypatch.setenv("AV_RECORD_INTENTION_MAX_PUBLISH_PER_HOUR", "2")
+
+    def capture(i: int) -> dict:
+        now[0] += 1
+        return call(tctx, {"text": f"{TEXT} {i}", "source": "message"}, tool_call_id=f"c{i}")
+
+    outs = [capture(i) for i in range(6)]
+    assert [o["published"] for o in outs] == [True, True, False, False, False, False]
+    assert {o["publish_refused"] for o in outs[2:]} == {"rate_capped"}
+    assert len(index.tool_calls()) == 2 and not Path(ri.map_path()).exists()
+    now[0] += 3601
+    assert [capture(i)["published"] for i in range(6, 9)] == [True, True, False]
+
+
+def test_saved_and_unsaved_attempts_count_together(ri, index, on, monkeypatch, full_disk):
+    monkeypatch.setattr(ri, "_clock", lambda: 5_000.0)
+    monkeypatch.setenv("AV_RECORD_INTENTION_MAX_PUBLISH_PER_HOUR", "3")
+    full_disk.full = False
+    assert ri.reserve_publish() is None
+    full_disk.full = True
+    assert [ri.reserve_publish() for _ in range(4)] == [None, None, "rate_capped", "rate_capped"]
+    assert _stamps(ri) == [5_000.0]
+
+
+@pytest.mark.parametrize("save", ["reserve", "remember"])
+def test_unsaved_attempts_are_saved_once_by_the_next_save(ri, index, on, monkeypatch, full_disk, save):
+    """Whatever saves the map next writes them, so every process counts them; none is counted twice."""
+    now = [5_000.0]
+    monkeypatch.setattr(ri, "_clock", lambda: now[0])
+    monkeypatch.setenv("AV_RECORD_INTENTION_MAX_PUBLISH_PER_HOUR", "4")
+    assert [ri.reserve_publish(), ri.reserve_publish()] == [None, None]
+    full_disk.full = False
+    now[0] = 5_001.0
+    if save == "reserve":
+        assert ri.reserve_publish() is None
+        assert _stamps(ri) == [5_000.0, 5_000.0, 5_001.0]
+    else:
+        ri.remember("id-1", published=False, source="message")
+        assert _stamps(ri) == [5_000.0, 5_000.0]
+        assert ri.reserve_publish() is None
+    assert [ri.reserve_publish(), ri.reserve_publish()] == [None, "rate_capped"]
+    assert _stamps(ri) == [5_000.0, 5_000.0, 5_001.0, 5_001.0]
+
+
+def test_threads_never_exceed_the_cap_while_the_map_cannot_be_saved(ri, index, on, monkeypatch, full_disk):
+    monkeypatch.setattr(ri, "_clock", StepClock())
+    monkeypatch.setenv("AV_RECORD_INTENTION_MAX_PUBLISH_PER_HOUR", "5")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        codes = list(pool.map(lambda _i: ri.reserve_publish(), range(30)))
+    assert codes.count(None) == 5 and codes.count("rate_capped") == 25
 
 
 @pytest.mark.parametrize("value,cap", [("", 20), ("x", 20), ("-3", 20), ("0", 0), ("5", 5)])
