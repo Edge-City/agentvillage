@@ -60,8 +60,7 @@
  * `NAP_UPLOAD_TIMEOUT_S` (30), `NAP_UPLOAD_PARALLEL` (3), `NAP_UPLOAD_RETRY_MS` (1000), `NAP_RUN_ID`,
  * `NAP_SERVED_COMMIT`, `NAP_TOOL_SHA256`, `NAP_PATHS_FILE`, `NAP_MODE`, `NAP_HERMES_VERSION`, `NAP_APPROVALD_VERSION`,
  * `NAP_APPROVALD_SECRET_NAMES` (the root piece's count), `NAP_PROC_ROOT` (/proc), `HERMES_HOME`, `HOME`,
- * `AV_TENANT_ID`. A `NAP_*` variable and its flag must agree when both are given; `--tenant`, `--home` and `--root`
- * win over `AV_TENANT_ID`, `HERMES_HOME` and `HOME`.
+ * `AV_TENANT_ID`. A flag and its variable must agree when both are given.
  *
  * Output: one JSON line, also stored in `progress.json`:
  *   {"status":"archived","manifest_key":"nap/<t>/<date>/<run>/state_manifest.<sha>.json","files":N,...}

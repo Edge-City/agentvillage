@@ -133,7 +133,7 @@ than `steer`). Every other platform can put other people's words, or an author t
 whoever the allow-list admits, a script-built prompt), so those rows stay out and are counted
 (`left_out.user_unknown_author`).
 
-**The agent's rows (S4, lead ANSWER of 4 Dec).** An `assistant` row is sent only from the resident's own conversation
+**The agent's rows (S4).** An `assistant` row is sent only from the resident's own conversation
 with their agent: a direct message, or a mention exchange as the spec's 4.6b says. On Discord, through the connector,
 every session is one of those (the box receives only its resident's DMs and mentions). Elsewhere only a session Hermes
 typed `dm` on a person-to-agent chat platform (`DM_PLATFORMS` in `install/archive_push.ts`). There, group, channel and

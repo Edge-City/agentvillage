@@ -35,14 +35,14 @@
  *   withdrawal's instant + 1 ms, so nothing at or before it returns) is honoured: rows before it are not sent. `withdrawn_gaps` (a brief whose text keeps
  *   withdrawn intervals out, Agent Village's av2 notice) are honoured too: rows inside one are not sent. That conditional filter is kept on purpose (Codex L73687): removing it
  *   would widen an answer given under the old wording.
- * - A11 (errata (5), RULED L73293, this lane's first test): a `user` row is sent only when the pusher can show it is
- *   the resident's own; what it cannot tell stays out, counted. See `residentOwn`. S4 (lead ANSWER L74148): an
- *   `assistant` row only from the resident's own conversation with the agent (a DM, or a mention exchange on Discord);
- *   off Discord, group, channel, thread, cron and api sessions' rows stay out, counted. See `ownConversation`. And (lead ANSWER
- *   L74485) an agent row of a DM, or of any session off Discord, only on a platform the resident's brief names as a way
- *   the agent connects: the take's `dm_platforms` (the cp's AGENT_DM_PLATFORMS_BY_BRIEF; the Mox brief Discord and
- *   Telegram, India's av2 briefs Telegram). Others stay out, counted `platform_not_in_brief`; a take without the list
- *   (an older cp) names none, so none go: fail closed. The cp refuses them again (422 `row_platform_not_in_brief`).
+ * - A11: a `user` row is sent only when the pusher can show it is the resident's own; what it cannot tell stays out,
+ *   counted. See `residentOwn`. S4: an `assistant` row only from the resident's own conversation with the agent (a DM,
+ *   or a mention exchange on Discord); off Discord, group, channel, thread, cron and api sessions' rows stay out,
+ *   counted. See `ownConversation`. And an agent row of a DM, or of any session off Discord, only on a platform the
+ *   resident's brief names as a way the agent connects: the take's `dm_platforms` (the cp's
+ *   AGENT_DM_PLATFORMS_BY_BRIEF; the Mox brief Discord and Telegram, India's av2 briefs Telegram). Others stay out,
+ *   counted `platform_not_in_brief`; a take without the list (an older cp) names none, so none go: fail closed. The cp
+ *   refuses them again (422 `row_platform_not_in_brief`).
  * - Triggers (D15 "When the pusher runs"): never on a timer that could wake anything, never in front of a sleep. Once
  *   after each start or resume (`start`), and about 20 s after a turn ends (the watcher: it looks at the store's
  *   files every 5 s and pushes once `messages` has stopped growing for 20 s with rows past the mark; a process inside
@@ -167,7 +167,7 @@ export const DM_PROOF_VERSION = 1;
 export const AUTHOR_ROUTED_PLATFORMS: ReadonlySet<string> = new Set(["discord"]);
 
 /**
- * S4 (review-b; lead ANSWER L74148): the agent's own rows go only from the resident's own conversations with their
+ * S4: the agent's own rows go only from the resident's own conversations with their
  * agent: direct messages, and a mention exchange as spec 4.6b says. On an author-routed platform (Discord through the
  * connector) every session is one of those: the box receives only its resident's DMs and mentions. Elsewhere, only a
  * session Hermes typed `dm` (`sessions.chat_type`) on one of these person-to-agent chat platforms (Hermes v2026.9.24
