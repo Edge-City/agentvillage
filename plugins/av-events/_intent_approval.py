@@ -465,6 +465,10 @@ def _propose(intention_id: str, ap: dict) -> Optional[Outcome]:
         _note_code(intention_id, "bad_answer")
         return Outcome("unfiled", code="bad_answer")
     won = _set_state(intention_id, {"unfiled"}, new, task=task, payload_hash=registered, code=None, card=card) is not None
+    if not won and new == "requested" and (approval_of(_ri().lookup(intention_id)) or {}).get("state") == "withdrawn":
+        # The agent withdrew the intention while this card was being filed: it is not left to answer.
+        _take_back(task, ap["key"])
+        return None
     return Outcome(new, task=task, won=won) if stop else None
 
 
@@ -796,6 +800,19 @@ def _emit(intention_id: str, entry: Optional[dict], ap: dict, outcome: Outcome) 
 # ---- The agent's withdraw -------------------------------------------------
 
 
+def _take_back(task: str, key: Any) -> None:
+    """Withdraw a filed question on the daemon, best effort. Never raises."""
+    try:
+        # Core withdraws by action key and takes a closed reason (timeout | cancelled | superseded):
+        # without both, the call was a usage error and the card stayed tappable.
+        done = _approval.withdraw(task, "cancelled", key)
+        logger.info("av-events: approval withdraw=%s", "withdrawn" if done.ok else "refused")
+    except _approval.ApprovalUnavailable as exc:
+        logger.info("av-events: approval withdraw_unsent=%s", exc.code)
+    except Exception as exc:  # noqa: BLE001
+        logger.info("av-events: approval withdraw_unsent=%s", type(exc).__name__)
+
+
 def withdraw_local(intention_id: str) -> Optional[str]:
     """End a live proposal because the agent withdrew the intention. None when
     done (or there was none), `approval_publishing` while a claimed start or
@@ -808,23 +825,16 @@ def withdraw_local(intention_id: str) -> Optional[str]:
     if ap.get("state") in ("starting", "publishing"):
         return "approval_publishing"
     previous = ap.get("state")
-    task = ap.get("task")
     # B1: a refused proposal ends too (its held text goes), so no later
     # `confirm` can reopen it.
     after = _set_state(intention_id, {"unfiled", "requested", "cleared", "refused"}, "withdrawn",
                        code="agent_withdrew", card=("close", _cards.WITHDRAWN))
     if after is None:
         return "approval_publishing"
-    if previous == "requested" and isinstance(task, str):
-        try:
-            # Core withdraws by action key and takes a closed reason (timeout | cancelled | superseded):
-            # without both, the call was a usage error and the card stayed tappable.
-            done = _approval.withdraw(task, "cancelled", ap.get("key"))
-            logger.info("av-events: approval withdraw=%s", "withdrawn" if done.ok else "refused")
-        except _approval.ApprovalUnavailable as exc:
-            logger.info("av-events: approval withdraw_unsent=%s", exc.code)
-        except Exception as exc:  # noqa: BLE001
-            logger.info("av-events: approval withdraw_unsent=%s", type(exc).__name__)
+    # The task as the write found it: a pass may have filed the question since `ap` was read.
+    task = (approval_of(after) or {}).get("task")
+    if previous != "refused" and isinstance(task, str):
+        _take_back(task, ap.get("key"))
     _cards.flush(intention_id)
     return None
 
@@ -854,9 +864,15 @@ def reopen(intention_id: str) -> bool:
 # ---- The pass and the poller ----------------------------------------------
 
 
+#: The last proposal a pass read when more were open than one pass takes: the next pass goes on after it.
+_read_to: Optional[str] = None
+
+
 def run_intent_pass(execute: bool = True) -> None:
-    """Advance every live proposal once (at most `MAX_PER_PASS`). `execute`
-    False (a one-shot resume pass outside the gateway): stop before `start`."""
+    """Advance every live proposal once: at most `MAX_PER_PASS`, and the next
+    pass goes on from there, so each is read in turn. `execute` False (a
+    one-shot resume pass outside the gateway): stop before `start`."""
+    global _read_to
     if not active():
         return
     ri = _ri()
@@ -867,14 +883,17 @@ def run_intent_pass(execute: bool = True) -> None:
         return
     now = float(ri._clock())
     todo = []
-    for intention_id, entry in entries.items():
-        ap = approval_of(entry)
+    ids = list(entries)
+    turn = ids.index(_read_to) + 1 if _read_to in entries else 0
+    for intention_id in ids[turn:] + ids[:turn]:
+        ap = approval_of(entries[intention_id])
         if ap is None or ap.get("state") not in LIVE:
             continue
         until = ap.get("inline_until")
         if isinstance(until, (int, float)) and until > now:
             continue
         todo.append(intention_id)
+    _read_to = todo[MAX_PER_PASS - 1] if len(todo) > MAX_PER_PASS else None
     counts: dict[str, int] = {}
     for intention_id in todo[:MAX_PER_PASS]:
         outcome = advance(intention_id, emit=True, execute=execute)

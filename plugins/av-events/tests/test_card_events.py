@@ -690,3 +690,24 @@ def test_a_forged_intention_key_never_reaches_the_envelope(mods):
     assert body["intent_id"] is None and body["origin"] is None and SENTINEL not in json.dumps(body)
     with pytest.raises(ValueError):
         mods.cards.event_id(REQUESTED, {**card, "id": SENTINEL})
+
+
+@pytest.mark.parametrize("source", [["message"], {"from": "chat"}])
+def test_an_entry_whose_source_is_not_text_holds_up_no_other_card(tctx, serve, mods, av, plugin, source):
+    """Its own card goes out as `other`; the cards after it go out as they would have."""
+    first = call(tctx, {"text": TEXT, "source": "ambient"})["intention_id"]
+    with mods.ri._Locked():
+        entries, publishes = mods.ri._load_locked()
+        entries[first]["source"] = source
+        entries[first]["approval"]["class"] = STATED_CLASS
+        entries[first]["approval"]["cards"][-1]["requested_sent"] = False
+        second = "019a0000-0000-7000-8000-000000000002"
+        entries[second] = json.loads(json.dumps(entries[first]))
+        entries[second].update(source="ambient")
+        entries[second]["approval"].update({"class": INFERRED, "key": f"{INFERRED}:{second}"})
+        entries[second]["approval"]["cards"][-1]["id"] = "019a0000-0000-7000-8000-0000000000c2"
+        mods.ri._save_locked(entries, publishes)
+    before = len(cards(av, plugin))
+    mods.cards.sweep()
+    sent = {e["intention_id"]: e["payload"]["kind"] for e in cards(av, plugin)[before:]}
+    assert sent == {first: "other", second: "intent_publish_inferred"}

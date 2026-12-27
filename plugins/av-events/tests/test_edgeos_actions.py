@@ -341,3 +341,22 @@ def test_the_seed_loads_and_compiles(plugin):
     assert roles["edgeos.event_read"] == "confirming_read"
     empty = edgeos.load_allowlist("/nonexistent/edgeos.json")
     assert empty.operations == [] and edgeos.http_call("terminal", {"command": "curl x"}, empty) is None
+
+
+@pytest.mark.parametrize("action_class", [["edgeos.rsvp"], {"is": "edgeos.rsvp"}])
+def test_a_ledger_entry_whose_class_is_not_text_is_dropped_alone(live, ctx, av, home, action_class):
+    """The entries after it still load, so the read that confirms an earlier RSVP still gives its receipt."""
+    rsvp(ctx)
+    action_id = of_type(av, live, "action.attempted")[0]["action_id"]
+    path = home / "av-events" / "edgeos_actions.json"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    [(key, good)] = saved["pending"].items()
+    other = "0198f2a0-1111-7aaa-8bbb-000000000009|"
+    saved["pending"] = {other: {**good, "action_class": action_class}, key: good}
+    path.write_text(json.dumps(saved), encoding="utf-8")
+
+    edgeos = __import__(f"{live.__name__}._edgeos", fromlist=["_edgeos"])
+    ledger = edgeos.Ledger()
+    ledger.load(str(path))
+    assert list(ledger.pending) == [key] and ledger.pending[key]["action_id"] == action_id
+    assert list(ledger.last) == [key]
