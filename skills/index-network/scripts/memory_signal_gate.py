@@ -144,7 +144,7 @@ MAX_WINDOW_S = 7 * 24 * 3600
 
 # ---- What reaches the model -------------------------------------------------
 
-#: The newest resident messages handed over, each cut to MAX_MESSAGE_CHARS, all within MAX_MESSAGES_BYTES.
+#: The resident messages handed over (messages_for_model), each cut to MAX_MESSAGE_CHARS, all within MAX_MESSAGES_BYTES.
 MAX_MESSAGES = 20
 MAX_MESSAGE_CHARS = 600
 MAX_MESSAGES_BYTES = 8000
@@ -937,19 +937,22 @@ def resident_messages(state_db: Path, since: float, until: float,
 
 
 def messages_for_model(messages: list[Message]) -> list[tuple[float, str]]:
-    """The newest MAX_MESSAGES, each cut to MAX_MESSAGE_CHARS, within MAX_MESSAGES_BYTES; oldest first."""
-    chosen: list[tuple[float, str]] = []
+    """At most MAX_MESSAGES, each cut to MAX_MESSAGE_CHARS, within MAX_MESSAGES_BYTES; oldest first.
+    The substantive ones (what wakes the model) are taken first, then the short ones, newest first in each."""
+    chosen: list[tuple[int, float, str]] = []
     used = 0
-    for stamp, text, _ in reversed(messages):
+    newest = list(enumerate(messages))[::-1]
+    # sorted() is stable: newest first within the substantive ones and within the short ones.
+    for at, (stamp, text, _) in sorted(newest, key=lambda m: len(m[1][1]) < SUBSTANTIVE_CHARS):
         if len(chosen) >= MAX_MESSAGES:
             break
         cut = text if len(text) <= MAX_MESSAGE_CHARS else text[:MAX_MESSAGE_CHARS].rstrip() + " …"
         size = len(cut.encode("utf-8"))
         if used + size > MAX_MESSAGES_BYTES:
             break
-        chosen.append((stamp, cut))
+        chosen.append((at, stamp, cut))
         used += size
-    return list(reversed(chosen))
+    return [(stamp, cut) for _, stamp, cut in sorted(chosen)]
 
 
 # ---- What the resident declined, and what is still open -------------------------------

@@ -225,6 +225,8 @@ rule).
   nothing is purged; the query answers from the existing index with
   `partial: true`. Before the gateway first opens the store after a boot, a
   rebuild may therefore see sessions as unreadable.
+- A note or knowledge file that cannot be read is skipped: the query answers
+  from what the index had of it, with `partial: true`.
 - A DM from someone other than the owner (a paired second user) is still a DM.
 - The refusal is a guarantee of this tool, not isolation: in a group chat the
   agent can still read `MEMORY.md` through its file tools, as it can today.

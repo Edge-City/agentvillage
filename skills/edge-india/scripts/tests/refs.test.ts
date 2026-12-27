@@ -125,6 +125,16 @@ test("read prints a provenance header with the source link, dates and a guidance
   expect(result.out).not.toContain("STALE");
 });
 
+test("read takes --section and --max-chars in either order", async () => {
+  const first = await run(["read", "wiki-content.md", "--max-chars", "500", "--section", "accommodation"], context());
+  const last = await run(["read", "wiki-content.md", "--section", "accommodation", "--max-chars", "500"], context());
+  for (const { code, out } of [first, last]) {
+    expect(code).toBe(0);
+    expect(out).toMatch(/^#+ .*Accommodation/m);
+    expect(out).toContain("[truncated at 500 characters");
+  }
+});
+
 test("search finds the housing guide for where people stay, and the travel guide for getting there", async () => {
   const stay = await run(["search", "where", "are", "most", "people", "staying"], context());
   expect(stay.out.split("\n").slice(1, 6).join("\n")).toMatch(/housing-for-edge-city-india\.md|wiki-content\.md § 🛏 Accommodation/);

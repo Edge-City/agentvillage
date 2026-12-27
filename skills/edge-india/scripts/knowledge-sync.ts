@@ -752,20 +752,23 @@ function recover(home: string, set: string): void {
   }
 }
 
+/** The set's lock, or null when another run holds it. A lock that cannot be made, read or cleared for any other reason throws `write-failed`. */
 function acquireLock(home: string, set: string, now: number): string | null {
   const lock = join(knowledgeDir(home), `.${set}.lock`);
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       mkdirSync(lock, { mode: 0o700 });
       return lock;
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw new SyncFailure("write-failed");
       try {
         if (now - statSync(lock).mtimeMs > LOCK_STALE_MS) {
           rmSync(lock, { recursive: true, force: true });
           continue;
         }
-      } catch {
-        continue;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new SyncFailure("write-failed");
+        continue; // released since: try once more
       }
       return null;
     }
@@ -1058,8 +1061,8 @@ export async function runKnowledgeSync(options: SyncOptions): Promise<SyncResult
   let result: SyncResult;
   try {
     result = await sync(options, fetchedAt);
-  } catch {
-    result = { status: "failed", reason: "error", files: 0, bytes: 0, sha256: null, fetched_at: fetchedAt };
+  } catch (err) {
+    result = { status: "failed", reason: err instanceof SyncFailure ? err.code : "error", files: 0, bytes: 0, sha256: null, fetched_at: fetchedAt };
   }
   // After a swap; after an unchanged run only when the index is missing. Never changes the status.
   if (result.status === "ok" || (result.status === "unchanged" && indexMissing(options.home))) {

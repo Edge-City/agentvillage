@@ -660,7 +660,15 @@ function syncFiles(db: Database, home: string, pass: Pass): void {
     }
     if (pastDeadline(pass)) break;
 
-    const bytes = readFileSync(source.abs);
+    let bytes: Buffer;
+    try {
+      bytes = readFileSync(source.abs);
+    } catch {
+      // One file that cannot be read never ends the pass: what the index had of it stays.
+      stats.files.skipped++;
+      stats.partial = true;
+      continue;
+    }
     const digest = sha256(bytes);
     const tx = db.transaction(() => {
       const current = db

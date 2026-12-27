@@ -353,6 +353,17 @@ describe("the Now line, and today's ended events left out (EVENTS-NOW)", () => {
     expect(hasEnded(ev("Bad end", "2026-10-14T04:00:00Z", "not a time"), NOW_EVE)).toBe(false);
   });
 
+  test("an event whose end time cannot be read is listed with its start alone, and the rest of the day follows", async () => {
+    const badEnd = ev("Clay hour", "2026-10-14T14:00:00Z", "not a time"); // 19:30 IST
+    const r = await run(["--when", "today"], env(), fakeFetch([later, badEnd]).impl, NOW_EVE);
+    expect(r.code).toBe(0);
+    expect(r.out.split("\n").slice(4)).toEqual([
+      "  7:30 PM IST · Clay hour · RSVP: none · start 2026-10-14T14:00:00Z",
+      "  8:30 PM–9:30 PM IST · Night talk · RSVP: none · start 2026-10-14T15:00:00Z",
+      "",
+    ]);
+  });
+
   test("today drops what ended, keeps what is on, what has no end time and what is later; tomorrow is whole", async () => {
     const r = await run(["--when", "today", "--days", "2"], env(),
       fakeFetch([later, tomorrowAm, morning, inProgress, noEnd, justEnded]).impl, NOW_EVE);

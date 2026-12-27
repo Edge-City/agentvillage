@@ -8,7 +8,7 @@
  * directory.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -19,6 +19,7 @@ import {
   LOG_MAX_BYTES,
   currentSetDir,
   exitCode,
+  retireKnowledgeSet,
   documentPathValid,
   knowledgeIndexCandidates,
   parseExtraHosts,
@@ -621,6 +622,34 @@ describe("crash safety and one run at a time", () => {
     utimesSync(lock, old, old);
     expect((await runKnowledgeSync(opts())).status).toBe("unchanged");
     expect(existsSync(lock)).toBe(false);
+  });
+
+  test("a lock that cannot be made fails the run (exit 1, logged), as does a dead run's lock that cannot be removed", async () => {
+    serveSnapshot({ "a.md": "A\n" }, '"e1"');
+    await runKnowledgeSync(opts());
+    const before = tree(currentSetDir(home));
+    const lock = join(home, "knowledge", ".edge-india.lock");
+    const refused = async () => {
+      chmodSync(join(home, "knowledge"), 0o500);
+      try {
+        requests = [];
+        const result = await runKnowledgeSync(opts());
+        expect(result).toMatchObject({ status: "failed", reason: "write-failed" });
+        expect(exitCode(result)).toBe(1);
+        expect(requests).toEqual([]);
+        expect(logLines().at(-1)).toMatchObject({ status: "failed", reason: "write-failed" });
+        expect(await retireKnowledgeSet({ home, set: "edge-india" })).toEqual({ status: "failed", reason: "write-failed" });
+      } finally {
+        chmodSync(join(home, "knowledge"), 0o700);
+      }
+      expect(tree(currentSetDir(home))).toEqual(before);
+    };
+    await refused();
+    mkdirSync(lock);
+    const old = (Date.now() - 4 * 60 * 1000) / 1000;
+    utimesSync(lock, old, old);
+    await refused();
+    expect((await runKnowledgeSync(opts())).status).toBe("unchanged");
   });
 });
 

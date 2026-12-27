@@ -792,6 +792,13 @@ describe("session store resilience", () => {
   });
 });
 
+test("the skill says where a search's results go, as the README does", () => {
+  const skill = readFileSync(join(import.meta.dir, "..", "..", "SKILL.md"), "utf8").replace(/\s+/g, " ");
+  expect(skill).not.toContain("nothing leaves the sandbox");
+  expect(skill).toContain("same language model");
+  expect(skill).toContain("One event per search leaves the sandbox");
+});
+
 describe("knowledge kind (CX1)", () => {
   const KNOWLEDGE_FIXTURE = join(import.meta.dir, "fixtures", "knowledge");
 
@@ -887,6 +894,24 @@ describe("knowledge kind (CX1)", () => {
     } finally {
       chmodSync(locked, 0o700);
     }
+  });
+
+  test("a file that cannot be read is skipped: the search goes on, says partial, and keeps what the index had", () => {
+    const paths = withKnowledge();
+    const note = join(paths.home, "knowledge", "agentvillage", "note-1758300000000.md");
+    writeFileSync(note, "The marimba lives upstairs.\n");
+    expect(query(paths, { query: "marimba", env: DM }).hit_count).toBe(1);
+    writeFileSync(note, "The marimba and the celesta live upstairs.\n");
+    chmodSync(note, 0o000);
+    try {
+      const other = query(paths, { query: "aquaponics", env: DM });
+      expect(other).toMatchObject({ status: "ok", hit_count: 1, partial: true });
+      expect(query(paths, { query: "marimba", env: DM }).hit_count).toBe(1);
+      expect(rebuild(paths)).toMatchObject({ partial: true, files: { skipped: 1, removed: 0 } });
+    } finally {
+      chmodSync(note, 0o600);
+    }
+    expect(query(paths, { query: "celesta", env: DM })).toMatchObject({ hit_count: 1, partial: false });
   });
 
   test("no saved_at: the file's mtime; a removed provider (wipe) is purged on the next pass", () => {
