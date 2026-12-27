@@ -1526,6 +1526,13 @@ def handle(args, **kwargs):
                 gate_verified()
             except Exception:
                 return json.dumps({"error": "approval_unavailable", "instruction": "Preparing an order needs this agent's verified approval gate, which is unavailable now. Do not claim an order was prepared."})
+        if op == "gold-stars.prepare":
+            # A WRITE (WRITE_OPERATIONS) that saves the owner's note as a draft: the same gated-write path as the sibling
+            # writes (no card, no grant: the send has its own start). A cancel only undoes a draft, so it needs no gate.
+            try:
+                gate_verified()
+            except Exception:
+                return json.dumps({"error": "approval_unavailable", "instruction": "Preparing a Gold Star needs this agent's verified approval gate, which is unavailable now. Do not claim a star was prepared."})
         if op == "gold-stars.send":
             status = transport(config, {"operation": "gold-stars.status", "draftId": payload["draftId"]})
             if not isinstance(status, dict) or status.get("error"):
