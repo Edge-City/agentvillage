@@ -228,9 +228,15 @@ def _revision_matches(meta: Any, revision: str, *, pinned: bool = False) -> bool
 
 
 def _meta_for(record: Mapping[str, Any], metadata: Mapping[str, Any]) -> Any:
-    """The install record of this record's own directory (Hermes keys it by the installed directory name).
+    """The install record under this record's directory name (Hermes keys it by the installed directory name).
     Never by the plugin key: a same-keyed directory elsewhere must not borrow another's revision."""
     return metadata.get(Path(record["path"]).name) if record.get("path") else None
+
+
+def _installed(record: Mapping[str, Any], meta: Any) -> Any:
+    """`meta` when it describes this record: Hermes writes a record only for a plugin under `$HERMES_HOME/plugins`
+    (source `user`). A project plugin in a directory of the same name has none, so no revision vouches for it."""
+    return meta if record.get("source") == "user" else None
 
 
 def _verdict(record: Mapping[str, Any], expected: Mapping[str, Any], metadata: Mapping[str, Any],
@@ -259,7 +265,7 @@ def _allowed(record: Mapping[str, Any], meta: Any, allow: tuple[tuple[str, str],
             continue
         if revision == "local" and meta is None:
             return True
-        if revision != "local" and _revision_matches(meta, revision):
+        if revision != "local" and _revision_matches(_installed(record, meta), revision):
             return True
     return False
 
@@ -299,6 +305,7 @@ def classify(records: list, *, expected: Mapping[str, Any], metadata: Mapping[st
             state = "enabled_not_loaded"
         else:
             state = "dir_only"
+        meta = _installed(record, meta)
         meta = meta if isinstance(meta, dict) else {}
         unknown.append({"key": key, "source": unknown_source, "state": state, "loaded": bool(record.get("loaded")),
                         "install_host": install_host(meta.get("source")), "revision": meta.get("revision"),
