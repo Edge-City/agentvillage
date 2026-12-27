@@ -4,7 +4,7 @@
  * group and a link that stands at its path. Every value here is made up.
  */
 import {
-  chmodSync, chownSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync,
+  chmodSync, chownSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync,
   symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -96,6 +96,29 @@ test("a link at .env stays a link, and the file it names is the one written", ()
   expect(lstatSync(envPath()).isSymbolicLink()).toBe(true);
   expect(readFileSync(join(real, "settings"), "utf8")).toBe("A=1\nB=2\n");
   expect(readdirSync(real)).toEqual(["settings"]);
+});
+
+test("a link at .env whose file is not there yet stays a link, and the file it names is made, 0600", () => {
+  mkdirSync(join(home, "real"));
+  symlinkSync("next", join(home, "real", "settings")); // a link to a link, each read from its own folder
+  symlinkSync(join("real", "settings"), envPath());
+  upsertEnvVar("A", "1");
+  upsertEnvVar("B", "2");
+  expect(lstatSync(envPath()).isSymbolicLink()).toBe(true);
+  expect(lstatSync(join(home, "real", "settings")).isSymbolicLink()).toBe(true);
+  expect(readFileSync(join(home, "real", "next"), "utf8")).toBe("A=1\nB=2\n");
+  expect(mode(join(home, "real", "next")).toString(8)).toBe("600");
+  expect(readdirSync(join(home, "real")).sort()).toEqual(["next", "settings"]);
+});
+
+test("a link at .env that leads to no folder, or round to itself, is not written and stays as it was", () => {
+  for (const to of [join(home, "nowhere", "settings"), envPath()]) {
+    rmSync(envPath(), { force: true });
+    symlinkSync(to, envPath());
+    expect(() => upsertEnvVar("A", "1")).toThrow();
+    expect(readlinkSync(envPath())).toBe(to);
+    expect(readdirSync(home)).toEqual([".env"]);
+  }
 });
 
 test("a link to something that is not a file is written to, never replaced", () => {
