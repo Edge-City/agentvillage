@@ -514,7 +514,7 @@ function withSecondPr(f: Fix): Fix {
   return out;
 }
 
-describe("Fold 1, review-b S1 (ov#477): one merge attempt per run", () => {
+describe("Fold 1, review-b S1 (ov#477): one merge per run", () => {
   test("two passing labeled pull requests => exactly one merge attempt (the lowest number)", () => {
     const f = withSecondPr(fixture());
     expect(decideFor(f).merge).toBe(true);
@@ -524,11 +524,25 @@ describe("Fold 1, review-b S1 (ov#477): one merge attempt per run", () => {
     expect(calls.merge).toEqual([[REPO, 901, H]]);
     expect(calls.get.some((g) => g.includes("/902"))).toBe(false);
   });
-  test("a refused first merge still ends the run: no second attempt", () => {
-    const calls = newCalls();
-    const io = fakeIo(withSecondPr(fixture()), calls, () => { throw new Error("HTTP 409"); });
-    expect(A.sweep(io, REPO, { MINI_APPS_AUTOMERGE: "1" })).toBe(1);
-    expect(calls.merge.length).toBe(1);
+  const H2 = "6a1c2b7a9d4e5f60718293a4b5c6d7e8f0000002";
+  test("a pull request GitHub refuses to merge does not stop the sweep: the next passing one merges, and the run exits 1", () => {
+    for (const refuse of [() => { throw new Error("HTTP 405"); }, () => ({ merged: false })]) {
+      const calls = newCalls();
+      const io = fakeIo(withSecondPr(fixture()), calls, () => (calls.merge.length === 1 ? refuse() : { merged: true }));
+      expect(A.sweep(io, REPO, { MINI_APPS_AUTOMERGE: "1" })).toBe(1);
+      expect(calls.merge).toEqual([[REPO, 901, H], [REPO, 902, H2]]);
+    }
+  });
+  test("a refused merge call after which GitHub says merged, or says nothing, ends the run: one merge a run at most", () => {
+    for (const after of [(f: Fix) => { f[PR].merged = true; f[PR].state = "closed"; }, (f: Fix) => { delete f[PR]; }, (f: Fix) => { f[PR] = null; }]) {
+      const calls = newCalls();
+      const before = withSecondPr(fixture()), then = withSecondPr(fixture());
+      after(then);
+      const io = fakeIo(() => (calls.merge.length ? then : before), calls, () => { throw new Error("HTTP 502"); });
+      expect(A.sweep(io, REPO, { MINI_APPS_AUTOMERGE: "1" })).toBe(1);
+      expect(calls.merge).toEqual([[REPO, 901, H]]);
+      expect(calls.get.some((g) => g.includes("/902"))).toBe(false);
+    }
   });
   test("a first PR that does not pass does not use up the run: the next passing one merges", () => {
     const f = withSecondPr(fixture());

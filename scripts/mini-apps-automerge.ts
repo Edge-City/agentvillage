@@ -411,21 +411,26 @@ export function sweep(io: Io, repo: string, env: Record<string, string | undefin
       io.log(`mini-apps automerge: no merge of pull request ${n}: the second read does not agree`);
       continue;
     }
-    // Fold 1 (review-b S1): at most ONE merge attempt per run, whatever its outcome. The next labeled pull
-    // request waits for the next run, whose checks and reads then see the main this merge made.
+    // Fold 1 (review-b S1): at most ONE merge per run. After it the next labeled pull request waits for the next
+    // run, whose checks and reads then see the main this merge made. A pull request that was not merged leaves main
+    // as it was, so the sweep goes on to the next one.
     try {
       const answer = io.merge(repo, n, first.sha);
       if (isObj(answer) && answer.merged === true) {
         io.log(`mini-apps automerge: merged pull request ${n} at ${first.sha} (squash)`);
-      } else {
-        io.log(`mini-apps automerge: merge refused for pull request ${n}: GitHub did not answer merged`);
-        rc = 1;
+        break;
       }
+      io.log(`mini-apps automerge: merge refused for pull request ${n}: GitHub did not answer merged`);
     } catch (e) {
       io.log(`mini-apps automerge: merge refused for pull request ${n}: ${clean(e)}`);
-      rc = 1;
     }
-    break;
+    rc = 1;
+    // The call can fail after GitHub has merged: go on only when GitHub says this one is not merged.
+    const after = tryGet(io, `repos/${repo}/pulls/${n}`);
+    if (!isObj(after) || after.merged !== false) {
+      io.log(`mini-apps automerge: pull request ${n} may be merged: the run ends here`);
+      break;
+    }
   }
   return rc;
 }
