@@ -9,7 +9,7 @@ import time
 import unicodedata
 from datetime import datetime
 from pathlib import Path
-from ._mini_apps import approval_modules, instruction_for_box, ORDER_APPROVAL_UNAVAILABLE, ORDER_APPROVE_IN_BOT, ORDER_CARD_CLOSED, ORDER_SUPERSEDED, ORDER_NEWEST_UNREADABLE  # one line: the propose stays at :345 (the class-diff entry names it)
+from ._mini_apps import approval_modules, CARD_CLOSED_STATES, instruction_for_box, ORDER_APPROVAL_UNAVAILABLE, ORDER_APPROVE_IN_BOT, ORDER_CARD_CLOSED, ORDER_SUPERSEDED, ORDER_NEWEST_UNREADABLE  # one line: the propose stays at :345 (the class-diff entry names it)
 
 MAX_PAYLOAD_BYTES = 60000
 SUMMARY_MAX_BYTES = 4096
@@ -26,8 +26,8 @@ SUMMARY_HTML_MAX_BYTES = 3000
 # Both shapes are proposed under the same class and per-draftId key as before (approval L17713: no class change in the
 # v2.1.10 hotfix). Spec + golden vectors: tests/vectors/forkicks-approval-card.{md,json}.
 APPROVAL_CLASS = "marketplace.app.action"
-# A card core will never grant again (wait exit 1 rejected/revoked/withdrawn/not-registered, 3 expired, 7 void).
-CARD_CLOSED_STATES = frozenset({"rejected", "revoked", "withdrawn", "not-registered", "expired", "void"})
+# CARD_CLOSED_STATES (_mini_apps.py, one set for Gold Stars and For Kicks): a card core will never grant again (wait
+# exit 1 rejected/revoked/withdrawn/not-registered, 3 expired, 7 void).
 # The card refusals the prepare path answers by preparing once more in the legacy shape (__init__.py, lead L17847).
 CARD_FALLBACK_ERRORS = frozenset({"approval_card_invalid", "approval_card_not_minimal", "approval_card_too_long"})
 LEGACY_KEYS = frozenset({"appId", "operation", "preview"})

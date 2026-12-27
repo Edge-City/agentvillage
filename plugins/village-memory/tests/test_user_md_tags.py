@@ -622,7 +622,7 @@ def test_the_snapshot_gate_applies_the_allowlist_for_every_session_and_fails_clo
 
     gated = vm.gate_snapshot(MemoryStore.format_for_system_prompt)
     assert gated(MemoryStore(), "user") == user_block(NOTE, tags("Here to:", "- Seed library (you, public)", note=True))
-    assert gated(MemoryStore(), "memory") == "MEMORY"
+    assert gated(MemoryStore(), "memory") is None  # the store cannot tell the session
     monkeypatch.setattr(vm, "tags_entry_shared", lambda entry: (_ for _ in ()).throw(RuntimeError("boom")))
     assert gated(MemoryStore(), "user") is None
 

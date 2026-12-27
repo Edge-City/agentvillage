@@ -32,6 +32,10 @@ from typing import Any, List, Optional, Tuple
 # - Fail closed (review-b #558 S1): a Hermes without that seam gets the snapshot gate instead: the store's
 #   USER.md block leaves those entries out for EVERY session (a private DM still has the setup text under
 #   `_profile.md` "## Setup profile").
+# - MEMORY.md is part of the prompt in the member's private chat only, as workspace/AGENTS.md says. The same
+#   seam: a session that is not private gets no MEMORY.md block (`memory_block_for`), and none is kept when
+#   the gate has no verdict on the session; the private chat gets it byte for byte. The snapshot gate cannot
+#   tell the session, so there the block is part of no prompt.
 # - The app's tags entry (lead L32765 R1, TAGS_MARK): outside a private session it is rebuilt from an
 #   ALLOWLIST of line shapes (`tags_entry_shared`), never filtered by a list of what to drop (closed ov#560
 #   went that way). Its structure lines stay (Shape S); a marked entry keeps only the items whose mark names
@@ -99,9 +103,13 @@ PRIVATE_ENTRY_MARKS = (SETUP_PROFILE_MARK, GODCONST_NOTE_MARK)
 ENTRY_DELIMITER = "\n§\n"
 USER_BLOCK_SEPARATOR = "═" * 46
 USER_BLOCK_TITLE = "USER PROFILE (who the user is)"
+#: Hermes's MEMORY.md block title (tools/memory_tool_store.py:20-21, MEMORY_BLOCK_HEADERS).
+MEMORY_BLOCK_TITLE = "MEMORY (your personal notes)"
 #: Set on the wrapped `agent.system_prompt._memory_parts`: `gate(agent, user_block) -> block`, so F1
 #: (av-events/_prompt_refresh.py) renders the USER.md block exactly as the prompt carries it.
 USER_GATE_ATTR = "village_user_gate"
+#: Set beside it: the same for the MEMORY.md block, `gate(agent, memory_block) -> block` ("" for none).
+MEMORY_GATE_ATTR = "village_memory_gate"
 #: Set on the fail-closed `MemoryStore.format_for_system_prompt` (no `_memory_parts` seam).
 SNAPSHOT_GATE_ATTR = "village_user_snapshot_gate"
 GATE_PROVIDER_NAME = "village-memory"
@@ -704,43 +712,66 @@ def user_block_for(agent: Any, block: Any) -> Any:
     return block if agent_is_private(agent) else shared_user_block(block)
 
 
-def _is_user_part(agent: Any, part: Any) -> bool:
+def memory_block_for(agent: Any, block: Any) -> Any:
+    """The MEMORY.md block as this agent's prompt carries it: whole in the member's private chat, "" in any
+    other session (F1 renders through this too)."""
+    return block if agent_is_private(agent) else ""
+
+
+def _is_store_part(agent: Any, part: Any, target: str, title: str) -> bool:
+    """`part` is the block Hermes's store renders for `target`: it opens with Hermes's own title for it, or it is
+    the store's block itself. Text an entry holds is never at a part's start, so it decides nothing."""
     if not isinstance(part, str):
         return False
-    if part.startswith(f"{USER_BLOCK_SEPARATOR}\n{USER_BLOCK_TITLE}"):
+    if part.startswith(f"{USER_BLOCK_SEPARATOR}\n{title}"):
         return True
     store = getattr(agent, "_memory_store", None)
     try:
-        return store is not None and part == store.format_for_system_prompt("user")
+        return store is not None and part == store.format_for_system_prompt(target)
     except Exception:  # noqa: BLE001
         return False
 
 
+def _is_user_part(agent: Any, part: Any) -> bool:
+    return _is_store_part(agent, part, "user", USER_BLOCK_TITLE)
+
+
+def _is_memory_part(agent: Any, part: Any) -> bool:
+    return _is_store_part(agent, part, "memory", MEMORY_BLOCK_TITLE)
+
+
 def gate_memory_parts(original: Any) -> Any:
-    """`_memory_parts` with the USER.md block passed through `user_block_for`."""
+    """`_memory_parts` with the USER.md block passed through `user_block_for`, and the MEMORY.md block in the
+    member's private chat only (`memory_block_for`)."""
 
     def _memory_parts(agent: Any) -> List[str]:
         parts = original(agent)
         try:
             if agent_is_private(agent):
                 return parts
-            gated = [shared_user_block(p) if _is_user_part(agent, p) else p for p in parts]
+            gated = [shared_user_block(p) if _is_user_part(agent, p) else p
+                     for p in parts if not _is_memory_part(agent, p)]
             return [p for p in gated if p]
-        except Exception as exc:  # noqa: BLE001 - never cost a prompt build; fail closed on the entries
+        except Exception as exc:  # noqa: BLE001 - never cost a prompt build; fail closed on the entries and MEMORY.md
             _gate_log_once(f"user_gate:error_{type(exc).__name__}",
-                           "USER.md gate failed (%s); private entries left out", type(exc).__name__)
-            return [p for p in parts if not holds_private_entry(p) and not holds_tags_entry(p)]
+                           "USER.md gate failed (%s); private entries and MEMORY.md left out", type(exc).__name__)
+            return [p for p in parts if not _is_memory_part(agent, p) and not holds_private_entry(p)
+                    and not holds_tags_entry(p)]
 
     _memory_parts.__wrapped__ = original  # type: ignore[attr-defined]
     setattr(_memory_parts, USER_GATE_ATTR, user_block_for)
+    setattr(_memory_parts, MEMORY_GATE_ATTR, memory_block_for)
     return _memory_parts
 
 
 def gate_snapshot(original: Any) -> Any:
-    """`MemoryStore.format_for_system_prompt` with the Private entries left out of the USER.md block, for
-    every session: the fail-closed path when Hermes has no `_memory_parts` seam."""
+    """`MemoryStore.format_for_system_prompt` with the Private entries left out of the USER.md block and no
+    MEMORY.md block, for every session: the fail-closed path when Hermes has no `_memory_parts` seam (the
+    store cannot tell the session, and MEMORY.md is for the member's private chat only)."""
 
     def format_for_system_prompt(self: Any, target: str) -> Any:
+        if target == "memory":
+            return None
         block = original(self, target)
         if target != "user":
             return block
@@ -811,7 +842,8 @@ def install_user_md_gate() -> bool:
             return False
         if not getattr(render, SNAPSHOT_GATE_ATTR, False):
             store.format_for_system_prompt = gate_snapshot(render)
-        _gate_log_once("user_gate:snapshot", "USER.md gate: no _memory_parts; private entries left out for every session")
+        _gate_log_once("user_gate:snapshot",
+                       "USER.md gate: no _memory_parts; private entries and MEMORY.md left out for every session")
         return True
 
 

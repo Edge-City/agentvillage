@@ -64,9 +64,14 @@ plugins/village-memory/
     block left with nothing is dropped; a block holding a mark in a shape it does not know is dropped
     whole). A private session gets it byte for byte. The provider decides only once `initialize` bound the
     session (`session_known()`); an agent with no initialised provider is judged on Hermes's own init facts.
+  - **MEMORY.md** is part of the prompt in the member's private chat only, as `workspace/AGENTS.md` says. The
+    same seam: the private chat's prompt holds the block byte for byte; the prompt of any other session (a
+    group, a scheduled run, an unknown chat type), and of a session the gate has no verdict on, holds no
+    MEMORY.md block. The rule applies each time a session's prompt is built.
   - **Fail closed:** a Hermes without that seam gets the store gate instead: `MemoryStore.format_for_system_prompt`
     leaves the Private entries out of the USER.md block for EVERY session (the DM still has the setup text
-    under `_profile.md` "## Setup profile"). One WARNING.
+    under `_profile.md` "## Setup profile"). The store cannot tell the session, so MEMORY.md is part of no
+    prompt there. One WARNING.
   - **The app's tags entry** (lead L32765 R1, `[Context tags, kept in the Agent Village app]`): outside a
     private session it is rebuilt from an ALLOWLIST of line shapes (`tags_entry_shared`), the opposite of
     closed ov#560's denylist. Lines are split as the Index readers split them (`\r\n`, `\r` folded) and
@@ -163,13 +168,13 @@ plugins/village-memory/
   - **Release canary:** `scripts/check-user-md-gate.py` (run with Hermes's interpreter and source against
     the box's HERMES_HOME) prints `user_md_gate provider=<seam|snapshot|none> av-events=<...>`; exit 0 only
     when both are `seam`.
-  - `AV_VILLAGE_MEMORY` does not turn any of it off. F1 renders USER.md through the same gate
-    (`village_user_gate`), and for a filtered session reads the prompt as stale while a Private mark is in or
-    after its USER.md block, or another entry follows the gated block.
+  - `AV_VILLAGE_MEMORY` does not turn any of it off. F1 renders USER.md and MEMORY.md through the same gate
+    (`village_user_gate`, `village_memory_gate`), and for a filtered session reads the prompt as stale while a
+    Private mark is in or after its USER.md block, or another entry follows the gated block.
   - **Limits:** a group prompt stored before the roll keeps the entries until it is rebuilt (its next turn
     where F1 is on, team tenants; elsewhere its next compaction or `/new`: review-b #558 S3, a roll decision).
     Fingerprints do not survive a restart, so a mark stripped in a DM and a restart later leave that text
-    unknown to the gate. The agent's own notes are not filtered for marks.
+    unknown to the gate.
 - A file over 400,000 bytes, a symlink, a hard link, a non-regular file, or one that is not UTF-8
   gives an empty block. Nothing ever raises into Hermes.
 - Every output loses Hermes's `INVISIBLE_CHARS`, C0/C1 controls (not tab or newline) and
@@ -194,8 +199,9 @@ plugins/village-memory/
 - Tools: schemas read before and after `initialize` (`memory_manager.py:363-405, 112-158`), dispatched
   by the manager (`agent/tool_executor.py:1634-1641`), never deferred by `tool_search`
   (`tools/tool_search.py:149-162`).
-- USER.md reaches the prompt only through `agent/system_prompt.py` `_memory_parts` (:515-525), called by
-  bare name at :776; the block is `MemoryStore._render_block` (`tools/memory_tool_store.py:20-23`):
-  separator, `USER PROFILE (who the user is) [usage]`, separator, entries joined by `\n§\n`.
+- USER.md and MEMORY.md reach the prompt only through `agent/system_prompt.py` `_memory_parts` (:515-525),
+  called by bare name at :776; each block is `MemoryStore._render_block` (`tools/memory_tool_store.py:20-23`):
+  separator, `USER PROFILE (who the user is) [usage]` or `MEMORY (your personal notes) [usage]`, separator,
+  entries joined by `\n§\n`.
 - Hermes executes every top-level `*.py` of the directory (`plugins/plugin_loader.py:117-125`): keep
   the runtime in `__init__.py`.
