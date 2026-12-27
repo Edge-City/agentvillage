@@ -98,11 +98,14 @@ const BEFORE = [
 
 /** The web chat's list less /verbose: in a LINE chat it would turn tool progress back on, a message per tool call. */
 const LINE_COMMANDS = RESIDENT_SLASH_COMMANDS.filter((name) => name !== "verbose");
+/** What a group is offered: the resident list less the commands that answer from beyond the group's own session. */
+const PRIVATE_CHAT_ONLY = ["save", "insights", "memory"];
+const GROUP_COMMANDS = RESIDENT_SLASH_COMMANDS.filter((name) => !PRIVATE_CHAT_ONLY.includes(name));
 const GATE = {
   allow_admin_from: [SLASH_NO_ADMIN],
   group_allow_admin_from: [SLASH_NO_ADMIN],
   user_allowed_commands: LINE_COMMANDS,
-  group_user_allowed_commands: LINE_COMMANDS,
+  group_user_allowed_commands: LINE_COMMANDS.filter((name) => GROUP_COMMANDS.includes(name)),
 };
 const LINE_APPLIED = {
   show_reasoning: false,
@@ -172,9 +175,9 @@ test("on: the gate is the web chat's less the commands that turn progress or str
   const doc = read(path);
   const web = doc.platforms.relay.extra;
   const line = doc.platforms.line.extra;
-  // The web chat's list is unchanged: every resident command, /verbose included.
+  // The web chat's list is unchanged: every resident command, /verbose included (in a group, those a group is offered).
   expect(web.user_allowed_commands).toEqual([...RESIDENT_SLASH_COMMANDS]);
-  expect(web.group_user_allowed_commands).toEqual([...RESIDENT_SLASH_COMMANDS]);
+  expect(web.group_user_allowed_commands).toEqual(GROUP_COMMANDS);
   expect(web.user_allowed_commands).toContain("verbose");
   // LINE's: the same admin lists, and the web chat's commands in order less the left-out ones.
   expect(LINE_SLASH_LEFT_OUT).toEqual(["verbose"]);
@@ -183,7 +186,7 @@ test("on: the gate is the web chat's less the commands that turn progress or str
   for (const key of ["user_allowed_commands", "group_user_allowed_commands"]) {
     expect(line[key]).toEqual(web[key].filter((name: string) => !LINE_SLASH_LEFT_OUT.includes(name)));
     expect(line[key]).not.toContain("verbose");
-    expect(line[key]).toHaveLength(RESIDENT_SLASH_COMMANDS.length - 1);
+    expect(line[key]).toHaveLength(web[key].length - 1);
   }
 });
 
