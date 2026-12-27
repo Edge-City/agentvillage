@@ -906,9 +906,29 @@ REFUSED = {"replace-user", "remove-user", "batch-user", "add-shape-batch-user", 
 CARRIES_DM_ONLY = {"add-whole-dm-entry-then-missing-old_text"}
 
 
+def memory_block(*entries: str) -> str:
+    """Hermes's `_render_block` for MEMORY.md."""
+    content = "\n§\n".join(entries)
+    return f"{SEP}\nMEMORY (your personal notes) [{len(content) * 100 // 2200}% — {len(content):,}/2,200 chars]\n{SEP}\n{content}"
+
+
+def _prompt(gate_mod, store, chat_type):
+    """The memory part of a `chat_type` session's prompt at the next load: Hermes's `_memory_parts`
+    (agent/system_prompt.py:515-525), MEMORY.md first, then USER.md, through the gate."""
+    blocks = {"memory": memory_block(*store.entries["memory"]) if store.entries["memory"] else None,
+              "user": user_block(*store.entries["user"]) if store.entries["user"] else None}
+
+    def _memory_parts(agent):
+        return [b for b in map(agent._memory_store.format_for_system_prompt, ("memory", "user")) if b]
+
+    agent = types.SimpleNamespace(_memory_manager=None, platform="telegram", _chat_type=chat_type,
+                                  _memory_store=types.SimpleNamespace(format_for_system_prompt=blocks.get))
+    return "\n\n".join(gate_mod.gate_memory_parts(_memory_parts)(agent))
+
+
 def _run(gate_mod, session_id, calls, store):
     """Each call through the write check, then the tool, then the result filter: what the model sees, and
-    the USER.md block a group prompt carries at the next load."""
+    the memory part of a group's prompt at the next load."""
     seen = []
     for args in calls:
         directive = gate_mod.memory_write_directive(tool_name="memory", args=args, session_id=session_id)
@@ -918,8 +938,7 @@ def _run(gate_mod, session_id, calls, store):
         raw = store(**args)
         out = gate_mod.transform_memory_result(tool_name="memory", args=args, result=raw, session_id=session_id)
         seen.append(["ran", raw if out is None else out])
-    prompt = gate_mod.shared_user_block(user_block(*store.entries["user"]))
-    return seen, prompt
+    return seen, _prompt(gate_mod, store, "group")
 
 
 #: A DM-only line that sits beside a setup line in a DM-made entry (fictional).
@@ -941,7 +960,7 @@ SEED_D_KNOWN = {"replace-memory", "remove-memory"}
 
 def _matrix_transcripts(gate_mod, session_id, shape, seed):
     """Right and wrong guess, each from a fresh process state and the seed's stores: what the model sees
-    and the next USER.md prompt block, the guess normalised out."""
+    and the next group prompt, the guess normalised out."""
     transcripts = []
     for guess in (RIGHT_GUESS, WRONG_GUESS):
         gate_mod._gate_reset_for_tests()
@@ -1046,6 +1065,10 @@ def test_s1_r3_a_private_line_a_dm_copied_stays_hidden_from_a_group(gate_copy, m
     assert RIGHT_GUESS not in json.dumps(seen, ensure_ascii=False)
     assert "Likes kites." in json.dumps(seen) if copied_to == "memory" else NOTE in json.dumps(seen)
     assert RIGHT_GUESS not in prompt and NOTE in prompt
+    assert "MEMORY (your personal notes)" not in prompt and "Likes kites." not in prompt
+    private = _prompt(gate_copy, store, "dm")
+    assert private == "\n\n".join([memory_block(*store.entries["memory"]), user_block(*store.entries["user"])])
+    assert RIGHT_GUESS in private
 
 
 def test_the_restart_residual_a_groups_own_right_guess_is_hidden_again_after_a_restart(gate, group_session):
