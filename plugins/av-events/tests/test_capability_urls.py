@@ -205,6 +205,60 @@ def test_fail_closed_values_end_cleanly_and_the_rule_is_idempotent(plugin):
 
 
 MB = 1 << 20
+
+
+def in_json(text: str, times: int) -> str:
+    """`text` as a JSON string body, `times` deep, by a writer that escapes `/`, `?`, `&` and `=` as well."""
+    text = text.replace("/", BS + "/")
+    for char, code in (("?", "003f"), ("&", "0026"), ("=", "003d")):
+        text = text.replace(char, BS + "u" + code)
+    for _ in range(times - 1):
+        text = text.replace(BS, BS * 2)
+    return text
+
+
+def quoted(text: str, times: int, safe: str = "") -> str:
+    for _ in range(times):
+        text = quote(text, safe=safe)
+    return text
+
+
+def test_a_link_encoded_several_times_loses_its_query(plugin):
+    strip = plugin.strip_capability_urls
+    for times in range(1, 9):
+        for safe in ("", "/"):
+            out, n = strip(f"https://x.example/r?u={quoted(SIGNED, times, safe)}&k=1")
+            assert (out, n) == (f"https://x.example/r?u={quoted(BARE, times, safe)}&k=1", 1), (times, safe)
+            assert strip(out) == (out, 0)
+    for times in range(1, 5):
+        blob = json.dumps({"u": in_json(SIGNED, times), "k": 1})
+        assert json.loads(strip(blob)[0]) == {"u": in_json(BARE, times), "k": 1}, times
+
+
+def test_an_index_link_inside_a_portal_link_loses_its_query(plugin):
+    strip = plugin.strip_capability_urls
+    link = "https://index.network/o/opp_123?action=accept&token=made-up#top"
+    head = "https://agents.edgecity.live/go?next="
+    assert strip(f"see {head}{link} now") == (f"see {head}{BARE} now", 1)
+    assert strip(f"{head}{quoted(link, 1)}&k=1") == (f"{head}{quoted(BARE, 1)}&k=1", 1)
+    assert strip(f"{head}{quoted(link, 2)}&k=1") == (f"{head}{quoted(BARE, 2)}&k=1", 1)
+
+
+def test_a_sig_or_viewer_value_encoded_several_times_is_redacted_on_any_host(plugin):
+    link = f"https://example.com/o?a=1&viewer={VIEWER}&sig={SIG}"
+    for times in range(1, 9):
+        for text in (f"https://x.example/r?u={quoted(link, times)}", f"a {quoted(link[link.index('&') :], times)} b"):
+            out = plugin.strip_capability_urls(text)[0]
+            assert SIG not in out and VIEWER not in out, times
+    for times in range(1, 5):
+        out = plugin.strip_capability_urls(json.dumps(in_json(link, times)))[0]
+        assert SIG not in out and VIEWER not in out, times
+        assert json.loads(out)
+    for text in (f"https://agents.edgecity.live/x?u={quoted('&sig=' + SIG, 7)}", f"https://agents.edgecity.live/x{in_json('?sig=' + SIG, 2)}"):
+        assert SIG not in plugin.strip_capability_urls(text)[0]
+    # A value that ends in the next parameter's name.
+    text = f"viewer%253D{VIEWER}/sig{BS}u003d{SIG} b"
+    assert plugin.strip_capability_urls(text) == (f"viewer%253D[redacted]{BS}u003d[redacted] b", 2)
 HOSTILE = [
     "?sig=" * (MB // 5),
     "&" * MB,
@@ -223,6 +277,14 @@ HOSTILE = [
     "viewer=" + "%" * MB,
     "index.network" * (MB // 13),
     (BS + "u0026sig=") * (MB // 11),
+    "https://index.network/o/" + BS * MB + "/x?a=1",
+    "https://index.network/o/" + BS * MB + "u003fa=1",
+    "sig" + BS * MB + "u003d1",
+    "index.network/%3F&" * (MB // 18),
+    "index.network/x&" * (MB // 16),
+    "x.edgecity.live/?index.network/&" * (MB // 32),
+    "https://index.network/o/x%" + "25" * (MB // 2) + "3Fa",
+    "sig%" + "25" * (MB // 2) + "3D1",
 ]
 
 
