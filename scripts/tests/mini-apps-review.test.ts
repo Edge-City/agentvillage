@@ -977,6 +977,41 @@ describe("§5 lane rules", () => {
     const r = pr(patch, { tip: { [MP]: json(moved) } });
     expect([has(r, "service_address_changed"), r.verdict]).toEqual([false, "PASS"]);
   });
+  test("a visibility lowered from everyone is compared with the base as it stands", () => {
+    const at = (visibility: string) => ({ [MP]: json(manifest(visibility)) });
+    const to = (visibility: string, base: string, tip?: string) =>
+      pr(m => { m.visibility = visibility; m.version = "1.1.0"; }, { base: manifest(base), ...(tip ? { tip: at(tip) } : {}) });
+    const read = (r: R.Report) => [r.lane, has(r, "visibility_lowered_from_everyone", "S"), r.verdict, noM(r)];
+    // main shows the app to everyone since the fork.
+    expect(read(to("sandbox", "admins", "everyone"))).toEqual(["everyone", true, "NEEDS_HUMAN", []]);
+    expect(read(to("admins", "sandbox", "everyone"))).toEqual(["everyone", true, "NEEDS_HUMAN", []]);
+    // A manifest that still says admins, on a branch main has moved on from: main's visibility counts until it is updated.
+    expect(read(pr(patch, { base: manifest("admins"), tip: at("everyone") }))).toEqual(["everyone", true, "NEEDS_HUMAN", []]);
+    // main took the app away from everyone since the fork: a further step down is not from everyone, in the widest lane.
+    expect(read(to("sandbox", "everyone", "admins"))).toEqual(["everyone", false, "PASS", []]);
+    // main has not moved, or has no manifest that reads: the merge base's visibility.
+    for (const tip of [undefined, "everyone"]) expect(read(to("admins", "everyone", tip))).toEqual(["everyone", true, "NEEDS_HUMAN", []]);
+    const unread = pr(m => { m.visibility = "admins"; m.version = "1.1.0"; }, { base: manifest("everyone"), tip: { [MP]: "{ nope" } });
+    expect(read(unread)).toEqual(["everyone", true, "NEEDS_HUMAN", []]);
+    // One step down inside the restricted lanes stays in the wider lane, with no finding.
+    expect(read(to("sandbox", "admins", "admins"))).toEqual(["admins", false, "PASS", []]);
+  });
+  test("a raised visibility is compared with the base as it stands: the steps, a major bump, and an events block that enters everyone", () => {
+    const events = { "miniapp.tinyshop.order@1": { orderId: "string" } };
+    const app = (visibility: string, withEvents = false) => { const m = manifest(visibility); if (withEvents) m.events = events; return m; };
+    const raise = (to: string, base: any, tip: any, version = "1.1.0") => pr(m => { m.visibility = to; m.version = version; }, { base, tip: { [MP]: json(tip) } });
+    // main holds sandbox now: admins at the merge base does not make everyone one step.
+    const steps = raise("everyone", app("admins"), app("sandbox"));
+    expect([steps.lane, has(steps, "visibility_raise_multi_step", "S"), steps.verdict]).toEqual(["everyone", true, "NEEDS_HUMAN"]);
+    expect(steps.findings.find(f => f.code === "visibility_raise_multi_step")?.text).toContain("visibility sandbox -> everyone");
+    // main holds admins now: everyone is one step.
+    const one = raise("everyone", app("sandbox"), app("admins"));
+    expect([one.lane, has(one, "visibility_raise_multi_step"), one.verdict]).toEqual(["everyone", false, "PASS"]);
+    const major = raise("admins", app("admins"), app("sandbox"), "2.0.0");
+    expect([has(major, "visibility_raise_with_major", "S"), major.verdict]).toEqual([true, "NEEDS_HUMAN"]);
+    const entering = raise("everyone", app("everyone", true), app("admins", true));
+    expect([has(entering, "events_entering_everyone", "S"), entering.verdict]).toEqual([true, "NEEDS_HUMAN"]);
+  });
   test("review-b N3: a manifest absent at the merge base is a new app, core, even when catalog.json already lists its id", () => {
     const listed = json({ catalog: 2, apps: ["tinyshop"] });
     const r = R.evaluate(source({ "mini-apps/catalog.json": listed }, { [MP]: json(manifest()), [SP]: SKILL }), V);
