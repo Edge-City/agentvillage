@@ -402,6 +402,18 @@ def forget_all(home):
             pass
 
 
+def _make_room(folder, shown):
+    """At most SHOWN_MAX records once every date in `shown` has one: the oldest records of other dates are removed. A
+    date whose record went is refused until a summary shows it again; a record of a date in `shown` keeps its message."""
+    if not folder.is_dir():
+        return
+    names = {date_id + ".json" for date_id in shown}
+    records = [item for item in folder.iterdir() if item.name.endswith(".json") and ID.fullmatch(item.name[:-len(".json")])]
+    others = sorted((item for item in records if item.name not in names), key=lambda item: (item.lstat().st_mtime_ns, item.name))
+    for item in others[:max(0, len(others) + len(shown) - SHOWN_MAX)]:
+        _discard(item)
+
+
 def remember_shown(home, answer, context, config):
     """kismet.summary: each dateId the owner is shown, with the FIRST message it was shown in (a re-read never moves it)."""
     summary = answer.get("data", {}).get("summary") if isinstance(answer.get("data"), dict) else None
@@ -414,9 +426,9 @@ def remember_shown(home, answer, context, config):
             found.append(item["dateId"].lower())  # one record per date, whatever the case (a uuid)
     try:
         folder = _folder(home, SHOWN)
-        if folder.is_dir() and sum(1 for _ in folder.iterdir()) >= SHOWN_MAX:
-            return
-        for date_id in dict.fromkeys(found):
+        shown = list(dict.fromkeys(found))[:SHOWN_MAX]
+        _make_room(folder, shown)
+        for date_id in shown:
             _create(folder / (date_id + ".json"), _binding(context, config))
     except (OSError, KismetStep):
         return  # nothing recorded: a decide on it is refused (fail closed)
