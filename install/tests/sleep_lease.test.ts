@@ -615,6 +615,54 @@ test("keepLease: renews to now plus its length from its own thread while this on
   expect(mtime()).toBe(past.getTime());
 });
 
+test("a stopped keeper leaves no lock behind: stopped while its renewal holds the lock, 20 times, and the next touch goes on at once", () => {
+  touchLease(home, Date.now());
+  const TRIES = 20;
+  let left = 0;
+  let refused: string | null = null;
+  for (let i = 0; i < TRIES; i++) {
+    const keeper = keepLease(home, 1, FIRE_LEASE_MS);
+    // The lock is there: a renewal is under way.
+    const quit = Date.now() + 10_000;
+    while (!existsSync(lockPath())) if (Date.now() > quit) throw new Error("no renewal seen");
+    keeper.stop();
+    pauseMs(20);
+    if (!existsSync(lockPath())) continue;
+    left++;
+    try {
+      if (refused === null) touchLease(home, Date.now());
+    } catch (err) {
+      refused = (err as Error).message;
+    }
+    rmSync(lockPath(), { force: true });
+  }
+  expect({ tries: TRIES, left, refused }).toEqual({ tries: TRIES, left: 0, refused: null });
+}, 30_000);
+
+test("a stopped keeper leaves no lock behind: the next process takes the lease at once, after each of 10 commands that ended during a renewal", () => {
+  const script = `import { existsSync } from "node:fs";
+import { FIRE_LEASE_MS, keepLease, leaseLockPath, pauseMs, touchLease } from ${JSON.stringify(LEASE)};
+const home = ${JSON.stringify(home)};
+touchLease(home, Date.now() + FIRE_LEASE_MS);
+const keeper = keepLease(home, 1, FIRE_LEASE_MS);
+const quit = Date.now() + 10_000;
+while (!existsSync(leaseLockPath(home))) if (Date.now() > quit) process.exit(3);
+keeper.stop();
+pauseMs(20);
+process.exit(0);`;
+  for (let command = 1; command <= 10; command++) {
+    expect({ command, exit: Bun.spawnSync([process.execPath, "-e", script], { stdout: "ignore", stderr: "ignore" }).exitCode }).toEqual({ command, exit: 0 });
+    const lockLeft = existsSync(lockPath());
+    let refused: string | null = null;
+    try {
+      touchLease(home, Date.now());
+    } catch (err) {
+      refused = (err as Error).message;
+    }
+    expect({ command, lockLeft, refused }).toEqual({ command, lockLeft: false, refused: null });
+  }
+}, 30_000);
+
 test("keepLease: a process killed outright stops touching", async () => {
   touchLease(home, Date.now());
   const past = new Date(Date.now() - 1_000_000);
