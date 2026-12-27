@@ -664,6 +664,22 @@ def test_under_an_autonomous_inferred_policy_the_capture_publishes_at_once(tctx,
     assert event["payload"]["index_intent_id"] == INDEX_ID and event["payload"]["source"] == "ambient"
 
 
+@pytest.mark.parametrize("how", ["cron", "silence"])
+def test_a_held_capture_the_policy_publishes_at_once_is_not_also_refused(tctx, serve, index, mods, av, plugin, how):
+    serve.autonomy[INFERRED] = "autonomous"
+    args, session = {"text": TEXT, "source": "message"}, SESSION
+    if how == "cron":
+        session = "cron_job_1"
+        tctx.fire("on_session_start", session_id=session, platform="cron")
+    else:
+        args["confirmed_in_chat"] = "silence"
+    out = call(tctx, args, session=session)
+    assert out["published"] is True and out["source"] == "ambient" and "publish_refused" not in out
+    assert out["url"] == f"https://agents.edgecity.live/intents-v2/{INDEX_ID}"
+    [event] = events(av, plugin)
+    assert event["payload"]["index_intent_id"] == INDEX_ID and event["payload"]["publish_refused"] is None
+
+
 def test_a_cron_session_explicit_capture_is_proposed_as_inferred(tctx, serve, index, mods):
     tctx.fire("on_session_start", session_id="cron_job_1", platform="cron")
     out = call(tctx, {"text": TEXT, "source": "message"}, session="cron_job_1")

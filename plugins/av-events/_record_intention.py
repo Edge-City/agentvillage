@@ -109,8 +109,9 @@ refused (`reason_invalid`), and so is one that would be sent to Index with
 requested `message`/`onboarding`/`note` into ambient, the event carries
 `publish_refused="held_cron"` or `"held_unknown"`. A capture passed as
 `message` with `confirmed_in_chat=silence` from any other session is held the
-same way with `"held_silence"` (DATA-410). [Reversal: no code; the
-event says only `source=ambient`.]
+same way with `"held_silence"` (DATA-410). When the resident's own policy
+publishes a held capture in the same call, it is published and carries no such
+code. [Reversal: no code; the event says only `source=ambient`.]
 
 **Held updates (F4, M3).** In a held session `action=update` of a published id
 never mirrors to Index; the local event carries `publish_refused` `held_cron` or
@@ -1793,6 +1794,7 @@ def _held_through_approval(result: dict, intention_id: str, text: str, norm: str
     held = f"Held as an ambient intention (intention_id {intention_id})."
     if outcome.state == "published":
         result.update(index_intent_id=outcome.index_intent_id, published=True, held=False)
+        result.pop("publish_refused", None)  # it was held, and the resident's policy then published it
         if outcome.approved_by:
             result["approved_by"] = outcome.approved_by
         result["message"] = (
