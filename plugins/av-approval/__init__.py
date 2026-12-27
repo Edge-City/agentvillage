@@ -53,7 +53,9 @@ at start, a later failure, a recovery) is published once on the plugin bus as
 `recovered` with no codes (OV-GATE-RECOVERED: a box fixed and restarted clears
 the alarm then, not by age; one row per start; the gateway process only, as
 `_plugins.gateway_process` tells it, so a TUI or CLI that also loads plugins
-cannot clear it). The payload is `phase` (start|recheck|recovered), `codes`
+cannot clear it). With `AV_GATE_HARDEN=1` a plugin reload is not a start: its
+`recovered` waits for the first gated call that has read what Hermes holds and
+found it whole (AFTER A FORCED PLUGIN PASS below). The payload is `phase` (start|recheck|recovered), `codes`
 (the codes' names before any `:`, from `GATE_CODE_NAMES`, sorted; anything else
 is `other`) and `ts`. No path, matcher or file content is sent. av-events
 (`_gate_events.py`) turns it into the `gate.unverified` event. A ctx without
@@ -165,6 +167,8 @@ STILL_GATED_LINE = ("av-approval: AV_APPROVAL_ENABLED is off but config.yaml sti
 SHIM_SUFFIX = "/agent-hooks/hermes-hook-shim.sh"
 RECEIPTS_DISABLED_LINE = f"av-approval: receipts disabled (no facade receipt surface at {CORE_VERSION})"
 VERIFIED_LINE = "av-approval: gate verified at start"
+RELOADED_LINE = ("av-approval: gate files verified after a plugin reload; what Hermes holds is checked at the next "
+                 "gated tool call")
 UNVERIFIED_START_FMT = ("av-approval: gate unverified at start ({codes}); every gated tool call is blocked "
                         "until the gateway restarts with the gate intact")
 UNVERIFIED_LATER_FMT = "av-approval: gate unverified ({codes}); gated tool calls are blocked while it lasts"
@@ -224,7 +228,7 @@ GATED_MATCHERS: tuple[str, ...] = (
 #: sha256 of the vendored shim (skills/approval/scripts/hermes-hook-shim.sh), the bytes the installer
 #: writes to agent-hooks/. A test on each side holds this equal to the file and to what the installer
 #: records, so a shim change that forgets it fails CI.
-VENDORED_SHIM_SHA256 = "618b7fa1583780343ccf9d725789d5cb8de101116ca0cd3c7c2abd32b8dc20c4"
+VENDORED_SHIM_SHA256 = "c27e7cb55c6a41f94c9727cd2511c49653057e6ceab4457c5491c043603df11f"
 #: The plugin-bus event (the host namespaces it `av-approval:`) and the code names it may carry.
 GATE_EVENT = "gate.unverified"
 GATE_CODE_NAMES: tuple[str, ...] = (
@@ -475,7 +479,7 @@ def _slow_codes(home: Path) -> tuple[list[str], list[str]]:
 _state_lock = threading.Lock()
 _state: dict[str, Any] = {"start": (), "codes": (), "slow": ([], []), "checked_at": None, "start_marker": None,
                           "ctx": None, "hardened": False, "reload": False, "registry_due": False, "registry": [],
-                          "seen": None}
+                          "seen": None, "clean_due": False}
 
 #: Stands for a runtime whose plugin manager could not be read.
 _UNREADABLE = object()
@@ -614,6 +618,9 @@ def current_codes(now: Optional[float] = None) -> tuple[str, ...]:
             elif before and not codes:
                 _log_once("recovered:" + ",".join(before), RECOVERED_LINE)
                 event = ("recovered", ())
+            elif not codes and _state["clean_due"]:
+                event = ("recovered", ())  # a reload's, now that what Hermes holds has been read too
+        _state["clean_due"] = False
         result = codes
     if event is not None:
         _emit_gate(*event)
@@ -799,15 +806,20 @@ def _register_backstop(ctx: Any) -> None:
             _log_once("start:" + ",".join(codes), UNVERIFIED_START_FMT.format(codes=", ".join(codes)))
             _emit_gate("start", codes)
         else:
+            reloaded = _state["reload"]  # hardened only
             try:
-                logger.info(VERIFIED_LINE)
+                logger.info(RELOADED_LINE if reloaded else VERIFIED_LINE)
             except Exception:  # noqa: BLE001
                 pass
             # OV-GATE-RECOVERED: a clean gateway start says so, so a box fixed and restarted clears data's
             # gate_unverified alarm now instead of by age. One row per clean start, the gateway's only:
             # a TUI or standalone CLI with a different view of the env must not clear a gateway's alarm.
+            # After a hardened reload only the files have been read here: the row waits for `current_codes`.
             if _gateway_process():
-                _emit_gate("recovered", ())
+                if reloaded:
+                    _state["clean_due"] = True
+                else:
+                    _emit_gate("recovered", ())
     except Exception:  # noqa: BLE001 - a plugin must never break Hermes's plugin loading
         return
 

@@ -140,6 +140,14 @@ CASES = [
     ("local does not cover a git install", lambda b, u: _rec("dropped", u / "dropped"),
      {"dropped": {"source": "file:///r", "revision": OTHER}}, (("dropped", "local"),), (), (),
      ("unknown", "user", "loaded")),
+    ("project plugin in a dir named like an allowed install", lambda b, u: _rec("fixture-echo", b.parent / "work" /
+     ".hermes" / "plugins" / "fixture-echo", source="project"),
+     {"fixture-echo": {"source": "file:///r", "revision": OTHER, "pinned": False}},
+     (("fixture-echo", OTHER),), (), (), ("unknown", "project", "loaded")),
+    ("project plugin, local allowed, the name has an install record", lambda b, u: _rec("dropped", b.parent / "work" /
+     ".hermes" / "plugins" / "dropped", source="project"),
+     {"dropped": {"source": "file:///r", "revision": OTHER}}, (("dropped", "local"),), (), (),
+     ("unknown", "project", "loaded")),
 ]
 
 
@@ -164,6 +172,17 @@ def _check_case(mod, tmp_path, case):
 @pytest.mark.parametrize("case", CASES, ids=[c[0] for c in CASES])
 def test_classification_table(tmp_path, case):
     _check_case(_mod(), tmp_path, case)
+
+
+def test_an_install_record_describes_only_the_plugin_under_the_homes_plugins_directory(tmp_path):
+    mod = _mod()
+    bundled, user, keys = _world(tmp_path)
+    record = {"source": "https://git.example.com/r.git", "revision": OTHER, "pinned": True}
+    inv = mod.classify([_rec("foo", user / "foo"), _rec("foo", tmp_path / "work" / ".hermes" / "plugins" / "foo",
+                                                        source="project")],
+                       expected=mod.load_expected(), metadata={"foo": record}, bundled_root=bundled, bundled_keys=keys)
+    assert [(e["source"], e["install_host"], e["revision"], e["pinned"]) for e in inv["unknown"]] == [
+        ("user", "git.example.com", OTHER, True), ("project", None, None, None)]
 
 
 def test_a_healthy_box_counts_everything_expected_and_nothing_missing(tmp_path):
