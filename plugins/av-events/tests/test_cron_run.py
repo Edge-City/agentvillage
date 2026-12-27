@@ -368,6 +368,10 @@ def test_the_flusher_loop_runs_the_tail(live, cron, av, monkeypatch):
     ("cron_AB12CD34EF56_20260922_140000", None, None),
     ("sess-1", "task-1", None),
     ("cron_", None, None),
+    # A line end is no part of an id.
+    ("sess-1", f"cron:ab12cd34ef56\n:{'0' * 32}", None),
+    ("cron_ab12cd34ef56\n_20260922_140000", None, None),
+    ("cron_ab12cd34ef56_20260922_140000\n", None, None),
 ])
 def test_cron_job_id_from_session_and_task(plugin, session, task, expected):
     cron_module = __import__(f"{plugin.__name__}._cron", fromlist=["_cron"])
