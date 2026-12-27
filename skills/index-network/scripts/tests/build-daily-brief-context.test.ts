@@ -270,6 +270,40 @@ describe("build-daily-brief-context helpers", () => {
     expect(formatVillageTime("2026-10-16T03:30:00Z")).toBe("9:00 AM IST");
   });
 
+  test("an event whose start cannot be read is left out of the brief, and the rest of the day stays", async () => {
+    const event = (id: string, start_time: unknown, over: Record<string, unknown> = {}) => ({ id, title: `Session ${id}`, start_time, tags: ["AI"], ...over });
+    const day = [
+      event("e1", "to be decided"), event("e2", "2026-10-14T04:00:00Z", { highlighted: true }), event("e3", null), null,
+      event("e4", "to be decided", { highlighted: true }), event("e5", "2026-10-14T06:00:00Z"),
+    ];
+    const picked = selectEvents(day as Parameters<typeof selectEvents>[0], ["AI"]);
+    expect(picked.highlightedEvents.map((e) => [e.id, e.timeLocal])).toEqual([["e2", "9:30 AM IST"]]);
+    expect(picked.interestEvents.map((e) => [e.id, e.timeLocal])).toEqual([["e5", "11:30 AM IST"]]);
+
+    const originalFetch = globalThis.fetch;
+    const names = ["EDGEOS_API_KEY", "AV_POPUP_ID", "EDGEOS_API_BASE", "INDEX_API_KEY", "EDGE_AGENT_CONTROL_PLANE_URL", "HERMES_HOME"] as const;
+    const saved = names.map((name) => [name, process.env[name]] as const);
+    const home = mkdtempSync(join(tmpdir(), "brief-events-"));
+    for (const name of names) delete process.env[name];
+    Object.assign(process.env, { EDGEOS_API_KEY: "example-not-a-key", AV_POPUP_ID: "22222222-2222-4222-8222-222222222222", EDGEOS_API_BASE: "https://edgeos.test/api/v1", HERMES_HOME: home });
+    globalThis.fetch = (async (input: RequestInfo | URL) =>
+      String(input).startsWith("https://edgeos.test/") ? Response.json({ results: day }) : new Response("unavailable", { status: 503 })) as typeof fetch;
+    try {
+      const context = await buildDailyBriefContext({ date: "2026-10-14", userFiles: [], stateFile: join(home, "memory", "heartbeat-state.json") });
+      expect(context.diagnostics.calendarSource).toBe("edgeos");
+      expect(context.diagnostics.rsvpSource).toBe("edgeos");
+      expect(context.highlightedEvents.map((e) => e.id)).toEqual(["e2"]);
+      expect(context.rsvpEvents.map((e) => e.id)).toEqual(["e2", "e5"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test("villageDayBounds uses the IST (UTC+5:30) calendar day", () => {
     expect(villageDayBounds("2026-10-15")).toEqual({
       startIso: "2026-10-14T18:30:00.000Z",

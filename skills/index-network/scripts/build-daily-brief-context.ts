@@ -676,8 +676,13 @@ function toBriefEvent(event: EdgeEvent, reasonHint: string): BriefEvent | null {
   };
 }
 
+/** The calendar's entries that name a start that can be read: one that cannot be placed in the day is left out, never the others with it. */
+function withReadableStart(events: readonly (EdgeEvent | null)[]): EdgeEvent[] {
+  return events.filter((event): event is EdgeEvent => typeof event?.start_time === "string" && !Number.isNaN(Date.parse(event.start_time)));
+}
+
 export function selectEvents(events: EdgeEvent[], interestTags: string[]): { highlightedEvents: BriefEvent[]; interestEvents: BriefEvent[] } {
-  const byStart = [...events].sort((a, b) => String(a.start_time ?? "").localeCompare(String(b.start_time ?? "")));
+  const byStart = withReadableStart(events).sort((a, b) => String(a.start_time ?? "").localeCompare(String(b.start_time ?? "")));
   const highlightedEvents = byStart
     .filter((event) => event.highlighted === true)
     .map((event) => toBriefEvent(event, "Highlighted by the EdgeOS calendar."))
@@ -1249,7 +1254,7 @@ async function fetchRsvps(date: string, warnings: string[]): Promise<{ source: "
     });
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     const data = (await res.json()) as { results?: EdgeEvent[] };
-    const rsvpEvents = [...(data.results ?? [])]
+    const rsvpEvents = withReadableStart(data.results ?? [])
       .sort((a, b) => String(a.start_time ?? "").localeCompare(String(b.start_time ?? "")))
       .map((event) => toBriefEvent(event, "You RSVPed to this."))
       .filter((event): event is BriefEvent => Boolean(event))
