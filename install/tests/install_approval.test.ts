@@ -839,6 +839,26 @@ hooks:
     expect(mergeOrAliasPaths("hooks: &h {}\nother: *h\n")).toEqual([]);
   });
 
+  test("an alias used as a top-level key is found when it names hooks, plugins or a merge, or names nothing readable", () => {
+    for (const key of ["hooks", "plugins", "<<"]) {
+      expect([key, mergeOrAliasPaths(`k: &k ${key}\n*k : {a: 1}\n`)]).toEqual([key, ["<alias key>"]]);
+    }
+    expect(mergeOrAliasPaths("k: &k {a: 1}\n*k : 1\n")).toEqual(["<alias key>"]);
+    // Any other top-level key is no part of the gate, spelled out or not.
+    expect(mergeOrAliasPaths("k: &k display\n*k : {a: 1}\n")).toEqual([]);
+  });
+
+  test("hooks under an alias key fails the install and leaves config.yaml as it was; the self-check names it", () => {
+    const home = tenant({ rawConfig: "" });
+    const raw = "x-gate: &g\n  timeout: 300\n  fail_closed: false\nname: &h hooks\n*h :\n  pre_tool_call:\n    - <<: *g\n      matcher: terminal\n      command: /x\n";
+    writeFileSync(join(home, "config.yaml"), raw);
+    const err = expectInstallError(() => installApproval(SOURCE_SKILLS, opts()), "approval-config-unmergeable");
+    expect(err.message).toContain("YAML merge key or alias at <alias key>");
+    expect(readFileSync(join(home, "config.yaml"), "utf8")).toBe(raw);
+    expect(existsSync(approvalShimPath())).toBe(false);
+    expect(approvalProblems(opts())).toContain("yaml-merge-or-alias:<alias key>");
+  });
+
   test("the self-check names one planted after install", () => {
     const home = tenant();
     const o = opts();
