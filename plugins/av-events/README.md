@@ -2349,7 +2349,8 @@ line `- [YYYY-MM-DD HH:MMZ] topic · sender: text` inside one `<village_messages
 `</village_messages>` frame under a fixed `handling` preface, each field cleaned as `ask_village`'s
 answer (newlines folded, either frame's tag name rewritten), at most 30 lines and 20,000 characters.
 Else `{error, retry_after_s?, message}` with the same codes as `ask_village` plus `limit_invalid`,
-`order_invalid` and the control plane's `not_enabled`. Not routed through the approval gate
+`order_invalid` and the control plane's `not_enabled` (a 403 is `no_village_consent` or `not_enabled`
+when the control plane says so, else `http_403`). Not routed through the approval gate
 (`NOT_GATED`). Never logged: the query, a message, the key or the tenant; one line of codes and
 counts per call.
 
