@@ -1563,12 +1563,18 @@ class BridgeTest(unittest.TestCase):
              # security review on ov#601: IDNA dot equivalents; padding that would push "u" past a pre-resolution cap.
              'kismet-village\u3002vercel\u3002app/u/x','kismet-village\uff61vercel\uff61app/u/x','kismet-village\uff0evercel\u2024app/u/x',
              'kismet-village.vercel%E3%80%82app/u/x','kismet-village.vercel.app'+'/.'*5000+'/u/av-test-0000',
-             'kismet-village.vercel.app/'+'a/'*3000+'..'+'/..'*2999+'/u/x']
+             'kismet-village.vercel.app/'+'a/'*3000+'..'+'/..'*2999+'/u/x',
+             # An encoded "?", "#" or space is a character of its segment, not the path's end; a port with leading zeros.
+             'https://kismet-village.vercel.app/%23/../u/x?next=chat','kismet-village.vercel.app/%3F/../u/x','kismet-village.vercel.app/a%20b/../u/x',
+             'kismet-village.vercel.app/%2523/%2e%2e/u/x','kismet-village%2Evercel.app/%23/../u/x','kismet-village.vercel.app:000443/u/x',
+             'kismet-village.vercel.app/%C2%A0/../u/x','kismet-village.vercel.app/\uff1f/../u/x','https%3A%2F%2Fkismet-village.vercel.app%2Fu%3Fnext%3Dchat',
+             'kismet-village.vercel.app:'+'0'*200+'443/u/x']
   for text in spellings:
    with self.subTest(text=text):
     self.assertTrue(bridge._names_kismet_link(text))
   for text in ('https://kismet-village.vercel.app','kismet-village.vercel.app/join','https://kismet-village.vercel.app/user/x','notkismet-village.vercel.app/u/x','%%%','%zz',
-               'kismet-village.vercel.app/u/../join','kismet-village.vercel.app u/x','',None,7):
+               'kismet-village.vercel.app/u/../join','kismet-village.vercel.app u/x','',None,7,
+               'kismet-village.vercel.app/join?back=/../u/x','https%3A%2F%2Fkismet-village.vercel.app%2Fjoin%3Fa%3D1','kismet-village.vercel.app/a%20b','kismet-village.vercel.app:000443/join'):
    with self.subTest(text=text):
     self.assertFalse(bridge._names_kismet_link(text))
   link='kismet-village.vercel.app/u/av'  # 30 characters: fits a tag

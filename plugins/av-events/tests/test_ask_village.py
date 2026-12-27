@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import os
 import sys
 import threading
 import urllib.error
@@ -952,3 +953,44 @@ def test_process_marker_overrides_dotenv(av_mod, cp, on, home, monkeypatch):
     monkeypatch.setenv("EDGEOS_API_KEY", "")
     assert av_mod.endpoint() == (None, None, "not_configured")
     assert cp.requests == []
+
+
+# ---- The sharing label of the box's own community ------------------------------------------------
+
+
+def _community_file(plugin, monkeypatch, tmp_path, body):
+    gate = sys.modules[f"{plugin.__name__}._user_md_gate"]
+    path = tmp_path / "community.json"
+    if body is not None:
+        path.write_text(body, encoding="utf-8")
+        path.chmod(0o644)
+    monkeypatch.setattr(gate, "COMMUNITY_FILE", str(path))
+    monkeypatch.setattr(gate, "COMMUNITY_FILE_OWNER", os.getuid())
+
+
+CP_TOOLS = {"ask_village": "AV_ASK_VILLAGE", "ask_odin": "AV_ASK_ODIN", "search_village": "AV_SEARCH_VILLAGE"}
+
+
+@pytest.mark.parametrize("tool,switch", CP_TOOLS.items())
+def test_the_tools_name_the_sharing_label_of_the_boxs_community(plugin, home, monkeypatch, tmp_path, tool, switch):
+    monkeypatch.setenv(switch, "1")
+    _community_file(plugin, monkeypatch, tmp_path, json.dumps(
+        {"version": 1, "audience_id": "agentvillage/kelpharbour", "share_label": "Kelp Harbour 2027"}))
+    ctx = ToolFireCtx()
+    plugin.register(ctx)
+    own = sys.modules[f"{plugin.__name__}._{tool}"].TOOL_DESCRIPTION
+    for text in (ctx.tools[tool]["description"], ctx.tools[tool]["schema"]["description"]):
+        assert text == own.replace("Edge City India 2026", "Kelp Harbour 2027")
+        assert "only lines tagged Kelp Harbour 2027, never a Private or untagged line" in text
+
+
+@pytest.mark.parametrize("body", [None, "not json"])
+@pytest.mark.parametrize("tool,switch", CP_TOOLS.items())
+def test_a_box_with_no_community_file_or_a_bad_one_keeps_the_words(plugin, home, monkeypatch, tmp_path, tool, switch, body):
+    monkeypatch.setenv(switch, "1")
+    _community_file(plugin, monkeypatch, tmp_path, body)
+    ctx = ToolFireCtx()
+    plugin.register(ctx)
+    module = sys.modules[f"{plugin.__name__}._{tool}"]
+    assert ctx.tools[tool]["schema"] is module.TOOL_SCHEMA
+    assert ctx.tools[tool]["description"] == module.TOOL_DESCRIPTION

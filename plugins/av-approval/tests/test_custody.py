@@ -230,6 +230,48 @@ def test_install_is_idempotent():
     assert getattr(first, c.WRAPPED_MARK) is True
 
 
+def _mark(monkeypatch, c, *extra):
+    monkeypatch.setattr(c, "strip_names", lambda manifest=None: c.FLOOR | set(extra))
+
+
+@pytest.mark.parametrize("reloaded", [False, True], ids=["same module", "module imported again"])
+def test_a_name_marked_after_the_first_pass_is_stripped_by_the_next_one(monkeypatch, caplog, reloaded):
+    c = custody()
+    importer, modules, _ = fake_hermes()
+    assert all(c.install(importer=importer).values())
+    c = custody() if reloaded else c
+    _mark(monkeypatch, c, "EXTRA_KEY")
+    with caplog.at_level(logging.INFO, logger="av-approval.custody"):
+        covered = c.install(importer=importer)
+    assert all(covered.values())
+    env = {"EXTRA_KEY": PH, "INDEX_API_KEY": PH, "KEPT": "1"}
+    for build in (modules["tools.environments.local"]._make_run_env,
+                  modules["tools.code_execution_env"]._scrub_child_env):
+        got = build(env)
+        assert got["KEPT"] == "1" and not {"EXTRA_KEY", "INDEX_API_KEY"} & set(got)
+    assert "9 names withheld from agent-run code (provider, foreground, execute_code)" in caplog.text
+
+
+def test_a_name_no_longer_marked_stays_stripped_until_a_restart(monkeypatch):
+    c = custody()
+    importer, modules, _ = fake_hermes()
+    _mark(monkeypatch, c, "EXTRA_KEY")
+    c.install(importer=importer)
+    _mark(monkeypatch, c)
+    c.install(importer=importer)
+    assert "EXTRA_KEY" not in modules["tools.environments.local"]._make_run_env({"EXTRA_KEY": PH})
+
+
+def test_a_builder_wrapped_without_the_shared_list_is_wrapped_again():
+    """A gateway that was wrapped by a copy of this module without the shared list, or a mark with none behind it."""
+    c = custody()
+    mod = types.ModuleType("m")
+    mod.build = lambda env: dict(env)
+    setattr(mod.build, c.WRAPPED_MARK, True)
+    assert c.wrap(mod, "build", frozenset({"EXTRA_KEY"}))
+    assert mod.build({"EXTRA_KEY": PH, "KEPT": "1"}) == {"KEPT": "1"}
+
+
 def test_wrapped_builders_keep_their_arguments_and_pass_non_dicts_through():
     c = custody()
     mod = types.ModuleType("m")

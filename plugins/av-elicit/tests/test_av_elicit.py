@@ -118,6 +118,33 @@ def test_session_key_falls_back_to_dotenv(plugin, home, monkeypatch):
     assert plugin.session_key() == "agent:main:telegram:dm:555"
 
 
+@pytest.mark.parametrize("ending", [b"\n", b"\r\n", b"\r"])
+def test_a_dotenv_line_that_is_not_utf8_leaves_the_others_read(plugin, home, monkeypatch, ending):
+    monkeypatch.delenv("TELEGRAM_HOME_CHANNEL")
+    (home / ".env").write_bytes(b"\xef\xbb\xbf" + ending.join([
+        b"AV_GODCONST_ELICIT_CARDS='1'", b"MY_NOTE=caf\xe9", b"# caf\xe9", b"export TELEGRAM_HOME_CHANNEL=555", b""]))
+    assert plugin.session_key() == "agent:main:telegram:dm:555"
+    assert plugin.env("AV_GODCONST_ELICIT_CARDS") == "1"
+    assert plugin.env("MY_NOTE") == ""
+
+
+def test_the_last_line_of_a_name_decides_even_when_it_cannot_be_read(plugin, home, monkeypatch):
+    monkeypatch.delenv("TELEGRAM_HOME_CHANNEL")
+    (home / ".env").write_bytes(b"TELEGRAM_HOME_CHANNEL=555\nexport TELEGRAM_HOME_CHANNEL=\xe9\n")
+    assert plugin.session_key() is None
+    (home / ".env").write_bytes(b"TELEGRAM_HOME_CHANNEL=\xe9\nTELEGRAM_HOME_CHANNEL=555\n")
+    assert plugin.session_key() == "agent:main:telegram:dm:555"
+
+
+def test_a_question_is_injected_with_a_dotenv_line_that_is_not_utf8(plugin, home, db):
+    (home / ".env").write_bytes(b"MY_NOTE=caf\xe9\n")
+    db.session("s-dm")
+    stage(home, "open", OPENER, NOON - 60)
+    ctx = Ctx()
+    assert plugin.inject_pass(ctx, now=NOON) == "injected"
+    assert len(ctx.calls) == 1
+
+
 # --------------------------------------------------------------------------- the inject pass
 
 

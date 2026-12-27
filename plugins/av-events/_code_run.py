@@ -547,7 +547,7 @@ def code_run_payload(
     digest = hasher(code) if keyed else None
     category = TOOL_CATEGORY_VERSION
     return {
-        "consent_scope": consent_scope if consent_scope in SCOPES else SCOPE_ALL,
+        "consent_scope": consent_scope if consent_scope in SCOPES else SCOPE_RESEARCH,
         "code_hmac": digest if isinstance(digest, str) and _HMAC_SHAPE.fullmatch(digest) else None,
         "code_bytes": len(code.encode("utf-8", errors="surrogatepass")) if keyed else None,
         "status": normalise_status(status),

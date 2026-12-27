@@ -77,6 +77,8 @@ FLOOR: frozenset[str] = frozenset({
 CONFIG_KEYS = ("av_approval", "custody")
 PROVIDER_NAME = "av_custody"
 WRAPPED_MARK = "_av_custody_wrapped"
+#: On the wrapper too: a dict whose one entry holds the names it strips, so a later pass can add to them.
+HELD_ATTR = "_av_custody_held"
 DECISIONS = frozenset({"strip", "hermes", "agent_readable", "not_secret"})
 MEASURED_HERMES = "0.21.5"
 CANARY_NAME = "INDEX_API_KEY"
@@ -157,18 +159,23 @@ def scrub(env: Any, names: frozenset[str]) -> Any:
 
 def wrap(module: Any, attr: str, names: frozenset[str]) -> bool:
     """Wrap `module.attr` (a function returning an env dict) so its result never carries `names`.
-    Idempotent. False when the attribute is missing or not callable."""
+    Idempotent: a wrapper already there takes any new names and drops none (a plugin reload keeps the
+    wrapper). False when the attribute is missing or not callable."""
     original = getattr(module, attr, None)
     if not callable(original):
         return False
-    if getattr(original, WRAPPED_MARK, False):
+    held = getattr(original, HELD_ATTR, None)
+    if getattr(original, WRAPPED_MARK, False) and isinstance(held, dict):
+        held["names"] = held["names"] | names
         return True
+    held = {"names": names}
 
     @functools.wraps(original)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
-        return scrub(original(*args, **kwargs), names)
+        return scrub(original(*args, **kwargs), held["names"])
 
     setattr(wrapped, WRAPPED_MARK, True)
+    setattr(wrapped, HELD_ATTR, held)
     setattr(module, attr, wrapped)
     return True
 
