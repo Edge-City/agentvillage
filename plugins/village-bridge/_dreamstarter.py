@@ -16,6 +16,7 @@ read.
 from __future__ import annotations
 import json
 import re
+import unicodedata
 import uuid
 
 # operation -> the DreamStarter MCP tool the app calls (the app's mapping; listed here for review, never sent).
@@ -35,10 +36,11 @@ REF = re.compile(r"[a-z0-9]{20,64}", re.ASCII)
 SLUG = re.compile(r"[a-z0-9-]{3,40}", re.ASCII)
 # Contact details never belong in a discovery call (M2: only the owner's own lines for this request). Run only on
 # text already held to its schema length (2000 characters at most), false positives accepted:
-# an email address, or a run of 9 or more digits once spaces, dots, dashes, plus signs and brackets are ignored (a
-# phone number; a year range such as 2019-2024 has 8 and passes).
+# an email address, or a run of 9 or more digits once spaces, dots, dashes, slashes, plus signs and brackets are
+# ignored (a phone number; a year range such as 2019-2024 has 8 and passes). Read through _plain, so any script's
+# digits and any kind of space or dash count the same.
 EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
-PHONE_CHARS = re.compile(r"[0-9][0-9 ().+-]{7,}[0-9]", re.ASCII)
+PHONE_CHARS = re.compile(r"[0-9][0-9 ()/\[\].+-]{7,}[0-9]", re.ASCII)
 
 
 def _text(cap, minimum=0):
@@ -101,7 +103,29 @@ DS_INPUTS = {
 }
 
 
+def _plain(text):
+    """`text` as the contact check reads it, never what is sent: full-width and other compatibility forms as their plain
+    character, any script's digit as 0-9, any dash as "-", any space or tab as " ", invisible format characters left out.
+    One character at most for each, so it is never longer than `text`."""
+    out = []
+    for ch in text:
+        folded = unicodedata.normalize("NFKC", ch)
+        ch = folded if len(folded) == 1 else ch
+        kind = unicodedata.category(ch)
+        if kind == "Cf":
+            continue
+        if kind == "Nd":
+            ch = str(unicodedata.decimal(ch))
+        elif kind == "Pd" or ch == "\u2212":  # the minus sign is a symbol, not a dash, to Unicode
+            ch = "-"
+        elif kind == "Zs" or ch == "\t":
+            ch = " "
+        out.append(ch)
+    return "".join(out)
+
+
 def _contact_details(text):
+    text = _plain(text)
     return EMAIL.search(text) is not None or any(
         sum(ch.isdigit() for ch in run.group(0)) >= 9 for run in PHONE_CHARS.finditer(text))
 

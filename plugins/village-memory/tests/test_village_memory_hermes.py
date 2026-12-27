@@ -398,6 +398,96 @@ def test_real_hermes_oracle_matrix_and_the_self_written_exemption(tmp_path, h):
     assert report["residual"] == {"right": [True, True, False, False], "wrong": [True, True, True, True]}
 
 
+_PROMPT_DRIVER = r'''
+import importlib.util, json, sys
+from pathlib import Path
+home, copy, path = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+try:
+    from run_agent import AIAgent
+    import agent.system_prompt as sp
+    from tools.memory_tool import MemoryStore
+except Exception as exc:
+    print(json.dumps({"import_error": f"{type(exc).__name__}: {exc}"}))
+    sys.exit(0)
+
+def install():
+    if copy == "village-memory":
+        from plugins.memory import load_memory_provider
+        return sys.modules[type(load_memory_provider("village-memory")).__module__]
+    spec = importlib.util.spec_from_file_location("av_user_md_gate_prompt", home / "plugins/av-events/_user_md_gate.py")
+    gate = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = gate
+    spec.loader.exec_module(gate)
+    gate.install_user_md_gate()
+    return gate
+
+if path == "snapshot":  # a Hermes without the seam: the gate is installed while it is not there
+    seam = sp._memory_parts
+    del sp._memory_parts
+    gate = install()
+    state = gate.gate_state()
+    sp._memory_parts = seam
+else:
+    gate = install()
+    state = gate.gate_state()
+if path == "failing":
+    def no_verdict(_agent):
+        raise RuntimeError("no verdict")
+    gate.agent_is_private = no_verdict
+
+report = {"state": state, "prompts": {}}
+for name, platform, chat_type in (("dm", "telegram", "dm"), ("cli", "cli", None), ("group", "telegram", "group"),
+                                  ("forum", "telegram", "forum"), ("cron", "cron", None)):
+    agent = AIAgent(model="test/model", api_key="unused", base_url="http://127.0.0.1:9/v1", provider="custom",
+                    platform=platform, chat_type=chat_type, quiet_mode=True, enabled_toolsets=["memory"],
+                    session_id="s-" + name)
+    report["prompts"][name] = agent._build_system_prompt(None)
+store = MemoryStore(memory_char_limit=2200, user_char_limit=24000)
+store.load_from_disk()
+render = getattr(MemoryStore.format_for_system_prompt, "__wrapped__", MemoryStore.format_for_system_prompt)
+report["memory_block"], report["user_block"] = render(store, "memory"), render(store, "user")
+print(json.dumps(report))
+'''
+
+
+@pytest.mark.skipif(not ((_SRC / "plugins" / "memory" / "__init__.py").is_file() and _PY),
+                    reason="no Hermes source tree + interpreter (AV_HERMES_SRC / AV_HERMES_PYTHON)")
+@pytest.mark.parametrize("copy", ["village-memory", "av-events"])
+@pytest.mark.parametrize("path", ["seam", "failing", "snapshot"])
+def test_memory_md_is_part_of_the_private_chats_prompt_only(tmp_path, h, copy, path):
+    """workspace/AGENTS.md says MEMORY.md is for the main session only. Hermes's own agent, store and prompt
+    build, for each copy of the gate: the private chat's prompt holds the MEMORY.md block byte for byte, every
+    other session's holds none. Where the gate has no verdict, or cannot tell the session (a Hermes without the
+    `_memory_parts` seam), no prompt holds it. USER.md stays in all of them."""
+    home = tmp_path / ".hermes"
+    shutil.copytree(h.PLUGIN_DIR, home / "plugins" / "village-memory", ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    (home / "plugins" / "av-events").mkdir(parents=True)
+    shutil.copy(h.AV_EVENTS_DIR / "_user_md_gate.py", home / "plugins" / "av-events" / "_user_md_gate.py")
+    provider = "  provider: village-memory\n" if (copy, path) == ("village-memory", "seam") else ""
+    (home / "config.yaml").write_text(
+        f"model:\n  default: test/model\n  context_length: 1000000\nmemory:\n{provider}  memory_enabled: true\n"
+        "  user_profile_enabled: true\n  user_char_limit: 24000\n", encoding="utf-8")
+    (home / "memories").mkdir()
+    (home / "memories" / "MEMORY.md").write_text("First synthetic note.\n§\nSecond synthetic note.", encoding="utf-8")
+    (home / "memories" / "USER.md").write_text("Prefers calls before noon.", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("AV_", "HERMES_"))}
+    env.update(PYTHONPATH=str(_SRC), PYTHONDONTWRITEBYTECODE="1", HERMES_HOME=str(home))
+    out = subprocess.run([_PY, "-c", _PROMPT_DRIVER, str(home), copy, path], capture_output=True, text=True, env=env,
+                         timeout=300, cwd=str(tmp_path))
+    assert out.returncode == 0, out.stderr[-3000:]
+    report = json.loads(out.stdout.strip().splitlines()[-1])
+    if "import_error" in report:
+        pytest.skip(f"Hermes not importable with {_PY}: {report['import_error']}")
+    assert report["state"] == ("snapshot" if path == "snapshot" else "seam")
+    assert "First synthetic note." in report["memory_block"]
+    held = {name for name, prompt in report["prompts"].items() if report["memory_block"] in prompt}
+    assert held == ({"dm", "cli"} if path == "seam" else set())
+    for name, prompt in report["prompts"].items():
+        assert report["user_block"] in prompt, name
+        if name not in held:
+            assert "MEMORY (your personal notes)" not in prompt and "synthetic note" not in prompt, name
+
+
 _CANARY = Path(__file__).resolve().parents[3] / "scripts" / "check-user-md-gate.py"
 
 

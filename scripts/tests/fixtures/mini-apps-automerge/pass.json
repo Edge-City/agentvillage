@@ -1,5 +1,5 @@
 {
-  "_provenance": "REST responses keyed by the GET path scripts/mini-apps-automerge.ts asks for. Shapes recorded 2026-10-23 from Edge-City/agentvillage (pulls/471, its files and timeline, actions/runs/39983043256 (mini-apps review) and 39983043342 (test) with their jobs and artifacts, artifact 12514640863's zip, a head_ref_force_pushed event on issues/463, collaborators/<login>/permission) and one labeled event from cli/cli issues/11800 (this repository has no labeled event yet). Trimmed to the fields that matter and edited into one mini-app pull request from a fork that should merge; the tests break one condition at a time. Fold 1 (review-b M1, ov#477): the bot's JSON now carries pr, base_ref and base_sha; pulls?state=all&head=<label> and compare/<base_sha>...main answers are added (shapes trimmed from the REST docs' fields: number/state/head.label/base.ref, and status/ahead_by/behind_by).",
+  "_provenance": "REST responses keyed by the GET path scripts/mini-apps-automerge.ts asks for. Shapes recorded 2026-10-23 from Edge-City/agentvillage (pulls/471, its files and timeline, actions/runs/39983043256 (mini-apps review) and 39983043342 (test) with their jobs and artifacts, artifact 12514640863's zip, a head_ref_force_pushed event on issues/463, collaborators/<login>/permission) and one labeled event from cli/cli issues/11800 (this repository has no labeled event yet). Trimmed to the fields that matter and edited into one mini-app pull request from a fork that should merge; the tests break one condition at a time. Fold 1 (review-b M1, ov#477): the bot's JSON now carries pr, base_ref and base_sha; pulls?state=all&head=<label> and compare/<base_sha>...main answers are added (shapes trimmed from the REST docs' fields: number/state/head.label/base.ref, and status/ahead_by/behind_by). pulls/{n}/reviews is added (shape trimmed from a public pull request of cli/cli) with one approving review of the head.",
   "_artifact_json": {
     "12514640863": {
       "bot": "av-miniapp-review",
@@ -170,6 +170,20 @@
       "performed_via_github_app": null
     }
   ],
+  "repos/Edge-City/agentvillage/pulls/901/reviews?per_page=100&page=1": [
+    {
+      "id": 6300000001,
+      "user": { "login": "village-reviewer", "id": 47394201, "type": "User" },
+      "state": "APPROVED",
+      "submitted_at": "2026-10-23T16:05:00Z",
+      "commit_id": "3f1c2b7a9d4e5f60718293a4b5c6d7e8f9012345"
+    }
+  ],
+  "repos/Edge-City/agentvillage/collaborators/village-reviewer/permission": {
+    "permission": "write",
+    "role_name": "write",
+    "user": { "login": "village-reviewer", "id": 47394201, "type": "User" }
+  },
   "repos/Edge-City/agentvillage/collaborators/village-maintainer/permission": {
     "permission": "write",
     "role_name": "write",

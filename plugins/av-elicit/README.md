@@ -24,9 +24,9 @@ plugins/av-elicit/
 |---|---|---|
 | `inject/<unix_ms>-<open\|next\|replan>.txt` | control plane | One notice. An optional first line `#trigger=<opener\|answer\|idle\|human_message\|replan>` is metadata: stripped before injection, read back for records. |
 | `inject/<file>.done` | this plugin | The gateway accepted the injection. A rename of the `.txt`, with mtime set to the accept time (the control plane reads it as `delivered_at` for `open`; it counts `.done` files as `nudges_sent`). |
-| `inject/<file>.skipped` | this plugin | Not injected: the `closed` marker was present, the file was older than 24 h (by its `unix_ms` prefix), or it was unusable (empty after the trigger line, over 32 KiB, not UTF-8, not a regular file). |
+| `inject/<file>.skipped` | this plugin | Not injected: the `closed` marker was present, the human's stop was recorded, the file was older than 24 h (by its `unix_ms` prefix), or it was unusable (empty after the trigger line, over 32 KiB, not UTF-8, not a regular file). |
 | `closed` | control plane | Empty marker. Pending `.txt` files staged (mtime) at or before it become `.skipped`; the window whose newest `*-open.done` is not later than the marker is closed (the probe stops, the tool refuses). A `.txt` staged after the marker belongs to a new window and is handled normally. |
-| `probe.json` | this plugin | `{"human_messages_since": <unix_ms>, "count": n, "last_human_at": <unix_ms>\|null}` (0600). |
+| `probe.json` | this plugin | While a window is open and has no recorded stop: `{"human_messages_since": <unix_ms>, "count": n, "last_human_at": <unix_ms>\|null}` (0600). |
 | `window.json` | the tool | `{"window_ms": <the open file name's unix_ms>, "questions": n, "closed_at_ms", "close_reason", "stopped"}` (0600): questions recorded in the current window, for `question_no`. A `window_ms` other than the current window's counts as 0, so a new window starts again at 1. |
 | `last_answer.json` | the tool | `{"at_ms": n}` (0600): when the last `answer` record was written, for the next question's trigger. |
 | `records/<unix_ms>-<record_id>.json` | the tool | One record per call (0600, dir 0700), written by temp file and rename. The control plane forwards and renames them. |
@@ -35,6 +35,10 @@ plugins/av-elicit/
 
 1. No `.txt`: nothing to do.
 2. `closed` present: every `.txt` whose mtime is at or before the marker's becomes `.skipped`.
+2a. The human's stop is recorded for the current window: every `.txt` staged at or before the stop, and every
+   `next` or `replan`, becomes `.skipped` (`skipped_stopped`), whether or not `closed` is there yet. An `open`
+   staged after the stop starts a new conversation. A stop recorded while a pass is checking its file holds that
+   file (`held_stopped`), and the next pass skips it.
 3. Any `.txt` staged more than 24 h ago becomes `.skipped` (quiet hours and the ballot hold included). An
    opener held behind the rating cards (step 5a) does not age while held; once freed, its 24 h counts from the
    release (or the cards file's expiry).
@@ -69,7 +73,7 @@ plugins/av-elicit/
 ## The probe (every 60 s)
 
 While any `.txt` or `.done` exists and a window is open (the newest `*-open.done` is later than any
-`closed` marker): count the `user`-role messages in the resident's home DM (session rows with
+`closed` marker) with no recorded stop: count the `user`-role messages in the resident's home DM (session rows with
 `source='telegram'`, `chat_type='dm'` and the home session key, so a rotated session counts and groups and
 other chats never do) with `timestamp` at or after the newest `*-open.done` mtime, excluding rows whose content starts with `[Agent Village notice` (our own
 injected notices), and write `probe.json`. `state.db` is opened read-only (`mode=ro`); an unreadable store
@@ -111,8 +115,12 @@ time of the last answer is kept in `last_answer.json` (`{"at_ms": n}`, 0600); an
 window (before the current `*-open.done`) never counts. Fields that do not belong to the kind are written as `null` (`[]` for
 `statement_ids`); a question without a `form` is `other`.
 
-Late answers (contract v4): for 24 h after a window's `closed` marker (its mtime), `answer` and `stop`
-records are still accepted and written to that window, numbered from its `window.json`, with `late: true`.
+After a stop nothing more is recorded for the conversation: from the moment a `stop` record is written, every
+further call for that window (`question`, `answer` or `stop`) is refused, whether or not the control plane has
+closed the window, and no waiting notice is put into the chat (step 2a of the inject pass).
+
+Late answers (contract v4): for 24 h after a window's `closed` marker (its mtime), and while no stop is recorded,
+`answer` and `stop` records are still accepted and written to that window, numbered from its `window.json`, with `late: true`.
 A `question` after close is refused. Every record carries `late` (boolean).
 
 `text` for a question is the question sentence only, not the whole message (the description says so). A soft
@@ -121,7 +129,7 @@ check: a question whose text is over 60 words is kept and flagged `text_long: tr
 
 It refuses (returns `{"error": "..."}`, never raises) outside a Telegram DM session (the calling
 `session_id`'s `state.db` row must be `source='telegram'`, `chat_type='dm'`, and the resident's own session
-key when one is configured), when no window is open (beyond the late-answer rule above), on invalid arguments, and past 200 records.
+key when one is configured), when no window is open (beyond the late-answer rule above), once the human's stop is recorded, on invalid arguments, and past 200 records.
 Success returns one line, e.g. `Recorded question 2 (privacy_and_consent).`
 
 ### The human's exact words (answer records only, contract §12.1)
@@ -133,8 +141,9 @@ supplies or sees these fields. Its schema and the confirmation line are unchange
 - Rows: `messages` joined to `sessions` with `source = 'telegram'`, `chat_type = 'dm'` and the home session
   key (every session under it), `active = 1` when the column exists (an older store has none), never a
   context-compaction summary row (`_compressed_summary = 1`, when the column exists), `timestamp` at or after
-  the window's `window_ms`. Human rows are `user` rows whose content does not start with
-  `[Agent Village notice` (our notices). Blank ones carry no words and are passed over.
+  the time the window's opener was accepted into the chat (its `.done` time), so `human_text` holds only
+  what was written from then on. Human rows are `user` rows whose content does not start with `[Agent Village notice`
+  (our notices). Blank ones carry no words and are passed over.
 - Span: the human rows after the latest `assistant` row with non-empty content (the agent's last reply) that
   precedes the newest human row, oldest first. A tool-call-only assistant row has empty content and does not
   end the span. The current turn's own rows come after the newest human row, so they do not end it either.
@@ -202,15 +211,17 @@ python3 -m pytest plugins/av-elicit/tests
   or a `gateway_state.json` under 10 minutes old with `active_agents > 0`). `open` and `#trigger=idle` notices also
   hold while the human wrote in the home DM in the last 5 minutes; `#trigger=answer` notices wait only for the turn.
 - **Window id.** `window_ms` is the unix_ms prefix of the open file's name: in every record, in `window.json`, and
-  for matching the `closed` marker. The `.done` accept time is only T0 (probe.json's `human_messages_since`). When
-  the mtime cannot be stamped, the accept time goes to `accepted.json` (`{"<file>.done": unix_ms}`) and is used instead.
+  for matching the `closed` marker. The `.done` accept time is T0 (probe.json's `human_messages_since`) and the
+  start of the human's words on an answer. When the mtime cannot be stamped, the accept time goes to
+  `accepted.json` (`{"<file>.done": unix_ms}`) and is used instead.
 - **Closure kept in state.** `closed` is `{"reason": "...", "window_ms": n}` from the control plane (an empty or
   unreadable legacy marker is reason `unknown` and applies to the window accepted at or before its mtime). The first
   time a marker for the current window is seen, its close time (the marker's mtime, never later than now) and
   reason are written into `window.json`. Deleting or re-touching the marker then never reopens the window or extends
   the 24 h late period. After closure, pending files staged before it, and anything but a new `open`, are skipped.
-- **Late records.** `withdrawn` refuses every record, late ones included; a recorded `stop` (flag in `window.json`)
-  refuses late records for that window.
+- **Withdrawal and stop.** `withdrawn` refuses every record, late ones included. A recorded `stop` refuses every
+  later record of that window, open or closed. It stands on either the flag in `window.json` or the window's `stop`
+  record in `records/`, with any suffix.
 - **Numbering.** `question_no` = max(`window.json` count, a recount of this window's question records in `records/`
   with any suffix: `.json`, `.sent`, `.refused-...`) + 1.
 - **DM check.** `elicitation_record` fails closed when no home session key is configured.

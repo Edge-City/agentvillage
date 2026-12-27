@@ -562,6 +562,9 @@ ECV_APP_ERRORS = {
 }
 ECV_ERRORS = {**{code: text for code, (_, text) in ECV_CODES.items()}, **ECV_APP_ERRORS,
               "connection_or_request_refused": ECV_UNAVAILABLE, "response_too_large": ECV_TOO_LARGE}
+# The answer itself was not read. On a write that says nothing about the write, which may have landed: ECV_UNCLEAR.
+ECV_UNREAD = frozenset({"connection_or_request_refused", "mini_app_upstream_invalid_response", "mini_app_upstream_too_large",
+                        "response_too_large"})
 DETAIL_MAX = 1000
 
 
@@ -579,7 +582,7 @@ def ecv_answer(op, answer, scrub):
     write = op in ECV_WRITES
     if isinstance(answer, dict) and "kind" not in answer and isinstance(answer.get("error"), str):
         code = answer["error"] if answer["error"] in ECV_ERRORS else "connection_or_request_refused"
-        if code == "connection_or_request_refused" and write:
+        if write and code in ECV_UNREAD:
             return {"error": code, "instruction": ECV_UNCLEAR}
         return {"error": code, "instruction": ECV_ERRORS[code]}
     if (not isinstance(answer, dict) or answer.get("kind") != "mini-app" or answer.get("appId") != APP_ID

@@ -48,10 +48,16 @@
  *   label_by_writer      the timeline's LAST labeled/unlabeled event for that label is a labeled event by a
  *                        User whose repository role (collaborators/{login}/permission role_name) is
  *                        write, maintain or admin (triage can label; it does not count)
- *   label_after_push     that label event is strictly later than every head change GitHub records with a server
- *                        time: each matching run of either workflow for this sha (a run is created by the push,
- *                        reopen or ready-for-review that starts it), and each head_ref_force_pushed /
- *                        head_ref_restored / reopened event. A push after the label invalidates it: relabel.
+ *   approved_at_head     an approving review names this sha (pulls/{n}/reviews, commit_id === sha), by a User other
+ *                        than the pull request's author whose repository role is write, maintain or admin, and it is
+ *                        that person's last decision (APPROVED, CHANGES_REQUESTED or DISMISSED; a comment decides
+ *                        nothing). Nobody else's last decision is CHANGES_REQUESTED, whatever commit it names, unless
+ *                        their role is known to be read, triage or none; more than MAX_REVIEWERS such reviewers hold
+ *                        the merge. GitHub may carry an approval over to a newer head with the same changes, so the
+ *                        review is also strictly later than every head or base change GitHub records with a server
+ *                        time: each matching run of either workflow for this sha (a run is created by the push, reopen
+ *                        or ready-for-review that starts it), and each HEAD_EVENTS and BASE_EVENTS event of the
+ *                        timeline. After any of them: approve again. The label's own time binds nothing.
  *
  * Trust: nothing here checks out, installs or runs the pull request. Every fact comes from the REST API; the
  * one file read out of the pull request's world is the bot's JSON report, unzipped to stdout and JSON.parsed.
@@ -78,17 +84,25 @@ export const CI_JOBS = Object.freeze(["bun test (install, scripts, skills)", "py
 export const MINI_APP_LANES = Object.freeze(["sandbox", "admins", "everyone"]);
 export const DENY_CODES = Object.freeze(["gate_changed", "core_path", "first_party_package", "baseline_skill", "bot_error"]);
 export const WRITE_ROLES = Object.freeze(["admin", "maintain", "write"]);
+/** The roles known to be below write; any other name (a custom role) is not known. */
+export const BELOW_WRITE_ROLES = Object.freeze(["triage", "read", "none"]);
 export const FORBIDDEN_PREFIXES = Object.freeze([".github/", "skills/edge-india/references/"]);
 export const FORBIDDEN_FILES: ReadonlySet<string> = new Set([...GATE_FILES, "scripts/mini-apps-automerge.ts", "scripts/tests/mini-apps-automerge.test.ts"]);
 /** Timeline events that move or reset the head, with a server time. */
 export const HEAD_EVENTS = Object.freeze(["head_ref_force_pushed", "head_ref_restored", "reopened"]);
+/** Timeline events that change the base, or what it holds, with a server time. */
+export const BASE_EVENTS = Object.freeze(["base_ref_changed", "base_ref_force_pushed", "automatic_base_change_succeeded"]);
+/** The review states that decide; COMMENTED and PENDING do not. */
+export const DECIDING_STATES = Object.freeze(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
+/** How many permissions one read looks up: the newest approvers', and the reviewers' who ask for changes. */
+export const MAX_REVIEWERS = 10;
 export const MAX_FILES = 3000;
 export const MAX_ARTIFACT_BYTES = 5 * 1024 * 1024;
 const MAX_PAGES = 30;
 const MAX_CANDIDATES = 30;
 export const CONDITIONS = Object.freeze(["switch_on", "pr_open", "not_draft", "base_main", "head_pinned", "files_complete", "files_in_scope",
   "no_forbidden_path", "review_run_green", "review_verdict_pass", "review_lane_mini_app", "ci_green", "label_present", "label_by_writer",
-  "label_after_push"] as const);
+  "approved_at_head"] as const);
 export type Condition = (typeof CONDITIONS)[number];
 
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -115,6 +129,9 @@ export type Facts = {
   files: unknown[] | null;
   timeline: unknown[] | null;
   labelPermission: unknown;
+  reviews: unknown[] | null;
+  /** collaborators/{login}/permission of the approvers of the head and of the reviewers who ask for changes. */
+  reviewerPermissions: unknown[];
   /** pulls?state=all&head=<head label>: every pull request ever opened from this head (fold 1). */
   headPulls: unknown[] | null;
   /** compare/<the JSON's base_sha>...main (fold 1). */
@@ -152,7 +169,7 @@ function entryPaths(f: unknown): string[] | null {
   return typeof f.previous_filename === "string" ? [f.filename, f.previous_filename] : null;
 }
 
-// ---- Runs and the label ------------------------------------------------------------------------------
+// ---- Runs, the label and the reviews -----------------------------------------------------------------
 function validWorkflow(wf: unknown, path: string): wf is Obj {
   return isObj(wf) && safeInt(wf.id) && wf.path === path;
 }
@@ -189,6 +206,34 @@ export function labelEvent(timeline: unknown[] | null): Obj | null {
   const evs = timeline.filter(isObj).filter(e => (e.event === "labeled" || e.event === "unlabeled") && isObj(e.label) && e.label.name === LABEL);
   const last = evs[evs.length - 1];
   return last && last.event === "labeled" ? last : null;
+}
+/** The role a collaborators/{login}/permission answer gives `login`; null when it is not about them. */
+function roleOf(permission: unknown, login: unknown): unknown {
+  return isObj(permission) && isObj(permission.user) && typeof login === "string" && permission.user.login === login ? permission.role_name : null;
+}
+const isWriter = (permission: unknown, login: unknown): boolean => WRITE_ROLES.includes(roleOf(permission, login) as string);
+/** Each person's last deciding review, in the order of those decisions; null when the list cannot be judged. */
+function lastDecisions(reviews: unknown[] | null): Obj[] | null {
+  if (!Array.isArray(reviews) || !reviews.every(isObj)) return null;
+  const last = new Map<unknown, Obj>();
+  for (const r of reviews as Obj[]) {
+    if (!DECIDING_STATES.includes(r.state)) continue;
+    const who = isObj(r.user) && typeof r.user.login === "string" ? r.user.login : r; // no account: each review for itself
+    last.delete(who);
+    last.set(who, r);
+  }
+  return [...last.values()];
+}
+/** The approving reviews of `sha` that are their person's last decision, never the pull request author's own. */
+export function approvalsAt(reviews: unknown[] | null, pr: Obj | null, sha: string | null): Obj[] {
+  const author = pr?.user?.login;
+  if (typeof author !== "string" || !sha) return [];
+  return (lastDecisions(reviews) ?? []).filter(r => r.state === "APPROVED" && r.commit_id === sha && r.user?.type === "User" &&
+    typeof r.user.login === "string" && r.user.login.toLowerCase() !== author.toLowerCase());
+}
+/** The reviews that ask for changes and are their person's last decision, whatever commit they name. */
+export function changeRequests(reviews: unknown[] | null): Obj[] {
+  return (lastDecisions(reviews) ?? []).filter(r => r.state === "CHANGES_REQUESTED");
 }
 
 // ---- The decision (pure) -----------------------------------------------------------------------------
@@ -235,19 +280,21 @@ export function decide(f: Facts): Decision {
   const cRun = newestRun(cRuns);
   c.set("ci_green", unique && !!cRun && !!sha && green(cRun) && CI_JOBS.every(name => jobGreen(f.ci.jobs, cRun, name, sha)));
 
-  // The label: present, set by a writer, after the last head change.
+  // The label: present, set by a writer.
   c.set("label_present", !!pr && Array.isArray(pr.labels) && pr.labels.some((l: unknown) => isObj(l) && l.name === LABEL));
   const ev = labelEvent(f.timeline);
-  const perm = isObj(f.labelPermission) ? f.labelPermission : null;
-  c.set("label_by_writer", !!ev && isObj(ev.actor) && ev.actor.type === "User" && typeof ev.actor.login === "string" &&
-    !!perm && isObj(perm.user) && perm.user.login === ev.actor.login && WRITE_ROLES.includes(perm.role_name));
+  c.set("label_by_writer", !!ev && isObj(ev.actor) && ev.actor.type === "User" && isWriter(f.labelPermission, ev.actor.login));
+
+  // The approval: a writer's review that names this head, later than the last recorded head or base change, while
+  // nobody who may have a write role asks for changes.
   const changes = [...rRuns, ...cRuns].map(r => ts(r.created_at));
   if (Array.isArray(f.timeline)) {
-    for (const e of f.timeline) if (isObj(e) && HEAD_EVENTS.includes(e.event)) changes.push(ts(e.created_at));
+    for (const e of f.timeline) if (isObj(e) && (HEAD_EVENTS.includes(e.event) || BASE_EVENTS.includes(e.event))) changes.push(ts(e.created_at));
   }
-  const labelAt = ev ? ts(ev.created_at) : NaN;
-  c.set("label_after_push", !!ev && rRuns.length + cRuns.length > 0 && Number.isFinite(labelAt) &&
-    changes.every(Number.isFinite) && changes.every(t => labelAt > t));
+  const asking = changeRequests(f.reviews);
+  const held = asking.length > MAX_REVIEWERS || !asking.every(r => f.reviewerPermissions.some(p => BELOW_WRITE_ROLES.includes(roleOf(p, r.user?.login) as string)));
+  c.set("approved_at_head", Array.isArray(f.timeline) && rRuns.length + cRuns.length > 0 && !held && approvalsAt(f.reviews, pr, sha).some(r =>
+    f.reviewerPermissions.some(p => isWriter(p, r.user.login)) && changes.every(t => ts(r.submitted_at) > t)));
 
   const conditions = CONDITIONS.map(k => [k, c.get(k) === true] as [Condition, boolean]);
   return { merge: conditions.every(([, v]) => v), pr: f.n, sha, conditions };
@@ -283,6 +330,11 @@ export function gather(io: Io, repo: string, n: number, switchValue: string | un
   const ev = labelEvent(timeline);
   const login = ev && isObj(ev.actor) && typeof ev.actor.login === "string" && LOGIN_RE.test(ev.actor.login) ? ev.actor.login : null;
   const labelPermission = login ? tryGet(io, `${R}/collaborators/${login}/permission`) : null;
+  const reviews = pages(io, `${R}/pulls/${n}/reviews`);
+  const asking = changeRequests(reviews);
+  const reviewerPermissions = [...approvalsAt(reviews, pr, pinnedSha).slice(-MAX_REVIEWERS), ...(asking.length <= MAX_REVIEWERS ? asking : [])]
+    .map(r => r.user?.login).filter(login => typeof login === "string" && LOGIN_RE.test(login))
+    .map(login => tryGet(io, `${R}/collaborators/${login}/permission`));
   const label = pr && typeof pr.head?.label === "string" && HEAD_LABEL_RE.test(pr.head.label) ? pr.head.label : null;
   const headPulls = label ? list(tryGet(io, `${R}/pulls?state=all&head=${encodeURIComponent(label)}&per_page=100`)) : null;
   const unique = headUnique(headPulls, n);
@@ -309,7 +361,7 @@ export function gather(io: Io, repo: string, n: number, switchValue: string | un
   const baseSha = isObj(report) && typeof report.base_sha === "string" && SHA_RE.test(report.base_sha) ? report.base_sha : null;
   const baseCompare = baseSha ? tryGet(io, `${R}/compare/${baseSha}...${BASE_BRANCH}?per_page=1`) : null;
   return {
-    repo, n, switchValue, pinnedSha, pr, files, timeline, labelPermission, headPulls, baseCompare,
+    repo, n, switchValue, pinnedSha, pr, files, timeline, labelPermission, reviews, reviewerPermissions, headPulls, baseCompare,
     review: { workflow: r.workflow, runs: r.runs, jobs: r.jobs, artifacts, report },
     ci: { workflow: c.workflow, runs: c.runs, jobs: c.jobs },
   };
@@ -359,21 +411,26 @@ export function sweep(io: Io, repo: string, env: Record<string, string | undefin
       io.log(`mini-apps automerge: no merge of pull request ${n}: the second read does not agree`);
       continue;
     }
-    // Fold 1 (review-b S1): at most ONE merge attempt per run, whatever its outcome. The next labeled pull
-    // request waits for the next run, whose checks and reads then see the main this merge made.
+    // Fold 1 (review-b S1): at most ONE merge per run. After it the next labeled pull request waits for the next
+    // run, whose checks and reads then see the main this merge made. A pull request that was not merged leaves main
+    // as it was, so the sweep goes on to the next one.
     try {
       const answer = io.merge(repo, n, first.sha);
       if (isObj(answer) && answer.merged === true) {
         io.log(`mini-apps automerge: merged pull request ${n} at ${first.sha} (squash)`);
-      } else {
-        io.log(`mini-apps automerge: merge refused for pull request ${n}: GitHub did not answer merged`);
-        rc = 1;
+        break;
       }
+      io.log(`mini-apps automerge: merge refused for pull request ${n}: GitHub did not answer merged`);
     } catch (e) {
       io.log(`mini-apps automerge: merge refused for pull request ${n}: ${clean(e)}`);
-      rc = 1;
     }
-    break;
+    rc = 1;
+    // The call can fail after GitHub has merged: go on only when GitHub says this one is not merged.
+    const after = tryGet(io, `repos/${repo}/pulls/${n}`);
+    if (!isObj(after) || after.merged !== false) {
+      io.log(`mini-apps automerge: pull request ${n} may be merged: the run ends here`);
+      break;
+    }
   }
   return rc;
 }

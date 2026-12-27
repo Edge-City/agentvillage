@@ -330,6 +330,42 @@ describe("author", () => {
       expect([author, has(r, "author_not_owner", "S"), has(r, "author_unverified"), r.verdict]).toEqual([author, true, false, "NEEDS_HUMAN"]);
     }
   });
+  const ownedBy = (github: unknown, visibility = "sandbox") => { const m = manifest(visibility); m.owner = { github, org: "Tiny Org" }; return m; };
+  test("the owners are read at the base, and a pull request that changes the owner is for a human in every lane, whoever opens it", () => {
+    for (const visibility of ["sandbox", "admins", "everyone"]) {
+      const base = ownedBy("tiny-dev", visibility);
+      const byNewOwner = pr(m => { m.owner.github = "new-dev"; patch(m); }, { base, author: "new-dev" });
+      expect([visibility, has(byNewOwner, "author_not_owner", "S"), has(byNewOwner, "author_is_owner"), has(byNewOwner, "owner_changed", "S"), byNewOwner.verdict, noM(byNewOwner)])
+        .toEqual([visibility, true, false, true, "NEEDS_HUMAN", []]);
+      const byOwner = pr(m => { m.owner.github = ["tiny-dev", "new-dev"]; patch(m); }, { base, author: "tiny-dev" });
+      expect([visibility, has(byOwner, "author_is_owner", "N"), has(byOwner, "owner_changed", "S"), byOwner.verdict]).toEqual([visibility, true, true, "NEEDS_HUMAN"]);
+    }
+    expect(R.HUMAN_CODES.has("owner_changed")).toBe(true);
+  });
+  test("an owner added, removed, or given another org is a changed owner; an unchanged owner is quiet", () => {
+    const edits: [string, any, (m: any) => void][] = [
+      ["added", manifest(), m => { m.owner = { github: "tiny-dev" }; }],
+      ["removed", ownedBy("tiny-dev"), m => { delete m.owner; }],
+      ["org", ownedBy("tiny-dev"), m => { m.owner.org = "Another Org"; }],
+    ];
+    for (const [why, base, edit] of edits) {
+      const r = pr(m => { edit(m); patch(m); }, { base, author: "tiny-dev" });
+      expect([why, has(r, "owner_changed", "S"), r.verdict, noM(r)]).toEqual([why, true, "NEEDS_HUMAN", []]);
+    }
+    const same = pr(patch, { base: ownedBy("tiny-dev", "everyone"), author: "tiny-dev" });
+    expect([has(same, "owner_changed"), has(same, "author_is_owner", "N"), same.verdict]).toEqual([false, true, "PASS"]);
+  });
+  test("when main names other owners after the fork, main's owners count", () => {
+    const base = ownedBy("tiny-dev"), tip = { [MP]: json(ownedBy("later-dev")) };
+    const early = pr(patch, { base, tip, author: "tiny-dev" });
+    expect([has(early, "author_not_owner", "S"), has(early, "owner_changed"), early.verdict]).toEqual([true, false, "NEEDS_HUMAN"]);
+    const late = pr(patch, { base, tip, author: "later-dev" });
+    expect([has(late, "author_is_owner", "N"), late.verdict]).toEqual([true, "PASS"]);
+  });
+  test("a new app has no owners at the base: the author is not checked, and the app is core", () => {
+    const r = R.evaluate(source({ "mini-apps/catalog.json": CATALOG }, { [MP]: json(ownedBy("tiny-dev")), [SP]: SKILL }, { author: "tiny-dev" }), V);
+    expect([has(r, "author_unverified", "N"), has(r, "author_is_owner"), has(r, "owner_changed"), r.lane, r.verdict]).toEqual([true, false, false, "core", "NEEDS_HUMAN"]);
+  });
 });
 
 describe("schema: the shared validator", () => {
@@ -808,6 +844,36 @@ describe("approval classes", () => {
   });
   test("a new or changed needs-card op needs the human read, even in sandbox", () => {
     const r = pr(m => { m.operations[2].approval.summary = ["Order"]; m.version = "2.0.0"; });
+    expect([has(r, "needs_card_review", "S"), r.verdict]).toEqual([true, "NEEDS_HUMAN"]);
+  });
+  test("a changed prepare op that a needs-card op names needs the card review, in every lane", () => {
+    const edits: [string, (op: any) => void][] = [
+      ["target", op => { op.target = { tool: "quote_two" }; }],
+      ["input", op => { op.input = { type: "object", properties: { item: { type: "string" } }, additionalProperties: false }; }],
+      ["budget", op => { op.timeoutMs = 20000; }],
+    ];
+    for (const visibility of ["sandbox", "admins", "everyone"]) {
+      for (const [why, edit] of edits) {
+        const r = pr(m => { edit(m.operations[1]); m.version = "2.0.0"; }, { base: tooledManifest(visibility) });
+        expect([visibility, why, r.findings.filter(f => f.code === "needs_card_review").map(f => [f.severity, f.text.split(" ")[0]]), r.verdict, noM(r)])
+          .toEqual([visibility, why, [["S", "tinyshop.order.prepare"]], "NEEDS_HUMAN", []]);
+      }
+    }
+    // An unchanged pair is quiet, and so is a changed prepare op that no card names.
+    const same = pr(patch, { base: tooledManifest("everyone") });
+    expect([has(same, "needs_card_review"), same.verdict]).toEqual([false, "PASS"]);
+    const loose = tooledManifest("everyone");
+    loose.operations.push({ name: "tinyshop.gift.prepare", class: "prepare", target: { tool: "gift_quote" } });
+    const r = pr(m => { m.operations[3].target.tool = "gift_quote_two"; m.version = "2.0.0"; }, { base: loose });
+    expect([has(r, "needs_card_review"), r.verdict]).toEqual([false, "PASS"]);
+  });
+  test("a card that main gained after the fork counts: a change to the prepare op it names needs the card review", () => {
+    const base = tooledManifest("everyone");
+    base.operations.push({ name: "tinyshop.gift.prepare", class: "prepare", target: { tool: "gift_quote" } });
+    const atTip = clone(base);
+    atTip.operations.push({ name: "tinyshop.gift.confirm", class: "needs-card", target: { tool: "gift_order" }, maxRequestBytes: 65536, timeoutMs: 60000, approval: { prepare: "tinyshop.gift.prepare" } });
+    expect(V.validateManifest(atTip).errors ?? []).toEqual([]);
+    const r = pr(m => { m.operations[3].target.tool = "gift_quote_two"; m.version = "2.0.0"; }, { base, tip: { [MP]: json(atTip) } });
     expect([has(r, "needs_card_review", "S"), r.verdict]).toEqual([true, "NEEDS_HUMAN"]);
   });
   test("the template render is reported as not run (N), never as a pass", () => {
