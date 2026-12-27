@@ -161,7 +161,7 @@ def resolution_of(status: Any) -> tuple[str, str]:
 def kind_for(cls: Any, source: Any) -> str:
     if cls == INFERRED_CLASS and source == "ambient":
         return "intent_publish_inferred"
-    if cls == STATED_CLASS and source in STATED_SOURCES:
+    if cls == STATED_CLASS and isinstance(source, str) and source in STATED_SOURCES:
         return "intent_publish_stated"
     return "other"
 

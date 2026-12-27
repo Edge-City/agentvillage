@@ -696,11 +696,30 @@ class BridgeTest(unittest.TestCase):
   self.transport.side_effect=RuntimeError(self.config['token']);self.assertNotIn(self.config['token'],json.dumps(self.call()))
  def test_star_preview_turn_id_is_stable_and_changes_on_new_reply(self):
   args={'operation':'gold-stars.prepare','attendeeId':'550e8400-e29b-41d4-a716-446655440000','note':'Thank you','visibility':'anonymous'}
+  gate=patch.object(bridge,'gate_verified',return_value=None);gate.start();self.addCleanup(gate.stop)
   self.call(args);first=self.transport.call_args.args[1]
   self.assertEqual(first['visibility'],'anonymous');self.assertEqual(first['note'],'Thank you')
   self.call(args);self.assertEqual(first['turnId'],self.transport.call_args.args[1]['turnId'])
   self.sc._VAR_MAP['HERMES_SESSION_MESSAGE_ID'].set('10')
   self.call(args);self.assertNotEqual(first['turnId'],self.transport.call_args.args[1]['turnId'])
+ def test_star_prepare_takes_the_sibling_writes_gate_and_status_and_cancel_do_not(self):
+  draft='550e8400-e29b-41d4-a716-446655440000'
+  prepare={'operation':'gold-stars.prepare','attendeeId':draft,'note':'Thank you','visibility':'named'}
+  others=[{'operation':'gold-stars.quota'},{'operation':'gold-stars.status','draftId':draft},{'operation':'gold-stars.cancel','draftId':draft}]
+  for switch,codes in (('off',()),('unset',()),('on',('hook-missing:village',))):
+   backstop=types.SimpleNamespace(switch=lambda s=switch:s,current_codes=lambda c=codes:c)
+   with patch.object(mini.importlib,'import_module',return_value=backstop):
+    with self.subTest(switch=switch,codes=codes):
+     self.transport.reset_mock()
+     self.assertEqual(self.call(prepare),{'error':'approval_unavailable','instruction':"Preparing a Gold Star needs this agent's verified approval gate, which is unavailable now. Do not claim a star was prepared."})
+     self.transport.assert_not_called()
+     for args in others:self.assertIn('data',self.call(args))
+     self.assertEqual([c.args[1]['operation'] for c in self.transport.call_args_list],[a['operation'] for a in others])
+  # Verified: the preview is asked for, with no card and no grant.
+  self.transport.reset_mock()
+  with patch.object(mini.importlib,'import_module',return_value=types.SimpleNamespace(switch=lambda:'on',current_codes=lambda:())),patch.object(bridge,'authorize_send',side_effect=AssertionError('no grant to prepare')):
+   self.assertIn('data',self.call(prepare))
+  self.transport.assert_called_once()
  def test_send_fetches_backend_preview_and_refuses_without_authority(self):
   draft='550e8400-e29b-41d4-a716-446655440000'
   preview={'appId':'gold-stars','draftId':draft,'attendeeId':draft,'recipientName':'Someone','note':'Exact note','visibility':'named'}
@@ -1563,12 +1582,18 @@ class BridgeTest(unittest.TestCase):
              # security review on ov#601: IDNA dot equivalents; padding that would push "u" past a pre-resolution cap.
              'kismet-village\u3002vercel\u3002app/u/x','kismet-village\uff61vercel\uff61app/u/x','kismet-village\uff0evercel\u2024app/u/x',
              'kismet-village.vercel%E3%80%82app/u/x','kismet-village.vercel.app'+'/.'*5000+'/u/av-test-0000',
-             'kismet-village.vercel.app/'+'a/'*3000+'..'+'/..'*2999+'/u/x']
+             'kismet-village.vercel.app/'+'a/'*3000+'..'+'/..'*2999+'/u/x',
+             # An encoded "?", "#" or space is a character of its segment, not the path's end; a port with leading zeros.
+             'https://kismet-village.vercel.app/%23/../u/x?next=chat','kismet-village.vercel.app/%3F/../u/x','kismet-village.vercel.app/a%20b/../u/x',
+             'kismet-village.vercel.app/%2523/%2e%2e/u/x','kismet-village%2Evercel.app/%23/../u/x','kismet-village.vercel.app:000443/u/x',
+             'kismet-village.vercel.app/%C2%A0/../u/x','kismet-village.vercel.app/\uff1f/../u/x','https%3A%2F%2Fkismet-village.vercel.app%2Fu%3Fnext%3Dchat',
+             'kismet-village.vercel.app:'+'0'*200+'443/u/x']
   for text in spellings:
    with self.subTest(text=text):
     self.assertTrue(bridge._names_kismet_link(text))
   for text in ('https://kismet-village.vercel.app','kismet-village.vercel.app/join','https://kismet-village.vercel.app/user/x','notkismet-village.vercel.app/u/x','%%%','%zz',
-               'kismet-village.vercel.app/u/../join','kismet-village.vercel.app u/x','',None,7):
+               'kismet-village.vercel.app/u/../join','kismet-village.vercel.app u/x','',None,7,
+               'kismet-village.vercel.app/join?back=/../u/x','https%3A%2F%2Fkismet-village.vercel.app%2Fjoin%3Fa%3D1','kismet-village.vercel.app/a%20b','kismet-village.vercel.app:000443/join'):
    with self.subTest(text=text):
     self.assertFalse(bridge._names_kismet_link(text))
   link='kismet-village.vercel.app/u/av'  # 30 characters: fits a tag

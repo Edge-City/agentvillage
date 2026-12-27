@@ -76,20 +76,21 @@ It reads the first two at its first gated call after every `register` (a
 forced pass imports it again), at its once-a-minute recheck, and whenever its
 own entry in Hermes is replaced or gone. After a reload anything missing or
 added blocks every gated call for the life of the process, as a failed start
-check does; before one, it blocks while it lasts. On the plugin bus these codes
+check does; before one, it blocks while it lasts. A clean reload publishes its
+`recovered` row at the first gated call that passes these checks, not at
+`register`, and logs `av-approval: gate files verified after a plugin reload;
+what Hermes holds is checked at the next gated tool call` in place of `gate
+verified at start`. On the plugin bus these codes
 travel as `other`. Off, none of this runs. The box image's Hermes patch
 (`box-image/patch_gate_harden.py`) is the first line: a plugin pass ends with
 exactly the pre-call callbacks held from the start.
 
 ## Receipts: a documented stub
 
-No receipt is posted and no request is made. One line is logged once per
-process:
-
-| `AV_APPROVAL_ENABLED` | Log line |
-|---|---|
-| `1/true/yes/on` | `av-approval: receipts disabled (no facade receipt surface at approval-md 6b74ca72)` |
-| anything else | `av-approval: disabled (fail-open)` |
+No receipt is posted and no request is made. With `AV_APPROVAL_ENABLED` on
+(`1/true/yes/on`), one line is logged once per process: `av-approval: receipts
+disabled (no facade receipt surface at approval-md 6b74ca72)`. The lines for the
+other values are under "Kill switch".
 
 ### Why a stub
 
@@ -119,7 +120,7 @@ What closes the gap, in order:
 
 `_custody.py` keeps the service keys in `FLOOR` (`INDEX_API_KEY`,
 `INDEX_SESSION_TOKEN`, `AV_EVENTS_TOKEN`, `AV_BACKUP_TOKEN`, `ADMIN_TOKEN`,
-`MORALMOD_LLM_API_KEY`, `AV_GODCONST_BALLOT_KEY`), plus
+`MORALMOD_LLM_API_KEY`, `AV_GODCONST_BALLOT_KEY`, `AV_THOR_KEY`), plus
 any more `custody_keys.json` marks `strip`, out of every child the agent's code
 runs in, while
 the gateway (the Index MCP client, av-events) keeps them. Three levers, each
@@ -151,13 +152,12 @@ name (`... does not mark ... strip ...; they are stripped anyway`). The only off
 switch is `av_approval: {custody: false}` in `$HERMES_HOME/config.yaml`, read
 with Hermes's raw config loader. No environment variable is read: Hermes loads
 dotenv files the agent can write (`hermes-agent/.env`, `.op.env`) into the
-gateway. What the hook protects today: a write to config.yaml spelled
-`~/.hermes/config.yaml` or `$HOME/.hermes/config.yaml` is `policy.core`
-(human-only); the `$HERMES_HOME/config.yaml` spelling and the plugin directory
-(this module, which holds `FLOOR`) classify `files.write.workspace` and are
-covered by approval-md APRV-511 (0.4.5). Until then an agent can turn custody off
-or shrink the list through those spellings; an edit of `custody_keys.json` alone
-cannot shrink it.
+gateway. What the hook protects: a write to config.yaml spelled
+`~/.hermes/config.yaml`, `$HOME/.hermes/config.yaml` or
+`$HERMES_HOME/config.yaml`, and a write under the plugin directory (this module,
+which holds `FLOOR`), are `policy.core` (human-only) from approval-md 0.4.6
+(APRV-511); `box-image/pins.env` pins 0.4.12. An edit of `custody_keys.json`
+alone cannot shrink the list.
 Not closed: `$HERMES_HOME/.env` and `/proc/<gateway pid>/environ` stay readable
 by the agent's user; see `skills/approval/README.md`.
 
@@ -413,7 +413,7 @@ ungated one, the healthy state never blocks, the start failure is sticky, the
 shim is hashed on every gated call and the rest of the re-check runs at most
 once a minute, the token is never read, and `register` never raises. `test_backstop_in_a_real_hermes` runs the plugin inside a real
 Hermes (opt-in: `AV_HERMES_SRC=<Hermes source tree>
-AV_HERMES_PYTHON=<its interpreter>`): healthy, 36 shell hooks register (including `village`) and
+AV_HERMES_PYTHON=<its interpreter>`): healthy, 35 shell hooks register (including `village`) and
 nothing blocks; with a mode-000 allowlist lock, `register_from_config` raises
 `PermissionError` and the backstop blocks `terminal`.
 `test_the_start_event_reaches_av_events_in_a_real_hermes` (same opt-in) loads

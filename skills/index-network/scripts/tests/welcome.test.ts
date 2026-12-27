@@ -9,8 +9,9 @@
  * av-events message test (plugins/av-events/tests/test_messages.py) also
  * reads to show each one is recorded as one ordinary `message.out`.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -521,6 +522,44 @@ describe("one welcome per tenant", () => {
   test("claimWelcome: exactly one of two claims wins", () => {
     expect(claimWelcome(home)).toBe(true);
     expect(claimWelcome(home)).toBe(false);
+  });
+
+  test("claimWelcome: the marker is whole from the moment it is there, so a claim made during another one loses", () => {
+    const write = fs.writeFileSync;
+    let during: boolean | null = null;
+    const spy = spyOn(fs, "writeFileSync").mockImplementation(((path: string, data: string, options: fs.WriteFileOptions) => {
+      write(path, "", options);
+      if (existsSync(join(home, WELCOME_STATE_FILE))) {
+        // The other run looks while this one's write is only begun.
+        spy.mockRestore();
+        during = claimWelcome(home);
+      }
+      write(path, data, { mode: 0o600 });
+    }) as typeof fs.writeFileSync);
+    let first: boolean;
+    try {
+      first = claimWelcome(home);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(during ?? claimWelcome(home)).toBe(!first);
+    expect(first).toBe(true);
+    expect(JSON.parse(marker()).welcomeSent).toBe(true);
+    expect(statSync(join(home, WELCOME_STATE_FILE)).mode & 0o777).toBe(0o600);
+    expect(readdirSync(join(home, "memory"))).toEqual(["welcome-state.json"]);
+  });
+
+  test("claimWelcome: a file system without hard links still claims once", () => {
+    const spy = spyOn(fs, "linkSync").mockImplementation(() => {
+      throw Object.assign(new Error("no links here"), { code: "EPERM" });
+    });
+    try {
+      expect(claimWelcome(home)).toBe(true);
+      expect(claimWelcome(home)).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(readdirSync(join(home, "memory"))).toEqual(["welcome-state.json"]);
   });
 
   test("--draft prints the welcome and never reads or writes the marker", async () => {

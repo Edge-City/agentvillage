@@ -537,11 +537,12 @@ def register_search_village_tool(ctx: Any) -> bool:
         return False
     handler = make_handler()
     try:
+        schema = _pray.for_community(TOOL_SCHEMA)
         try:
-            register_tool(name=TOOL_NAME, toolset=TOOLSET, schema=TOOL_SCHEMA, handler=handler,
-                          description=TOOL_DESCRIPTION)
+            register_tool(name=TOOL_NAME, toolset=TOOLSET, schema=schema, handler=handler,
+                          description=schema["description"])
         except TypeError:
-            register_tool(name=TOOL_NAME, toolset=TOOLSET, schema=TOOL_SCHEMA, handler=handler)
+            register_tool(name=TOOL_NAME, toolset=TOOLSET, schema=schema, handler=handler)
     except Exception as exc:  # noqa: BLE001
         logger.warning("av-events: search_village register_failed=%s", type(exc).__name__)
         return False

@@ -201,7 +201,9 @@
 # not a regular file, a link, or holds no valid line, a node that fails, or a
 # clock that reads 0, does nothing, which is the shim as it was. Lines are
 # appended (one write each); a file over 32 lines is rewritten to its live
-# lines through a rename, and removed once none is live. The installer's
+# lines through a rename, and removed once none is live. Several calls may do
+# this at once: whoever replaces or removes the file puts back a line that
+# arrived meanwhile, and a line whose file has gone is written again. The installer's
 # pre-warm (source=prewarm) neither reads nor writes it.
 #
 # The credential goes to curl through a config on stdin, never argv, so it
@@ -615,7 +617,8 @@ log "start tool=${TOOL:-?}"
 # line for this call, and nothing otherwise; `arm` appends this call's line.
 # Each does nothing on any failure. Ten minutes per line; a file over 64 KiB
 # is not read (and is replaced at the next arm), one over 32 lines is cut to
-# its live lines, and one with none live is removed by `check`.
+# its live lines, and one with none live is removed by `check`. `recent` keeps
+# a line that another call dated a little after this one read the clock.
 LAPSED_MSG='The request lapsed with no answer. Do not make this same call again in this turn. Tell the person, in one short sentence, that their approval request lapsed and that they can ask you again.'
 LAPSE_JS='
 const fs = require("fs");
@@ -628,19 +631,36 @@ const NOFOLLOW = C.O_NOFOLLOW || 0;
 const canon = (v) => Array.isArray(v) ? "[" + v.map(canon).join(",") + "]"
   : v !== null && typeof v === "object" ? "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + canon(v[k])).join(",") + "}"
   : (JSON.stringify(v) ?? "null");
-const read = () => {
+const text = (lines) => lines.map((m) => m[0] + "\n").join("");
+// From where the last read of this fd ended, so a second call gives only what was added since.
+const parse = (fd) => fs.readFileSync(fd, "utf8").split("\n").map((l) => LINE.exec(l)).filter(Boolean);
+const read = (path) => {
   let fd;
-  try { fd = fs.openSync(file, C.O_RDONLY | NOFOLLOW); } catch { return null; }
+  try { fd = fs.openSync(path, C.O_RDONLY | NOFOLLOW); } catch { return null; }
   try {
     const st = fs.fstatSync(fd);
     if (!st.isFile() || st.size > MAX_BYTES) return null;
-    return fs.readFileSync(fd, "utf8").split("\n").map((l) => LINE.exec(l)).filter(Boolean);
+    return parse(fd);
   } finally { fs.closeSync(fd); }
 };
-const rewrite = (lines) => {
+const here = (st) => {
+  try { const at = fs.lstatSync(file); return at.ino === st.ino && at.dev === st.dev; } catch { return false; }
+};
+const append = (added) => {
+  for (let i = 0; i < 5; i++) {
+    const fd = fs.openSync(file, C.O_WRONLY | C.O_APPEND | C.O_CREAT | NOFOLLOW, 0o600);
+    try {
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) process.exit(0);
+      fs.writeSync(fd, added);
+      if (here(st)) return;
+    } finally { fs.closeSync(fd); }
+  }
+};
+const replace = (lines) => {
   const tmp = file + "." + process.pid + ".tmp";
   const fd = fs.openSync(tmp, C.O_WRONLY | C.O_CREAT | C.O_EXCL | NOFOLLOW, 0o600);
-  try { fs.writeSync(fd, lines.map((m) => m[0] + "\n").join("")); } finally { fs.closeSync(fd); }
+  try { fs.writeSync(fd, text(lines)); } finally { fs.closeSync(fd); }
   try { fs.renameSync(tmp, file); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
 };
 try {
@@ -656,22 +676,36 @@ try {
   const hash = crypto.createHash("sha256")
     .update(canon(["av-approval-lapse-1", sid, turn, tool, input, typeof e.cwd === "string" ? e.cwd : ""])).digest("hex");
   const live = (m) => now - Number(m[1]) >= 0 && now - Number(m[1]) < WINDOW_MS;
+  const recent = (m) => Math.abs(now - Number(m[1])) < WINDOW_MS;
   if (op === "check") {
-    const lines = read();
+    const lines = read(file);
     if (lines === null) process.exit(0);
     const hit = lines.find((m) => live(m) && m[2] === scope && m[4] === hash);
     if (hit) process.stdout.write("repeat " + hit[3]);
-    else if (!lines.some(live)) fs.unlinkSync(file);
+    else if (!lines.some(recent)) {
+      const old = file + "." + process.pid + ".old";
+      fs.renameSync(file, old);
+      try {
+        const kept = (read(old) || []).filter(recent);
+        if (kept.length) append(text(kept));
+      } finally { fs.rmSync(old, { force: true }); }
+    }
   } else if (op === "arm" && (codeArg === "hook-timeout" || codeArg === "hook-expired")) {
     const entry = now + " " + scope + " " + codeArg + " " + hash;
-    const fd = fs.openSync(file, C.O_WRONLY | C.O_APPEND | C.O_CREAT | NOFOLLOW, 0o600);
+    append(entry + "\n");
+    const fd = fs.openSync(file, C.O_RDONLY | NOFOLLOW);
     try {
-      if (!fs.fstatSync(fd).isFile()) process.exit(0);
-      fs.writeSync(fd, entry + "\n");
+      const st = fs.fstatSync(fd);
+      if (st.size > MAX_BYTES) replace([LINE.exec(entry)]);
+      else {
+        const lines = parse(fd);
+        if (lines.length > KEEP && here(st)) {
+          replace(lines.filter(recent).slice(-KEEP));
+          const late = parse(fd);
+          if (late.length) append(text(late));
+        }
+      }
     } finally { fs.closeSync(fd); }
-    const lines = read();
-    if (lines === null) rewrite([LINE.exec(entry)]);
-    else if (lines.length > KEEP) rewrite(lines.filter(live).slice(-KEEP));
   }
 } catch {}
 '

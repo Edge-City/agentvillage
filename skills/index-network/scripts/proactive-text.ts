@@ -17,8 +17,10 @@
  *   - connectionsUrl(): the Connections link the brief always carries.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+
+import { dotenvValue } from "./community";
 
 // ── Hermes's cron prompt scanner (tools/cronjob_prompt_scan.py, v2026.9.24) ──
 
@@ -97,8 +99,8 @@ function withoutDomains(text: string): string {
  * like `evil.com`.
  */
 const DOMAIN_DOTS = /[\u3002\uff0e\uff61]/g;
-/** A `$` directly before a letter makes a cashtag (`$TON`); before a digit it is a price and stays. */
-const CASHTAG = /\$(?=\p{L})/gu;
+/** A `$`, or several, directly before a letter makes a cashtag (`$TON`); before a digit it is a price and stays. */
+const CASHTAG = /\$+(?=\p{L})/gu;
 /**
  * A digit run that could be a phone number: digits with spaces, dashes, dots
  * or parentheses between them, an optional leading `+` or `(`. It never
@@ -138,6 +140,14 @@ function withoutPhoneRuns(text: string): string {
   });
   let next = 0;
   return cut.replaceAll(TIME_MARK, () => times[next++] ?? "");
+}
+
+/**
+ * The kept part of a cut without a phone-shaped run the cut made: a digit run too long to be a phone number (16 or more
+ * digits, which withoutPhoneRuns keeps) can leave one when it is cut. Only ever shortens.
+ */
+function cutPhoneRuns(kept: string): string {
+  return withoutPhoneRuns(kept).replace(/\s+/g, " ").trim();
 }
 
 /** A name keeps letters, marks, digits, spaces and `' ’ . , -`; anything else becomes a space. */
@@ -180,7 +190,7 @@ export function cleanName(raw: unknown): string | null {
     .replace(/^[\s'\u2019.,-]+|[\s,-]+$/gu, "")
     .trim();
   if (!/[\p{L}\p{N}]/u.test(plain) || COMMAND_SHAPED.test(plain)) return null;
-  const capped = codePointSlice(plain, NAME_MAX).trim();
+  const capped = ([...plain].length <= NAME_MAX ? plain : cutPhoneRuns(codePointSlice(plain, NAME_MAX))).trim();
   return capped && !cronScanHit(capped) ? capped : null;
 }
 
@@ -202,14 +212,9 @@ function capped(plain: string, max: number, cut: TitleCut = "codepoint"): string
 /** Spaces and the punctuation a cut should not leave dangling before its ellipsis (`AI /…` too). */
 const CUT_TAIL = /[\s,;:/\u2013\u2014-]+$/u;
 
-/**
- * The kept part of a cut, cleaned again: a cut inside a spaced digit run too
- * long to be a phone number (16 or more digits, which withoutPhoneRuns keeps)
- * can leave a phone-shaped one, so the phone pass runs once more; then the
- * dangling tail goes. Only ever shortens.
- */
+/** The kept part of a cut, cleaned again: no phone-shaped run (cutPhoneRuns), then no dangling tail. Only ever shortens. */
 function cutClean(kept: string): string {
-  return withoutPhoneRuns(kept).replace(/\s+/g, " ").trim().replace(CUT_TAIL, "");
+  return cutPhoneRuns(kept).replace(CUT_TAIL, "");
 }
 
 /**
@@ -276,7 +281,7 @@ export function cleanText(raw: unknown, max: number): string | null {
  * as a domain dot (U+3002, U+FF0E, U+FF61) read as `.`, and a dot between
  * letters followed by a space, so no domain survives as a link (`7.30pm`
  * stays), after a combining mark directly after a dot is dropped
- * (withoutDomains). At most `max` code points: cut at the cap with an ellipsis, or,
+ * (withoutDomains). At most `max` code points: cut at the cap with an ellipsis (no phone-shaped run left by the cut), or,
  * with `cut` "word" (the welcome's intent titles, DATA-374), at a word
  * boundary before it (cutAtWord). Null only when nothing visible is left or Hermes's scanner would
  * block on it. Words that read as an instruction cannot be cleaned away; the
@@ -305,7 +310,9 @@ export function cleanTitle(raw: unknown, max: number, cut: TitleCut = "codepoint
     .trim()
     .replace(EDGE_SLASHES, "")
     .trim();
-  return capped(plain, max, cut);
+  const out = capped(plain, max, cut);
+  // cutAtWord cleans its own cut; one at the cap itself is cleaned here.
+  return out === null || out === plain || cut === "word" ? out : `${cutPhoneRuns(out.slice(0, -1))}\u2026`;
 }
 
 
@@ -792,21 +799,18 @@ export const DEFAULT_CONNECTIONS_URL = "https://agents.edgecity.live/insights";
  */
 export const APP_WEB = "https://agents.edgecity.live";
 
-/** A variable from the process environment, else `$HERMES_HOME/.env` (cron scripts may not inherit it). */
+/**
+ * A variable from the process environment, else `$HERMES_HOME/.env` (cron scripts may not inherit it), read as Hermes
+ * loads it (community.ts dotenvValue): the last line naming it, without its quotes or a comment after it.
+ */
 export function envOrDotenv(name: string, home: string): string {
   const fromEnv = process.env[name];
   if (fromEnv !== undefined) return fromEnv.trim();
-  const file = join(home, ".env");
-  if (!existsSync(file)) return "";
   try {
-    for (const line of readFileSync(file, "utf8").split("\n")) {
-      const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
-      if (match && match[1] === name) return match[2].trim().replace(/^["']|["']$/g, "");
-    }
+    return dotenvValue(readFileSync(join(home, ".env"), "utf8"), name, process.env)?.trim() ?? "";
   } catch {
-    // unreadable .env: unset
+    return ""; // no .env, or unreadable: unset
   }
-  return "";
 }
 
 /**

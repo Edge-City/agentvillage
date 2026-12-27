@@ -31,7 +31,7 @@
  * - Bounded. Each read runs in a child process (`bun install/archive_store.ts read|max`) with a fixed time limit
  *   (READ_TIMEOUT_MS; killed past it: `store_timeout`) and an output limit; bun:sqlite has no progress handler or
  *   interrupt, so the bound is the process. Text is read only for `user` and `assistant` rows, each cut in SQL to
- *   CONTENT_CAP characters (a longer one is marked `too_large` and never sent), and a read stops once the rows'
+ *   CONTENT_CAP bytes (a longer one is marked `too_large` and never sent), and a read stops once the rows'
  *   text passes CONTENT_CAP in all (the wire's 1 MiB a batch); at most `limit` rows (the wire's 500). The child gets
  *   only HERMES_HOME and PATH: never the relay key.
  * - `messages.id` is `INTEGER PRIMARY KEY AUTOINCREMENT`: it only grows and is never reused, so it is the mark
@@ -60,7 +60,7 @@ export const READ_RETRY_MS = 50;
 export const BUSY_TIMEOUT_MS = 200;
 /** A read's child process is killed past this (process start included). */
 export const READ_TIMEOUT_MS = 10_000;
-/** Text cap, in characters: per row (longer: `too_large`), and a read stops once its rows' text passes it. The wire's 1 MiB a batch. */
+/** Text cap, in bytes of UTF-8: per row (longer: `too_large`), and a read stops once its rows' text passes it. The wire's 1 MiB a batch. */
 export const CONTENT_CAP = 1024 * 1024;
 /** The most parent steps a lineage walk takes (lineageRoot); past it the root is the id reached, marked cut. */
 export const LINEAGE_MAX_DEPTH = 64;
@@ -133,7 +133,7 @@ export interface StoreRow {
   role: string;
   /** Decoded: a string, a list or dict of content parts, or null (always null for a role other than user and assistant). */
   content: unknown;
-  /** The text was longer than CONTENT_CAP characters: cut, never sent. */
+  /** The text was longer than CONTENT_CAP bytes: cut, never sent. */
   too_large: boolean;
   timestamp: number;
   observed: boolean;

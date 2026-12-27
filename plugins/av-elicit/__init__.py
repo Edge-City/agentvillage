@@ -33,6 +33,7 @@ gateway. Logs carry codes and counts only, never a message's text. Python 3.9+, 
 """
 from __future__ import annotations
 
+import codecs
 import json
 import logging
 import os
@@ -226,17 +227,25 @@ def hermes_home() -> str:
 def _dotenv(home: str) -> dict:
     parsed: dict = {}
     try:
-        with open(os.path.join(home, ".env"), encoding="utf-8-sig") as handle:
-            for line in handle:
-                line = line.strip()
-                if line.startswith("export "):
-                    line = line[7:].strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                name, _, value = line.partition("=")
-                parsed[name.strip()] = value.strip().strip("'\"")
+        with open(os.path.join(home, ".env"), "rb") as handle:
+            data = handle.read()
     except OSError:
         return {}
+    for raw in data.removeprefix(codecs.BOM_UTF8).splitlines():
+        try:
+            line, readable = raw.decode("utf-8").strip(), True
+        except UnicodeDecodeError:
+            # Not UTF-8: passed over, and the name it assigns is unset (av-events logs the line's number).
+            line, readable = raw.decode("utf-8", "replace").strip(), False
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, _, value = line.partition("=")
+        if readable:
+            parsed[name.strip()] = value.strip().strip("'\"")
+        else:
+            parsed.pop(name.strip(), None)
     return parsed
 
 

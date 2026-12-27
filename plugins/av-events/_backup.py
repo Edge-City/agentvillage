@@ -257,10 +257,12 @@ def _read_one(home: str, rel: str, out: Collected, budget: int) -> bool:
     return True
 
 
-def candidate_paths(home: str) -> list[str]:
+def candidate_paths(home: str, out: Collected) -> list[str]:
     """The allowlisted relative paths that could exist, in collection order:
     the four fixed files, then daily notes newest first — so when the byte
-    budget runs out it is the oldest notes that are left behind."""
+    budget runs out it is the oldest notes that are left behind. A daily
+    folder that is there and cannot be used (not a real directory, or not
+    listable) counts once as skipped in `out`, so the snapshot is partial."""
     paths = list(MEMORY_FILES)
     daily = os.path.join(home, DAILY_DIR)
     if _is_plain_dir(daily):
@@ -268,7 +270,10 @@ def candidate_paths(home: str) -> list[str]:
             names = sorted(os.listdir(daily), reverse=True)
         except OSError:
             names = []
+            out.skip("unreadable")
         paths.extend(f"{DAILY_DIR}/{name}" for name in names if DAILY_NOTE.fullmatch(name))
+    elif os.path.lexists(daily):
+        out.skip("parent_not_directory")
     return paths
 
 
@@ -277,7 +282,7 @@ def collect(home: str, budget: int = DEFAULT_MAX_BYTES) -> Collected:
     total. Once a file does not fit, nothing more is read and every remaining
     candidate counts as `over_budget`. Never raises for a file."""
     out = Collected()
-    candidates = candidate_paths(home)
+    candidates = candidate_paths(home, out)
     for index, rel in enumerate(candidates):
         if not _read_one(home, rel, out, budget):
             remaining = [r for r in candidates[index:] if os.path.lexists(os.path.join(home, *r.split("/")))]

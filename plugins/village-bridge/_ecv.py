@@ -424,7 +424,8 @@ def owner_private_text(event, owner):
     raw = getattr(event, "raw_message", None)
     if raw is not None and any(getattr(raw, name, None) for name in FORWARD_MARKS):
         return None
-    text = getattr(event, "text", None)
+    own = getattr(raw, "text", None)  # the text of the very message the marks above were read from, when Telegram gave it
+    text = own if isinstance(own, str) else getattr(event, "text", None)
     if not isinstance(text, str) or not text or not LINK_IN_TEXT.search(text[:LINK_SCAN_CHARS]):
         return None
     return (chat, text) if owner() == chat else None

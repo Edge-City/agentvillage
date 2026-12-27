@@ -171,8 +171,8 @@ export const AUTHOR_ROUTED_PLATFORMS: ReadonlySet<string> = new Set(["discord"])
  * agent: direct messages, and a mention exchange as spec 4.6b says. On an author-routed platform (Discord through the
  * connector) every session is one of those: the box receives only its resident's DMs and mentions. Elsewhere, only a
  * session Hermes typed `dm` (`sessions.chat_type`) on one of these person-to-agent chat platforms (Hermes v2026.9.24
- * gateway/config.py `Platform`). Out, on every platform: group, channel and thread sessions (the agent's reply restates
- * other people's words), and cron, api, cli, webhook and local sessions (`cron`, `api_server`, `cli`, `webhook`,
+ * gateway/config.py `Platform`). Out, off Discord: group, channel and thread sessions (the agent's reply restates other
+ * people's words), and cron, api, cli, webhook and local sessions (`cron`, `api_server`, `cli`, `webhook`,
  * `local`, ...: a script-built prompt that can quote other residents' data). Email is left out too (a thread can carry
  * other people's mail), and so is a platform or chat type the box does not know.
  */

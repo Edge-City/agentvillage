@@ -40,7 +40,9 @@ more than 24 h. data's silence rule counts boot rows as heartbeats (data#539): t
 
 Mode `av_approval.model_observer: on|off` (default on; a bare YAML `off` reads as false, taken as off): off at
 register subscribes nothing and logs nothing; off at a tick silences both halves until it is on again (the
-request half resumes only if it was subscribed at register). Gateway process only (`_plugins.gateway_process`).
+request half resumes only if it was subscribed at register). A config.yaml that cannot be read leaves the mode last
+read in this process, at a tick and at a register; on when none was read. Gateway process only
+(`_plugins.gateway_process`).
 """
 
 from __future__ import annotations
@@ -299,12 +301,12 @@ def on_tick(config: Any, now: Optional[float] = None) -> None:
         state = _state()
         if not state.get("started"):
             return
-        if parse_mode(config) == "off":
-            state["on"] = False
-            return
-        state["on"] = True
         if not isinstance(config, dict):
-            return  # unreadable this pass: nothing to read; a lasting gap shows as silence at data
+            return  # unreadable this pass: the mode stands, nothing to read; a lasting gap shows as silence at data
+        state["mode"] = parse_mode(config)
+        state["on"] = state["mode"] == "on"
+        if not state["on"]:
+            return
         _refresh_list(state, config)
         now = time.time() if now is None else now
         model = shape_model(model_default(config))
@@ -346,9 +348,10 @@ def start(ctx: Any) -> bool:
         cfg, readable = _plugins.read_config(_plugins.hermes_home())
         cfg = cfg if readable else None
         state = _state()
-        on = parse_mode(cfg) == "on"
+        mode = parse_mode(cfg) if readable else state.get("mode", "on")
+        on = mode == "on"
         with state["lock"]:
-            state.update(ctx=ctx, started=True, on=on, hot=observe_request, hermes_version=_plugins.hermes_version())
+            state.update(ctx=ctx, started=True, mode=mode, on=on, hot=observe_request, hermes_version=_plugins.hermes_version())
         if not on:
             return False
         if cfg is not None:

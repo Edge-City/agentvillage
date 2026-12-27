@@ -419,7 +419,8 @@ export function sweep(io: Io, repo: string, env: Record<string, string | undefin
       continue;
     }
     // Fold 1 (review-b S1): at most ONE merge per run. After it the next labeled pull request waits for the next
-    // run, whose checks and reads then see the main this merge made. A pull request that was not merged leaves main
+    // run, whose reads then see the main this merge made; its own review and CI runs stay those of its head, whose
+    // base need only be on main (review_verdict_pass). A pull request that was not merged leaves main
     // as it was, so the sweep goes on to the next one.
     try {
       const answer = io.merge(repo, n, first.sha);

@@ -33,15 +33,14 @@ the canary even when it is declared passthrough, and `LocalEnvironment._run_bash
 An edit of `custody_keys.json` cannot shrink the list: `FLOOR` is always stripped, and a decisions
 file that drops a floor name (or cannot be read) is logged as a warning. An edit of this module can:
 the plugin directory is writable by the agent's user, and the approval hook classifies a write there
-as `files.write.workspace` until approval-md APRV-511 (0.4.5) makes it `policy.core`.
+as `policy.core` (human-only) from approval-md 0.4.6 (APRV-511; `box-image/pins.env` pins 0.4.12).
 
 Switch: custody is always on unless `$HERMES_HOME/config.yaml` says `av_approval: {custody: false}`
 (read with Hermes's raw config loader, no environment expansion); an operator sets it with
 `hermes config set av_approval.custody false` from a sandbox shell. The approval hook classifies a
-write to that file as `policy.core` (human-only) when the command spells it `~/.hermes/config.yaml`
-or `$HOME/.hermes/config.yaml`, but not when it spells it `$HERMES_HOME/config.yaml`: that spelling,
-like the plugin directory, is covered by approval-md APRV-511 (0.4.5), and until then an agent can
-reach both through those spellings. No environment variable is consulted: Hermes loads dotenv files
+write to that file as `policy.core` too, spelled `~/.hermes/config.yaml`,
+`$HOME/.hermes/config.yaml` or `$HERMES_HOME/config.yaml` (that last one from approval-md 0.4.6).
+No environment variable is consulted: Hermes loads dotenv files
 the agent can write (the project `.env`, `.op.env`) into the gateway's environment.
 
 What this does not do, stated plainly: `$HERMES_HOME/.env` stays readable by the agent's user, and
@@ -77,6 +76,8 @@ FLOOR: frozenset[str] = frozenset({
 CONFIG_KEYS = ("av_approval", "custody")
 PROVIDER_NAME = "av_custody"
 WRAPPED_MARK = "_av_custody_wrapped"
+#: On the wrapper too: a dict whose one entry holds the names it strips, so a later pass can add to them.
+HELD_ATTR = "_av_custody_held"
 DECISIONS = frozenset({"strip", "hermes", "agent_readable", "not_secret"})
 MEASURED_HERMES = "0.21.5"
 CANARY_NAME = "INDEX_API_KEY"
@@ -157,18 +158,23 @@ def scrub(env: Any, names: frozenset[str]) -> Any:
 
 def wrap(module: Any, attr: str, names: frozenset[str]) -> bool:
     """Wrap `module.attr` (a function returning an env dict) so its result never carries `names`.
-    Idempotent. False when the attribute is missing or not callable."""
+    Idempotent: a wrapper already there takes any new names and drops none (a plugin reload keeps the
+    wrapper). False when the attribute is missing or not callable."""
     original = getattr(module, attr, None)
     if not callable(original):
         return False
-    if getattr(original, WRAPPED_MARK, False):
+    held = getattr(original, HELD_ATTR, None)
+    if getattr(original, WRAPPED_MARK, False) and isinstance(held, dict):
+        held["names"] = held["names"] | names
         return True
+    held = {"names": names}
 
     @functools.wraps(original)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
-        return scrub(original(*args, **kwargs), names)
+        return scrub(original(*args, **kwargs), held["names"])
 
     setattr(wrapped, WRAPPED_MARK, True)
+    setattr(wrapped, HELD_ATTR, held)
     setattr(module, attr, wrapped)
     return True
 

@@ -806,3 +806,10 @@ def test_contract_vector_matches_the_module(plugin):
     assert CONTRACT["fields"]["tool_calls_made"]["range"][1] == module.MAX_COUNT
     # Version 1: no entry in `_core.SCHEMA_VERSIONS`.
     assert "code.run" not in sys.modules[f"{plugin.__name__}._core"].SCHEMA_VERSIONS
+
+
+@pytest.mark.parametrize("scope", ["everyone", "", None, "ALL"])
+def test_a_scope_the_payload_does_not_know_is_the_narrow_one(plugin, scope):
+    """As `scope()` reads its variable, and as the negotiator's payload does."""
+    payload = cr(plugin).code_run_payload({"code": "x = 1"}, "{}", "ok", None, "full", lambda _s: "0" * 64, scope)
+    assert payload["consent_scope"] == "research_consented"

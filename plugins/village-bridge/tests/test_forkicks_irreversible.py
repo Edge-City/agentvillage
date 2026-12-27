@@ -435,6 +435,33 @@ class ForKicksIrreversibleTest(unittest.TestCase):
                 self.assertEqual(out, (None, {'error': 'approval_required', 'instruction': mini.ORDER_APPROVE_IN_BOT}))
                 on_requested.assert_not_called()
 
+    def test_a_confirm_whose_card_cannot_be_read_says_it_could_not_check_never_waiting_or_nothing_ordered(self):
+        # The daemon answers with a refusal doc (its log unreadable, a torn tail) or with junk: the card may be waiting,
+        # declined or already used, so the confirm names none of them. Nothing is started either way.
+        result, order = self.prepare(); self.next_turn(); key = self.key(result)
+        unread = {'log unreadable, exit 4': coded(4, error='log-unreadable'), 'torn tail, exit 3': coded(3, error='log-torn-tail'),
+                  'usage, exit 2': coded(2, error='usage'), 'exit 5': coded(5, error='internal'), 'exit 1 with no status': coded(1, error='x'),
+                  'exit 0 with no status': answer(actions=[{'action_key': key, 'state': 'granted'}]), 'exit 0, requested': answer(status='requested')}
+        for label, read in unread.items():
+            with self.subTest(label):
+                self.fresh(result)
+                self.assertTrue(grant.record_card(Path(self.tmp.name), result['draftId'], TASK))
+                ap = Mock(); ap.propose.side_effect = AssertionError('no propose'); ap.wait.return_value = read
+                self.transport.reset_mock()
+                with patch.object(fk, 'approval_modules', return_value=ap), patch.object(grant, 'approval_modules', return_value=ap):
+                    output = self.call({'operation': 'forkicks.order.confirm', 'draftId': result['draftId']})
+                self.assertEqual(output, {'error': 'approval_unavailable', 'instruction': mini.ORDER_APPROVAL_UNAVAILABLE})
+                ap.wait.assert_called_once_with(TASK); ap.start.assert_not_called(); ap.withdraw.assert_not_called()
+                self.transport.assert_not_called()
+                self.assertIsNone(grant.tombstone_code(Path(self.tmp.name), result['draftId']))
+
+    def test_the_could_not_check_words_claim_neither_placed_nor_not_placed(self):
+        # The order may have been placed by an earlier approval, so the owner is told only that it could not be checked.
+        text = mini.ORDER_APPROVAL_UNAVAILABLE
+        self.assertNotIn('it is not placed', text)
+        self.assertIn("never say it was placed or that it wasn't", text)
+        self.assertIn('SAME draftId', text); self.assertIn('never prepare another order', text)
+
     def test_n3_through_the_confirm_and_the_prepare(self):
         result, order = self.prepare(); self.next_turn(); key = self.key(result)
         read = answer(status='nothing-to-wait-for', actions=[])

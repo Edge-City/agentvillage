@@ -384,6 +384,10 @@ def authorize_order(record, draft_id, on_requested=None, known_task=None, on_pro
         # Already started (an earlier confirm, or the on-grant pass): adopt it, as the propose answer's `executed`
         # path does, only when this draft's own action reads granted (a human's decision; the pass's same check).
         return _adopted(proof, guard_adopt)
+    if known_task is not None and on_quote_expired is not None and _unread(granted):
+        # The confirm alone (a replayed prepare keeps its answer): the card may be waiting, closed or already used, so
+        # neither "approve it on its card" nor "nothing was ordered". Before any close, as for a wait that raises.
+        return None, {"error": "approval_unavailable", "instruction": ORDER_APPROVAL_UNAVAILABLE}
     if granted.exit_code in (1, 3, 7) or granted.status in CARD_CLOSED_STATES:
         # S2: the card is declined, withdrawn, expired or void (core: wait exit 1/3/7). No start runs, and this draft
         # gets no second card: nothing was ordered, and only a new preview can be approved.
@@ -423,6 +427,14 @@ def authorize_order(record, draft_id, on_requested=None, known_task=None, on_pro
     if not started.ok or started.doc.get("authorization") != "grant":
         return None, {"error": "approval_not_started"}
     return proof, None
+
+
+def _unread(waited) -> bool:
+    """The wait names no state a card can have: not waiting (exit 6), not closed, not granted and not used. A refusal
+    doc (the daemon's log unreadable, a torn tail, a usage error) or junk."""
+    if waited.exit_code == 6 or waited.status in CARD_CLOSED_STATES:
+        return False
+    return waited.exit_code != 0 or waited.status not in ("granted", "nothing-to-wait-for", "executed")
 
 
 def grant_spent(waited, key) -> bool:
