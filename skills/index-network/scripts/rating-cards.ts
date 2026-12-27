@@ -175,8 +175,9 @@ function canonicalIds(ids: readonly string[]): Set<string> {
 
 /**
  * The state with every listed accepted id first seen (`date` for the new ones), pruned to the ids
- * Index lists accepted now, and entries for ids the plugin has asked about dropped. Ids are
- * canonical (`canonicalId`). Pure.
+ * Index lists accepted now, and entries for ids the plugin has asked about dropped; an id staged on
+ * `date` stays in `staged` for that date whatever became of it, so stagedOn counts it against the
+ * evening's cap. Ids are canonical (`canonicalId`). Pure.
  */
 export function noteAccepted(state: Record<string, unknown>, acceptedIds: readonly string[], asked: Set<string>, date: string): Record<string, unknown> {
   const current = ratingState(state);
@@ -190,7 +191,7 @@ export function noteAccepted(state: Record<string, unknown>, acceptedIds: readon
   const staged: Record<string, string> = {};
   for (const [raw, on] of Object.entries(current.staged)) {
     const id = canonicalId(raw);
-    if (id && !asked.has(id) && id in firstSeen) staged[id] = on;
+    if (id && (on === date || (!asked.has(id) && id in firstSeen))) staged[id] = on;
   }
   return { ...state, [RATING_STATE_KEY]: { ...asRecord(state[RATING_STATE_KEY]), firstSeen, staged } };
 }
