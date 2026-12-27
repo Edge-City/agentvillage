@@ -9,6 +9,33 @@ import { join } from "node:path";
 
 import { DEFAULT_CONNECTIONS_URL, NAME_MAX, cleanName, cleanText, cleanTitle, connectionsUrl, cronScanHit, cutAtWord, envOrDotenv } from "../proactive-text";
 
+describe("a name or a title cut at its limit", () => {
+  const joined = (text: string) => text.replace(/(?<=\d)[\s-]+(?=\d)/g, "");
+
+  test("leaves no phone-shaped run, wherever the cut falls in a longer run of digits", () => {
+    for (let n = 0; n < NAME_MAX; n++) {
+      const name = cleanName(`${"A".repeat(n)} 98765 43210 12345 67890`);
+      if (name !== null) expect(joined(name)).not.toMatch(/(?<!\d)\d{10,15}(?!\d)/);
+    }
+    for (let max = 2; max < 40; max++) {
+      const title = cleanTitle("Talk 98765 43210 12345 67890 and more words after it", max);
+      if (title === null) continue;
+      expect(joined(title)).not.toMatch(/(?<!\d)\d{10,15}(?!\d)/);
+      expect([...title].length).toBeLessThanOrEqual(max);
+    }
+  });
+
+  test("a cut without such a run is as before", () => {
+    expect(cleanName(`${"Maya ".repeat(9)}`)).toBe("Maya ".repeat(8).trim());
+    expect(cleanTitle("Breakfast on the terrace with everyone", 12)).toBe("Breakfast o\u2026");
+  });
+
+  test("every dollar sign before a letter goes; a price keeps its own", () => {
+    expect(cleanTitle("$$TON airdrop", 60)).toBe("TON airdrop");
+    expect(cleanTitle("$$$TON at $20", 60)).toBe("TON at $20");
+  });
+});
+
 describe("envOrDotenv", () => {
   test("the environment, else .env as Hermes loads it: the last line, without its comment", () => {
     const home = mkdtempSync(join(tmpdir(), "av-dotenv-"));
