@@ -8,7 +8,7 @@ the check refuses is today's words, "Agent Village" and "Edge". `install/tests/b
 readers one vector list.
 
 Every Python plugin that names the community or the agent's default name reads it here: av-events directly, the
-other plugins through `load(...)` below, by path from their own directory (Hermes loads each plugin as its own
+other plugins by loading this file by its path beside their own directory (Hermes loads each plugin as its own
 package). Standard library only; nothing here raises.
 
 Letters, marks and numbers are Unicode's general categories L*, M* and N* (`unicodedata`), which is what the

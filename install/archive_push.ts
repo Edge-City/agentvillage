@@ -38,7 +38,7 @@
  * - A11 (errata (5), RULED L73293, this lane's first test): a `user` row is sent only when the pusher can show it is
  *   the resident's own; what it cannot tell stays out, counted. See `residentOwn`. S4 (lead ANSWER L74148): an
  *   `assistant` row only from the resident's own conversation with the agent (a DM, or a mention exchange on Discord);
- *   group, channel, thread, cron and api sessions' rows stay out, counted. See `ownConversation`. And (lead ANSWER
+ *   off Discord, group, channel, thread, cron and api sessions' rows stay out, counted. See `ownConversation`. And (lead ANSWER
  *   L74485) an agent row of a DM, or of any session off Discord, only on a platform the resident's brief names as a way
  *   the agent connects: the take's `dm_platforms` (the cp's AGENT_DM_PLATFORMS_BY_BRIEF; the Mox brief Discord and
  *   Telegram, India's av2 briefs Telegram). Others stay out, counted `platform_not_in_brief`; a take without the list
@@ -171,8 +171,8 @@ export const AUTHOR_ROUTED_PLATFORMS: ReadonlySet<string> = new Set(["discord"])
  * agent: direct messages, and a mention exchange as spec 4.6b says. On an author-routed platform (Discord through the
  * connector) every session is one of those: the box receives only its resident's DMs and mentions. Elsewhere, only a
  * session Hermes typed `dm` (`sessions.chat_type`) on one of these person-to-agent chat platforms (Hermes v2026.9.24
- * gateway/config.py `Platform`). Out, on every platform: group, channel and thread sessions (the agent's reply restates
- * other people's words), and cron, api, cli, webhook and local sessions (`cron`, `api_server`, `cli`, `webhook`,
+ * gateway/config.py `Platform`). Out, off Discord: group, channel and thread sessions (the agent's reply restates other
+ * people's words), and cron, api, cli, webhook and local sessions (`cron`, `api_server`, `cli`, `webhook`,
  * `local`, ...: a script-built prompt that can quote other residents' data). Email is left out too (a thread can carry
  * other people's mail), and so is a platform or chat type the box does not know.
  */

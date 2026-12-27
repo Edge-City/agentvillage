@@ -689,7 +689,7 @@ cannot be read: `rate_unavailable`; one that was read but cannot be saved procee
 
 `publish_refused` codes: `no_key`, `url_refused`, `index_network_unset`, `index_network_invalid`,
 `index_network_community_unknown` (no usable `AV_INDEX_NETWORK_ID`; nothing sent), `rate_capped`, `rate_unavailable`, `redirect`,
-`http_<status>`, `rejected` (Index's 422 `intent_rejected`: too vague, or an edit it would not
+`http_<status>`, `rejected` (Index's 422 `intent_rejected`: a create whose body is not valid, or an edit it would not
 accept), `timeout` (ambiguous: Index may have written; see below), `transport` (nothing was
 sent), `id_invalid` (a mirror of an id that is not a UUID or hex short id; nothing
 sent), `held_cron`, `held_unknown`, `held_silence` (DATA-410), `held_ambient_exists`,

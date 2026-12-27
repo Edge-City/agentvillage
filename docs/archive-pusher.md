@@ -136,10 +136,11 @@ whoever the allow-list admits, a script-built prompt), so those rows stay out an
 **The agent's rows (S4, lead ANSWER of 4 Dec).** An `assistant` row is sent only from the resident's own conversation
 with their agent: a direct message, or a mention exchange as the spec's 4.6b says. On Discord, through the connector,
 every session is one of those (the box receives only its resident's DMs and mentions). Elsewhere only a session Hermes
-typed `dm` on a person-to-agent chat platform (`DM_PLATFORMS` in `install/archive_push.ts`). Group, channel and thread
-sessions, cron, api, cli, webhook and local sessions, email, and any platform or chat type the box does not know stay
-out on every platform, counted (`left_out.assistant_not_own_conversation`): the agent's reply there restates other
-people's words, and one person's consent never takes another's.
+typed `dm` on a person-to-agent chat platform (`DM_PLATFORMS` in `install/archive_push.ts`). There, group, channel and
+thread sessions, cron, api, cli, webhook and local sessions, email, and any platform or chat type the box does not know
+stay out, counted (`left_out.assistant_not_own_conversation`): the agent's reply there restates other people's words,
+and one person's consent never takes another's. A Discord row goes with the type Hermes gave its session, and the
+control plane refuses one that is not typed `dm` (`dm_unproven_label`, below).
 
 **The DM proof, per row (lead RULED L74580, L74751, L74765; Discord spec switch 9 row 3 restated).** The control
 plane, not the box, decides whether a row goes to the R2 archive, by its own judgement, never by the row's labels alone:
