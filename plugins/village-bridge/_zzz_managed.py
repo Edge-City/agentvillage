@@ -29,6 +29,9 @@ JOB_TOOLSETS = ["village", "no_mcp"]
 STATE_LIMIT = 65536
 THREAD_LIMIT = 256
 POLICY_PAUSE_SECONDS = 86400
+FAILURE_LIMIT = 8  # failed polls in a row: the longest wait between polls, and then a post that cannot be read is passed
+# An answer about the post itself: reading it again would say the same.
+READ_SETTLED = frozenset(("zzz_not_found", "zzz_invalid", "response_too_large"))
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z")
 CRON_SESSION = re.compile(r"cron_([0-9a-f]{12})_[0-9]{8}_[0-9]{6}\Z")
 CRON_TASK = re.compile(r"cron:([0-9a-f]{12}):[0-9a-f-]{8,80}\Z")
@@ -424,6 +427,7 @@ def poll(home: Path, transport, config, installed):
                      if room in pairs and isinstance(value, dict)
                      and value.get("requestId") == pairs[room]["requestId"]
                      and value.get("consentEpoch") == pairs[room]["consentEpoch"]}
+            state["rooms"] = rooms
             pending = state.get("pending")
             if isinstance(pending, dict) and (pending.get("roomId") not in pairs or
                 pairs[pending["roomId"]] != {"requestId": pending.get("requestId"), "consentEpoch": pending.get("consentEpoch")}):
@@ -433,11 +437,10 @@ def poll(home: Path, transport, config, installed):
                 if (0 <= age <= 1800 and pending.get("kind") in ("incoming", "bootstrap")
                         and _pause_open(state, pending.get("roomId"))
                         and (pending.get("kind") == "bootstrap" or _thread_open(state, pending.get("roomId"), pending.get("threadId")))):
-                    state["rooms"] = rooms
                     keys = ("kind", "roomId") if pending["kind"] == "bootstrap" else ("kind", "roomId", "threadId", "postId")
                     return {key: pending[key] for key in keys}
                 state["pending"] = None
-            event = None
+            event = unread = None
             saw_item = False
             inspected = 0
             all_pairs = list(pairs.items())
@@ -449,12 +452,12 @@ def poll(home: Path, transport, config, installed):
             for room, identity in selected:
                 if not _pause_open(state, room):
                     continue
-                entry = rooms.get(room)
+                # A copy: a room's place moves only when its whole look, and an event's last check, was answered.
+                entry = dict(rooms[room]) if room in rooms else None
                 baseline = entry is None or entry.get("baseline") is True
                 first = entry is None
                 if first:
                     entry = {**identity, "cursor": "0", "baseline": True}
-                    rooms[room] = entry
                 response = transport(config, {"operation": "zzz.changes", "room": room,
                                               "after": entry["cursor"], "limit": 20})
                 if not isinstance(response, dict) or response.get("kind") != "zzz.changes" or not isinstance(response.get("items"), list):
@@ -484,31 +487,47 @@ def poll(home: Path, transport, config, installed):
                     inspected += 1
                     # ZZZ read_thread's after cursor shares the room change
                     # sequence. Read only this new post, even in a long thread.
-                    detail = transport(config, {"operation": "zzz.read_thread", "thread": thread,
-                                                "after": str(max(0, int(entry["cursor"]) - 1)), "limit": 1})
+                    try:
+                        detail = transport(config, {"operation": "zzz.read_thread", "thread": thread,
+                                                    "after": str(max(0, int(entry["cursor"]) - 1)), "limit": 1})
+                    except Exception:  # noqa: BLE001 - not read, as an error answer is
+                        detail = None
                     posts = detail.get("posts") if isinstance(detail, dict) else None
                     if not isinstance(posts, list):
+                        settled = isinstance(detail, dict) and detail.get("error") in READ_SETTLED
+                        if not settled and state.get("failures", 0) < FAILURE_LIMIT:
+                            unread = room  # this room stays where it was; the other is still looked at
+                            break
                         continue
                     target = next((p for p in posts if isinstance(p, dict) and p.get("id") == post), None)
                     if target is None or target.get("isOwn") is not False or target.get("redacted") is True:
                         continue
                     event = {"kind": "incoming", "roomId": room, **identity, "threadId": thread, "postId": post, "at": now}
                 entry["baseline"] = bool(response.get("nextCursor")) if baseline else False
-                if event or inspected >= 3:
+                if event:
                     break
-            state["rooms"] = rooms
-            state["failures"] = 0
+                if unread != room:
+                    rooms[room] = entry
+                if inspected >= 3:
+                    break
+            if unread and not event:
+                raise ValueError("thread")
+            # Current authority again immediately before offering an agent turn.
+            current = current_pairs(transport, config) if event else {}
+            if event:
+                rooms[event["roomId"]] = entry
+            if not unread:
+                state["failures"] = 0
             state["retryAt"] = now if saw_item else now + (1200 if pairs else 3600)
             if event:
-                # Current authority again immediately before offering an agent turn.
-                if (current_pairs(transport, config).get(event["roomId"]) == {"requestId": event["requestId"], "consentEpoch": event["consentEpoch"]}
+                if (current.get(event["roomId"]) == {"requestId": event["requestId"], "consentEpoch": event["consentEpoch"]}
                         and post_village_allowed(home, "zzz_pairs")):
                     state["pending"] = event
                     keys = ("kind", "roomId") if event["kind"] == "bootstrap" else ("kind", "roomId", "threadId", "postId")
                     return {key: event[key] for key in keys}
             return None
         except Exception:
-            state["failures"] = min(int(state.get("failures", 0)) + 1, 8)
+            state["failures"] = min(int(state.get("failures", 0)) + 1, FAILURE_LIMIT)
             state["retryAt"] = now + min(21600, 60 * 2 ** state["failures"])
             return None
 

@@ -402,11 +402,21 @@ def authorize_send(preview: object, draft_id: str):
         return proof, None
     granted = ap.wait(task)
     if granted.exit_code != 0 or granted.status != "granted":
+        if granted.status in CARD_CLOSED_STATES:
+            return None, {"error": "approval_card_closed", "instruction": STAR_CARD_CLOSED}
         return None, {"error": "approval_required", "instruction": instruction_for_box(APPROVE_IN_BOT)}
     started = ap.start(task, key, held)
     if not started.ok or started.doc.get("authorization") != "grant":
         return None, {"error": "approval_not_started"}
     return proof, None
+
+
+# A card core will never grant again (wait exit 1 rejected/revoked/withdrawn/not-registered, 3 expired, 7 void).
+# (Both kept below authorize_send: the class-diff entries name the Gold Stars propose at :379.)
+CARD_CLOSED_STATES = frozenset({"rejected", "revoked", "withdrawn", "not-registered", "expired", "void"})
+# A send that reads its draft's card as closed: one card per draft, so no card is waiting and none will come.
+STAR_CARD_CLOSED = ("This Gold Star's approval card was declined, withdrawn or expired, so nothing was sent. Tell the owner "
+                    "the star was not sent. Do not retry this draft; prepare a new one only if the owner asks.")
 
 
 # Review-b #628 N2: a replayed prepare of a For Kicks draft that was already started, whose read proved neither the

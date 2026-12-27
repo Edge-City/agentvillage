@@ -160,7 +160,7 @@ _LOGIN_SCRIPT = """
       if (subtitle) subtitle.textContent = 'We sent a 6-digit code to ' + email;
       if (btn) btn.textContent = 'Verify';
       if (back) back.hidden = false;
-      if (codeInput) { codeInput.value = ''; codeInput.focus(); }
+      if (codeInput) { codeInput.value = ''; codeInput.required = true; codeInput.focus(); }
     }
     function showEmail() {
       if (emailWrap) { emailWrap.hidden = false; emailWrap.style.display = ''; }
@@ -169,7 +169,7 @@ _LOGIN_SCRIPT = """
       if (subtitle) subtitle.textContent = emailSubtitle;
       if (btn) btn.textContent = 'Sign in';
       if (back) back.hidden = true;
-      if (codeInput) codeInput.value = '';
+      if (codeInput) { codeInput.value = ''; codeInput.required = false; }
       if (emailInput) emailInput.focus();
     }
     if (back) back.addEventListener('click', showEmail);
@@ -178,11 +178,18 @@ _LOGIN_SCRIPT = """
       var err = form.querySelector('.form-error');
       ev.stopImmediatePropagation();
       if (err) { err.hidden = true; err.textContent = ''; }
+      var code = ((codeInput && codeInput.value) || '').trim();
+      // The code box is showing and holds no code: the browser asks for one. An empty code asks the server to send one.
+      if (codeInput && codeInput.required && !code) {
+        codeInput.value = '';
+        form.reportValidity();
+        return;
+      }
       if (btn) btn.disabled = true;
       var body = {
         provider: form.getAttribute('data-provider') || '',
         username: (emailInput && emailInput.value) || '',
-        password: (codeInput && codeInput.value) || '',
+        password: code,
         next: (form.querySelector('input[name=next]') || {}).value || ''
       };
       fetch('/auth/password-login', {

@@ -200,6 +200,9 @@ FAVORLOOP_APP_ERRORS = {
 }
 FAVORLOOP_ERRORS = {**{code: text for code, (_, text) in FAVORLOOP_CODES.items()}, **FAVORLOOP_APP_ERRORS,
                     "connection_or_request_refused": FAVORLOOP_UNAVAILABLE, "response_too_large": FAVORLOOP_TOO_LARGE}
+# The answer itself was not read. On a write that says nothing about the write, which may have landed: FAVORLOOP_UNCLEAR.
+FAVORLOOP_UNREAD = frozenset({"connection_or_request_refused", "mini_app_upstream_invalid_response", "mini_app_upstream_too_large",
+                              "response_too_large"})
 DETAIL_MAX = 1000
 
 
@@ -217,7 +220,7 @@ def favorloop_answer(op, answer, scrub):
     write = op in FAVORLOOP_WRITES
     if isinstance(answer, dict) and "kind" not in answer and isinstance(answer.get("error"), str):
         code = answer["error"] if answer["error"] in FAVORLOOP_ERRORS else "connection_or_request_refused"
-        if code == "connection_or_request_refused" and write:
+        if write and code in FAVORLOOP_UNREAD:
             return {"error": code, "instruction": FAVORLOOP_UNCLEAR}
         return {"error": code, "instruction": FAVORLOOP_ERRORS[code]}
     if (not isinstance(answer, dict) or answer.get("kind") != "mini-app" or answer.get("appId") != "favorloop"
