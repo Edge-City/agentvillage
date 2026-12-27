@@ -133,9 +133,10 @@ class Server:
         item = body["ratings"][0]
         if item["statement_id"] in self.unknown:
             return 422, {"error": "unknown_statement"}
+        unchanged = self.saved.get(item["statement_id"]) == item["rating"]
         self.saved[item["statement_id"]] = item["rating"]
-        self.revisions += 1
-        return 200, {"state": "saved", "revision": self.revisions}
+        self.revisions += 0 if unchanged else 1
+        return 200, {"state": "saved", "unchanged": unchanged, "revision": self.revisions}
 
 
 class _Response:
@@ -1250,6 +1251,15 @@ def test_the_ballot_key_stays_in_custody(plugin):
     assert plugin.CREDENTIAL_ENV == "AV_GODCONST_BALLOT_KEY"
     with open(os.path.join(root, "plugins", "av-approval", "_custody.py"), encoding="utf-8") as handle:
         assert '"AV_GODCONST_BALLOT_KEY"' in handle.read()
+
+
+def test_the_same_number_tapped_again_is_saved_but_not_changed(plugin, elicit):
+    bot, server = Bot(), Server(plugin, n=3)
+    write_trigger(elicit, ids=["s001", "s002", "s003"])
+    pass_(plugin, bot, server)
+    card = bot.cards()[0]
+    said = [tap(plugin, server, card, value).answers for value in (4, 4, 2)]
+    assert said == [["Saved: Support inclusion"], ["Saved: Support inclusion"], ["Saved: Oppose inclusion (changed)"]]
 
 
 def test_cards_say_the_god_agent_never_odin_and_only_on_screen():

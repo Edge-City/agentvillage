@@ -152,8 +152,9 @@ class Server:
         if self.state == "submitted":
             return 409, {"error": "submitted"}
         assert body["pool_sha256"] == SHA
+        unchanged = self.ratings.get(body["statement_id"]) == body["rating"]
         self.ratings[body["statement_id"]] = body["rating"]
-        return 200, {"state": "saved", "unchanged": False, "revision": 9, "ratings": dict(self.ratings),
+        return 200, {"state": "saved", "unchanged": unchanged, "revision": 9, "ratings": dict(self.ratings),
                      "progress": {"answered": len(self.ratings), "total": len(self.order), "missing": 0}}
 
 
@@ -428,6 +429,15 @@ def test_two_cards_tapped_in_the_same_moment_are_both_known_rated(plugin, home, 
     assert len(bot.cards()) == (4 if next_read == "answers" else 2)  # the next pair once, never twice
     assert [op for op, _ in server.calls].count("read") == (2 if next_read == "answers" else 1)  # one more, by one tap
     assert_no_value_on_disk(home)
+
+
+def test_the_same_number_tapped_again_is_saved_but_not_changed(plugin, home):
+    bot, server = Bot(), Server(plugin)
+    start(plugin, bot, server)
+    card = bot.cards()[0]
+    said = [tap(plugin, bot, server, card, value).answers for value in (4, 4, 2, 2)]
+    assert said == [["Saved: Support inclusion"], ["Saved: Support inclusion"],
+                    ["Saved: Oppose inclusion (changed)"], ["Saved: Oppose inclusion"]]
 
 
 def test_the_last_pair_ends_with_one_line(plugin, home):

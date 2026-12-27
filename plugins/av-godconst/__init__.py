@@ -1283,7 +1283,8 @@ def make_handler(adapter: Any = None, *, make_button: Callable, make_markup: Cal
                 await _refused(query, reply, session, ledger, home)
                 return
             ratings = reply.data.get("ratings") if isinstance(reply.data.get("ratings"), dict) else {}
-            changed = position in set(session.get("rated", []))
+            # The app says `unchanged` when the same number was already the saved one.
+            changed = position in set(session.get("rated", [])) and reply.data.get("unchanged") is not True
             _log("saved", revision=reply.data.get("revision", 0) if isinstance(reply.data.get("revision"), int) else 0)
             await _answer(query, f"Saved: {L.LABELS[value]}" + (" (changed)" if changed else ""))
             rows = getattr(getattr(message, "reply_markup", None), "inline_keyboard", None)
@@ -2135,7 +2136,7 @@ async def _elicit_tap(query: Any, message: Any, parsed: tuple, data: str, call: 
         else:
             await _answer(query, ELICIT_FAILED)
         return
-    changed = position in set(session["rated"])
+    changed = position in set(session["rated"]) and reply.data.get("unchanged") is not True
     _log("elicit_saved", changed=int(changed))
     await _answer(query, f"Saved: {L.LABELS[value]}" + (" (changed)" if changed else ""))
     rows = getattr(getattr(message, "reply_markup", None), "inline_keyboard", None)
