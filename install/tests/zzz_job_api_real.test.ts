@@ -143,3 +143,17 @@ test.skipIf(!haveHermes)("a job that was paused before an install cut off there 
   expect(python(box, JOB_API, request(box, theJob(box))).status).toBe(0);
   expect(theJob(box)).toMatchObject({ id, enabled: false, paused_reason: null });
 }, 120_000);
+
+test.skipIf(!haveHermes)("two installs that both found no job make one: the second takes the first one's, also when they run at once", async () => {
+  const box = home();
+  expect(python(box, JOB_API, request(box)).status).toBe(0);
+  const id = theJob(box).id;
+  expect(python(box, JOB_API, request(box)).status).toBe(0);
+  expect(jobs(box).filter((job) => job.name === ZZZ_JOB_NAME).map((job) => [job.id, job.enabled])).toEqual([[id, false]]);
+
+  const fresh = home();
+  const env = { ...process.env, HERMES_HOME: fresh, HOME: fresh, PYTHONPATH: ref };
+  const runs = Array.from({ length: 4 }, () => Bun.spawn(["python", "-c", JOB_API], { env, stdin: new Blob([JSON.stringify(request(fresh))]), stdout: "ignore", stderr: "ignore" }));
+  expect(await Promise.all(runs.map((run) => run.exited))).toEqual([0, 0, 0, 0]);
+  expect(jobs(fresh).filter((job) => job.name === ZZZ_JOB_NAME)).toHaveLength(1);
+}, 120_000);

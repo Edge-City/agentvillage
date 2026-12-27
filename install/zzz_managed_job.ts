@@ -82,8 +82,9 @@ export function zzzJobRuns(job: { enabled?: unknown; paused_reason?: unknown } |
 // the same locked job store used by the cronjob tool. Create paused with the
 // exact allowlist, then resume; a failure leaves the job disabled.
 export const JOB_API = String.raw`
-import json, sys
-from cron.jobs import create_job, get_job, pause_job, resume_job, remove_job, update_job
+import contextlib, json, sys
+import cron.jobs
+from cron.jobs import create_job, get_job, list_jobs, pause_job, resume_job, remove_job, update_job
 r = json.load(sys.stdin)
 if r['action'] == 'remove':
     old = get_job(r['id'])
@@ -128,9 +129,14 @@ else:
                 script=r['script'], enabled_toolsets=r['toolsets'], no_agent=True,
                 failure_deliver='local', paused=True, paused_reason='Configuring ZZZ tool scope')
     else:
-        job = create_job(prompt=r['prompt'], schedule=r['schedule'], name=r['name'], deliver='local',
-            script=r['script'], enabled_toolsets=r['toolsets'], no_agent=True,
-            failure_deliver='local', paused=True, paused_reason='Configuring ZZZ tool scope')
+        # Looked for and made in one step, under Hermes's own store lock: of two installs that both found no job,
+        # the second takes the one the first has made since.
+        with getattr(cron.jobs, '_jobs_lock', contextlib.nullcontext)():
+            job = next((j for j in list_jobs(include_disabled=True) if j.get('name') == r['name']), None)
+            if job is None:
+                job = create_job(prompt=r['prompt'], schedule=r['schedule'], name=r['name'], deliver='local',
+                    script=r['script'], enabled_toolsets=r['toolsets'], no_agent=True,
+                    failure_deliver='local', paused=True, paused_reason='Configuring ZZZ tool scope')
     if not job or job.get('enabled_toolsets') != r['toolsets'] or job.get('enabled'):
         raise RuntimeError('zzz_job_scope_failed')
     if not r.get('keep_paused'):
