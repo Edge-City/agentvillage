@@ -1289,6 +1289,14 @@ class Buffer:
         seconds = epoch_from_iso(stamp) if isinstance(stamp, str) else None
         return int(seconds * 1000) if seconds is not None else None
 
+    def _keep_owner_lock(self) -> None:
+        """Take the owner lock again when its file went away under us (a wipe,
+        an operator's `rm`): the lock we hold is then on a file nobody can
+        find. Looked at once per batch."""
+        if self._owner_lock is not None and not _same_inode(self._lock_path(self._pid), self._owner_lock):
+            self.release_owner_lock()
+            _state, self._owner_lock = self._take_owner_lock()
+
     def release_owner_lock(self) -> None:
         """Close the lock handle, so the next buffer of this process (after a
         plugin reload) takes `current-<pid>.lock` as its own. The file stays."""
@@ -1368,6 +1376,7 @@ class Buffer:
                 os.close(fd)
             if self._started_ms is None:
                 self._started_ms = int(time.time() * 1000)
+                self._keep_owner_lock()
             self._count += 1
             if self._count >= FLUSH_MAX_EVENTS:
                 self._rotate_locked()

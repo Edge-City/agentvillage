@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import time
 
 SESSION = "sess-buf"
@@ -49,6 +50,30 @@ def test_events_land_in_an_append_only_jsonl_file(plugin, monkeypatch, home):
     lines = current[0].read_text(encoding="utf-8").strip().splitlines()
     assert len(lines) == 3
     assert json.loads(lines[0])["event_type"] == "session.started"
+
+
+def test_the_owner_lock_comes_back_with_a_new_batch_after_the_files_went_away(plugin, monkeypatch, home):
+    """Another process leaves a live process's current file alone, however old, after the folder was removed under it."""
+    core = __import__("sys").modules[f"{plugin.__name__}._core"]
+    root = home / "av-events" / "buffer"
+    lock = root / f"current-{os.getpid()}.lock"
+    for remove in ("folder", "files"):
+        collector = make_collector(plugin, monkeypatch)
+        emit_n(collector, 1)
+        assert core._probe_lock(str(lock))[0] == "held"
+        if remove == "folder":
+            shutil.rmtree(root)
+        else:
+            for path in root.iterdir():
+                path.unlink()
+            collector.buffer.rotate_if_due(force=True)
+        emit_n(collector, 1)
+        current = str(root / f"current-{os.getpid()}.jsonl")
+        old = time.time() - core.ORPHAN_STALE_S - 60
+        os.utime(current, (old, old))
+        assert core._probe_lock(str(lock))[0] == "held", remove
+        assert collector.buffer._owner_gone(os.getpid(), current) == (False, None)
+        collector.buffer.release_owner_lock()
 
 
 def test_fifty_events_rotate_a_batch(plugin, monkeypatch, home):
