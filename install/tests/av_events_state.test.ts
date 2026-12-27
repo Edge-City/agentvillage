@@ -116,3 +116,9 @@ test("reset --wipe-user stops the gateway before it removes the user's files: a 
   expect(done).toMatchObject({ code: 0, left: [] });
   expect(done.calls.slice(-2)).toEqual(["gateway stop", "gateway restart"]);
 });
+
+test("a job with no name in jobs.json is passed over: the Edge jobs and the user's files still go", () => {
+  const done = wipe("", [{ id: "0123456789ab" }, null, { id: "ba9876543210", name: "Edge — daily digest" }]);
+  expect(done).toMatchObject({ code: 0, stderr: "", left: [] });
+  expect(done.calls).toEqual(["--version", "cron remove ba9876543210", "gateway stop", "gateway restart"]);
+});

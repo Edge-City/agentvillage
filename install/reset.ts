@@ -56,7 +56,7 @@ function removeCronJobs(): void {
     return;
   }
 
-  let parsed: { jobs?: Array<{ id: string; name: string }> };
+  let parsed: { jobs?: unknown } | null;
   try {
     parsed = JSON.parse(readFileSync(jobsPath, "utf8"));
   } catch {
@@ -64,7 +64,9 @@ function removeCronJobs(): void {
     return;
   }
 
-  const edgeJobs = (parsed.jobs ?? []).filter((j) => j.name.startsWith(CRON_NAME_PREFIX));
+  // A row with no name is not ours and is passed over.
+  const edgeJobs = (Object.values(parsed?.jobs ?? []) as Array<{ id: string; name?: unknown } | null>)
+    .filter((j): j is { id: string; name: string } => typeof j?.name === "string" && j.name.startsWith(CRON_NAME_PREFIX));
   if (edgeJobs.length === 0) {
     console.log("→ no Edge cron jobs found");
     return;
