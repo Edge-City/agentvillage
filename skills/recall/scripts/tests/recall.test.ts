@@ -953,6 +953,20 @@ describe("knowledge kind (CX1)", () => {
     expect(query(paths, { query: "aquaponics beekeeping legibility", env: DM }).hit_count).toBe(0);
   });
 
+  test("a saved_at that is a date alone keeps its day in every zone; a full time is the local day", () => {
+    try {
+      for (const zone of ["America/Los_Angeles", "UTC", "Asia/Tokyo"]) {
+        process.env.TZ = zone;
+        expect(frontMatterSavedAt('---\nsaved_at: "2026-10-15"\n---\n')).toBe("2026-10-15");
+        expect(frontMatterSavedAt('---\nsaved_at: "2026-02-30"\n---\n')).toBeNull();
+      }
+      process.env.TZ = "America/Los_Angeles";
+      expect(frontMatterSavedAt('---\nsaved_at: "2026-10-15T03:00:00Z"\n---\n')).toBe("2026-10-14");
+    } finally {
+      process.env.TZ = "UTC";
+    }
+  });
+
   test("frontMatterSavedAt reads the JSON-string value and nothing outside the front matter", () => {
     expect(frontMatterSavedAt('---\nsaved_at: "2026-09-15T08:30:00.000Z"\n---\nx\n')).toBe("2026-09-15");
     expect(frontMatterSavedAt("---\nsaved_at: 2026-09-15T08:30:00Z\n---\n")).toBe("2026-09-15");

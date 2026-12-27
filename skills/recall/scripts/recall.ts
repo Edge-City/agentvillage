@@ -558,7 +558,7 @@ export function listKnowledgeSources(home: string): FileSource[] {
 
 /**
  * The local date of a knowledge file's front matter `saved_at` (§4: the
- * values are JSON strings), or null when the file has no front matter, no
+ * values are JSON strings), a date alone as written, or null when the file has no front matter, no
  * `saved_at`, or one that is not a timestamp.
  */
 export function frontMatterSavedAt(text: string): string | null {
@@ -575,6 +575,10 @@ export function frontMatterSavedAt(text: string): string | null {
       // not a JSON string: taken as written
     }
     if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}(?:T|$)/.test(value)) return null;
+    if (SINCE_RE.test(value)) {
+      const day = validSince(value); // a date alone names its day: never moved to the local zone
+      return day === "invalid" ? null : day;
+    }
     const ms = Date.parse(value);
     return Number.isNaN(ms) ? null : localDate(ms);
   }
