@@ -284,6 +284,86 @@ def test_a_pass_that_ends_with_exactly_the_start_set_lets_gated_calls_through(ga
     assert blocked(plugin) is None
 
 
+class Bus:
+    """A plugin context that takes the callback and keeps the gate rows it is given."""
+
+    def __init__(self):
+        self.rows = []
+
+    def register_hook(self, *_args):
+        return None
+
+    def emit(self, event, payload):
+        if event == "gate.unverified":
+            self.rows.append((payload["phase"], payload["codes"]))
+
+
+def test_a_reload_in_the_gateway_reports_recovered_only_once_a_gated_call_has_verified_what_hermes_holds(gate, hermes,
+                                                                                                          caplog):
+    monkeypatch, home, plugin = gate
+    monkeypatch.setenv("AV_GATE_HARDEN", "1")
+    monkeypatch.setenv("_HERMES_GATEWAY", "1")
+    url = "http://127.0.0.1:4682"
+    monkeypatch.delenv("AV_APPROVAL_URL")
+    bus = Bus()
+    plugin.register(bus)
+    assert bus.rows == [("start", ["url-missing"])]
+    monkeypatch.setenv("AV_APPROVAL_URL", url)
+    bus = Bus()
+    with caplog.at_level(logging.INFO, logger="av-approval"):
+        fresh = reload(bus, hermes, home)
+    lines = [r.getMessage() for r in caplog.records]
+    assert fresh.RELOADED_LINE in lines and fresh.VERIFIED_LINE not in lines
+    assert bus.rows == []  # the files read clean; what Hermes holds is not read yet
+    assert blocked(fresh, "todo") is None and bus.rows == []  # an ungated tool reads nothing
+    for _ in range(2):
+        assert blocked(fresh) is None
+    assert bus.rows == [("recovered", [])]
+
+
+def test_a_reload_in_the_gateway_that_leaves_a_hook_missing_never_reports_recovered(gate, hermes):
+    monkeypatch, home, plugin = gate
+    monkeypatch.setenv("AV_GATE_HARDEN", "1")
+    monkeypatch.setenv("_HERMES_GATEWAY", "1")
+    bus = Bus()
+    plugin.register(bus)
+    install(hermes, home, plugin)
+    assert blocked(plugin) is None and bus.rows == [("recovered", [])]  # the clean start's own row, at the start
+    bus = Bus()
+    fresh = reload(bus, hermes, home, matchers=())
+    for _ in range(2):
+        assert blocked(fresh) == "av-approval: gate unverified (hook-unregistered:terminal)"
+    assert bus.rows == [("recheck", ["other"])]
+
+
+def test_a_reload_in_the_gateway_with_a_later_file_failure_reports_the_failure_then_one_recovery(gate, hermes):
+    monkeypatch, home, plugin = gate
+    monkeypatch.setenv("AV_GATE_HARDEN", "1")
+    monkeypatch.setenv("_HERMES_GATEWAY", "1")
+    plugin.register(Bus())
+    bus = Bus()
+    fresh = reload(bus, hermes, home)
+    shim = home / SHIM_REL
+    original = shim.read_bytes()
+    shim.write_bytes(b"#!/bin/sh\nexit 0\n")
+    assert blocked(fresh) is not None
+    shim.write_bytes(original)
+    for _ in range(2):
+        assert blocked(fresh) is None
+    assert [phase for phase, _codes in bus.rows] == ["recheck", "recovered"]
+
+
+def test_a_reload_outside_the_gateway_reports_no_recovery(gate, hermes):
+    monkeypatch, home, plugin = gate
+    monkeypatch.setenv("AV_GATE_HARDEN", "1")
+    monkeypatch.delenv("_HERMES_GATEWAY", raising=False)
+    monkeypatch.setattr(sys, "argv", ["hermes", "chat"])
+    plugin.register(Bus())
+    bus = Bus()
+    fresh = reload(bus, hermes, home)
+    assert blocked(fresh) is None and bus.rows == []
+
+
 def test_an_unreadable_runtime_is_a_failure_when_hardened(gate, monkeypatch):
     monkeypatch_, home, plugin = gate
     monkeypatch.setenv("AV_GATE_HARDEN", "1")

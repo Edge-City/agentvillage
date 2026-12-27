@@ -76,7 +76,11 @@ It reads the first two at its first gated call after every `register` (a
 forced pass imports it again), at its once-a-minute recheck, and whenever its
 own entry in Hermes is replaced or gone. After a reload anything missing or
 added blocks every gated call for the life of the process, as a failed start
-check does; before one, it blocks while it lasts. On the plugin bus these codes
+check does; before one, it blocks while it lasts. A clean reload publishes its
+`recovered` row at the first gated call that passes these checks, not at
+`register`, and logs `av-approval: gate files verified after a plugin reload;
+what Hermes holds is checked at the next gated tool call` in place of `gate
+verified at start`. On the plugin bus these codes
 travel as `other`. Off, none of this runs. The box image's Hermes patch
 (`box-image/patch_gate_harden.py`) is the first line: a plugin pass ends with
 exactly the pre-call callbacks held from the start.
