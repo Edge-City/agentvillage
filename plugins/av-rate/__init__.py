@@ -911,7 +911,8 @@ def planned_closed(card: dict, now: float) -> bool:
 
 
 def collab_closed(card: dict, now: float) -> bool:
-    """Card 2's own window, 24 h from its own send; before card 2 is sent, card 1's window."""
+    """Card 2's own window, 24 h from its own send, or from the tap that bound it when its send reported failure;
+    before card 2 has a message, card 1's window."""
     if card.get("collab_message_id") is None:
         return is_closed(card, now)
     closes = epoch_from_iso(card.get("closes_at_collab"))
@@ -926,6 +927,8 @@ def card_closed(card: dict, kind: str, now: float) -> bool:
 
 #: The ledger field holding each card's Telegram message id.
 MESSAGE_FIELD = {CARD_FIT: "message_id", CARD_PLANNED: "planned_message_id", CARD_COLLAB: "collab_message_id"}
+#: The ledger field holding the closing time of each card that can bind on a tap.
+CLOSES_FIELD = {CARD_FIT: "closes_at", CARD_COLLAB: "closes_at_collab"}
 
 
 def card_message_matches(card: dict, kind: str, message_id: Any) -> bool:
@@ -1461,6 +1464,8 @@ def make_handler(adapter: Any = None, *, make_button: Callable[[str, str], Any],
                     return ("closed", None), False
                 if card_kind in (CARD_FIT, CARD_COLLAB) and entry.get(MESSAGE_FIELD[card_kind]) is None:
                     entry[MESSAGE_FIELD[card_kind]] = message_id
+                    if epoch_from_iso(entry.get(CLOSES_FIELD[card_kind])) is None:
+                        entry[CLOSES_FIELD[card_kind]] = now_iso(now + WINDOW_S)
                 # The first answer to card 1, whatever the rating, sends card 2.
                 first = card_kind == CARD_FIT and not entry.get("fit")
                 label, _value, revision = record_tap(ledger, opportunity_id, card_kind, choice, now, home)

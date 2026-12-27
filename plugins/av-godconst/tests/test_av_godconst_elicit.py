@@ -996,7 +996,87 @@ def test_both_modes_at_once_the_ballot_goes_first(plugin, elicit, monkeypatch):
     assert json.load(open(plugin.ledger_path())) == {"v": 1, "session": None}
 
 
-def test_the_marker_stays_while_either_mode_has_an_open_page(plugin, elicit):
+BALLOT_READ = f"/tenants/{TENANT}/godconst/ballot"
+
+
+def ballot_view(state, sha="a" * 64):
+    """The control plane's answer to a ballot read (`rating_closes_at` null: a pool with no closing time)."""
+    return {"state": state, "ratings": {}, "revision": 0, "categories": [{"id": "care", "label": "Care"}],
+            "pool": {"id": POOL, "sha256": sha, "rating_closes_at": None, "n_statements": 2, "order_rule": "godconst-order-v2"},
+            "statements": [{"id": sid, "category": "care", "text": f"{TEXT} {sid}"} for sid in ("b1", "b2")] if state == "open" else []}
+
+
+class BothServer(Server):
+    """The control plane with the ballot's read route beside the elicitation's: `ballot` is what that read answers."""
+
+    ballot = (200, ballot_view("open"))
+
+    def answer(self, path, body):
+        return self.ballot if path == BALLOT_READ else super().answer(path, body)
+
+
+def ballot_pass(P, bot, server, now):
+    P._last_read["at"] = 0.0
+    return run(P.pass_once(bot, None, make_button, make_markup, now=now, reader=server))
+
+
+BALLOT_NOT_ON = {
+    "no_pool": (200, ballot_view("no_pool")),
+    "not_participant": (200, ballot_view("not_participant")),
+    "another_pool_submitted": (200, ballot_view("submitted", sha="b" * 64)),
+    "not_enabled": (403, {"error": "not_enabled"}),
+    "route_off": (404, {"error": "not found"}),
+}
+
+
+@pytest.mark.parametrize("answer", BALLOT_NOT_ON.values(), ids=BALLOT_NOT_ON)
+def test_a_ballot_that_is_not_on_for_the_resident_holds_nothing(plugin, elicit, monkeypatch, answer):
+    monkeypatch.setenv("AV_GODCONST_BALLOT", "1")
+    bot, server = Bot(), BothServer(plugin)
+    write_trigger(elicit)
+    assert ballot_pass(plugin, bot, server, DAY) == "open"
+    assert pass_(plugin, bot, server) == "ballot_active" and bot.cards() == []
+    kept = json.load(open(plugin.ledger_path()))
+    assert kept["session"]["closes_at"] is None
+    # A read that fails says nothing about the ballot: it still holds.
+    server.ballot = (502, {"error": "upstream_unavailable"})
+    ballot_pass(plugin, bot, server, DAY + 600)
+    assert pass_(plugin, bot, server, now=DAY + 600) == "ballot_active"
+    server.ballot = answer
+    ballot_pass(plugin, bot, server, DAY + 1200)
+    assert pass_(plugin, bot, server, now=DAY + 1200) == "sent" and len(bot.cards()) == 2
+    # Nothing of the ballot is ended or rewritten, and on again it goes first again.
+    assert json.load(open(plugin.ledger_path())) == kept
+    server.ballot = (200, ballot_view("open"))
+    assert ballot_pass(plugin, bot, server, DAY + 1800) == "open"
+    assert plugin.ballot_holds_elicit(now=DAY + 1800) is True
+
+
+def test_a_send_now_read_that_says_the_ballot_is_off_lifts_the_hold(plugin, elicit, monkeypatch):
+    monkeypatch.setenv("AV_GODCONST_BALLOT", "1")
+    bot, server = Bot(), BothServer(plugin)
+    ballot_pass(plugin, bot, server, DAY)
+    assert plugin.ballot_holds_elicit(now=DAY) is True
+    server.ballot = BALLOT_NOT_ON["not_enabled"]
+    with open(plugin.send_now_path(), "w", encoding="utf-8") as handle:
+        json.dump({"at": plugin.now_iso(DAY + 60)}, handle)
+    assert run(plugin.send_now_once(bot, None, make_button, make_markup, now=DAY + 60, reader=server)) == "read_failed"
+    assert plugin.ballot_holds_elicit(now=DAY + 60) is False
+
+
+def test_a_ballot_switched_off_on_this_box_holds_nothing(plugin, elicit, monkeypatch):
+    monkeypatch.setenv("AV_GODCONST_BALLOT", "1")
+    bot, server = Bot(), Server(plugin)
+    write_trigger(elicit)
+    open_ballot_page(plugin, elicit)
+    assert pass_(plugin, bot, server) == "ballot_active"
+    monkeypatch.setenv("AV_GODCONST_BALLOT", "0")
+    assert pass_(plugin, bot, server) == "sent"
+    assert json.load(open(plugin.ledger_path()))["session"]["status"] == "active"
+
+
+def test_the_marker_stays_while_either_mode_has_an_open_page(plugin, elicit, monkeypatch):
+    monkeypatch.setenv("AV_GODCONST_BALLOT", "1")
     bot, server = Bot(), Server(plugin)
     write_trigger(elicit)
     pass_(plugin, bot, server)
