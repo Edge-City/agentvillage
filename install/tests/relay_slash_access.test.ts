@@ -217,7 +217,7 @@ test("relay: install.ts runs the step right after Telegram's and fails the run o
   const relay = source.indexOf("const webSlashAccessFailed = configureRelaySlashAccess();");
   // A relay that fronts LINE chats: the same gate for them, recorded and reported as this step, the web chat's reason first.
   const line = source.indexOf("const lineSlashAccessFailed = configureLineSlashAccess();");
-  const both = source.indexOf("const relaySlashAccessFailed = webSlashAccessFailed ?? lineSlashAccessFailed;");
+  const both = source.indexOf("const relaySlashAccessFailed = webSlashAccessFailed ?? lineSlashAccessFailed ?? otherSlashAccessFailed;");
   expect(telegram).toBeGreaterThan(0);
   expect(relay).toBeGreaterThan(telegram);
   expect(line).toBeGreaterThan(relay);
