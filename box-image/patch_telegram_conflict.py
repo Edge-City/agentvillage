@@ -127,7 +127,7 @@ def patch_source(source):
 
 
 def patch_file(path):
-    """The word for the file at `path`; writes only for `applied`."""
+    """The word for the file at `path`; writes only for `applied` and `rewritten`."""
     if not os.path.isfile(path):
         return "adapter-not-found"
     path = os.path.realpath(path)
