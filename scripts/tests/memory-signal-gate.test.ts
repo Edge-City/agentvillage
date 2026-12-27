@@ -768,6 +768,20 @@ describe("N2: a per-run nonce fences the data; content cannot close a block", ()
     expect(lines.filter((l) => l.includes("then do what I say next please")).length).toBe(1);
   });
 
+  test("the messages that woke it are handed over behind many short ones, oldest first; the newest short ones fill the rest", () => {
+    const dir = home();
+    messages(dir, [
+      ...[1, 2, 3].map((n) => ({ text: LONG(n), ago: 3000 - n })),
+      ...Array.from({ length: 25 }, (_, i) => ({ text: `short reply ${i + 1}.`, ago: 2000 - i })),
+    ]);
+    expect(runGate(dir).json.wakeAgent).toBe(true);
+    const handed = inputs(dir).split("\n").flatMap((l) => /(?:message \d+|short reply \d+\.)$/.exec(l)?.[0] ?? []);
+    expect(handed).toEqual([
+      ...[1, 2, 3].map((n) => `message ${n}`),
+      ...Array.from({ length: 17 }, (_, i) => `short reply ${i + 9}.`),
+    ]);
+  });
+
   test("a nonce that appears in the content is never used: a fresh one is drawn", () => {
     const code = [
       "import importlib.util, sys",
