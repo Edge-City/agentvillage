@@ -171,3 +171,101 @@ test("set --enabled false with sleep mode off pauses on Hermes and writes no hol
   expect(existsSync(join(home, "av-events/job-holds.json"))).toBe(false);
   expect(storedJobEnabled(byName("Edge — evening questions"))).toBe(false);
 });
+
+for (const by of ["resident", "desired"] as const) {
+  test(`set --enabled false under sleep mode over a pause placed by ${by} makes the hold the admin's: the agent's resume is refused`, () => {
+    process.env.AV_SLEEP_MODE = "1";
+    expect(reconcile()).toEqual([]);
+    const id = byName("Edge — evening questions").id;
+    if (by === "resident") expect(pauseJob("pause", "--label", "Evening questions").out.ok).toBe(true);
+    else {
+      mkdirSync(join(home, "av-events"), { recursive: true });
+      writeFileSync(join(home, "av-events/job-holds.json"), JSON.stringify({ version: 1, holds: { [id]: "paused" }, at: { [id]: "2026-12-01T00:00:00.000Z" }, by: { [id]: by } }));
+    }
+    expect(holdsFile().by[id]).toBe(by);
+    const n = calls().length;
+    expect(jobsCmd("set", "--job", "evening", "--enabled", "false")).toMatchObject({ code: EXIT.done, out: { ok: true, enabled: false, held: true, changed: ["hold"] } });
+    const after = holdsFile();
+    expect(after).toMatchObject({ holds: { [id]: "paused" }, by: { [id]: "admin" } });
+    expect(pauseJob("resume", "--label", "Evening questions")).toMatchObject({ code: EXIT.refused, out: { ok: false, error: "held-by-admin" } });
+    expect(holdsFile()).toEqual(after);
+    expect(calls().slice(n).some((a) => a[1] === "resume")).toBe(false);
+    expect(storedJobEnabled(byName("Edge — evening questions"))).toBe(false);
+  });
+}
+
+test("set --enabled false under sleep mode leaves an admin's own pause as it is, also one that names nobody", () => {
+  process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]);
+  const id = byName("Edge — evening questions").id;
+  mkdirSync(join(home, "av-events"), { recursive: true });
+  for (const by of [{ [id]: "admin" }, {}]) {
+    const text = JSON.stringify({ version: 1, holds: { [id]: "paused" }, at: { [id]: "2026-12-01T00:00:00.000Z" }, by });
+    writeFileSync(join(home, "av-events/job-holds.json"), text);
+    expect(jobsCmd("set", "--job", "evening", "--enabled", "false")).toMatchObject({ code: EXIT.done, out: { held: true, changed: [] } });
+    expect(readFileSync(join(home, "av-events/job-holds.json"), "utf8")).toBe(text);
+  }
+});
+
+/** `set --enabled false` with a new time and window for the evening questions. */
+const OFF_AND_MOVE = ["set", "--job", "evening", "--schedule", "15 20 * * *", "--window", "19:00-21:00", "--enabled", "false"];
+const EVENING_ROW = () => byName("Edge — evening questions");
+const settingsPath = () => join(home, "av-events/job-settings.json");
+
+test("set --enabled false with a new time and window under sleep mode, the holds file unreadable: nothing changed, no Hermes edit", () => {
+  process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]);
+  mkdirSync(join(home, "av-events"), { recursive: true });
+  writeFileSync(join(home, "av-events/job-holds.json"), "{broken");
+  const row = EVENING_ROW();
+  const n = calls().length;
+  expect(jobsCmd(...OFF_AND_MOVE)).toEqual({ code: EXIT.failed, out: { ok: false, error: "holds-unreadable", applied: [] } });
+  expect(EVENING_ROW()).toEqual(row);
+  expect(existsSync(settingsPath())).toBe(false);
+  expect(readFileSync(join(home, "av-events/job-holds.json"), "utf8")).toBe("{broken");
+  expect(calls().slice(n).filter((a) => a[0] === "cron")).toEqual([]);
+});
+
+test("set --enabled false with a new time and window under sleep mode, the hold not writable: nothing changed", () => {
+  process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]);
+  // A folder that holds something at the holds file's place appears as the hold is written: the rename fails.
+  const path = join(home, "av-events/job-holds.json");
+  const row = EVENING_ROW();
+  const now = new Date();
+  now.toISOString = () => { mkdirSync(join(path, "x"), { recursive: true }); return "2026-12-01T00:00:00.000Z"; };
+  expect(quiet(() => runJobsCommand(OFF_AND_MOVE, { ...ctx(), now }))).toEqual({ code: EXIT.failed, out: { ok: false, error: "hold-write-failed", applied: [] } });
+  expect(EVENING_ROW()).toEqual(row);
+  expect(existsSync(settingsPath())).toBe(false);
+});
+
+test("set --enabled false with a new time and window under sleep mode: the hold first, then the time and the window", () => {
+  process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]);
+  const id = EVENING_ROW().id;
+  expect(jobsCmd(...OFF_AND_MOVE)).toMatchObject({ code: EXIT.done, out: { ok: true, enabled: false, held: true, schedule: "15 20 * * *", window: "19:00-21:00", changed: ["hold", "schedule", "settings"] } });
+  expect(holdsFile()).toMatchObject({ holds: { [id]: "paused" }, by: { [id]: "admin" } });
+  expect(storedJobEnabled(EVENING_ROW())).toBe(false);
+});
+
+test("a Hermes that refuses the new time leaves the job off, and the reply says what was applied", () => {
+  process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]);
+  const id = EVENING_ROW().id;
+  process.env.FAKE_HERMES_FAIL = "edit";
+  try {
+    expect(jobsCmd(...OFF_AND_MOVE)).toMatchObject({ code: EXIT.failed, out: { ok: false, error: "hermes-failed", step: "schedule", applied: ["hold"] } });
+  } finally {
+    delete process.env.FAKE_HERMES_FAIL;
+  }
+  expect(holdsFile().by[id]).toBe("admin");
+  expect(existsSync(settingsPath())).toBe(false);
+});
+
+test("a time outside the job's window is refused before the hold: nothing changed", () => {
+  process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]);
+  expect(jobsCmd("set", "--job", "evening", "--schedule", "15 9 * * *", "--window", "19:00-21:00", "--enabled", "false")).toMatchObject({ code: EXIT.refused, out: { ok: false, error: "schedule-outside-window" } });
+  expect(existsSync(join(home, "av-events/job-holds.json"))).toBe(false);
+  expect(existsSync(settingsPath())).toBe(false);
+});

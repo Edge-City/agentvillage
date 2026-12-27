@@ -252,7 +252,7 @@ worth retrying from one that is not. That is why exit 1 means "read back first",
 | `prompt-missing`, `shim-missing` | 1 | `applied: []` | the overlay's prompt or shim is not installed. Nothing changed. | after a roll |
 | `job-not-found-after-create` | 1 | `applied` | Hermes said it created the job, but no new job with a valid id is in `jobs.json` | no; alert |
 | `holds-unreadable` | 1 | `applied: []` | `set --enabled false` under `AV_SLEEP_MODE`: the admin hold it places (docs/sleep-mode.md) could not be read first. Nothing changed | read back, then once |
-| `hold-write-failed` | 1 | `applied` | `set --enabled false` under `AV_SLEEP_MODE`: the admin hold could not be written | read back, then once |
+| `hold-write-failed` | 1 | `applied: []` | `set --enabled false` under `AV_SLEEP_MODE`: the admin hold could not be written. Nothing changed | read back, then once |
 | `sleep-paused-readback-mismatch` | 1 | `applied` | under `AV_SLEEP_MODE`, `add` created the template job with `--paused` and Hermes holds it running | no; alert (the next roll pauses it) |
 | `schedule-readback-mismatch` | 1 | `applied` | after the edit or create, Hermes holds a schedule other than the canonical form sent | no; alert |
 | `fault` | 1 | `applied` | an unexpected error (a bug) | no; alert |
@@ -308,7 +308,11 @@ jobs.ts:748):
    empty entry is deleted. `--schedule <cron>` on a default job adds its key to `adminSchedules`;
    `--schedule default` removes it. Written only if the bytes change.
 3. **Enabled**: `hermes cron pause|resume <id>`, only when the job's state differs. A pause or
-   resume alone is never refused and needs no window check.
+   resume alone is never refused and needs no window check. Under `AV_SLEEP_MODE`, `false` also
+   places an admin hold (`by: admin`), over a resident's or the settings' hold too
+   (docs/sleep-mode.md). That hold is written before the three steps. When the holds file cannot
+   be read or written, nothing changes; when a later step fails, `applied` begins with `"hold"` and
+   the job stays off.
 
 **`--schedule default`** (default jobs only; a template job is refused `invalid-schedule`) gives the
 job back to the fleet. The schedule becomes the fleet's default for this tenant as reconcile
@@ -328,7 +332,7 @@ Success line:
 
 | Field | Meaning |
 | --- | --- |
-| `changed` | the steps that changed something, in order: `"schedule"`, `"settings"` (whenever the settings file's bytes changed: written, replaced or removed), `"enabled"` |
+| `changed` | the steps that changed something, in order: `"hold"` (`--enabled false` under `AV_SLEEP_MODE`), `"schedule"`, `"settings"` (whenever the settings file's bytes changed: written, replaced or removed), `"enabled"` |
 | `schedule` | the canonical schedule now in force, or `null` with `scheduleUnreadable: true` |
 | `adminSchedule` | present when `--schedule` was given: whether the job is admin-managed now (§1). `false` after `--schedule default`, unless a window or zone entry keeps it managed. |
 | `enabled`, `window`, `tz` | the state after the command |
