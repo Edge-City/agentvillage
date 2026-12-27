@@ -33,8 +33,10 @@ classified, nothing sent; the listener and the tick still run for the model obse
 `av_approval.model_observer` is on, SEC-6 half 2 fix round 1 S1, and nothing at all is subscribed when both are off). YAML reads a bare `off` as false, which is taken as `off`. In `quarantine` an unknown
 plugin is unlisted (`dashboard_set_agent_plugin_enabled(key, enabled=False)`: its key goes into
 `plugins.disabled`) before it ever loads, and a loaded one is unloaded live (`PluginManager.unload`) and
-unlisted, so the next start is clean. Its directory and metadata stay as evidence. A key that an expected
-or bundled plugin also holds is never unlisted (`unlist_failed`). Never an exit, never a sticky block.
+unlisted, so the next start is clean. Its directory and metadata stay as evidence. A key that an expected,
+bundled or allowed plugin in the same list also holds is never unlisted (`unlist_failed`). A user directory
+that overrides a bundled plugin takes its place in Hermes's list, so there the key is unlisted, and with it
+the bundled plugin of that name. Never an exit, never a sticky block.
 
 Publishing (the contract in `plugins/av-events/tests/vectors/plugin_events_contract.json`):
 `ctx.emit("plugin.inventory" | "plugin.unknown", payload)`; the host namespaces it `av-approval:`. A fresh
@@ -285,7 +287,8 @@ def classify(records: list, *, expected: Mapping[str, Any], metadata: Mapping[st
              allow: tuple = (), bundled_root: Optional[Path] = None, bundled_keys: frozenset = frozenset(),
              enabled: frozenset = frozenset(), disabled: frozenset = frozenset()) -> dict:
     """Counts plus one entry per unknown record. A record: {key, name, source, path, loaded, tools, hooks,
-    dashboard_only}. `protected`: keys an expected, bundled or allowed record holds (never unlisted)."""
+    dashboard_only}. `protected`: keys an expected, bundled or allowed record of `records` holds (never unlisted). A
+    bundled plugin that a user directory overrides has no record there, so its key is not among them."""
     present: set = set()
     protected: set = {SELF}
     bundled_loaded = allowed = 0

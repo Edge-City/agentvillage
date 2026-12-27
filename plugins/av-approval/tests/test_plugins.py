@@ -659,6 +659,16 @@ def test_the_first_unreadable_record_file_and_an_absent_one_hold_no_records(tmp_
     assert mod.read_metadata(tmp_path) == {}  # the last good read was "no file"
 
 
+def test_a_member_folder_that_overrides_a_bundled_plugin_does_not_protect_the_shared_key(tmp_path):
+    mod = _mod()
+    bundled, user, keys = _world(tmp_path)
+    override = _rec("disk-cleanup", user / "disk-cleanup")
+    facts = {"expected": mod.load_expected(), "metadata": {}, "bundled_root": bundled, "bundled_keys": keys}
+    assert "disk-cleanup" not in mod.classify([override], **facts)["protected"]
+    both = [override, _rec("disk-cleanup", bundled / "disk-cleanup", source="bundled")]
+    assert "disk-cleanup" in mod.classify(both, **facts)["protected"]
+
+
 def test_tick_sends_only_on_change_and_daily_every_24h(box, caplog):
     mod, home, manager, _ = box
     ctx = FakeBusCtx()
