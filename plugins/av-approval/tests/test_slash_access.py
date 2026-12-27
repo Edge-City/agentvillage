@@ -7,11 +7,13 @@ PYTHONPATH (e.g. PYTHONPATH=/Users/carter/dev/hermes-agent-ref-v2026.9.24) or wi
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -66,6 +68,67 @@ def test_resident_cannot_run_model_but_keeps_session_commands(tmp_path, monkeypa
         assert policy.can_run(RESIDENT, "new") is True
         assert policy.can_run(RESIDENT, "help") is True
         assert policy.can_run(RESIDENT, "whoami") is True
+
+
+#: Commands that show the member's memory, the box's other sessions, or a session's whole stored record.
+PRIVATE_CHAT_ONLY = ("memory", "insights", "save")
+
+
+def test_a_group_is_offered_the_commands_of_its_own_session(tmp_path, monkeypatch):
+    """The installer's config, read by Hermes's own loader: the private chat runs all of them; a group, a supergroup,
+    a channel and a thread run those that answer from their own session."""
+    write_config(tmp_path, None)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    loaded = gateway_config.load_gateway_config()
+
+    def policy(chat_type):
+        source = SimpleNamespace(platform=gateway_config.Platform.TELEGRAM, chat_type=chat_type, user_id=RESIDENT)
+        return slash_access.policy_for_source(loaded, source)
+
+    for name in PRIVATE_CHAT_ONLY:
+        assert policy("dm").can_run(RESIDENT, name) is True
+    for chat_type in ("group", "supergroup", "forum", "channel", "thread"):
+        for name in PRIVATE_CHAT_ONLY:
+            assert (chat_type, name, policy(chat_type).can_run(RESIDENT, name)) == (chat_type, name, False)
+        for name in ("new", "retry", "undo", "stop", "compress", "title", "status", "context", "help", "whoami"):
+            assert (chat_type, name, policy(chat_type).can_run(RESIDENT, name)) == (chat_type, name, True)
+
+
+def test_a_group_reads_that_the_command_is_not_run_there_and_the_private_chat_gets_its_answer(tmp_path, monkeypatch):
+    """Hermes's own dispatch (gateway/run_inbound.py `_hm_resolve_command`, then the command's handler) over that config."""
+    run = pytest.importorskip("gateway.run")
+    event = pytest.importorskip("gateway.platforms.event")
+    session = pytest.importorskip("gateway.session")
+    write_config(tmp_path, None)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from tools import write_approval
+
+    entry = "Bram Oosterveld keeps the blue kayak at pier nine"
+    write_approval.stage_write(
+        write_approval.MEMORY,
+        {"action": "remove", "target": "memory", "old_text": "kayak", "matched_entry": entry},
+        summary="remove kayak", origin="foreground",
+    )
+    runner = object.__new__(run.GatewayRunner)
+    runner.config = gateway_config.load_gateway_config()
+    runner.hooks = SimpleNamespace(emit_collect=AsyncMock(return_value=[]))
+
+    async def typed(text, chat_type):
+        source = session.SessionSource(
+            platform=gateway_config.Platform.TELEGRAM, chat_type=chat_type, user_id=RESIDENT, user_name="A member",
+            chat_id=RESIDENT if chat_type == "dm" else "-100777",
+        )
+        message = event.MessageEvent(text=text, source=source, message_id="1")
+        handled, reply, _, canonical = await runner._hm_resolve_command(message, source, "key")
+        if not handled:
+            handled, reply = await runner._hm_dispatch_canonical_command(message, source, "key", canonical)
+        assert handled is True
+        return reply
+
+    group = asyncio.run(typed("/memory pending", "group"))
+    assert group.startswith("\u26d4 /memory is admin-only here. You can run: /approve, ")
+    assert entry not in group
+    assert entry in asyncio.run(typed("/memory pending", "dm"))
 
 
 def test_env_admin_ids_are_ignored(tmp_path, monkeypatch):
