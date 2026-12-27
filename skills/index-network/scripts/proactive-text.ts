@@ -17,8 +17,10 @@
  *   - connectionsUrl(): the Connections link the brief always carries.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+
+import { dotenvValue } from "./community";
 
 // ── Hermes's cron prompt scanner (tools/cronjob_prompt_scan.py, v2026.9.24) ──
 
@@ -792,21 +794,18 @@ export const DEFAULT_CONNECTIONS_URL = "https://agents.edgecity.live/insights";
  */
 export const APP_WEB = "https://agents.edgecity.live";
 
-/** A variable from the process environment, else `$HERMES_HOME/.env` (cron scripts may not inherit it). */
+/**
+ * A variable from the process environment, else `$HERMES_HOME/.env` (cron scripts may not inherit it), read as Hermes
+ * loads it (community.ts dotenvValue): the last line naming it, without its quotes or a comment after it.
+ */
 export function envOrDotenv(name: string, home: string): string {
   const fromEnv = process.env[name];
   if (fromEnv !== undefined) return fromEnv.trim();
-  const file = join(home, ".env");
-  if (!existsSync(file)) return "";
   try {
-    for (const line of readFileSync(file, "utf8").split("\n")) {
-      const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
-      if (match && match[1] === name) return match[2].trim().replace(/^["']|["']$/g, "");
-    }
+    return dotenvValue(readFileSync(join(home, ".env"), "utf8"), name, process.env)?.trim() ?? "";
   } catch {
-    // unreadable .env: unset
+    return ""; // no .env, or unreadable: unset
   }
-  return "";
 }
 
 /**

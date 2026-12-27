@@ -7,7 +7,35 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { DEFAULT_CONNECTIONS_URL, NAME_MAX, cleanName, cleanText, cleanTitle, connectionsUrl, cronScanHit, cutAtWord } from "../proactive-text";
+import { DEFAULT_CONNECTIONS_URL, NAME_MAX, cleanName, cleanText, cleanTitle, connectionsUrl, cronScanHit, cutAtWord, envOrDotenv } from "../proactive-text";
+
+describe("envOrDotenv", () => {
+  test("the environment, else .env as Hermes loads it: the last line, without its comment", () => {
+    const home = mkdtempSync(join(tmpdir(), "av-dotenv-"));
+    const NAME = "AV_TEST_ENV_OR_DOTENV";
+    const read = (text: string) => {
+      writeFileSync(join(home, ".env"), text);
+      return envOrDotenv(NAME, home);
+    };
+    delete process.env[NAME];
+    try {
+      expect(envOrDotenv(NAME, home)).toBe("");
+      expect(read(`${NAME}=1\n`)).toBe("1");
+      expect(read(`export ${NAME} = "a b"\n`)).toBe("a b");
+      expect(read(`${NAME}=1 # on since May\n`)).toBe("1");
+      expect(read(`${NAME}=1\nOTHER=2\n${NAME}=0\n`)).toBe("0");
+      expect(read(`${NAME}=1\n${NAME}=\n`)).toBe("");
+      expect(read(`#${NAME}=1\n${NAME}_MORE=1\n`)).toBe("");
+      process.env[NAME] = " from-env ";
+      expect(envOrDotenv(NAME, home)).toBe("from-env");
+      process.env[NAME] = "";
+      expect(read(`${NAME}=1\n`)).toBe("");
+    } finally {
+      delete process.env[NAME];
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("cleanName: a plain display name or null", () => {
   test("ordinary names pass as written", () => {
