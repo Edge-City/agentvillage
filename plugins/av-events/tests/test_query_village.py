@@ -504,6 +504,22 @@ def test_error_mapping(tctx, cp, status, body, code):
     assert len(cp.requests) == 1
 
 
+@pytest.mark.parametrize("body,code,message", [
+    ({"error": "not_enabled"}, "not_enabled", "Querying the village group is not switched on for this agent yet."),
+    ({"error": "forbidden"}, "http_403",
+     "Not queried (http_403). Tell your resident you could not query the group right now; try again later."),
+    ({}, "http_403",
+     "Not queried (http_403). Tell your resident you could not query the group right now; try again later."),
+    (b"<html>forbidden</html>", "http_403",
+     "Not queried (http_403). Tell your resident you could not query the group right now; try again later."),
+    ({"error": "no_village_consent"}, "no_village_consent",
+     "Not queried: your resident's village consent is not in force, so the group cannot be read."),
+])
+def test_a_403_speaks_of_consent_only_when_the_control_plane_does(tctx, cp, body, code, message):
+    cp.script = [reply(403, body)]
+    assert call(tctx, ARGS) == {"error": code, "message": message}
+
+
 @pytest.mark.parametrize("code", ["sql_invalid", "sql_timeout", "sql_too_large"])
 def test_sqlite_errors_reach_the_agent_as_detail(tctx, qv_mod, cp, code):
     message = {"sql_invalid": "SQLite: no such column: foo", "sql_timeout": "the statement took longer than 2 s",

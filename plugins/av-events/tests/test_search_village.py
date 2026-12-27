@@ -419,6 +419,22 @@ def test_error_mapping(tctx, cp, status, body, code):
     assert len(cp.requests) == 1
 
 
+@pytest.mark.parametrize("body,code,message", [
+    ({"error": "not_enabled"}, "not_enabled", "Searching the village group is not switched on for this agent yet."),
+    ({"error": "forbidden"}, "http_403",
+     "Not searched (http_403). Tell your resident you could not search the group right now; try again later."),
+    ({}, "http_403",
+     "Not searched (http_403). Tell your resident you could not search the group right now; try again later."),
+    (b"<html>forbidden</html>", "http_403",
+     "Not searched (http_403). Tell your resident you could not search the group right now; try again later."),
+    ({"error": "no_village_consent"}, "no_village_consent",
+     "Not searched: your resident's village consent is not in force, so the group cannot be read."),
+])
+def test_a_403_speaks_of_consent_only_when_the_control_plane_does(tctx, cp, body, code, message):
+    cp.script = [reply(403, body)]
+    assert call(tctx, ARGS) == {"error": code, "message": message}
+
+
 @pytest.mark.parametrize("code", ["rate_limited", "busy"])
 def test_429_carries_retry_after(tctx, cp, code):
     cp.script = [reply(429, {"error": code}, {"Retry-After": "30"})]
