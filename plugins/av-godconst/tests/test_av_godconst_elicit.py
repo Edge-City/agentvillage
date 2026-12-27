@@ -1275,6 +1275,13 @@ def test_cards_say_the_god_agent_never_odin_and_only_on_screen():
         "for the ODIN council": "for the god agent council",
         "ODINSON and Odinic stay": "ODINSON and Odinic stay",
         "No change here": "No change here",
+        "The system (ODIN) decides.": "The system (the god agent) decides.",
+        "It acts. (ODIN decides.)": "It acts. (The god agent decides.)",
+        "- ODIN decides": "- The god agent decides",
+        'It says "ODIN never lies."': 'It says "The god agent never lies."',
+        "A non-ODIN agent may act; no other non-ODIN rule holds.": "A non-god agent may act; no other non-god-agent rule holds.",
+        "An ODIN agent decides for an ODIN council": "A god agent decides for a god agent council",
+        "ODINs may differ, as two ODINs or the ODIN agents did": "God agents may differ, as two god agents or the god agents did",
     }
     for given, shown in cases.items():
         assert L.god_agent_text(given) == shown
