@@ -2262,7 +2262,8 @@ its sources' topics, sits inside one `<village_answer>` … `</village_answer>` 
 text is NFKC, every invisible character is dropped (controls, bidi, zero-width, Unicode tag characters,
 variation selectors, private-use, unassigned), `<`/`>` become `‹`/`›` and any spelling of the tag name
 is rewritten. Else `{error, retry_after_s?, message}` with a fixed message
-(a 404 is `not_available`: the route is dark). The tenant and host come from the box only; the
+(a 404 is `not_available`: the route is dark; a 403 is `no_village_consent` or `not_enabled` when the control
+plane says so, else `http_403`). The tenant and host come from the box only; the
 arguments are a closed object.
 
 - **A withheld answer (B-120):** when the group's answer held a contact detail that cannot be passed

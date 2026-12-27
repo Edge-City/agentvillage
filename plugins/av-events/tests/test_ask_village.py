@@ -323,6 +323,20 @@ def test_vector_answers(tctx, cp, case):
     assert len(cp.requests) == 1
 
 
+@pytest.mark.parametrize("body,code,message", [
+    ({"error": "not_enabled"}, "not_enabled", "Asking about the village group is not switched on for this agent yet."),
+    ({"error": "forbidden"}, "http_403",
+     "Not answered (http_403). Tell your resident you could not read the group right now; try again later."),
+    (b"<html>forbidden</html>", "http_403",
+     "Not answered (http_403). Tell your resident you could not read the group right now; try again later."),
+    ({"error": "no_village_consent"}, "no_village_consent",
+     "Not answered: your resident's village consent is not in force, so the group cannot be asked."),
+])
+def test_a_403_speaks_of_consent_only_when_the_control_plane_does(tctx, cp, body, code, message):
+    cp.script = [reply(403, body)]
+    assert call(tctx, ARGS) == {"error": code, "message": message}
+
+
 def test_the_credential_is_directory_ts_key(av_mod):
     directory = (REPO / "skills" / "edgeos" / "scripts" / "directory.ts").read_text(encoding="utf-8")
     assert "Authorization: Bearer $EDGEOS_API_KEY" in directory and av_mod.CREDENTIAL_ENV == "EDGEOS_API_KEY"
