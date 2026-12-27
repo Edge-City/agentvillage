@@ -561,6 +561,36 @@ def test_stop_and_resume(plugin, home):
     assert_no_value_on_disk(home)
 
 
+@pytest.mark.parametrize("rated, now, said", [
+    (0, DAY, "Resumed. The next statements come once you've rated these."),
+    (1, LATE, "Resumed. The next statements come once you've rated these."),
+    (2, DAY, "Resumed. The next statements come shortly."),
+    (2, LATE, "Resumed. The next statements come in the morning."),
+])
+def test_resume_says_when_the_next_statements_come(plugin, home, rated, now, said):
+    """`rated` of the pair in the chat are rated when the resident presses Resume; the pass right after does as said."""
+    bot, server = Bot(), Server(plugin)
+    start(plugin, bot, server)
+    header = bot.sent[0]
+
+    def press_header():
+        return tap(plugin, bot, server, header, 1, data=header.reply_markup.inline_keyboard[0][1].callback_data, clock=now)
+
+    press_header()
+    for card in bot.cards()[:rated]:
+        tap(plugin, bot, server, card, 3, clock=now)
+    assert press_header().answers == [said]
+    start(plugin, bot, server, now=now + 60)
+    assert len(bot.cards()) == (4 if said.endswith("shortly.") else 2)
+    for card in bot.cards()[rated:2]:  # the rest of the pair: the next one is the reply to the tap, at any hour
+        tap(plugin, bot, server, card, 3, clock=now + 120)
+    if said.endswith("rated these."):
+        assert len(bot.cards()) == 4
+    elif now == LATE:
+        start(plugin, bot, server, now=MORNING)
+        assert len(bot.cards()) == 4
+
+
 def test_a_blocked_bot_retries_then_gives_up(plugin, home):
     bot, server = Bot(), Server(plugin)
     start(plugin, bot, server)
@@ -941,7 +971,7 @@ def test_a_night_tick_holds_the_final_line_a_retry_and_a_resume(plugin, home):
         tap(plugin, bot, server, card, value)
     assert len(bot.cards()) == 2
     q = tap(plugin, bot, server, header, 1, data=header.reply_markup.inline_keyboard[0][1].callback_data, clock=LATE)
-    assert q.answers == ["Resumed. The next statements come shortly."]
+    assert q.answers == ["Resumed. The next statements come in the morning."]
     start(plugin, bot, server, now=LATE + 60)
     assert len(bot.cards()) == 2
     start(plugin, bot, server, now=MORNING)

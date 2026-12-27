@@ -1267,7 +1267,7 @@ def make_handler(adapter: Any = None, *, make_button: Callable, make_markup: Cal
                 await _answer(query, CLOSED)
                 return
             if parsed[0] in ("stop", "resume"):
-                await _control(query, message, parsed[0], session, ledger, make_button, make_markup, home)
+                await _control(query, message, parsed[0], session, ledger, make_button, make_markup, home, clock())
                 return
             if parsed[0] in ("submit", "confirm", "cancel"):
                 await _submit(query, message, parsed[0], session, ledger, call, make_button, make_markup, home, clock)
@@ -1416,8 +1416,17 @@ async def _submit(query: Any, message: Any, kind: str, session: dict, ledger: di
         await _send(bot, str(chat), L.submitted_text(n_rated, len(session["order"])))
 
 
+def _resumed_text(session: dict, now: float) -> str:
+    """What Resume answers, by when the next statements come: once the statements already in the chat are rated, else
+    on the next pass, which sends in village daytime only (`_advance`)."""
+    n, page, rated = len(session["order"]), int(session["page"]), set(session.get("rated", []))
+    if not L.page_done(page, n, rated) and not L.to_send(page, n, rated, session["cards"].keys()):
+        return "Resumed. The next statements come once you've rated these."
+    return "Resumed. The next statements come shortly." if L.in_send_window(now) else "Resumed. The next statements come in the morning."
+
+
 async def _control(query: Any, message: Any, kind: str, session: dict, ledger: dict, make_button: Callable, make_markup: Callable,
-                   home: Optional[str]) -> None:
+                   home: Optional[str], now: float) -> None:
     """Stop: no more cards (taps still save). Resume: cards again from the next pass (or the next tap)."""
     if session["status"] in FINAL:
         await _answer(query, "This ballot's cards are finished.")
@@ -1434,7 +1443,7 @@ async def _control(query: Any, message: Any, kind: str, session: dict, ledger: d
     set_page_open(page_is_open(s, time.time()), home)
     _last_read["at"] = 0.0  # resume: the next pass reads at once
     _log("stopped" if stopped else "resumed")
-    await _answer(query, "Stopped. Your ratings are kept." if stopped else "Resumed. The next statements come shortly.")
+    await _answer(query, "Stopped. Your ratings are kept." if stopped else _resumed_text(s, now))
     try:
         await query.edit_message_reply_markup(reply_markup=make_markup(L.control_rows(session["nonce"], make_button, stopped=stopped)))
     except Exception:  # noqa: BLE001
