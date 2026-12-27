@@ -52,11 +52,14 @@ const logged = () => logSpy.mock.calls.map((c) => String(c[0])).join("\n");
 
 /** Commands that change the model, cost, tools or config: never resident-runnable. */
 const ADMIN_ONLY = ["model", "reasoning", "fast", "yolo", "config", "plugins", "skills", "cron", "reload", "update", "tools"];
+/** What a group is offered: the resident list less the commands that answer from beyond the group's own session. */
+const PRIVATE_CHAT_ONLY = ["save", "insights", "memory"];
+const GROUP_COMMANDS = RESIDENT_SLASH_COMMANDS.filter((name) => !PRIVATE_CHAT_ONLY.includes(name));
 const SENTINEL_KEYS = {
   allow_admin_from: [SLASH_NO_ADMIN],
   group_allow_admin_from: [SLASH_NO_ADMIN],
   user_allowed_commands: [...RESIDENT_SLASH_COMMANDS],
-  group_user_allowed_commands: [...RESIDENT_SLASH_COMMANDS],
+  group_user_allowed_commands: GROUP_COMMANDS,
 };
 
 test("fresh config: writes the four keys under platforms.telegram.extra with the sentinel admin", () => {
@@ -92,6 +95,33 @@ test("keeps every other key, overwrites stale values and a promoted top-level co
   expect(telegram.extra.drop_pending_on_cold_boot).toBe(false);
   expect(telegram.extra.disable_link_previews).toBe(true);
   expect(telegram.extra.allow_admin_from).toEqual([SLASH_NO_ADMIN]);
+});
+
+test("in a group the typed commands are those that answer from the group's own session; the private chat has them all", () => {
+  const { user_allowed_commands: dm, group_user_allowed_commands: group } = slashAccessKeys();
+  expect(dm).toEqual([...RESIDENT_SLASH_COMMANDS]);
+  expect(dm).toEqual(expect.arrayContaining(PRIVATE_CHAT_ONLY));
+  expect(group).toEqual(GROUP_COMMANDS);
+  expect(dm.filter((name) => !group.includes(name))).toEqual(PRIVATE_CHAT_ONLY);
+  // The group's own session keeps its commands.
+  expect(group).toEqual(expect.arrayContaining(["new", "retry", "undo", "stop", "compress", "status", "context", "village"]));
+});
+
+test("an update gives a box that holds an earlier release's lists the lists of this one, in every copy Hermes reads", () => {
+  const earlier = {
+    allow_admin_from: [SLASH_NO_ADMIN],
+    group_allow_admin_from: [SLASH_NO_ADMIN],
+    user_allowed_commands: [...RESIDENT_SLASH_COMMANDS],
+    group_user_allowed_commands: [...RESIDENT_SLASH_COMMANDS],
+  };
+  const run = runInstall(YAML.stringify({
+    platforms: { telegram: { ...earlier, extra: { ...earlier } }, relay: { extra: { ...earlier } } },
+  }));
+  expect(run.code).toBe(0);
+  const { telegram, relay } = (YAML.parse(run.config) as Record<string, any>).platforms;
+  expect(telegram).toMatchObject(SENTINEL_KEYS);
+  expect(telegram.extra).toMatchObject(SENTINEL_KEYS);
+  expect(relay.extra).toMatchObject(SENTINEL_KEYS);
 });
 
 test("second run is byte-identical", () => {
@@ -193,7 +223,7 @@ test("S3: install.ts runs every other step, records slash_access_failed and exit
 });
 
 /** Run install.ts end to end over `configText`, as the control plane does (--no-restart). */
-function runInstall(configText: string): { code: number | null; stdout: string; status: Record<string, unknown> } {
+function runInstall(configText: string): { code: number | null; stdout: string; status: Record<string, unknown>; config: string } {
   const home = mkdtempSync(join(tmpdir(), "agentvillage-slash-install-"));
   const fakeHermes = join(home, "fake-hermes");
   writeFileSync(fakeHermes, "#!/bin/sh\nexit 127\n");
@@ -207,7 +237,7 @@ function runInstall(configText: string): { code: number | null; stdout: string; 
   });
   const statusPath = installStatusPath(home);
   const status = existsSync(statusPath) ? JSON.parse(readFileSync(statusPath, "utf8")) : {};
-  return { code: run.exitCode, stdout: run.stdout.toString(), status };
+  return { code: run.exitCode, stdout: run.stdout.toString(), status, config: readFileSync(join(home, "config.yaml"), "utf8") };
 }
 
 /** Fix round 2 (M1-M3): PyYAML merges these into a Telegram block that ungates; the `yaml` package does not. */

@@ -633,6 +633,8 @@ records only through `record_intention` with `source=ambient`, and records nothi
 | `update` / `withdraw` of an id it published | `PATCH /api/intents/{id} {description}` / `PATCH /api/intents/{id}/archive` (no body) | `index_intent_id` set; a failed mirror adds `publish_refused` |
 | `update` of a published id in a held session | none | `publish_refused` `held_cron` or `held_unknown`, `source=ambient` |
 | `update` of a published id with a local `reason`, approval off | none | `local_reason` = reason, `index_intent_id` set, Index keeps the old wording, the map entry unchanged (approval on: `approval_required`, nothing sent) |
+| `update` with any other `reason`, of any id | none | refused (`success: false`, no event): `reason_invalid` |
+| `update` of a published id with `publish=false` and no `reason`, approval off, in a session that may publish | none | refused (`success: false`, no event): `reason_required` |
 | `update` of a published id to text held as ambient (matched as for a capture; DATA-447), approval off | none | `publish_refused="held_ambient_exists"`, `index_intent_id` set, Index keeps the old wording, the map entry unchanged |
 | `update` of a published id while the held check cannot read the map (as for a capture; DATA-448), approval off | none | `publish_refused="map_unreadable"`, `index_intent_id` set, Index keeps the old wording, told to make the update again shortly (approval on: `approval_required`, unchanged) |
 | `withdraw` of a published id in a held session | none | refused (`success: false`, no event): `held_cron` or `held_unknown` |
@@ -667,7 +669,8 @@ an empty platform, a plugin platform, an unseen session, a subagent of unknown a
 (`participant_asked` or `personal`) stays local, whether or not `publish` is given, for every
 source and in every lineage: it is never proposed, held for approval or published, whatever the
 session. `publish=false` needs one of the two reasons (`reason_required`), and any other reason is
-refused (`reason_invalid`) before anything is sent. A held session still turns the
+refused (`reason_invalid`) before anything is sent; both hold for an `update` too (`reason_required`
+only where the new words would be sent to Index). A held session still turns the
 source into `ambient`, so it cannot pass an inferred want off as a stated one; only the publish
 decision is taken first, and `update`, `confirm` (refused `confirm_not_held`) and the approval
 poller never turn such a local intention into a proposed one.
@@ -684,8 +687,10 @@ nothing. [Reversal: mirror withdrawals from any session, as before.]
 **Rate cap.** `AV_RECORD_INTENTION_MAX_PUBLISH_PER_HOUR` (default 20) Index create attempts per
 rolling hour per tenant, counted across processes in the map under its lock, with the clock read
 inside the lock and no writer dropping another's live stamps. Over it: `rate_capped`. A count that
-cannot be read: `rate_unavailable`; one that was read but cannot be saved proceeds, and
-`rate_count_failed` is logged once per process.
+cannot be read: `rate_unavailable`; one that was read but cannot be saved is kept in the process
+until a save writes it, so the cap still holds there, and `rate_count_failed` is logged once per
+process. Until then other processes do not see those attempts, and a restart starts from the ones
+the map holds.
 
 `publish_refused` codes: `no_key`, `url_refused`, `index_network_unset`, `index_network_invalid`,
 `index_network_community_unknown` (no usable `AV_INDEX_NETWORK_ID`; nothing sent), `rate_capped`, `rate_unavailable`, `redirect`,
