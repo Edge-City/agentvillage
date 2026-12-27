@@ -86,7 +86,7 @@ export const CHECKED = Object.freeze(["paths", "author", "schema", "hashes", "ve
   "approval_classes", "conformance", "lane_rules"]);
 /**
  * The checks a PASS needs to have RUN (fail closed: a required check that did not run is check_not_run, the
- * human read). author (no owner.github yet), version_bump (S2 open) and conformance (P0-5 not on this base)
+ * human read). author (no owner.github at the base), version_bump (S2 open) and conformance (P0-5 not on this base)
  * are advisory in Phase 0: when they do not run they are listed in not_run but do not block.
  */
 export const REQUIRED_CHECKS = Object.freeze(["paths", "schema", "hashes", "secrets", "data_context", "approval_classes", "lane_rules"]);
@@ -100,7 +100,7 @@ export const HUMAN_CODES = Object.freeze(new Set(["core_path", "baseline_skill",
   "path_status_unknown", "path_mode_unusual", "binary_unscanned", "base_manifest_missing", "base_manifest_unexpected", "base_unparseable",
   "base_invalid", "catalog_unreadable", "catalog_unlisted", "check_not_run", "needs_card_downgrade", "needs_card_removed",
   "needs_card_replaced", "needs_card_review", "cross_app_target", "cross_app_host", "oauth_review", "context_ceiling_above_private", "events_review",
-  "events_entering_everyone", "visibility_raise_multi_step", "visibility_raise_with_major", "author_not_owner", "first_party_package"]));
+  "events_entering_everyone", "visibility_raise_multi_step", "visibility_raise_with_major", "author_not_owner", "owner_changed", "first_party_package"]));
 /**
  * First-party packages (lead ASK CLAIMS L21092, ov#441): a CLOSED allow-list of app ids whose runtime package
  * under skills/<id>/<dir>/ is overlay code written and reviewed here, so a change there is core, the human
@@ -725,14 +725,16 @@ export function evaluate(src: Source, validator: Validator): Report {
   }
   if (laneId && !baseBytes) lane = "core";
 
-  // author: owner.github is not filled in any manifest yet (P0-1), so this never passes on its own.
+  // author: the owners are the base's: the base tip's manifest, or the merge base's when the tip has none that reads.
+  // The head's owner block names nobody here; a pull request that changes that block is the human read.
   if (laneId && head.ok) {
     ran.add("author");
-    const owners = ownerLogins(hm);
+    const owners = ownerLogins(tm ?? bm);
     // With owners listed, anyone else is S: a [bot] or a missing author too (review-b N1).
-    if (!owners) add({ code: "author_unverified", severity: "N", file: manifestPath!, text: "the manifest names no owner.github yet: the author is not checked" });
+    if (!owners) add({ code: "author_unverified", severity: "N", file: manifestPath!, text: "the manifest at the base names no owner.github: the author is not checked" });
     else if (LOGIN.test(src.author) && owners.some(o => o.toLowerCase() === src.author.toLowerCase())) add({ code: "author_is_owner", severity: "N", file: manifestPath!, text: `${src.author} is a listed owner` });
-    else add({ code: "author_not_owner", severity: "S", file: manifestPath!, text: `${src.author ? src.author.slice(0, 60) : "(no author)"} is not in owner.github: the human read decides (staff may open it)` });
+    else add({ code: "author_not_owner", severity: "S", file: manifestPath!, text: `${src.author ? src.author.slice(0, 60) : "(no author)"} is not in the base's owner.github: the human read decides (staff may open it)` });
+    if (bm && canon(bm.owner) !== canon(hm?.owner)) add({ code: "owner_changed", severity: "S", file: manifestPath!, text: "this pull request changes the app's owner: the human read" });
   }
 
   // schema: the one validator, and the catalog it builds.
