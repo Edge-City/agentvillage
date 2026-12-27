@@ -4379,6 +4379,79 @@ describe("a lapsed request is not asked again in the same turn (the installed sh
     for (const line of readFileSync(w.lapseFile, "utf8").trim().split("\n")) expect(line).toMatch(LAPSE_LINE);
   }, SLOW);
 
+  /**
+   * The shim's own lapse program, run as the shim runs it, with one thing another call does put in at the moment it
+   * matters: `during` is JavaScript run once, just before the first `fs.<call>` whose arguments name the lapse file.
+   */
+  function lapseProgram(o: { op: "check" | "arm"; now: number; lines: string[]; envelope: string; call?: string; during?: string }) {
+    const js = /\nLAPSE_JS='\n([\s\S]*?)\n'\n/.exec(readFileSync(SHIM_SOURCE, "utf8"))?.[1];
+    if (!js || !NODE) throw new Error("no LAPSE_JS or no node");
+    const dir = scratch("av-approval-lapse-js-");
+    const file = join(dir, "approval-lapses");
+    writeFileSync(file, o.lines.map((l) => `${l}\n`).join(""));
+    writeFileSync(join(dir, "envelope"), o.envelope);
+    const calls = o.call ? o.call.split("|") : [];
+    writeFileSync(
+      join(dir, "other.cjs"),
+      `const fs = require("fs"); const file = ${JSON.stringify(file)}; const real = { ...fs }; let done = false;
+for (const name of ${JSON.stringify(calls)}) fs[name] = (...a) => {
+  if (!done && (name === "writeSync" || a.includes(file))) { done = true; ${o.during ?? ""} }
+  return real[name](...a);
+};\n`,
+    );
+    const p = Bun.spawnSync([NODE, "-r", join(dir, "other.cjs"), "-e", js, o.op, file, join(dir, "envelope"), String(o.now), "hook-timeout"]);
+    expect([p.exitCode, p.stderr.toString()]).toEqual([0, ""]);
+    return {
+      out: p.stdout.toString(),
+      lines: existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean) : null,
+      left: readdirSync(dir).sort(),
+    };
+  }
+  const T = V0_S * 1000;
+  const lapse = (at: number, name: string) => `${at} t hook-timeout ${sha256(name)}`;
+  const FILES = ["approval-lapses", "envelope", "other.cjs"];
+
+  test("a call that finds no live line keeps one written after it started, and one written while it clears the file", () => {
+    const envelope = hermesEnvelope({ command: "ls /tmp/check" });
+    const stale = lapse(T - 11 * 60_000, "stale");
+    const later = lapse(T + 40, "another call's, 40 ms after this one started");
+    expect(lapseProgram({ op: "check", now: T, lines: [stale, later], envelope })).toEqual({ out: "", lines: [stale, later], left: FILES });
+    const during = `real.appendFileSync(file, ${JSON.stringify(`${later}\n`)});`;
+    const cleared = lapseProgram({ op: "check", now: T, lines: [stale], envelope, call: "unlinkSync|renameSync", during });
+    expect(cleared).toEqual({ out: "", lines: [later], left: FILES });
+    // Nothing live and nobody else: the file goes, as before; a line far after the clock does not hold it.
+    for (const lines of [[stale], [lapse(T + 11 * 60_000, "a clock that went back")]]) {
+      expect(lapseProgram({ op: "check", now: T, lines, envelope })).toEqual({ out: "", lines: null, left: FILES.slice(1) });
+    }
+  });
+
+  test("a lapse that cuts a long file keeps a line another call writes meanwhile", () => {
+    const envelope = hermesEnvelope({ command: "ls /tmp/arm" });
+    const full = Array.from({ length: 40 }, (_, i) => lapse(T - 1000, `live-${i}`));
+    const other = lapse(T + 5, "another call's");
+    const during = `real.appendFileSync(file, ${JSON.stringify(`${other}\n`)});`;
+    const r = lapseProgram({ op: "arm", now: T, lines: full, envelope, call: "renameSync", during });
+    expect(r.lines).toHaveLength(33);
+    expect(r.lines!.slice(0, 31)).toEqual(full.slice(-31));
+    expect(r.lines![31]).toMatch(LAPSE_LINE);
+    expect(r.lines![32]).toBe(other);
+    expect(r.left).toEqual(FILES);
+  });
+
+  test("a lapse written to a file that another call has just replaced or removed is written again", () => {
+    const envelope = hermesEnvelope({ command: "ls /tmp/arm-again" });
+    const other = lapse(T - 5, "another call's");
+    for (const during of [
+      "real.unlinkSync(file);",
+      `real.writeFileSync(file + ".x", ${JSON.stringify(`${other}\n`)}); real.renameSync(file + ".x", file);`,
+    ]) {
+      const r = lapseProgram({ op: "arm", now: T, lines: [other], envelope, call: "writeSync", during });
+      expect(r.lines!.at(-1)).toStartWith(`${T} t hook-timeout `);
+      expect(r.lines!.slice(0, -1)).toEqual(during.includes("rename") ? [other] : []);
+      expect(r.left).toEqual(FILES);
+    }
+  });
+
   test("a lapse dated after the clock (the clock stepped back) is not live: the same call is asked as before", async () => {
     const w = lapseWorld();
     w.stub.setMode("final-deny");
