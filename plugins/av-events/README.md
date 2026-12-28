@@ -640,6 +640,7 @@ records only through `record_intention` with `source=ambient`, and records nothi
 | `withdraw` of a published id in a held session | none | refused (`success: false`, no event): `held_cron` or `held_unknown` |
 | `withdraw` of a published id already archived by this tool | none | `intention.withdrawn`, told it was already withdrawn on Index |
 | `update` / `withdraw` of an id it recorded locally | none | local only |
+| `update` / `withdraw` of an id whose publish ended in `timeout` | none (Index's id is not known) | local only, told it may still be on Index and that the resident's own list there shows it |
 | `update` / `withdraw` of an id it has no record of | none | `publish_refused="unknown_id"`, `source=ambient` |
 | `confirm`, approval not configured | none | refused: `no_confirmation_channel` (`confirmation_not_wired` when `AV_APPROVAL_URL` is set but `AV_APPROVAL_ENABLED` is not on) |
 
@@ -762,7 +763,7 @@ writes to production unless `INDEX_API_URL` (or `INDEX_MCP_URL`) is set in the g
 environment. An id in a path must be a UUID or a hex short id and is URL-encoded.
 No redirects, no proxies. The whole request has a 30 s deadline. `$HERMES_HOME/av-events/intentions.json` (0600, under `flock` on
 `intentions.json.lock`) records each id's `{published, source}`, `refused: rejected` for a local
-capture Index rejected, `local_reason` for a capture kept local on purpose, a `held_norm_hash` (sha256 of the
+capture Index rejected (`refused: timeout` for one it may have taken), `local_reason` for a capture kept local on purpose, a `held_norm_hash` (sha256 of the
 case-folded, whitespace-collapsed text, never emitted) for held ambient entries only, and beside it
 `held_norm_hash_v2` (DATA-387: sha256 of the text under NFKC, case-folded, format characters and
 variation selectors deleted, every Unicode punctuation and symbol character read as a space except
