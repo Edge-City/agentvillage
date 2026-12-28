@@ -239,6 +239,8 @@ export function reconcileAutonomyJob(home: string, installed: boolean): void {
     return;
   }
   if (jobs.length > 1) throw new Error("zzz_autonomy_duplicate_job");
+  const id = jobs[0]?.id;
+  if (jobs.length && (typeof id !== "string" || !ID.test(id))) throw new Error("zzz_autonomy_job_invalid");
   const bin = hermesBin();
   if (!hermesAvailable(bin, 15000, hermesExecEnv())) throw new Error("zzz_autonomy_hermes_missing");
   const python = jobPython(bin);
@@ -255,8 +257,6 @@ export function reconcileAutonomyJob(home: string, installed: boolean): void {
   const shim = join(scripts, AUTONOMY_JOB_SCRIPT);
   if (ownedFile(shim, AUTONOMY_FILES[0]) === "not_ours") throw new Error("zzz_autonomy_shim_not_ours");
   replaceFileNoFollow(scripts, AUTONOMY_JOB_SCRIPT, script);
-  const id = jobs[0]?.id;
-  if (id !== undefined && (typeof id !== "string" || !ID.test(id))) throw new Error("zzz_autonomy_job_invalid");
   // A confirmed job on any phase is left as it is (lead L41427): no Hermes call, no re-phase. Only an absent or
   // unconfirmed job is installed, on the current token's phase; and one an install that was cut off left paused is
   // finished (zzzJobRuns).

@@ -401,6 +401,8 @@ export function reconcileZzzManagedJob(home: string, installed: boolean): void {
   const current = jobs(home);
   if (!hermesAvailable(bin, 15_000, env)) throw new Error("zzz_hermes_missing");
   if (current.length > 1) throw new Error("zzz_job_duplicate");
+  const id = current[0]?.id;
+  if (current.length && (typeof id !== "string" || !ID.test(id))) throw new Error("zzz_job_invalid");
   const python = jobPython(bin);
   const prompt = readFileSync(join(home, PROMPT), "utf8").trimEnd();
   const script = readFileSync(join(home, SCRIPT));
@@ -409,8 +411,6 @@ export function reconcileZzzManagedJob(home: string, installed: boolean): void {
   // The mini-app helper stages the reviewed script before publishing authority.
   mkdirSync(scriptsDir(home), { recursive: true });
   replaceFileNoFollow(scriptsDir(home), ZZZ_JOB_SCRIPT, script);
-  const id = current[0]?.id;
-  if (id !== undefined && (typeof id !== "string" || !ID.test(id))) throw new Error("zzz_job_invalid");
   jobApi(python, home, { action: "install", ...(id ? { id } : {}), name: ZZZ_JOB_NAME,
     prompt, script: ZZZ_JOB_SCRIPT, schedule: ZZZ_JOB_SCHEDULE,
     toolsets: [...ZZZ_JOB_TOOLSETS], home, post_village: true, accepted_schedules: [ZZZ_JOB_SCHEDULE], updating_reason: ZZZ_UPDATING_REASON,
