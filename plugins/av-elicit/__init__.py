@@ -10,6 +10,7 @@ plugin writes) and 3c (what the agent's tool writes). Everything lives under
   inject/<file>.done            this plugin: the gateway accepted the injection (rename; mtime = accept time).
   inject/<file>.skipped         this plugin: ``closed`` marker present, the human's stop recorded (also one said
                                 before the opener went in), older than the 24 h age cap, or unusable.
+  waiting.json                  the control plane, with its note: ``{"window_ms": n}``, the round the note is about.
   closed                        the control plane's empty marker: inject nothing, skip what is pending.
   probe.json                    this plugin, every 60 s while a window is open and has no recorded stop: human
                                 messages since T0.
@@ -271,6 +272,11 @@ def records_dir(home: Optional[str] = None) -> str:
 
 def closed_path(home: Optional[str] = None) -> str:
     return os.path.join(elicit_dir(home), "closed")
+
+
+def waiting_path(home: Optional[str] = None) -> str:
+    """The control plane's ``{"window_ms": n}``: the round whose note is on the box, before its cards or opener are."""
+    return os.path.join(elicit_dir(home), "waiting.json")
 
 
 def last_answer_path(home: Optional[str] = None) -> str:
@@ -855,7 +861,7 @@ def stop_time(window_ms: int, home: Optional[str] = None) -> Optional[float]:
 
 
 # A stop said before the first question: the opener still waits (behind the rating cards, the quiet hours or a
-# hold), so its window has no accepted opener yet. The stop's record names that window, and the record alone keeps it:
+# hold) or is not written yet (the note alone tells the agent of the round), so its window has no accepted opener yet. The stop's record names that window, and the record alone keeps it:
 # ``window.json`` stays the current window's, so an earlier conversation's late day goes on as it was.
 
 
@@ -873,17 +879,24 @@ def opener_states(home: Optional[str] = None) -> dict:
     return out
 
 
+def announced_window(home: Optional[str] = None) -> Optional[int]:
+    """The ``window_ms`` in ``waiting.json`` (as long as an opener's file name has it), or None."""
+    body = _read_json(waiting_path(home), 4096)
+    window = body.get("window_ms") if isinstance(body, dict) else None
+    return window if _positive_int(window) and STAGE_NAME.match(f"{window}-open") else None
+
+
 def waiting_window(home: Optional[str] = None, now: Optional[float] = None) -> Optional[int]:
     """The ``window_ms`` of the newest opener that has not reached the chat: its file waits or is being injected, or
-    the rating cards' file already names the window (it is written first) and that window is not closed. None when
-    nothing waits."""
+    is still to come while ``waiting.json`` (written with the note) or the rating cards' file (written before the
+    opener) names its window and that window is not closed. None when nothing waits."""
     openers = opener_states(home)
     waiting = [window for window, state in openers.items() if state in ("txt", "sending")]
     cards = cards_hold(home, now)
-    if cards is not None and cards["window_ms"] not in openers:
-        marker = read_closed_marker(home)
-        if marker is None or not marker_applies(marker, cards["window_ms"]):
-            waiting.append(cards["window_ms"])
+    marker = read_closed_marker(home)
+    for window in (announced_window(home), cards["window_ms"] if cards is not None else None):
+        if window is not None and window not in openers and (marker is None or not marker_applies(marker, window)):
+            waiting.append(window)
     return max(waiting) if waiting else None
 
 
