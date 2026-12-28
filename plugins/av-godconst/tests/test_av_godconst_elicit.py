@@ -1076,6 +1076,52 @@ def test_a_ballot_switched_off_on_this_box_holds_nothing(plugin, elicit, monkeyp
     assert json.load(open(plugin.ledger_path()))["session"]["status"] == "active"
 
 
+def test_a_ballot_switched_off_on_this_box_keeps_no_page_open(plugin, elicit, monkeypatch):
+    """The page-open marker is what av-elicit's opener waits for: at start, on a pass, and after the cards end."""
+    monkeypatch.setenv("AV_GODCONST_BALLOT", "1")
+    bot, server = Bot(), Server(plugin)
+    open_ballot_page(plugin, elicit)
+    kept = json.load(open(plugin.ledger_path()))
+    assert plugin.reconcile_page_open(now=DAY) is True and os.path.exists(marker(elicit))
+    monkeypatch.setenv("AV_GODCONST_BALLOT", "0")
+    assert plugin.ballot_page_open_now(now=DAY) is False
+    assert plugin.reconcile_page_open(now=DAY) is False and not os.path.exists(marker(elicit))  # at start
+    plugin._write_marker(True)
+    assert ballot_pass(plugin, bot, server, DAY) == "off" and not os.path.exists(marker(elicit))  # with no restart
+    plugin._write_marker(True)
+    plugin.set_elicit_page_open(False)
+    assert not os.path.exists(marker(elicit))
+    # The session is kept, and on again its page holds again.
+    assert json.load(open(plugin.ledger_path())) == kept
+    monkeypatch.setenv("AV_GODCONST_BALLOT", "1")
+    assert plugin.reconcile_page_open(now=DAY) is True and os.path.exists(marker(elicit))
+
+
+def test_a_ballot_switched_off_leaves_the_elicitation_pages_marker(plugin, elicit):
+    bot, server = Bot(), Server(plugin)
+    open_ballot_page(plugin, elicit)
+    write_trigger(elicit)
+    assert pass_(plugin, bot, server) == "sent"
+    touched = os.stat(marker(elicit)).st_mtime_ns
+    assert ballot_pass(plugin, bot, server, DAY) == "off"
+    assert os.stat(marker(elicit)).st_mtime_ns == touched
+
+
+@pytest.mark.parametrize("answer", BALLOT_NOT_ON.values(), ids=BALLOT_NOT_ON)
+def test_a_ballot_that_is_not_on_for_the_resident_keeps_no_page_open(plugin, elicit, monkeypatch, answer):
+    monkeypatch.setenv("AV_GODCONST_BALLOT", "1")
+    bot, server = Bot(), BothServer(plugin)
+    assert ballot_pass(plugin, bot, server, DAY) == "open" and os.path.exists(marker(elicit))
+    server.ballot = (502, {"error": "upstream_unavailable"})  # a read that fails says nothing: it still holds
+    ballot_pass(plugin, bot, server, DAY + 600)
+    assert os.path.exists(marker(elicit))
+    server.ballot = answer
+    ballot_pass(plugin, bot, server, DAY + 1200)
+    assert not os.path.exists(marker(elicit)) and plugin.reconcile_page_open(now=DAY + 1200) is False
+    server.ballot = (200, ballot_view("open"))
+    assert ballot_pass(plugin, bot, server, DAY + 1800) == "open" and os.path.exists(marker(elicit))
+
+
 def test_the_marker_stays_while_either_mode_has_an_open_page(plugin, elicit, monkeypatch):
     monkeypatch.setenv("AV_GODCONST_BALLOT", "1")
     bot, server = Bot(), Server(plugin)
@@ -1105,7 +1151,8 @@ def test_the_ballot_never_removes_the_elicitation_pages_marker(plugin, elicit):
     assert plugin.reconcile_page_open(now=EXPIRES_MS / 1000.0 + 1) is False and not os.path.exists(marker(elicit))
 
 
-def test_a_corrupt_typed_ledger_of_either_mode_counts_as_not_open(plugin, elicit, caplog):
+def test_a_corrupt_typed_ledger_of_either_mode_counts_as_not_open(plugin, elicit, caplog, monkeypatch):
+    monkeypatch.setenv("AV_GODCONST_BALLOT", "1")  # the ballot's ledger is read only while the ballot is on
     caplog.set_level(logging.INFO)
     plugin.save_ledger({"v": 1, "session": {"status": "active", "page": "x", "order": 5, "closes_at": 7}})
     plugin._write_marker(True)

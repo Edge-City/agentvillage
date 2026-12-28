@@ -270,11 +270,23 @@ def page_is_open(session: Optional[dict], now: float) -> bool:
     return any(p in sent and p not in rated for p in L.page_positions(int(session["page"]), len(session["order"])))
 
 
+def _ballot_session_on(home: Optional[str] = None) -> Optional[dict]:
+    """The ballot mode's session, from its ledger as it is on disk (no lock: writes are atomic renames). None when
+    there is none, and for a ballot that is switched off on this box or that the last read said is not on for the
+    resident (`_note_not_on`): its session is kept, and holds nothing until the ballot is on again."""
+    if not ballot_on(home):
+        return None
+    ledger, why = load_ledger(home)
+    session = ledger.get("session") if why is None else None
+    if not isinstance(session, dict) or (session.get("nonce") is not None and session.get("nonce") == _not_on["nonce"]):
+        return None
+    return session
+
+
 def ballot_page_open_now(home: Optional[str] = None, now: Optional[float] = None) -> bool:
-    """The ballot mode's page is open, from its ledger as it is on disk (no lock: writes are atomic renames)."""
+    """The ballot is on and its page is open."""
     try:
-        ledger, why = load_ledger(home)
-        return why is None and page_is_open(ledger.get("session"), time.time() if now is None else now)
+        return page_is_open(_ballot_session_on(home), time.time() if now is None else now)
     except Exception:  # noqa: BLE001 - a ledger of the wrong types: unknown, so not open
         _log("page_marker_unknown", mode="ballot")
         return False
@@ -680,11 +692,12 @@ async def sync(bot: Any, adapter: Any, view: dict, make_button: Callable, make_m
     return codes
 
 
-def _note_not_on(session: Optional[dict]) -> None:
+def _note_not_on(session: Optional[dict], home: Optional[str] = None) -> None:
     """The last read says this box's session has no ballot to rate in: no pool, not a participant, another pool's
     ballot submitted, or the ballot off at the control plane. The session is kept as it is (the ballot can come back)
-    and holds no elicitation card until a read says ``open``."""
+    and holds neither an elicitation card nor the agent's opener until a read says ``open``."""
     _not_on["nonce"] = session.get("nonce") if isinstance(session, dict) else None
+    set_page_open(False, home)
 
 
 async def _sync_locked(bot: Any, adapter: Any, view: dict, make_button: Callable, make_markup: Callable,
@@ -705,7 +718,7 @@ async def _sync_locked(bot: Any, adapter: Any, view: dict, make_button: Callable
         if session is not None and state == "closed" and end_session(ledger, "closed", home, now):
             count("ended_closed")
         else:
-            _note_not_on(session)
+            _note_not_on(session, home)
         return
     _not_on["nonce"] = None
     if state == "submitted":
@@ -1014,6 +1027,7 @@ async def pass_once(bot: Any, adapter: Any, make_button: Callable, make_markup: 
     stamp = time.time() if now is None else now
     try:
         if not ballot_on(home):
+            set_page_open(False, home)  # a page left open holds nothing while the ballot is off
             return "off"
         with _LEDGER_LOCK:
             ledger, why = load_ledger(home)
@@ -1034,7 +1048,7 @@ async def pass_once(bot: Any, adapter: Any, make_button: Callable, make_markup: 
             if session is not None and REFUSAL_STATUS.get(reply.code) == "withdrawn":
                 end_session(ledger, "withdrawn", home, stamp)
             elif reply.code in BALLOT_OFF_CODES:
-                _note_not_on(session)
+                _note_not_on(session, home)
             _log("read_failed", code=reply.code)
             return reply.code
         view = L.valid_view(reply.data)
@@ -1157,7 +1171,7 @@ async def _send_now(bot: Any, adapter: Any, make_button: Callable, make_markup: 
         if session is not None and REFUSAL_STATUS.get(reply.code) == "withdrawn":
             end_session(ledger, "withdrawn", home, stamp)
         elif reply.code in BALLOT_OFF_CODES:
-            _note_not_on(session)
+            _note_not_on(session, home)
         _log("read_failed", code=reply.code)
         return "read_failed"
     view = L.valid_view(reply.data)
@@ -1647,13 +1661,8 @@ def ballot_holds_elicit(home: Optional[str] = None, now: Optional[float] = None)
     switched off, or that the last read said is not on for the resident (`_note_not_on`), is not busy."""
     stamp = time.time() if now is None else now
     try:
-        if not ballot_on(home):
-            return False
-        ledger, why = load_ledger(home)
-        session = ledger.get("session") if why is None else None
-        if not isinstance(session, dict):
-            return False
-        if session.get("nonce") is not None and session.get("nonce") == _not_on["nonce"]:
+        session = _ballot_session_on(home)
+        if session is None:
             return False
         if page_is_open(session, stamp):
             return True
