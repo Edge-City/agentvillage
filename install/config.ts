@@ -871,8 +871,8 @@ export function relayFrontsLine(env: NodeJS.ProcessEnv = process.env): boolean {
  * same way. No `enabled` key and no credential is written: Hermes's own LINE adapter enables only with
  * `LINE_CHANNEL_ACCESS_TOKEN` and `LINE_CHANNEL_SECRET` (plugins/platforms/line `is_connected`), which no box has.
  *
- * Off (the relay fronts no LINE chat): writes nothing, prints nothing, returns null. A block written while LINE was on
- * is left in place when it goes off: it gates a chat that no longer arrives.
+ * Off (the relay fronts no LINE chat): writes nothing, prints nothing, returns null. `line` then gets the lists of a
+ * platform the installer does not serve (`configureOtherPlatformsSlashAccess`), a block written while LINE was on too.
  *
  * @returns null when the gate is configured or not wanted, else why it is not.
  */
@@ -1004,8 +1004,8 @@ export const SLASH_FLOOR: readonly string[] = Object.freeze(["help", "whoami"]);
  * `_is_connected`, gateway/config_env.py `_plugin_is_configured`), so where nobody set WhatsApp up its block says
  * `enabled: false`. Where somebody did (`WHATSAPP_ENABLED` on, or a setting of its own in the file), it is as they left it.
  *
- * `line` is among them on a box whose relay fronts no LINE chat (`relayFrontsLine`), unless an earlier install wrote
- * LINE's own lists (`configureLineSlashAccess`): those stay.
+ * `line` is among them, at every install and update, on a box whose relay fronts no LINE chat (`relayFrontsLine`),
+ * whatever lists its block holds. Where the relay fronts LINE it is not: the lists are `configureLineSlashAccess`'s.
  *
  * @returns null when the lists are written, else why they are not.
  */
@@ -1016,13 +1016,8 @@ export function configureOtherPlatformsSlashAccess(env: NodeJS.ProcessEnv = proc
     user_allowed_commands: [...SLASH_FLOOR],
     group_user_allowed_commands: [...SLASH_FLOOR],
   });
-  const lineIsListed = (doc: Record<string, unknown>): boolean => {
-    const line = isMapping(doc.platforms) ? doc.platforms[RELAY_LINE_PLATFORM] : undefined;
-    const admins = isMapping(line) && isMapping(line.extra) ? line.extra.allow_admin_from : undefined;
-    return Array.isArray(admins) && admins.length === 1 && admins[0] === SLASH_NO_ADMIN;
-  };
   return writeSlashAccess(
-    (doc) => [...OTHER_PLATFORMS, ...(relayFrontsLine(env) || lineIsListed(doc) ? [] : [RELAY_LINE_PLATFORM])]
+    (doc) => [...OTHER_PLATFORMS, ...(relayFrontsLine(env) ? [] : [RELAY_LINE_PLATFORM])]
       .map((platform) => [platform, strictest(), platform === "whatsapp" && whatsappUnset(doc, env) ? { enabled: false } : {}]),
     "other platforms' slash access", "",
     (count) => `a chat on any of the ${count} platforms this installer does not serve may run /help and /whoami`,

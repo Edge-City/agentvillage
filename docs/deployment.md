@@ -238,7 +238,8 @@ does not serve is offered only `/help` and `/whoami`. Release note: every box's
 the 31 other platforms Hermes knows (32 with `line`, on a box with no LINE
 chat). None starts for it: WhatsApp's block also says `enabled: false` where
 nobody set WhatsApp up (to use it later, set that to `true`). Telegram's, the
-web chat's and LINE's blocks are unchanged. A box where they cannot be written
+web chat's and, with LINE on, LINE's blocks are unchanged.
+A box where they cannot be written
 fails the roll with `relay_slash_access_failed`. Railway boxes get it by an
 overlay release and an update; Fly boxes with a new image and a roll.
 

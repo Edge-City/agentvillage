@@ -133,16 +133,65 @@ test("an update gives a box that holds an earlier release's config the lists of 
   expect(run.doc.platforms.slack).toEqual({ extra: STRICTEST });
 });
 
-test("LINE: a box with no LINE chat gives it the strictest lists, and the lists an earlier install wrote for it stay", () => {
-  const fresh = box("{}\n");
+test("LINE: on a box with no LINE chat every install takes the four keys out of the blocks Hermes reads over its own", () => {
+  const path = box("{}\n");
+  expect(config.configureOtherPlatformsSlashAccess({})).toBeNull();
+  const first = read(path);
+  expect(first.platforms.line).toEqual({ extra: STRICTEST });
+  const wider = { allow_admin_from: ["7"], user_allowed_commands: ["model"] };
+  writeFileSync(path, YAML.stringify({
+    ...first,
+    line: { ...wider, keep: 1, extra: { ...wider, keep: 2 } },
+    gateway: { line: { ...wider, keep: 3 }, platforms: { line: { extra: { ...wider, keep: 4 } } } },
+  }));
+  expect(config.configureOtherPlatformsSlashAccess({})).toBeNull();
+  const doc = read(path);
+  expect(doc.line).toEqual({ keep: 1, extra: { keep: 2 } });
+  expect(doc.gateway).toEqual({ line: { keep: 3 }, platforms: { line: { extra: { keep: 4 } } } });
+  expect(doc.platforms.line).toEqual({ extra: STRICTEST });
+});
+
+test("LINE: on a box with no LINE chat every install writes each of the four keys again, whatever the file holds", () => {
+  const path = box("{}\n");
   config.configureOtherPlatformsSlashAccess({});
-  expect(read(fresh).platforms.line).toEqual({ extra: STRICTEST });
-  config.configureLineSlashAccess(LINE_ON);
-  const served = read(fresh).platforms.line;
+  for (const key of config.SLASH_ACCESS_KEYS) {
+    for (const value of [["model"], [], undefined]) {
+      const doc = read(path);
+      if (value === undefined) delete doc.platforms.line.extra[key];
+      else doc.platforms.line.extra[key] = value;
+      writeFileSync(path, YAML.stringify(doc));
+      expect(config.configureOtherPlatformsSlashAccess({})).toBeNull();
+      expect([key, value, read(path).platforms.line]).toEqual([key, value, { extra: STRICTEST }]);
+    }
+  }
+});
+
+test("LINE: its own lists stand while the relay fronts it, the strictest ones when it no longer does, its own when it does again", () => {
+  const path = box("{}\n");
+  /** The two steps in install.ts's order; the block LINE has after them. */
+  const update = (env: Record<string, string>) => {
+    expect([config.configureLineSlashAccess(env), config.configureOtherPlatformsSlashAccess(env)]).toEqual([null, null]);
+    return read(path).platforms.line;
+  };
+  const served = { extra: config.slashAccessKeys(config.LINE_SLASH_LEFT_OUT) };
   expect(served.extra.user_allowed_commands).toContain("new");
-  config.configureOtherPlatformsSlashAccess(LINE_ON);
-  config.configureOtherPlatformsSlashAccess({});
-  expect(read(fresh).platforms.line).toEqual(served);
+  const webOnly = { ...LINE_ON, GATEWAY_RELAY_PLATFORMS: "web" };
+  expect(update(LINE_ON)).toEqual(served);
+  expect(update(LINE_ON)).toEqual(served);
+  expect(update(webOnly)).toEqual({ extra: STRICTEST });
+  expect(update(webOnly)).toEqual({ extra: STRICTEST });
+  expect(update(LINE_ON)).toEqual(served);
+  expect(update({})).toEqual({ extra: STRICTEST });
+});
+
+test("LINE: a second whole install on a box with no LINE chat leaves it the strictest lists alone", () => {
+  const first = install(null);
+  expect(first.code).toBe(0);
+  first.doc.platforms.line.extra.user_allowed_commands = ["model"];
+  const second = install(YAML.stringify({ ...first.doc, line: { allow_admin_from: ["7"] } }));
+  expect(second.code).toBe(0);
+  expect(second.doc.line).toEqual({});
+  expect(second.doc.platforms.line).toEqual({ extra: STRICTEST });
 });
 
 test("a hand-set value is overwritten, a block Hermes reads over it loses the four keys, a second run writes nothing", () => {
