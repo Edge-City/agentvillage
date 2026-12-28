@@ -108,7 +108,7 @@ function wipe(script: string, jobs: unknown[]) {
     env: { ...process.env, HOME: home, HERMES_HOME: home, PATH: `${bin}:/usr/bin:/bin` }, stdout: "pipe", stderr: "pipe",
   });
   const left = ["USER.md", "MEMORY.md", "memory", "memories/USER.md", "memories/MEMORY.md"].filter((name) => existsSync(join(home, name)));
-  return { code: done.exitCode, stderr: done.stderr.toString(), left, calls: readFileSync(join(home, "calls"), "utf8").trim().split("\n") };
+  return { code: done.exitCode, stdout: done.stdout.toString(), stderr: done.stderr.toString(), left, calls: readFileSync(join(home, "calls"), "utf8").trim().split("\n") };
 }
 
 test("reset --wipe-user stops the gateway before it removes the user's files: a turn that ends at the stop leaves no note behind", () => {
@@ -121,4 +121,13 @@ test("a job with no name in jobs.json is passed over: the Edge jobs and the user
   const done = wipe("", [{ id: "0123456789ab" }, null, { id: "ba9876543210", name: "Edge — daily digest" }]);
   expect(done).toMatchObject({ code: 0, stderr: "", left: [] });
   expect(done.calls).toEqual(["--version", "cron remove ba9876543210", "gateway stop", "gateway restart"]);
+});
+
+test("reset prints a job's name only when it is one of the installer's own", () => {
+  const done = wipe('if [ "$3" = "cccccccccccc" ]; then exit 1; fi', [
+    { id: "ba9876543210", name: "Edge — daily digest" }, { id: "bbbbbbbbbbbb", name: "Edge — mine\n→ a line of its own" }, { id: "cccccccccccc", name: "Edge — other\n→ one more" },
+  ]);
+  expect(done).toMatchObject({ code: 0, left: [], stderr: "  warning: could not remove job cccccccccccc ((name withheld))\n" });
+  expect(done.stdout).toContain("→ removed cron job: Edge — daily digest\n→ removed cron job: (name withheld)\n");
+  expect(done.stdout).not.toMatch(/of its own|one more/);
 });

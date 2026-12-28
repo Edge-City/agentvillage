@@ -24,6 +24,8 @@ import {
   targetWorkspace,
 } from "./paths";
 import { writeConfig } from "./config";
+import { sayJobName } from "./install_index";
+import { HERMES_JOB_ID_RE } from "../skills/index-network/scripts/message-labels";
 import { RECALL_SKILL, resetRecall } from "./install_recall";
 import { describeResult, regenerateKnowledgeIndex } from "./knowledge-index";
 
@@ -75,9 +77,9 @@ function removeCronJobs(): void {
   for (const job of edgeJobs) {
     try {
       execFileSync("hermes", ["cron", "remove", job.id], { stdio: "ignore" });
-      console.log(`→ removed cron job: ${job.name}`);
+      console.log(`→ removed cron job: ${sayJobName(job.name)}`);
     } catch {
-      console.warn(`  warning: could not remove job ${job.id} (${job.name})`);
+      console.warn(`  warning: could not remove job ${HERMES_JOB_ID_RE.test(job.id) ? job.id : "with an unknown id"} (${sayJobName(job.name)})`);
     }
   }
 }

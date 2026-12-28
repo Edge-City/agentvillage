@@ -116,6 +116,13 @@ export function printableJobName(name: unknown): string {
   return typeof name === "string" && /^[A-Za-z0-9 _.:-]{1,80}$/.test(name) ? name : "(name withheld)";
 }
 
+/** A job's name for a printed line: one of the installer's own as it is, any other as printableJobName has it. */
+export function sayJobName(name: string): string {
+  const ours = DIGEST_CRON_SPECS.some((spec) => spec.name === name) || TEMPLATE_NAMES.some((template) => templateJobName(template) === name)
+    || postVillageKeyForJob(name) !== null;
+  return ours ? name : printableJobName(name);
+}
+
 const PROD_MCP_URL = "https://protocol.index.network/mcp";
 const DEV_MCP_URL = "https://protocol.dev.index.network/mcp";
 
@@ -888,7 +895,7 @@ export function resumeSleepPaused(home: string, runHermes: (args: string[]) => v
       const fresh = current(id);
       if (!fresh || !storedJobEnabled(fresh)) throw new Error("resume-readback");
       if (missed && schedule && missedSlot(fresh, new Date())) throw new Error("reanchor-readback");
-      console.log(`→ sleep mode off: resumed cron "${job.name}"`);
+      console.log(`→ sleep mode off: resumed cron "${sayJobName(job.name)}"`);
     } catch {
       keep.push(id);
       failed.push(job.name);
@@ -902,8 +909,8 @@ export function resumeSleepPaused(home: string, runHermes: (args: string[]) => v
         // read below as not paused
       }
       console.warn(paused
-        ? `  warning: sleep mode off: could not resume cron "${job.name}"; it stays paused until the next roll`
-        : `  warning: sleep mode off: could not resume cron "${job.name}" nor pause it back; it may send a passed slot`);
+        ? `  warning: sleep mode off: could not resume cron "${sayJobName(job.name)}"; it stays paused until the next roll`
+        : `  warning: sleep mode off: could not resume cron "${sayJobName(job.name)}" nor pause it back; it may send a passed slot`);
     }
   }
   writeSleepPaused(home, keep);
@@ -1369,8 +1376,8 @@ export function reconcileDigestCronJobs(
     }
   }
   writeInstalledJobIds(home, installed);
-  // A job can fail twice (its pause and its shape edit): named once.
-  const failedNames = [...new Set(failed)];
+  // A job can fail twice (its pause and its shape edit): named once, as it may be printed (install.ts prints them too).
+  const failedNames = [...new Set(failed.map(sayJobName))];
   console.log(
     failedNames.length === 0
       ? "→ Index crons: every job in shape"

@@ -206,6 +206,27 @@ test("off again: a resume that does not read back keeps the job listed and named
   expect(readSleepPaused(home)).toContain(jobs().find((job) => job.name === "Edge — evening questions").id);
 });
 
+test("a job's name goes into the install's lines only when it is one of the installer's own", () => {
+  const lines: string[] = [];
+  const log = console.log, warn = console.warn;
+  const said = () => {
+    console.log = console.warn = (line: string) => void lines.push(line);
+    try { return reconcileDigestCronJobs({ ...process.env }, ["bun", "install.ts"]); } finally { console.log = log; console.warn = warn; }
+  };
+  process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]);
+  const own = { id: "f55555555555", name: "Edge — mine\nanother line", enabled: false, state: "paused", schedule: { kind: "cron", expr: "5 21 * * *" } };
+  save([...jobs(), own]);
+  recordSleepPaused(home, [own.id]);
+  delete process.env.AV_SLEEP_MODE;
+  process.env.FAKE_HERMES_FAIL = "remove"; // the row is resumed, then retired as no job of ours: that fails, and is named
+  const failed = said();
+  expect(failed).toEqual(["(name withheld)"]);
+  expect(lines).toContain('→ sleep mode off: resumed cron "(name withheld)"');
+  expect(lines).toContain('→ sleep mode off: resumed cron "Edge — evening questions"');
+  expect(lines.join("|")).not.toContain("another line");
+});
+
 // Codex integ-overlay S3: a resume Hermes saved, then a failed re-anchor, left the job running with its
 // passed slot due, while the warning said it stayed paused; the next roll then dropped it from the list
 // without re-anchoring. Here the job is one record in memory; `hermes` applies each call to it.
