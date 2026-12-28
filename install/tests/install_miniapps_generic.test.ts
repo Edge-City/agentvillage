@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { BUNDLE_MAX_CHARS, GENERIC_ID, GENERIC_OPERATIONS_ACCEPTED, GENERIC_STATE, PREVIOUS_REVIEWED_MINI_APPS, reconcileMiniApps, REFUSAL_CODES, REVIEWED_MINI_APPS, SKILL_MAX_BYTES, validateProjection } from "../install_miniapps";
+import { BUNDLE_MAX_CHARS, GENERIC_ID, GENERIC_OPERATIONS_ACCEPTED, GENERIC_STATE, PREVIOUS_REVIEWED_MINI_APPS, reconcileMiniApps, REFUSAL_CODES, REVIEWED_MINI_APPS, SKILL_MAX_BYTES, validateProjection, namesItself } from "../install_miniapps";
 import { EDGE_SKILL_NAMES, RETIRED_SKILL_DIRS } from "../paths";
 
 const REPO = join(import.meta.dir, "..", "..");
@@ -481,6 +481,15 @@ test("security fold: the ownership file is the installer's own; a malformed or l
   const plain = home();
   staged({ version: 1, apps: [gold(), dizko()] }, plain);
   expect(existsSync(join(plain, GENERIC_STATE))).toBe(false);
+});
+
+test("a name that goes on over the next line is not the id: YAML reads both lines as one name", () => {
+  for (const more of [" board", "\tboard", "\n board", "  # more"]) {
+    for (const name of ["civic-board", '"civic-board"']) expect({ more, name, itself: namesItself(`---\nname: ${name}\n${more}\nversion: 1.0.0\n---\n# x\n`, "civic-board") }).toEqual({ more, name, itself: false });
+  }
+  for (const text of ["---\nname: civic-board\n---\n", "---\nname: civic-board\n\nmetadata:\n  a: 1\n---\n", "---\ndescription: one\n  two\nname: civic-board\n---\n"]) {
+    expect({ text, itself: namesItself(text, "civic-board") }).toEqual({ text, itself: true });
+  }
 });
 
 test("RA34 S1: the offered SKILL.md must answer to exactly its id (frontmatter name:), else bundle_invalid", () => {
