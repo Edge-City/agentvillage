@@ -24,7 +24,7 @@ plugins/av-elicit/
 |---|---|---|
 | `inject/<unix_ms>-<open\|next\|replan>.txt` | control plane | One notice. An optional first line `#trigger=<opener\|answer\|idle\|human_message\|replan>` is metadata: stripped before injection, read back for records. |
 | `inject/<file>.done` | this plugin | The gateway accepted the injection. A rename of the `.txt`, with mtime set to the accept time (the control plane reads it as `delivered_at` for `open`; it counts `.done` files as `nudges_sent`). |
-| `inject/<file>.skipped` | this plugin | Not injected: the `closed` marker was present, the human's stop was recorded, the file was older than 24 h (by its `unix_ms` prefix), or it was unusable (empty after the trigger line, over 32 KiB, not UTF-8, not a regular file). |
+| `inject/<file>.skipped` | this plugin | Not injected: the `closed` marker was present, the human's stop was recorded (before the opener or after it), the file was older than 24 h (by its `unix_ms` prefix), or it was unusable (empty after the trigger line, over 32 KiB, not UTF-8, not a regular file). |
 | `closed` | control plane | Empty marker. Pending `.txt` files staged (mtime) at or before it become `.skipped`; the window whose newest `*-open.done` is not later than the marker is closed (the probe stops, the tool refuses). A `.txt` staged after the marker belongs to a new window and is handled normally. |
 | `probe.json` | this plugin | While a window is open and has no recorded stop: `{"human_messages_since": <unix_ms>, "count": n, "last_human_at": <unix_ms>\|null}` (0600). |
 | `window.json` | the tool | `{"window_ms": <the open file name's unix_ms>, "questions": n, "closed_at_ms", "close_reason", "stopped"}` (0600): questions recorded in the current window, for `question_no`. A `window_ms` other than the current window's counts as 0, so a new window starts again at 1. |
@@ -39,6 +39,10 @@ plugins/av-elicit/
    `next` or `replan`, becomes `.skipped` (`skipped_stopped`), whether or not `closed` is there yet. An `open`
    staged after the stop starts a new conversation. A stop recorded while a pass is checking its file holds that
    file (`held_stopped`), and the next pass skips it.
+2b. A stop said before the first question (a `stop` record names a window newer than the current one): that
+   window's opener, any older waiting opener and every follow-up of theirs become `.skipped` (`skipped_stopped`),
+   also while the rating cards or the quiet hours hold them, also after a restart, and also when the same file is
+   written again.
 3. Any `.txt` staged more than 24 h ago becomes `.skipped` (quiet hours and the ballot hold included). An
    opener held behind the rating cards (step 5a) does not age while held; once freed, its 24 h counts from the
    release (or the cards file's expiry).
@@ -119,6 +123,15 @@ After a stop nothing more is recorded for the conversation: from the moment a `s
 further call for that window (`question`, `answer` or `stop`) is refused, whether or not the control plane has
 closed the window, and no waiting notice is put into the chat (step 2a of the inject pass).
 
+A stop before the first question: while no conversation is running and an opener waits (its file is `.txt` or
+`.sending`, or the rating cards' file names the window and the opener's file is still to come), a `stop` is that
+opener's. Its record has the usual shape, with `window_ms` the waiting window's, `question_no` 1 and `late` false,
+and the waiting opener is never injected. The record is the only place this stop is kept: `window.json` stays the
+current window's, so an earlier conversation's late day (below) goes on as it was, and the stop is never written
+into that conversation. Said again, it is refused as any second stop is. The control plane finds it as a `stop`
+record whose `window_ms` is its row's while that window's opener has no `.done` file. An `open` for a newer window
+starts a new conversation.
+
 Late answers (contract v4): for 24 h after a window's `closed` marker (its mtime), and while no stop is recorded,
 `answer` and `stop` records are still accepted and written to that window, numbered from its `window.json`, with `late: true`.
 A `question` after close is refused. Every record carries `late` (boolean).
@@ -129,7 +142,7 @@ check: a question whose text is over 60 words is kept and flagged `text_long: tr
 
 It refuses (returns `{"error": "..."}`, never raises) outside a Telegram DM session (the calling
 `session_id`'s `state.db` row must be `source='telegram'`, `chat_type='dm'`, and the resident's own session
-key when one is configured), when no window is open (beyond the late-answer rule above), once the human's stop is recorded, on invalid arguments, and past 200 records.
+key when one is configured), when no window is open (beyond the late-answer rule and the stop before the first question, above), once the human's stop is recorded, on invalid arguments, and past 200 records.
 Success returns one line, e.g. `Recorded question 2 (privacy_and_consent).`
 
 ### The human's exact words (answer records only, contract §12.1)
