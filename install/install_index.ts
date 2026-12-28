@@ -101,7 +101,7 @@ import { HERMES_JOB_ID_RE, installedJobsPath, missedSlot, rawSchedule, readJobsS
 import { type HoldsRead, readHolds } from "../skills/index-network/scripts/pause-job";
 import { CRON_NAME_PREFIX, hermesHome } from "./paths";
 import { TEMPLATE_NAMES, type TemplateName, adminScheduleKeys, prunePreviewFiles, readJobSettings, scheduleAdminManaged } from "../skills/index-network/scripts/job-settings";
-import { isExactZzzManagedJob, parseHermesJobs, readJobRegistry, writeJobRegistry } from "./zzz_job_registry";
+import { isExactZzzManagedJob, readHermesJobs, readJobRegistry, writeJobRegistry } from "./zzz_job_registry";
 import { zzzSleepOptIn } from "./zzz_sleep_gate";
 
 // Shared with the skill scripts that run on a box without install/ (DATA-376): one definition each.
@@ -260,19 +260,49 @@ export function storedSchedule(job: StoredCronJob): string {
   return (job.schedule?.expr ?? job.schedule_display ?? "").trim();
 }
 
+/** `cron/jobs.json` in every form Hermes reads (readHermesJobs). No file is no jobs; one that is there and cannot be read is null. */
+function readJobsFile(home: string): { jobs: unknown[]; canonical: boolean } | null {
+  try {
+    return readHermesJobs(new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(join(home, "cron", "jobs.json"))));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? { jobs: [], canonical: true } : null;
+  }
+}
+
 /**
- * The jobs in `cron/jobs.json`, in every form Hermes reads (parseHermesJobs). No file is no jobs; a file that is there
- * and cannot be read is null, never "no jobs". A row with no name is none of the installer's: it is passed
- * over and left as it is.
+ * The jobs in `cron/jobs.json`. No file is no jobs; a file that is there and cannot be read is null, never "no jobs".
+ * A row with no name is none of the installer's: it is passed over and left as it is.
  */
 export function readCronJobs(home: string = hermesHome()): StoredCronJob[] | null {
-  let jobs: unknown[] | null;
-  try {
-    jobs = parseHermesJobs(new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(join(home, "cron", "jobs.json"))));
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
-  }
+  const jobs = readJobsFile(home)?.jobs ?? null;
   return jobs && jobs.filter((job): job is StoredCronJob => typeof (job as StoredCronJob | null)?.name === "string");
+}
+
+/** What an install names as failed, in place of a job's name, when `cron/jobs.json` is there and cannot be used. */
+export const JOBS_FILE_FAILED = "Hermes job file";
+
+/**
+ * Whether an install may go on with `cron/jobs.json`; a line says so when it may not. Called once per install, before
+ * any job is touched. Jobs in a form Hermes repairs (a bare list, a map keyed by job id, raw control characters) are
+ * repaired by Hermes first: `hermes cron list` loads the store, which saves it in Hermes's own form, and runs no job.
+ * What counts is the file afterwards, not how the command ended. Hermes leaves a file with no job in it as it is, so
+ * that one needs no call: there is no job to double, and Hermes's next save puts it in its own form.
+ */
+export function jobsFileReady(home: string, env: NodeJS.ProcessEnv = hermesExecEnv(), timeoutMs: number = HERMES_TIMEOUT_MS): boolean {
+  const usable = (file: ReturnType<typeof readJobsFile>): boolean => file !== null && (file.canonical || file.jobs.length === 0);
+  let file = readJobsFile(home);
+  if (file !== null && !usable(file)) {
+    try {
+      // Hermes's stderr may carry text from the file.
+      hermesRunner(hermesBin(), env, timeoutMs, "ignore")(["cron", "list"]);
+    } catch {
+      // the file is read again below
+    }
+    file = readJobsFile(home);
+  }
+  if (usable(file)) return true;
+  console.warn("  warning: cron/jobs.json is there and cannot be read: no cron job was created or changed; run the install again once Hermes reads the file");
+  return false;
 }
 
 export interface DigestCronSpec {
@@ -1114,14 +1144,12 @@ export function reconcileOrder(specs: DigestCronSpec[]): DigestCronSpec[] {
   ];
 }
 
-/** What reconcile returns as failed, in place of a job's name, when `cron/jobs.json` is there and cannot be read. */
-export const JOBS_FILE_FAILED = "Hermes job file";
-
 /**
  * Reconcile the Index cron jobs. Every job is attempted even after one fails;
  * the names of those whose remove, create or shape edit failed are returned
  * and named in one summary line at the end (B1-fix F9). A jobs file that cannot
- * be read stops it before any create or change (JOBS_FILE_FAILED). A failed schedule
+ * be read, or that Hermes does not repair, stops it before any create or change
+ * (jobsFileReady, JOBS_FILE_FAILED). A failed schedule
  * migration only warns: the job keeps working on its old default slot.
  */
 export function reconcileDigestCronJobs(
@@ -1144,14 +1172,15 @@ export function reconcileDigestCronJobs(
     console.warn("  warning: hermes CLI not found — skipping Index crons");
     return [];
   }
+  if (!jobsFileReady(home, env, hermesTimeoutMs)) return [JOBS_FILE_FAILED];
   const failed: string[] = [];
   // v3 sleep mode switched off: the jobs it paused run again (resumeSleepPaused).
   if (!sleepModeOn(env)) resumeSleepPaused(home, hermesRunner(bin, env, hermesTimeoutMs), readCronJobs, failed);
 
   const existing = readCronJobs();
-  // Its jobs are unknown, not absent: a create here could be a second job of the same name.
+  // It stopped being readable since. Its jobs are unknown, not absent: a create could be a second job of the same name.
   if (existing === null) {
-    console.warn("  warning: cron/jobs.json is there and cannot be read: no cron job was created or changed; run the install again once Hermes reads the file");
+    console.warn("  warning: cron/jobs.json cannot be read any more: no cron job was created; run the install again once Hermes reads the file");
     return [...new Set([...failed.map(sayJobName), JOBS_FILE_FAILED])];
   }
   const idsBefore = new Set(existing.map((job) => job.id));
@@ -1439,6 +1468,6 @@ export function installIndex(ownCommunity = false): string[] {
   if (telegramHandle) upsertEnvVar("INDEX_TELEGRAM_HANDLE", telegramHandle);
   writeMcpServerEntry(apiKey, telegramHandle);
 
-  if (process.argv.includes("--skip-crons")) return [];
+  if (process.argv.includes("--skip-crons")) return jobsFileReady(hermesHome()) ? [] : [JOBS_FILE_FAILED];
   return reconcileDigestCronJobs(hermesExecEnv(), process.argv, HERMES_TIMEOUT_MS, ownCommunity);
 }
