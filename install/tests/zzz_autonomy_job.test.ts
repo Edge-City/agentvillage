@@ -553,6 +553,18 @@ test("only an ABSENT credential defers: anything else at village-bridge.json sti
   }
 }, 60_000);
 
+test("a job of the reserved name with no id Hermes makes is refused before anything is written: no second job, no shim",()=>{
+  for (const id of [undefined,null,""]) {
+    const {home,stage,jobs}=box();
+    mkdirSync(join(home,"cron"));
+    const row={...(id===undefined?{}:{id}),name:AUTONOMY_JOB_NAME,enabled:false};
+    writeFileSync(join(home,"cron/jobs.json"),JSON.stringify({jobs:[row]}));
+    expect(stage([zzzbot,autonomy]).status).toBe(1);
+    expect(jobs()).toEqual([row]);
+    expect(existsSync(join(home,"scripts",AUTONOMY_JOB_SCRIPT))).toBe(false);
+  }
+}, 60_000);
+
 test("a job an install left paused half-way through its update runs again at the next one; one paused for any other reason stays paused",()=>{
   const {home,stage,jobs}=box();
   mkdirSync(join(home,"av-events"));

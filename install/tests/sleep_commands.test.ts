@@ -80,6 +80,19 @@ const calls = (): string[][] => readFileSync(join(home, "hermes-calls.jsonl"), "
 const runs = (): string[] => existsSync(join(home, "hermes-runs.jsonl")) ? readFileSync(join(home, "hermes-runs.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).id) : [];
 const fire = (key: string) => quiet(() => fireCommand(defaultFireContext(home), key));
 const byName = (name: string) => jobs().find((job) => job.name === name);
+
+/**
+ * For a test that fires a job: the slots of the brief and the evening questions half an hour off, whenever it runs. A
+ * fire within a minute of the job's next slot answers `slot-due` and runs nothing (sleep_fire_occurrence.test.ts).
+ */
+const slotKeys = ["DIGEST_SEND_CRON", "EVENING_QUESTIONS_CRON"];
+function slotsHalfAnHourOff(): void {
+  const minute = (Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", minute: "numeric" }).format(new Date())) + 30) % 60;
+  process.env.DIGEST_SEND_CRON = `${minute} 8 * * *`;
+  process.env.EVENING_QUESTIONS_CRON = `${minute} 19 * * *`;
+}
+const slotsBefore = slotKeys.map((key) => process.env[key]);
+afterEach(() => slotKeys.forEach((key, i) => { if (slotsBefore[i] === undefined) delete process.env[key]; else process.env[key] = slotsBefore[i]; }));
 function allow(...policy: string[]): void {
   mkdirSync(join(home, "av-events"), { recursive: true });
   writeFileSync(join(home, "av-events/post-village-policy.json"), JSON.stringify({ version: 1, enabled: policy }));
@@ -136,6 +149,7 @@ test("jobs: after a sleep-mode install, the list names each paused job, its time
 });
 
 test("fire: a paused job is resumed, run once and paused again, its schedule kept", () => {
+  slotsHalfAnHourOff();
   expect(reconcile()).toEqual([]);
   const before = byName("Edge — evening questions");
   const result = fire("evening");
@@ -152,6 +166,7 @@ test("fire: a paused job is resumed, run once and paused again, its schedule kep
 });
 
 test("fire: by the overlay name or its slug, as the control plane's slots name jobs", () => {
+  slotsHalfAnHourOff();
   expect(reconcile()).toEqual([]);
   expect(fire("evening-questions").out).toMatchObject({ ok: true, job: "evening", outcome: "succeeded", paused: true });
   expect(fire("Edge — evening questions").out).toMatchObject({ ok: true, job: "evening", paused: true });
@@ -159,6 +174,7 @@ test("fire: by the overlay name or its slug, as the control plane's slots name j
 });
 
 test("fire: refused before anything changes for a post-village OFF job, a hold, the pending switch, an unknown key", () => {
+  slotsHalfAnHourOff();
   expect(reconcile()).toEqual([]);
   const n = calls().length;
   expect(fire("brief")).toMatchObject({ code: EXIT.refused, out: { ok: false, error: "post-village-disabled" } });
@@ -181,6 +197,7 @@ test("fire: an allowed covered job runs; the pending alert runs only with its sw
   // whenever the file runs.
   const minute = (Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", minute: "numeric" }).format(new Date())) + 30) % 60;
   process.env.PENDING_ALERT_CRON = `${minute} * * * *`;
+  slotsHalfAnHourOff();
   expect(reconcile()).toEqual([]);
   allow("daily_digest", "pending_alert");
   expect(fire("brief").out).toMatchObject({ ok: true, outcome: "succeeded", paused: true });
@@ -190,6 +207,7 @@ test("fire: an allowed covered job runs; the pending alert runs only with its sw
 });
 
 test("fire: under sleep mode a job found running (a resident's resume, a killed fire) is run and paused", () => {
+  slotsHalfAnHourOff();
   expect(reconcile()).toEqual([]);
   const all = jobs();
   Object.assign(all.find((job) => job.name === "Edge — evening questions"), { enabled: true, state: "scheduled", paused_at: null });
@@ -201,6 +219,7 @@ test("fire: under sleep mode a job found running (a resident's resume, a killed 
 
 test("fire: with sleep mode off, a job found running is run and left running, as the ticker keeps it", () => {
   delete process.env.AV_SLEEP_MODE;
+  slotsHalfAnHourOff();
   expect(reconcile()).toEqual([]);
   expect(storedJobEnabled(byName("Edge — evening questions"))).toBe(true);
   expect(fire("evening").out).toMatchObject({ ok: true, outcome: "succeeded", paused: false });
@@ -209,6 +228,7 @@ test("fire: with sleep mode off, a job found running is run and left running, as
 });
 
 test("fire: a pause that never reads back is `left-running`, exit 1", () => {
+  slotsHalfAnHourOff();
   expect(reconcile()).toEqual([]);
   process.env.FAKE_HERMES_NOOP = "pause";
   expect(fire("evening")).toMatchObject({ code: EXIT.failed, out: { ok: false, error: "left-running", outcome: "succeeded" } });
@@ -216,6 +236,7 @@ test("fire: a pause that never reads back is `left-running`, exit 1", () => {
 });
 
 test("fire: a failed resume runs nothing; a run killed at its timeout still pauses the job", () => {
+  slotsHalfAnHourOff();
   expect(reconcile()).toEqual([]);
   process.env.FAKE_HERMES_FAIL = "resume";
   expect(fire("evening")).toMatchObject({ code: EXIT.failed, out: { error: "hermes-failed", step: "resume" } });
@@ -227,6 +248,7 @@ test("fire: a failed resume runs nothing; a run killed at its timeout still paus
 });
 
 test("fire: busy while another job command holds the jobs lock, nothing changed", () => {
+  slotsHalfAnHourOff();
   expect(reconcile()).toEqual([]);
   const lock = tryAcquireLock(jobsLockPath(home))!;
   const n = calls().length;
@@ -300,6 +322,7 @@ test("an unknown command or extra arguments are refused, exit 2; wake with an ar
 });
 
 test("review S1 (#645): `fire --job <name> --slot <ISO>` from the command line, twice for one slot: one run, the second `skipped`", async () => {
+  slotsHalfAnHourOff();
   expect(reconcile()).toEqual([]);
   const slot = new Date(Date.now() - 60_000).toISOString();
   const first = await quiet(() => runSleepCommand(["fire", "--job", "evening-questions", "--slot", slot], home));
@@ -341,6 +364,7 @@ test("the command line: one JSON line on stdout, exit 0", () => {
 const withRun = (stdout: string) => ({ ...defaultFireContext(home), run: () => stdout });
 
 test("fire: each run outcome has its exit code and error word, and the job ends paused every time", () => {
+  slotsHalfAnHourOff();
   expect(reconcile()).toEqual([]);
   const cases: [string, number, string | undefined][] = [
     ["  Ran now: succeeded.\n", EXIT.done, undefined],
@@ -368,6 +392,7 @@ test("fire: each run outcome has its exit code and error word, and the job ends 
 }, 60_000);
 
 test("fire: a run that throws unexpectedly still ends with the job paused", () => {
+  slotsHalfAnHourOff();
   expect(reconcile()).toEqual([]);
   const ctx = { ...defaultFireContext(home), run: (): string => { throw new Error("boom"); } };
   expect(quiet(() => fireCommand(ctx, "evening"))).toMatchObject({ code: EXIT.failed, out: { error: "hermes-failed", step: "run", paused: true } });
@@ -375,6 +400,7 @@ test("fire: a run that throws unexpectedly still ends with the job paused", () =
 });
 
 test("fire: a covered job whose prompt does not match the pinned shape is refused, as a resume is (post-village-gates-unverified)", () => {
+  slotsHalfAnHourOff();
   expect(reconcile()).toEqual([]);
   allow("daily_digest");
   const all = jobs();
@@ -439,6 +465,7 @@ test("wake with pack arguments: under sleep mode the jobs found running are paus
 });
 
 test("fire killed between its resume and its pause (SIGKILL): the job is left running, and the next wake pauses it", async () => {
+  slotsHalfAnHourOff();
   expect(reconcile()).toEqual([]);
   process.env.FAKE_HERMES_HANG = "run";
   const child = Bun.spawn([process.execPath, join(repo, "install/sleep.ts"), "fire", "--job", "evening"], { env: { ...process.env }, stdout: "ignore", stderr: "ignore" });
@@ -460,6 +487,7 @@ test("fire killed between its resume and its pause (SIGKILL): the job is left ru
 }, 30_000);
 
 test("fire: two at once on one job: each runs, finds it paused again, or is busy; the job ends paused", async () => {
+  slotsHalfAnHourOff();
   expect(reconcile()).toEqual([]);
   const spawnFire = () => Bun.spawn([process.execPath, join(repo, "install/sleep.ts"), "fire", "--job", "evening"], { env: { ...process.env }, stdout: "pipe", stderr: "ignore" });
   const [a, b] = [spawnFire(), spawnFire()];
@@ -478,6 +506,7 @@ test("fire: two at once on one job: each runs, finds it paused again, or is busy
 // ── Codex review of overlay-sleep: S1 (a resume saved, then failed) and S5 (the tick between resume and run) ──
 
 test("fire: a resume Hermes saved and then failed on (timeout) ends with the job paused again", () => {
+  slotsHalfAnHourOff();
   expect(reconcile()).toEqual([]);
   const base = defaultFireContext(home);
   const ctx = {
@@ -493,6 +522,7 @@ test("fire: a resume Hermes saved and then failed on (timeout) ends with the job
 });
 
 test("fire: a slot that passed while paused is re-anchored right after the resume, and the job runs once", () => {
+  slotsHalfAnHourOff();
   expect(reconcile()).toEqual([]);
   const all = jobs();
   all.find((job) => job.name === "Edge — evening questions").next_run_at = new Date(Date.now() - 3_600_000).toISOString();
@@ -504,6 +534,7 @@ test("fire: a slot that passed while paused is re-anchored right after the resum
 });
 
 test("fire: a tick that ran the occurrence between the resume and the run makes this run `skipped`, not a second run", () => {
+  slotsHalfAnHourOff();
   expect(reconcile()).toEqual([]);
   const base = defaultFireContext(home);
   const ctx = {

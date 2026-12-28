@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { DIGEST_CRON_SPECS, reconcileDigestCronJobs, storedJobEnabled } from "../install_index";
+import { auditPostVillageJobs } from "../post_village_audit";
+import { readJobsStore } from "../../skills/index-network/scripts/message-labels";
 import { postVillageKeyForJob } from "../../skills/index-network/scripts/post-village-policy";
-const keys = ["HERMES_HOME", "HERMES_BIN", "INDEX_API_KEY", "TOKEN_USAGE_AUDIT_CRON", "FAKE_HERMES_FAIL", "FAKE_HERMES_NOOP", "FAKE_HERMES_PAUSED", "PENDING_ALERT_ENABLED"];
+const keys = ["HERMES_HOME", "HERMES_BIN", "INDEX_API_KEY", "TOKEN_USAGE_AUDIT_CRON", "FAKE_HERMES_FAIL", "FAKE_HERMES_NOOP", "FAKE_HERMES_PAUSED", "PENDING_ALERT_ENABLED", "AV_SLEEP_MODE", "FAKE_HERMES_HANG"];
 let saved: Record<string, string | undefined>;
 let home: string;
 const repo = join(import.meta.dir, "../..");
@@ -112,4 +114,101 @@ test("two jobs of one covered name: both are paused when the policy has it off, 
   expect(jobs().find((job) => job.id === twin.id)).toMatchObject({ enabled: false, schedule: twin.schedule });
   expect(jobs().find((job) => job.id === first.id).enabled).toBe(false);
   expect(calls().some((args) => args[1] === "remove" || args[1] === "resume")).toBe(false);
+});
+test("a row with no name in jobs.json is passed over: the install reconciles every job of its own and leaves the row as it is", () => {
+  expect(reconcile()).toEqual([]);
+  const before = jobs();
+  const odd = [{ id: "a33333333333", enabled: true, schedule: { kind: "cron", expr: "0 9 * * *" }, prompt: "mine" }, null, { id: "b33333333333", name: 7 }];
+  save([odd[0], ...before.filter((job) => job.name !== "Edge — evening questions"), odd[1], odd[2]]);
+  expect(reconcile()).toEqual([]);
+  const after = jobs();
+  for (const row of odd) expect(after).toContainEqual(row);
+  expect(after.filter((job) => job?.name === "Edge — evening questions")).toHaveLength(1);
+  expect(after).toHaveLength(before.length + odd.length);
+});
+
+const UNREADABLE_LINE = "  warning: cron/jobs.json is there and cannot be read: no cron job was created or changed; run the install again once Hermes reads the file";
+const byId = (a: any, b: any) => a.id.localeCompare(b.id);
+function spoken(run: () => string[]): { failed: string[]; said: string[] } {
+  const log = console.log, warn = console.warn, said: string[] = [];
+  console.log = console.warn = (line: string) => { said.push(line); };
+  try { return { failed: run(), said }; } finally { console.log = log; console.warn = warn; }
+}
+// The forms of cron/jobs.json that Hermes's load_jobs reads beside its own {"jobs": [...]}.
+function keyedById(rows: any[]): Record<string, unknown> { return Object.fromEntries(rows.map(({ id, ...rest }) => [id, rest])); }
+const readForms: [string, (rows: any[]) => string][] = [
+  ["a bare list", (rows) => JSON.stringify(rows)],
+  ["a map keyed by job id", (rows) => JSON.stringify({ jobs: keyedById(rows) })],
+  ["a raw line break inside a string", (rows) => JSON.stringify({ jobs: [...rows, { id: "a44444444444", name: "mine", prompt: "one@@two" }] }).replace("@@", "\n")],
+];
+const listed = (since: number) => calls().slice(since).filter((args) => args[0] === "cron" && args[1] === "list");
+for (const [form, write] of readForms) for (const sleep of [false, true]) test(`the default jobs in ${form}${sleep ? ", sleep mode on" : ""}: Hermes repairs the file once before the install, which creates no job`, () => {
+  if (sleep) process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]);
+  const ids = JSON.parse(readFileSync(join(home, "av-events/installed_jobs.json"), "utf8")).ids;
+  const before = jobs();
+  writeFileSync(join(home, "cron/jobs.json"), write(before));
+  expect(readJobsStore(home)).toEqual({ unreadable: true });
+  const seen = calls().length;
+  expect(reconcile()).toEqual([]);
+  expect(calls().slice(seen).filter((args) => args[0] === "cron")).toEqual([["cron", "list"]]);
+  const store = readJobsStore(home) as { jobs: any[] };
+  expect(store.jobs.filter((job) => job.name !== "mine").sort(byId)).toEqual(before.sort(byId));
+  expect(auditPostVillageJobs(home).reasons).not.toContain("jobs-store-unreadable");
+  expect(JSON.parse(readFileSync(join(home, "av-events/installed_jobs.json"), "utf8")).ids).toEqual(ids);
+  expect(reconcile()).toEqual([]); expect(listed(seen)).toHaveLength(1);
+});
+for (const [form, write] of readForms) for (const how of ["FAKE_HERMES_FAIL", "FAKE_HERMES_NOOP", "FAKE_HERMES_HANG"]) test(`the default jobs in ${form}, and Hermes does not repair the file (${how}): nothing is created or changed, and the run fails`, () => {
+  expect(reconcile()).toEqual([]);
+  const ids = readFileSync(join(home, "av-events/installed_jobs.json"), "utf8");
+  // One default job is missing and one is out of shape: an install would create and edit.
+  const rows = jobs().filter((job) => job.name !== "Edge — evening questions"); rows[0].prompt = "an old prompt";
+  const text = write(rows); writeFileSync(join(home, "cron/jobs.json"), text);
+  const seen = calls().length; process.env[how] = "list";
+  const { failed, said } = spoken(() => reconcileDigestCronJobs({ ...process.env }, ["bun", "install.ts"], 3_000));
+  expect(failed).toEqual(["Hermes job file"]);
+  expect(said).toEqual([UNREADABLE_LINE]);
+  expect(calls().slice(seen).filter((args) => args[0] === "cron")).toEqual([["cron", "list"]]);
+  expect(readFileSync(join(home, "cron/jobs.json"), "utf8")).toBe(text);
+  expect(readFileSync(join(home, "av-events/installed_jobs.json"), "utf8")).toBe(ids);
+});
+for (const text of ["[]", '{"jobs": {}}']) test(`a jobs file that holds no job in another form (${text}): the defaults are created once, by Hermes, and the file is in its own form`, () => {
+  mkdirSync(join(home, "cron")); writeFileSync(join(home, "cron/jobs.json"), text);
+  expect(reconcile()).toEqual([]);
+  expect(listed(0)).toEqual([]);
+  const names = (readJobsStore(home) as { jobs: any[] }).jobs.map((job) => job.name);
+  expect(names.length).toBeGreaterThan(6); expect(new Set(names).size).toBe(names.length);
+  expect(auditPostVillageJobs(home).reasons).not.toContain("jobs-store-unreadable");
+});
+test("a jobs file in Hermes's own form: the install makes no extra call", () => {
+  expect(reconcile()).toEqual([]); expect(reconcile()).toEqual([]);
+  expect(listed(0)).toEqual([]);
+});
+const unreadable: [string, string | Uint8Array][] = [
+  ["is cut short", '{"jobs": [{"id": "a55555555555", "name": "Edge'],
+  ["is empty", ""],
+  ["holds another shape", '{"jobs": 7}'],
+  ["is not UTF-8", Buffer.concat([Buffer.from('{"jobs": [{"id": "a55555555555", "name": "'), Buffer.from([0xff]), Buffer.from('"}]}')])],
+];
+for (const [what, bytes] of unreadable) test(`a jobs file that ${what} is not "no jobs": nothing is created or changed, one line says so, and the run fails`, () => {
+  expect(reconcile()).toEqual([]);
+  const ids = readFileSync(join(home, "av-events/installed_jobs.json"), "utf8");
+  writeFileSync(join(home, "cron/jobs.json"), bytes);
+  const seen = calls().length;
+  const done = Bun.spawnSync([process.execPath, "--no-env-file", join(repo, "install/reconcile_digest_crons.ts")], { env: { ...process.env }, stdout: "pipe", stderr: "pipe" });
+  expect(calls().slice(seen).filter((args) => args[0] === "cron")).toEqual([]);
+  expect(done.exitCode).toBe(1);
+  expect(done.stderr.toString()).toContain("1 Index cron job(s) failed to update (Hermes job file)");
+  expect((done.stdout.toString() + done.stderr.toString()).split("\n").filter((line) => line.includes("cron/jobs.json"))).toEqual([UNREADABLE_LINE]);
+  expect(Buffer.from(readFileSync(join(home, "cron/jobs.json"))).equals(Buffer.from(bytes))).toBe(true);
+  expect(readFileSync(join(home, "av-events/installed_jobs.json"), "utf8")).toBe(ids);
+});
+test("no jobs file is no jobs: each default job is created once, and the next install creates none", () => {
+  expect(existsSync(join(home, "cron/jobs.json"))).toBe(false);
+  expect(reconcile()).toEqual([]);
+  const names = jobs().map((job) => job.name);
+  expect(names.length).toBeGreaterThan(6); expect(new Set(names).size).toBe(names.length);
+  const created = () => calls().filter((args) => args[1] === "create").length;
+  expect(created()).toBe(names.length);
+  expect(reconcile()).toEqual([]); expect(created()).toBe(names.length);
 });

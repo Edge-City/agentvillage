@@ -13,7 +13,7 @@ import { afterEach, expect, test } from "bun:test";
 import { resetSteps } from "../reset";
 
 import { EDGE_SKILL_NAMES, RETIRED_SKILL_DIRS } from "../paths";
-import { copySkillBundles, removeRetiredSkillDirs } from "../skill_copy";
+import { copySkillBundles, removeLeftOutSkills, removeRetiredSkillDirs } from "../skill_copy";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const temps: string[] = [];
@@ -220,4 +220,18 @@ test("Index bundle ships both shared resume helpers and exact runnable proof pin
     const relative = join("index-network/scripts", file);
     expect(readFileSync(join(target, relative))).toEqual(readFileSync(join(REPO_ROOT, "skills", relative)));
   }
+});
+
+test("a skill this box does without: a folder goes only when a file of ours left it; a resident's own empty folder stays", () => {
+  const root = temp("left-out-");
+  const put = (rel: string) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), "shipped\n"); };
+  put("alpha/SKILL.md");
+  put("alpha/scripts/run.ts");
+  mkdirSync(join(root, "alpha", "prompts"));
+  mkdirSync(join(root, "beta", "scripts"), { recursive: true });
+  mkdirSync(join(root, "gamma"));
+  const files = ["alpha/SKILL.md", "alpha/scripts/run.ts", "alpha/prompts/one.md", "beta/SKILL.md", "beta/scripts/run.ts", "gamma/SKILL.md"];
+  expect(removeLeftOutSkills(root, ["alpha", "beta", "gamma"], [], files, (_file, bytes) => bytes.toString() === "shipped\n", () => {})).toEqual(["alpha"]);
+  expect(existsSync(join(root, "alpha", "scripts"))).toBe(false);
+  for (const own of ["alpha/prompts", "beta/scripts", "gamma"]) expect({ own, there: existsSync(join(root, own)) }).toEqual({ own, there: true });
 });

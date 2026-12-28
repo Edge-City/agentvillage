@@ -284,7 +284,8 @@ type UsableJob = StoredCronJob & { id: string };
 
 // readJobsStore (Hermes's job store, `$HERMES_HOME/cron/jobs.json`, read
 // defensively: unreadable is never "no jobs") lives in message-labels.ts.
-// Reconcile's own reader (install_index.ts readCronJobs) is unchanged.
+// Reconcile's own reader (install_index.ts readCronJobs) also takes the forms
+// Hermes repairs on its next write, and answers null for a file it cannot read.
 
 /** Every job in the store, or StoreUnreadable. */
 function storeJobs(home: string): unknown[] {

@@ -57,6 +57,16 @@ function atomic(path: string, body: string) {
     throw err;
   }
 }
+/** The names `atomic` gives resident.json before its rename. */
+const RESIDENT_TEMP = /^resident\.json\.[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.tmp$/;
+/** The temporary resident configs a run that was ended left in `root` (index/moralmod), at least `ageMs` old. */
+function leftResidentTemps(root: string, ageMs: number): string[] {
+  try {
+    return readdirSync(root).filter((name) => RESIDENT_TEMP.test(name) && Date.now() - lstatSync(join(root, name)).mtimeMs >= ageMs).map((name) => join(root, name));
+  } catch {
+    return [];
+  }
+}
 export function residentConfiguration(path: string): ResidentConfig {
   regular(path);
   if ((lstatSync(path).mode & 0o077) !== 0)
@@ -324,7 +334,7 @@ export function retireManagedLoader(home: string): Retirement {
 }
 /**
  * ov#284 refute M1 (ruling R1): an OFF or withdrawn resident keeps no managed MoralMod asset. In
- * this order: `index/moralmod/resident.json` (the resident credential) first; then the loader, the
+ * this order: `index/moralmod/resident.json` (the resident credential) and its temporary files first; then the loader, the
  * marker hook and the managed `morning.py` (`retireManagedLoader`); `index/moralmod/active.json`; and
  * each installed release directory, `index/moralmod/<64 hex>/`, when it holds only release files
  * (`RELEASE_DIRECTORY_FILES`, bundle files first, `release.json` last, then the empty directory).
@@ -346,7 +356,10 @@ export function retireManagedAssets(home: string): Retirement {
     rootPresent = false;
   }
   if (rootPresent && !rootIsDirectory) out.left.push("index/moralmod");
-  if (rootIsDirectory) unlinkManaged(join(root, "resident.json"), "resident.json", out);
+  if (rootIsDirectory) {
+    unlinkManaged(join(root, "resident.json"), "resident.json", out);
+    for (const path of leftResidentTemps(root, Number.NEGATIVE_INFINITY)) unlinkManaged(path, "a temporary resident.json", out);
+  }
   const hook = retireManagedLoader(home);
   out.loader = hook.loader;
   out.cleaned.push(...hook.cleaned);
@@ -441,6 +454,8 @@ export function activateMoralmod(
   }
   installMorning(home);
   mkdirSync(join(plugin, "runtime", "dist"), { recursive: true });
+  // A temporary config of a run that was ended goes; a minute's age keeps clear of one being written now.
+  for (const path of leftResidentTemps(dirname(configFile), 60_000)) rmSync(path, { force: true });
   atomic(configFile, JSON.stringify(config) + "\n");
   atomic(runtime, entry);
   atomic(negotiatorPath(home), marker + "\n");

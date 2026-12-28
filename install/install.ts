@@ -125,7 +125,7 @@ import { INDEX_NETWORK_ENV, type IndexNetworkCode, indexNetwork } from "../skill
 import { APP_URL_INVALID_LINE, type AppUrl, AppUrlInvalid, appUrlLine, appUrlSetting, copyRendered, renderAppUrlText } from "./app_url";
 
 import { installProfileIdentity, resolveProfile, RESIDENT_ONLY_PLUGINS } from "./profile";
-import { installIndex } from "./install_index";
+import { installIndex, JOBS_FILE_FAILED, jobsFileReady } from "./install_index";
 import { type IndexPluginFailure, type IndexPluginNote, indexPluginFailedLine, installIndexPlugin, recordIndexPluginStatus, setIndexPluginEnabled } from "./install_index_plugin";
 import { installEdgeos } from "./install_edgeos";
 import { safeInstallRecall, wipeRecallIndex } from "./install_recall";
@@ -632,6 +632,8 @@ function main(): void {
   } else {
     cronFailures = installIndex(ownCommunity(names.community));
   }
+  // No job is reconciled here, and the audit below still reads the file (installIndex does this for its own run).
+  if ((!resident || skipIndex) && !jobsFileReady(hermesHome())) cronFailures = [JOBS_FILE_FAILED];
   // With the skills left out, whose lines the welcome and /village leave out too, and the box's names, for the welcome gate and the name gate (box-community.ts); a run without a flag leaves its field out.
   try {
     writeInstallStatus(hermesHome(), cronFailures, new Date(), names, notHere);

@@ -517,6 +517,18 @@ test("review-b N2: gate on refuses jobs.json shapes Hermes cannot load", () => {
   }
 });
 
+test("a job of the reserved name with no id Hermes makes is refused before anything is written: no second job, no shim", () => {
+  for (const id of [undefined, null, "", "not-an-id"]) {
+    const { home, stage, jobs } = fakeBox();
+    mkdirSync(join(home, "cron"));
+    const row = { ...(id === undefined ? {} : { id }), name: ZZZ_JOB_NAME, enabled: false };
+    writeFileSync(join(home, "cron", "jobs.json"), JSON.stringify({ jobs: [row] }));
+    expect(stage(projection).status).toBe(1);
+    expect(jobs()).toEqual([row]);
+    expect(existsSync(join(home, "scripts", ZZZ_JOB_SCRIPT))).toBe(false);
+  }
+}, 60_000);
+
 test("review-b N3: --verify checks the job record: exactly the installer's job while the pair is projected, none once it is not", () => {
   const { home, stage, jobs } = fakeBox();
   expect(stage(projection).status).toBe(0);

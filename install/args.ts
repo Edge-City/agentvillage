@@ -9,7 +9,8 @@ export function readFlag(name: string): string | undefined {
     if (arg === name) {
       const next = args[i + 1];
       if (next === undefined || next.startsWith("--")) {
-        console.error(`error: ${name} requires a value (got ${next ?? "nothing"})`);
+        // The name alone: what stands after it is not printed.
+        console.error(`error: ${name} requires a value`);
         process.exit(1);
       }
       return next;

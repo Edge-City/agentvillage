@@ -95,20 +95,20 @@ test("reset --wipe-user removes a dangling symlink at knowledge/agentvillage too
 });
 
 /** A home with a previous user's files, and `reset.ts --wipe-user` run on it with a stand-in `hermes` on PATH (`script`: its body). */
-function wipe(script: string, jobs: unknown[]) {
+function wipe(script: string, jobs: unknown[] | string) {
   const home = mkdtempSync(join(tmpdir(), "agentvillage-wipe-"));
   const bin = join(home, "bin");
   for (const dir of ["bin", "cron", "memory"]) mkdirSync(join(home, dir));
   writeFileSync(join(home, "USER.md"), "previous user\n");
   writeFileSync(join(home, "MEMORY.md"), "agent memory\n");
   writeFileSync(join(home, "memory", "2026-12-01.md"), "a note\n");
-  writeFileSync(join(home, "cron", "jobs.json"), JSON.stringify({ jobs }));
+  writeFileSync(join(home, "cron", "jobs.json"), typeof jobs === "string" ? jobs : JSON.stringify({ jobs }));
   writeFileSync(join(bin, "hermes"), `#!/bin/bash\necho "$*" >> "$HERMES_HOME/calls"\n${script}\nexit 0\n`, { mode: 0o755 });
   const done = Bun.spawnSync([process.execPath, "--no-env-file", join(import.meta.dir, "..", "reset.ts"), "--wipe-user"], {
     env: { ...process.env, HOME: home, HERMES_HOME: home, PATH: `${bin}:/usr/bin:/bin` }, stdout: "pipe", stderr: "pipe",
   });
   const left = ["USER.md", "MEMORY.md", "memory", "memories/USER.md", "memories/MEMORY.md"].filter((name) => existsSync(join(home, name)));
-  return { code: done.exitCode, stderr: done.stderr.toString(), left, calls: readFileSync(join(home, "calls"), "utf8").trim().split("\n") };
+  return { code: done.exitCode, stdout: done.stdout.toString(), stderr: done.stderr.toString(), left, calls: readFileSync(join(home, "calls"), "utf8").trim().split("\n") };
 }
 
 test("reset --wipe-user stops the gateway before it removes the user's files: a turn that ends at the stop leaves no note behind", () => {
@@ -121,4 +121,39 @@ test("a job with no name in jobs.json is passed over: the Edge jobs and the user
   const done = wipe("", [{ id: "0123456789ab" }, null, { id: "ba9876543210", name: "Edge — daily digest" }]);
   expect(done).toMatchObject({ code: 0, stderr: "", left: [] });
   expect(done.calls).toEqual(["--version", "cron remove ba9876543210", "gateway stop", "gateway restart"]);
+});
+
+test("reset prints a job's name only when it is one of the installer's own", () => {
+  const done = wipe('if [ "$3" = "cccccccccccc" ]; then exit 1; fi', [
+    { id: "ba9876543210", name: "Edge — daily digest" }, { id: "bbbbbbbbbbbb", name: "Edge — mine\n→ a line of its own" }, { id: "cccccccccccc", name: "Edge — other\n→ one more" },
+  ]);
+  expect(done).toMatchObject({ code: 0, left: [], stderr: "  warning: could not remove job cccccccccccc ((name withheld))\n" });
+  expect(done.stdout).toContain("→ removed cron job: Edge — daily digest\n→ removed cron job: (name withheld)\n");
+  expect(done.stdout).not.toMatch(/of its own|one more/);
+});
+
+// The control plane reads "→ gateway stopped" (or its warning) in the reset's log as: every step before the last removal is done.
+test("reset --wipe-user says that the gateway is stopped once the user's files and the recall index are gone, before the rest of the state", () => {
+  for (const [body, line] of [["", "→ gateway stopped"], ['if [ "$1 $2" = "gateway stop" ]; then exit 1; fi', "  warning: could not stop gateway"]] as const) {
+    const done = wipe(`mkdir -p "$HERMES_HOME/av-events"\n${body}`, []);
+    expect(done).toMatchObject({ code: 0, left: [] });
+    // One order for both: the warning goes to stderr, so there only its place among the steps is read (resetSteps).
+    if (!body) {
+      const at = ["→ removed 3 project file(s)", "→ reset .recall/", line, "/av-events"].map((text) => done.stdout.indexOf(text));
+      expect(at.every((place, i) => place >= 0 && (i === 0 || place > at[i - 1]!))).toBe(true);
+    } else expect(done.stderr).toStartWith(line);
+  }
+  const names = resetSteps(true).map(([name]) => name);
+  expect(names.slice(names.indexOf("stopGateway"))).toEqual(["stopGateway", "removeProjectFiles", "resetRecall", "sayGatewayStop", "removeWipeUserState", "restartGateway"]);
+});
+
+// The forms of cron/jobs.json that Hermes itself reads, and one it does not.
+test("reset removes the Edge jobs of a bare list and of a map keyed by job id, and passes over a file that cannot be read", () => {
+  const name = "Edge — daily digest";
+  for (const file of [JSON.stringify([{ id: "ba9876543210", name }]), JSON.stringify({ jobs: { ba9876543210: { name } } })]) {
+    expect(wipe("", file).calls).toEqual(["--version", "cron remove ba9876543210", "gateway stop", "gateway restart"]);
+  }
+  const done = wipe("", `{"jobs": [{"id": "ba9876543210", "name": "${name}`);
+  expect(done).toMatchObject({ code: 0, left: [], calls: ["--version", "gateway stop", "gateway restart"] });
+  expect(done.stdout).toContain("→ could not read cron jobs, skipping\n");
 });

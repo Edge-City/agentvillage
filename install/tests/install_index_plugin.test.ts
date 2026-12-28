@@ -480,6 +480,15 @@ describe("the operator's off switches", () => {
     expect(existsSync(join(home, "scripts"))).toBe(false);
   });
 
+  test("OFF with a jobs file that cannot be read: no Hermes call, and the step does not say the job is gone (failed=hermes)", () => {
+    plantMorning();
+    writeFileSync(join(home, "cron", "jobs.json"), '{"jobs": [{"id": "aaaaaaaaaaaa"');
+    const { calls, run } = recorder();
+    expect(step(run)).toMatchObject({ state: "off", failed: "hermes" });
+    expect(calls).toEqual([]);
+    expect(existsSync(launcher())).toBe(false);
+  });
+
   test("refute S2: a failed or ineffective cron remove is failed=hermes, and the launcher is still deleted", () => {
     plantMorning();
     expect(step(recorder(true).run)).toMatchObject({ state: "off", failed: "hermes" });

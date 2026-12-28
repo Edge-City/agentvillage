@@ -132,6 +132,8 @@ test("a Plaza packet setting or file keeps the Plaza; the Gold Stars mini-app ke
   for (const name of ["AGENT_PLAZA_SELFIE_PACKET_URL", "AGENT_PLAZA_SELFIE_PACKET_FILE", "AGENT_PLAZA_SELFIE_ENABLED"]) {
     expect(ask({ ...OFF, [name]: "x" })).not.toContain("agent-plaza");
   }
+  // The selfie switch turned off is no Plaza.
+  for (const off of ["0", "false", "No", " off "]) expect({ off, out: ask({ ...OFF, AGENT_PLAZA_SELFIE_ENABLED: off }).includes("agent-plaza") }).toEqual({ off, out: true });
   for (const file of PLAZA_FILES) {
     const home = temp();
     put(join(home, file), "{}");

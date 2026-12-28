@@ -11,6 +11,58 @@ type Registry = { ids: string[]; zzzJobId?: string };
 const emptyJobField = (value: unknown): boolean => value == null || value === ""
   || (Array.isArray(value) && value.length === 0);
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+
+/** Python json.loads(strict=False): raw control characters are allowed inside strings. Escape them for JSON.parse. */
+function escapeControlsInStrings(raw: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (const char of raw) {
+    const code = char.charCodeAt(0);
+    if (inString && !escaped && code < 0x20) { out += "\\u" + code.toString(16).padStart(4, "0"); continue; }
+    out += char;
+    if (escaped) escaped = false;
+    else if (inString && char === "\\") escaped = true;
+    else if (char === '"') inString = !inString;
+  }
+  return out;
+}
+
+/**
+ * The job list exactly as Hermes v2026.9.24 cron/jobs.py load_jobs() reads cron/jobs.json, or null where
+ * Hermes itself refuses the store. utf-8-sig (a BOM is dropped), strict JSON then strict=False; the canonical
+ * {"jobs": [...]}, an id-keyed {"jobs": {id: job}} map (flattened: the inline id wins, non-object entries skipped), an
+ * object without "jobs" (no jobs), or a bare list. Any other shape is corruption. `canonical` is false for a form
+ * load_jobs repairs (the map, the bare list, a strict=False parse): it saves the file in its own form when it holds jobs.
+ */
+export function readHermesJobs(raw: string): { jobs: Record<string, unknown>[]; canonical: boolean } | null {
+  const text = raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
+  let data: unknown;
+  let strict = true;
+  try { data = JSON.parse(text); } catch {
+    strict = false;
+    try { data = JSON.parse(escapeControlsInStrings(text)); } catch { return null; }
+  }
+  if (Array.isArray(data)) return { jobs: data, canonical: false };
+  if (!isObject(data)) return null;
+  if (!("jobs" in data)) return { jobs: [], canonical: strict };
+  const list = data.jobs;
+  if (Array.isArray(list)) return { jobs: list, canonical: strict };
+  if (isObject(list))
+    return {
+      jobs: Object.entries(list).filter((entry): entry is [string, Record<string, unknown>] => isObject(entry[1])).map(([key, job]) => ({ ...job, id: job.id || key })),
+      canonical: false,
+    };
+  return null;
+}
+
+/** The job list alone (readHermesJobs). */
+export function parseHermesJobs(raw: string): Record<string, unknown>[] | null {
+  return readHermesJobs(raw)?.jobs ?? null;
+}
+
 /** Installed owned shape, not runnable authorization: exact jobs may be paused or enabled. */
 export function isExactZzzManagedJob(value: unknown): value is { id: string } {
   if (!value || typeof value !== "object") return false;

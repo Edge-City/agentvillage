@@ -235,22 +235,24 @@ export function moralmodArmOn(): boolean {
   return (dotenvFileValue(MORALMOD_ARM_ENV) ?? process.env[MORALMOD_ARM_ENV])?.trim().toLowerCase() === "on";
 }
 
-/** The plugin's `Index morning` jobs: that exact name and a script whose file is `index-morning.py`. */
-export function morningJobIds(): string[] {
-  return readCronJobs()
+/** The plugin's `Index morning` jobs: that exact name and a script whose file is `index-morning.py`; null when the jobs file cannot be read. */
+export function morningJobIds(): string[] | null {
+  const jobs = readCronJobs();
+  return jobs && jobs
     .filter((job) => job.name === MORNING_JOB && typeof job.script === "string" && basename(job.script.trim()) === MORNING_LAUNCHER)
     .map((job) => job.id);
 }
 
 /**
  * OFF: remove the plugin's `Index morning` jobs (`hermes cron remove <id>`, confirmed gone from
- * jobs.json) and delete its launcher. A box that never had them makes no Hermes call.
+ * jobs.json) and delete its launcher. A box that never had them makes no Hermes call. A jobs file
+ * that cannot be read is not "gone": no Hermes call, a warning, and false.
  *
  * @returns Whether every job is gone.
  */
 export function stopMorningJob(run: (args: string[]) => void, home: string): boolean {
   let ok = true;
-  for (const id of morningJobIds()) {
+  for (const id of morningJobIds() ?? []) {
     try {
       run(["cron", "remove", id]);
       console.log(`→ removed cron ${MORNING_JOB} (the plugin is not enabled)`);
@@ -259,9 +261,12 @@ export function stopMorningJob(run: (args: string[]) => void, home: string): boo
       console.warn(`  warning: could not remove cron ${MORNING_JOB}`);
     }
   }
-  if (ok && morningJobIds().length > 0) {
+  const left = morningJobIds();
+  if (left === null || (ok && left.length > 0)) {
     ok = false;
-    console.warn(`  warning: cron ${MORNING_JOB} is still there after its removal`);
+    console.warn(left === null
+      ? `  warning: cron/jobs.json cannot be read, so whether cron ${MORNING_JOB} is gone is not known`
+      : `  warning: cron ${MORNING_JOB} is still there after its removal`);
   }
   const launcher = join(home, "scripts", MORNING_LAUNCHER);
   if (existsSync(launcher)) {

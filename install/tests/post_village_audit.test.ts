@@ -30,9 +30,10 @@ test("root audit precedes restart and success and remains outside all skip branc
 });
 
 // Exercise the real root flow with all reconciliation skips: no CLI stand-in can mutate jobs.
-function rootInstall(h: string, automaticRestart = false) {
+function rootInstall(h: string, automaticRestart = false, hermes?: string) {
   const fake = join(h, "fake-hermes");
   writeFileSync(fake, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$HERMES_HOME/cli-calls"\n' + (automaticRestart ? 'if [ "$1" = "--version" ]; then exit 0; fi\n' : "") + 'exit 127\n', { mode: 0o755 });
+  if (hermes) writeFileSync(fake, hermes, { mode: 0o755 });
   writeFileSync(join(h, "config.yaml"), "platforms:\n  telegram: {}\n");
   const env = { PATH: process.env.PATH!, HOME: h, HERMES_HOME: h, HERMES_BIN: fake, AV_APPROVAL_ENABLED: "0", AV_RECALL_ENABLED: "0", AV_DISPLAY_DEFAULTS: "0", AV_MORALMOD_ARM: "off" };
   return Bun.spawnSync({ cmd: [process.execPath, join(import.meta.dir, "../install.ts"), "--skip-index", "--skip-crons", "--preserve-context", ...(automaticRestart ? [] : ["--no-restart"])], cwd: join(import.meta.dir, "../.."), env, stdout: "pipe", stderr: "pipe", timeout: 20000 });
@@ -45,6 +46,20 @@ test("actual all-skip install with active OFF job fails before restart/success a
   const h = home(); store(h, [job]); const raw = readFileSync(join(h, "cron/jobs.json"), "utf8"); const run = rootInstall(h);
   expect(run.exitCode).toBe(1); expect(run.stdout.toString()).not.toContain("✓ installed"); expect(run.stdout.toString()).toContain('post_village_policy={"status":"unverified"'); expect(readFileSync(join(h, "cron/jobs.json"), "utf8")).toBe(raw);
   expect((existsSync(join(h, "cli-calls")) ? readFileSync(join(h, "cli-calls"), "utf8") : "")).not.toMatch(/cron (pause|remove|resume)|gateway restart/);
+});
+
+test("actual all-skip install: Hermes repairs a jobs file in another form once, and the audit reads it; unrepaired, the install fails and leaves the file", () => {
+  const repairs = `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fake_hermes.ts")}" "$@"\n`;
+  const paused = { ...job, enabled: false };
+  const cronCalls = (h: string) => readFileSync(join(h, "hermes-calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((args) => args[0] === "cron");
+  const h = home(); store(h, []); writeFileSync(join(h, "cron/jobs.json"), JSON.stringify([paused]));
+  const run = rootInstall(h, false, repairs);
+  expect(run.exitCode).toBe(0); expect(run.stdout.toString()).toContain('post_village_policy={"status":"verified","pausedKeys":["daily_digest"]');
+  expect(cronCalls(h)).toEqual([["cron", "list"]]); expect(JSON.parse(readFileSync(join(h, "cron/jobs.json"), "utf8"))).toEqual({ jobs: [paused] });
+  const g = home(); store(g, []); const text = JSON.stringify([paused]); writeFileSync(join(g, "cron/jobs.json"), text);
+  const left = rootInstall(g); // every Hermes command fails
+  expect(left.exitCode).toBe(1); expect(left.stderr.toString()).toContain("cron/jobs.json is there and cannot be read"); expect(readFileSync(join(g, "cron/jobs.json"), "utf8")).toBe(text);
+  expect(JSON.parse(readFileSync(join(g, "av-events/install-status.json"), "utf8")).cron_failed).toEqual(["Hermes job file"]);
 });
 
 test("explicitly allowed paused old job is verified without requiring new shim; runnable old job is unverified", () => {

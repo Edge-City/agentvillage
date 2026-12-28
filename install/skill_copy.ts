@@ -161,9 +161,9 @@ export function removeRetiredSkillDirs(
  * Takes the skills this box does without (community_skills.ts skillsNotHere) out of `<targetSkillsRoot>/<name>/`, one
  * log line per skill, and returns the names removed. Unlike a retired skill (removeRetiredSkillDirs) one of these may
  * come back, and a resident may make a skill of the same name meanwhile. So a file goes only when `isShipped` says its
- * content is a text this repository shipped (shipped_skill.ts), then each directory left empty; everything else stays,
- * whatever any record says. A skill whose SKILL.md is not such a text is left whole, with one line. Of a skill in
- * `entryOnly` just the SKILL.md goes: its scripts have other callers. A link is neither followed nor removed.
+ * content is a text this repository shipped (shipped_skill.ts), then each directory that leaves empty; everything else
+ * stays, a directory that was empty already too, whatever any record says. A skill whose SKILL.md is not such a text is
+ * left whole, with one line. Of a skill in `entryOnly` just the SKILL.md goes: its scripts have other callers. A link is neither followed nor removed.
  *
  * `files`: the paths this repository ever shipped, `<name>/<path>` (the keys of SHIPPED_SKILL_TEXTS).
  */
@@ -201,12 +201,12 @@ export function removeLeftOutSkills(
       if (entryOnly.includes(name) && rel !== "SKILL.md") continue;
       const parents = rel.split("/").slice(0, -1).map((_, i, parts) => join(target, ...parts.slice(0, i + 1)));
       if (!parents.every((dir) => kindOf(dir) === "directory")) continue;
-      for (const dir of parents) directories.add(dir);
       if (!ours(rel)) continue;
       rmSync(join(target, rel), { force: true });
+      for (const dir of parents) directories.add(dir);
       gone = true;
     }
-    if (!entryOnly.includes(name)) {
+    if (gone && !entryOnly.includes(name)) {
       for (const dir of [...directories].sort((a, b) => b.length - a.length).concat(target)) {
         if (readdirSync(dir).length === 0) rmdirSync(dir);
       }

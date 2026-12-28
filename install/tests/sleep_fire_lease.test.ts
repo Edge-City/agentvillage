@@ -29,7 +29,7 @@ import {
 import { jobsLockPath } from "../../skills/index-network/scripts/message-labels";
 import { tryAcquireLock } from "../../skills/index-network/scripts/state-lock";
 
-const keys = ["HERMES_HOME", "HERMES_BIN", "INDEX_API_KEY", "TOKEN_USAGE_AUDIT_CRON", "PENDING_ALERT_ENABLED", "AV_SLEEP_MODE"];
+const keys = ["EVENING_QUESTIONS_CRON", "HERMES_HOME", "HERMES_BIN", "INDEX_API_KEY", "TOKEN_USAGE_AUDIT_CRON", "PENDING_ALERT_ENABLED", "AV_SLEEP_MODE"];
 let saved: Record<string, string | undefined>;
 let home: string;
 const repo = join(import.meta.dir, "../..");
@@ -57,6 +57,10 @@ beforeEach(() => {
   process.env.HERMES_HOME = home;
   process.env.INDEX_API_KEY = "synthetic-not-an-api-key";
   process.env.TOKEN_USAGE_AUDIT_CRON = "0 9 * * *";
+  // The evening questions' slot half an hour off, whenever the file runs: a fire within a minute of its job's next slot
+  // answers `slot-due` and runs nothing (sleep_fire_occurrence.test.ts holds those cases).
+  const minute = (Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", minute: "numeric" }).format(new Date())) + 30) % 60;
+  process.env.EVENING_QUESTIONS_CRON = `${minute} 19 * * *`;
   const bin = join(home, "hermes");
   writeFileSync(bin, `#!/usr/bin/env bash\nexec "${process.execPath}" "${join(repo, "install/tests/fake_hermes.ts")}" "$@"\n`);
   chmodSync(bin, 0o755);

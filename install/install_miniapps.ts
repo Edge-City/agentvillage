@@ -385,7 +385,8 @@ function frontmatterNames(text: string): string[] | null {
 /**
  * RA34 S1 for the OFFERED bytes, canonical so no YAML reading can differ: every frontmatter line is blank, a
  * continuation (indented, or a `- ` list item), or a plain top-level `key: value` (no quoted, merge `<<`, complex
- * `?` or flow keys), and exactly one of them is `name:`, whose value (plain, or quoted once) is exactly the id.
+ * `?` or flow keys), and exactly one of them is `name:`, whose value (plain, or quoted once) is exactly the id and
+ * ends on its line (an indented line after it, blank lines between or not, would go on with it).
  * Anything else fails closed.
  */
 export function namesItself(text: string, id: string): boolean {
@@ -396,6 +397,8 @@ export function namesItself(text: string, id: string): boolean {
   const lines = block.split("\n").map(l => l.replace(/\r$/, ""));
   if (!lines.every(l => /^[ \t]*$/.test(l) || /^[ \t]/.test(l) || /^- /.test(l) || /^[A-Za-z0-9_-]+:([ \t]|$)/.test(l))) return false;
   const names = lines.filter(l => /^name:/.test(l));
+  const after = lines.slice(lines.findIndex(l => /^name:/.test(l)) + 1).find(l => !/^[ \t]*$/.test(l));
+  if (after !== undefined && /^[ \t]/.test(after)) return false;
   return names.length === 1 && [id, `"${id}"`, `'${id}'`].includes(names[0].slice(5).trim()) && !!frontmatterNames(text)?.every(n => n === id);
 }
 const WALK_MAX_ENTRIES = 20000;

@@ -68,6 +68,7 @@ import { join } from "node:path";
 import YAML from "yaml";
 
 import { cronNeverFires, nextFiring, parseStoredCron, parseStrictCron } from "../../skills/index-network/scripts/job-settings";
+import { parseHermesJobs } from "../zzz_job_registry";
 
 const home = process.env.HERMES_HOME!;
 const argv = process.argv.slice(2);
@@ -80,8 +81,26 @@ const ZONE = "Asia/Kolkata";
 type Job = Record<string, unknown> & { id: string; name: string };
 const jobsPath = join(home, "cron", "jobs.json");
 
+/**
+ * As load_jobs (cron/jobs.py:1335): no file is no jobs, a file Hermes refuses fails the command, and a form it repairs
+ * is saved in its own form when it holds a job. Its lines: `repair = "had invalid control characters" if _strict_retry
+ * else None`; for a map `repair = "id-keyed jobs map flattened to list"`; for a list `repair = "bare list wrapped as
+ * dict"`; then `if jobs and repair: save_jobs(jobs)`.
+ */
 function load(): Job[] {
-  return existsSync(jobsPath) ? (JSON.parse(readFileSync(jobsPath, "utf8")).jobs as Job[]) : [];
+  if (!existsSync(jobsPath)) return [];
+  const text = readFileSync(jobsPath, "utf8");
+  const jobs = parseHermesJobs(text) as Job[] | null;
+  if (jobs === null) return fail("Cron database corrupted");
+  let repair = false;
+  try {
+    const data = JSON.parse(text);
+    repair = Array.isArray(data) || (data.jobs !== undefined && !Array.isArray(data.jobs));
+  } catch {
+    repair = true;
+  }
+  if (jobs.length > 0 && repair) save(jobs);
+  return jobs;
 }
 
 function hang(): Promise<never> {
@@ -128,7 +147,6 @@ if (argv[0] === "plugins") plugins(argv.slice(1));
 if (argv[0] !== "cron") fail("unknown command");
 
 const [, sub, ...rest] = argv;
-const jobs = load();
 if (process.env.FAKE_HERMES_FAIL && process.env.FAKE_HERMES_FAIL === sub) fail(`forced failure of ${sub}`);
 if (process.env.FAKE_HERMES_HANG && process.env.FAKE_HERMES_HANG === sub) await hang();
 const hangNth = /^([a-z]+):(\d+)$/.exec(process.env.FAKE_HERMES_HANG_NTH ?? "");
@@ -140,6 +158,8 @@ if (hangNth && hangNth[1] === sub) {
 const hangAfter = process.env.FAKE_HERMES_HANG_AFTER === sub;
 const failAfter = process.env.FAKE_HERMES_FAIL_AFTER === sub;
 if (process.env.FAKE_HERMES_NOOP && process.env.FAKE_HERMES_NOOP === sub) process.exit(0);
+const jobs = load();
+if (sub === "list") process.exit(0);
 
 if (sub === "create") {
   const [scheduleText, prompt, ...flags] = rest;

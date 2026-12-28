@@ -24,6 +24,8 @@ import {
   targetWorkspace,
 } from "./paths";
 import { writeConfig } from "./config";
+import { readCronJobs, sayJobName } from "./install_index";
+import { HERMES_JOB_ID_RE } from "../skills/index-network/scripts/message-labels";
 import { RECALL_SKILL, resetRecall } from "./install_recall";
 import { describeResult, regenerateKnowledgeIndex } from "./knowledge-index";
 
@@ -50,23 +52,18 @@ function removeLegacyWorkspaceEdge(): void {
 }
 
 function removeCronJobs(): void {
-  const jobsPath = join(hermesHome(), "cron", "jobs.json");
-  if (!existsSync(jobsPath)) {
+  if (!existsSync(join(hermesHome(), "cron", "jobs.json"))) {
     console.log("→ no cron jobs file found, skipping");
     return;
   }
 
-  let parsed: { jobs?: unknown } | null;
-  try {
-    parsed = JSON.parse(readFileSync(jobsPath, "utf8"));
-  } catch {
+  const jobs = readCronJobs();
+  if (jobs === null) {
     console.log("→ could not read cron jobs, skipping");
     return;
   }
 
-  // A row with no name is not ours and is passed over.
-  const edgeJobs = (Object.values(parsed?.jobs ?? []) as Array<{ id: string; name?: unknown } | null>)
-    .filter((j): j is { id: string; name: string } => typeof j?.name === "string" && j.name.startsWith(CRON_NAME_PREFIX));
+  const edgeJobs = jobs.filter((job) => job.name.startsWith(CRON_NAME_PREFIX));
   if (edgeJobs.length === 0) {
     console.log("→ no Edge cron jobs found");
     return;
@@ -75,9 +72,9 @@ function removeCronJobs(): void {
   for (const job of edgeJobs) {
     try {
       execFileSync("hermes", ["cron", "remove", job.id], { stdio: "ignore" });
-      console.log(`→ removed cron job: ${job.name}`);
+      console.log(`→ removed cron job: ${sayJobName(job.name)}`);
     } catch {
-      console.warn(`  warning: could not remove job ${job.id} (${job.name})`);
+      console.warn(`  warning: could not remove job ${HERMES_JOB_ID_RE.test(job.id) ? job.id : "with an unknown id"} (${sayJobName(job.name)})`);
     }
   }
 }
@@ -205,13 +202,24 @@ export function removeWipeUserState(home: string = hermesHome()): string[] {
   return removed;
 }
 
+let gatewayStopped = false;
+
 function stopGateway(): void {
   try {
     execFileSync("hermes", ["gateway", "stop"], { stdio: ["ignore", "ignore", "inherit"] });
-    console.log("→ gateway stopped");
+    gatewayStopped = true;
   } catch {
-    console.warn("  warning: could not stop gateway — user state is removed anyway and may be rewritten");
+    gatewayStopped = false; // said by sayGatewayStop
   }
+}
+
+/**
+ * How the stop went, said once the user's files and the recall index are gone. The control plane reads this line in the
+ * log of a reset whose end it did not see: it means that every step before removeWipeUserState is done.
+ */
+function sayGatewayStop(): void {
+  if (gatewayStopped) console.log("→ gateway stopped");
+  else console.warn("  warning: could not stop gateway — user state is removed anyway and may be rewritten");
 }
 
 function restartGateway(): void {
@@ -245,7 +253,7 @@ export function resetSteps(wipeUser: boolean): ResetStep[] {
     ["removeProjectFiles", () => removeProjectFiles(wipeUser)],
     ["resetRecall", () => resetRecall(wipeUser)],
   );
-  if (wipeUser) steps.push(["removeWipeUserState", () => removeWipeUserState()]);
+  if (wipeUser) steps.push(["sayGatewayStop", sayGatewayStop], ["removeWipeUserState", () => removeWipeUserState()]);
   steps.push(["restartGateway", restartGateway]);
   return steps;
 }

@@ -10,7 +10,7 @@ import * as fs from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { activateMoralmod, residentConfiguration } from "../moralmod_host";
+import { activateMoralmod, residentConfiguration, retireManagedAssets } from "../moralmod_host";
 import { INDEX_PLUGIN_REVISION, installMoralmodRelease } from "../moralmod_release";
 import { NEGOTIATOR_SEED, negotiatorPath } from "../install_index_plugin";
 
@@ -98,6 +98,36 @@ for (const target of ["config", "runtime", "hook", "receipt", "morning"] as cons
     } finally { refused.mockRestore(); fs.rmSync(f.home, { recursive: true, force: true }); }
   });
 }
+
+const LEFT = "resident.json.0b7a4c0e-3d8f-4c55-9a0e-2f1d6b9c7e11.tmp";
+
+test.skipIf(!havePlugin)("an activation removes a temporary resident config an ended run left, a minute old or more, and nothing else", () => {
+  const f = fixture(), release = f.release("one"), root = join(f.home, "index", "moralmod");
+  try {
+    const young = LEFT.replace("0b7a", "1c8b"), others = [young, "resident.json.bak", "resident.json.tmp", "notes.tmp"];
+    for (const name of [LEFT, ...others]) fs.writeFileSync(join(root, name), "{}", { mode: 0o600 });
+    const then = new Date(Date.now() - 61_000);
+    for (const name of [LEFT, ...others.slice(1)]) fs.utimesSync(join(root, name), then, then);
+    activateMoralmod(f.home, release, f.config);
+    expect(fs.existsSync(join(root, LEFT))).toBe(false);
+    for (const name of others) expect({ name, there: fs.existsSync(join(root, name)) }).toEqual({ name, there: true });
+  } finally { fs.rmSync(f.home, { recursive: true, force: true }); }
+});
+
+test("a box without MoralMod keeps no temporary resident config either, whatever its age; a link at that name goes, its target stays", () => {
+  const home = fs.mkdtempSync(join(tmpdir(), "mm-retire-")), root = join(home, "index", "moralmod");
+  try {
+    fs.mkdirSync(root, { recursive: true });
+    const link = LEFT.replace("0b7a", "2d9c"), target = join(home, "own.txt");
+    fs.writeFileSync(join(root, LEFT), "{}", { mode: 0o600 });
+    fs.writeFileSync(target, "own\n");
+    fs.symlinkSync(target, join(root, link));
+    fs.writeFileSync(join(root, "resident.json.bak"), "own\n");
+    expect(retireManagedAssets(home)).toEqual({ loader: null, cleaned: ["a temporary resident.json", "a temporary resident.json"], left: [] });
+    expect(fs.readdirSync(root)).toEqual(["resident.json.bak"]);
+    expect(fs.readFileSync(target, "utf8")).toBe("own\n");
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
 
 test.skipIf(!havePlugin)("an interrupted verified release upgrade recovers with the previous ownership receipt", () => {
   const f = fixture(), first = f.release("one"), next = f.release("two");
