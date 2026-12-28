@@ -131,3 +131,18 @@ test("reset prints a job's name only when it is one of the installer's own", () 
   expect(done.stdout).toContain("→ removed cron job: Edge — daily digest\n→ removed cron job: (name withheld)\n");
   expect(done.stdout).not.toMatch(/of its own|one more/);
 });
+
+// The control plane reads "→ gateway stopped" (or its warning) in the reset's log as: every step before the last removal is done.
+test("reset --wipe-user says that the gateway is stopped once the user's files and the recall index are gone, before the rest of the state", () => {
+  for (const [body, line] of [["", "→ gateway stopped"], ['if [ "$1 $2" = "gateway stop" ]; then exit 1; fi', "  warning: could not stop gateway"]] as const) {
+    const done = wipe(`mkdir -p "$HERMES_HOME/av-events"\n${body}`, []);
+    expect(done).toMatchObject({ code: 0, left: [] });
+    // One order for both: the warning goes to stderr, so there only its place among the steps is read (resetSteps).
+    if (!body) {
+      const at = ["→ removed 3 project file(s)", "→ reset .recall/", line, "/av-events"].map((text) => done.stdout.indexOf(text));
+      expect(at.every((place, i) => place >= 0 && (i === 0 || place > at[i - 1]!))).toBe(true);
+    } else expect(done.stderr).toStartWith(line);
+  }
+  const names = resetSteps(true).map(([name]) => name);
+  expect(names.slice(names.indexOf("stopGateway"))).toEqual(["stopGateway", "removeProjectFiles", "resetRecall", "sayGatewayStop", "removeWipeUserState", "restartGateway"]);
+});

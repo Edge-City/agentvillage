@@ -207,13 +207,24 @@ export function removeWipeUserState(home: string = hermesHome()): string[] {
   return removed;
 }
 
+let gatewayStopped = false;
+
 function stopGateway(): void {
   try {
     execFileSync("hermes", ["gateway", "stop"], { stdio: ["ignore", "ignore", "inherit"] });
-    console.log("→ gateway stopped");
+    gatewayStopped = true;
   } catch {
-    console.warn("  warning: could not stop gateway — user state is removed anyway and may be rewritten");
+    gatewayStopped = false; // said by sayGatewayStop
   }
+}
+
+/**
+ * How the stop went, said once the user's files and the recall index are gone. The control plane reads this line in the
+ * log of a reset whose end it did not see: it means that every step before removeWipeUserState is done.
+ */
+function sayGatewayStop(): void {
+  if (gatewayStopped) console.log("→ gateway stopped");
+  else console.warn("  warning: could not stop gateway — user state is removed anyway and may be rewritten");
 }
 
 function restartGateway(): void {
@@ -247,7 +258,7 @@ export function resetSteps(wipeUser: boolean): ResetStep[] {
     ["removeProjectFiles", () => removeProjectFiles(wipeUser)],
     ["resetRecall", () => resetRecall(wipeUser)],
   );
-  if (wipeUser) steps.push(["removeWipeUserState", () => removeWipeUserState()]);
+  if (wipeUser) steps.push(["sayGatewayStop", sayGatewayStop], ["removeWipeUserState", () => removeWipeUserState()]);
   steps.push(["restartGateway", restartGateway]);
   return steps;
 }
