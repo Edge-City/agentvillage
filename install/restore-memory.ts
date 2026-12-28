@@ -55,7 +55,9 @@
  * refusal is an error). `workspace_empty` says whether none of the memory
  * files existed before this run. The av-events plugin uploads nothing for 24 h
  * after an `error` on an empty workspace; an error on a populated one blocks
- * nothing. `--dry-run` writes neither files nor marker.
+ * nothing. A run that fails within those 24 h keeps the first failure's
+ * `workspace_empty` and `at`: files that failure put in place are not the
+ * tenant's whole memory. `--dry-run` writes neither files nor marker.
  *
  * Output: one JSON line on stdout, `{status, snapshot_ref, bytes, file_count,
  * written, unchanged, kept_newer, partial, reason?}`. `bytes` / `file_count`
@@ -518,6 +520,21 @@ export function workspaceEmpty(home: string): boolean {
   }
 }
 
+/** How long the plugin holds its uploads back after a failed restore on an empty workspace (`_backup.py` RESTORE_BLOCK_S). */
+const RESTORE_BLOCK_MS = 24 * 3_600_000;
+
+/** The `at` of an earlier failure on an empty workspace that still holds the uploads back (`_backup.py` restore_blocks), or null. */
+function earlierBlock(home: string, nowMs: number): string | null {
+  try {
+    const marker = JSON.parse(readFileSync(join(home, "av-events", "restore.json"), "utf8")) as Record<string, unknown> | null;
+    if (marker?.status !== "error" || marker.workspace_empty !== true || typeof marker.at !== "string") return null;
+    const age = nowMs - Date.parse(marker.at);
+    return age >= -300_000 && age < RESTORE_BLOCK_MS ? marker.at : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function restoreMemory(opts: RestoreOptions): Promise<RestoreResult> {
   // Judged before anything is written. The plugin blocks its uploads only
   // after a failed restore on an empty workspace: there, what the sandbox holds
@@ -529,12 +546,13 @@ export async function restoreMemory(opts: RestoreOptions): Promise<RestoreResult
   });
   if (!opts.dryRun) {
     const status = result.status === "restored" || result.status === "none" ? result.status : "error";
+    const since = status === "error" && !wasEmpty ? earlierBlock(opts.home, Date.now()) : null;
     writeMarker(opts.home, {
       status,
       manifest_key: key,
-      workspace_empty: wasEmpty,
+      workspace_empty: wasEmpty || since !== null,
       ...(result.reason ? { reason: result.reason } : {}),
-      at: new Date().toISOString(),
+      at: since ?? new Date().toISOString(),
     });
   }
   return result;

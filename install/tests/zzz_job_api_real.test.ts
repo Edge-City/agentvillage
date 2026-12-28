@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { JOB_API, ZZZ_JOB_NAME, ZZZ_JOB_SCHEDULE, ZZZ_JOB_SCRIPT, ZZZ_JOB_TOOLSETS } from "../zzz_managed_job";
+import { JOB_API, ZZZ_JOB_NAME, ZZZ_JOB_SCHEDULE, ZZZ_JOB_SCRIPT, ZZZ_JOB_TOOLSETS, ZZZ_UPDATING_REASON, zzzJobRuns } from "../zzz_managed_job";
 
 const PIN = "f97608f178d1ffeca59860195ab7da295f7c8e5f"; // Hermes v2026.9.24
 const ref = process.env.AV_HERMES_JOBAPI_TEST_DIR ?? "/Users/carter/dev/hermes-agent-ref-v2026.9.24";
@@ -100,3 +100,60 @@ test.skipIf(!existsSync(join(ref, "cron", "jobs.py")) && !process.env.AV_HERMES_
     expect(python(fresh, JOB_API, { action: "remove", id: first.id, name: ZZZ_JOB_NAME }).status).toBe(0);
     expect(jobs(fresh).map((job) => job.id)).toEqual([resident]);
   }, 120_000);
+
+const haveHermes = existsSync(join(ref, "cron", "jobs.py")) || Boolean(process.env.AV_HERMES_JOBAPI_TEST_DIR);
+/** The request the installer sends for a job as it stands now (zzz_managed_job.ts reconcileZzzManagedJob), the policy on. */
+const request = (homeDir: string, job?: Record<string, any>) => ({ action: "install", name: ZZZ_JOB_NAME, ...(job ? { id: job.id } : {}),
+  prompt: "Managed private-pair participation", script: ZZZ_JOB_SCRIPT, schedule: ZZZ_JOB_SCHEDULE, toolsets: [...ZZZ_JOB_TOOLSETS], home: homeDir,
+  post_village: true, accepted_schedules: [ZZZ_JOB_SCHEDULE], keep_paused: !zzzJobRuns(job), updating_reason: ZZZ_UPDATING_REASON });
+const theJob = (homeDir: string) => jobs(homeDir).find((job) => job.name === ZZZ_JOB_NAME)!;
+/** JOB_API, its process gone at the second write to the job store: after the pause, before anything else. */
+const CUT_AFTER_PAUSE = `
+import os, cron.jobs as store
+real, seen = store.update_job, []
+def update_job(*args, **kwargs):
+    seen.append(1)
+    if len(seen) > 1:
+        os._exit(9)
+    return real(*args, **kwargs)
+store.update_job = update_job
+${JOB_API}`;
+
+test.skipIf(!haveHermes)("an install cut off between the job's pause and its resume: the next one runs the job again, unless somebody paused it since", () => {
+  for (const paused of [false, true]) {
+    const box = home();
+    expect(install(box).status).toBe(0);
+    const id = theJob(box).id;
+    expect(theJob(box).enabled).toBe(true);
+    expect(python(box, CUT_AFTER_PAUSE, request(box, theJob(box))).status).toBe(9);
+    expect(theJob(box)).toMatchObject({ id, enabled: false, paused_reason: ZZZ_UPDATING_REASON });
+    // A pause Hermes takes meanwhile (the CLI's, which gives no reason) replaces the install's own.
+    if (paused) expect(python(box, `from cron.jobs import pause_job; pause_job("${id}")`).status).toBe(0);
+    expect(python(box, JOB_API, request(box, theJob(box))).status).toBe(0);
+    expect(theJob(box)).toMatchObject({ id, enabled: !paused, paused_reason: null });
+  }
+}, 120_000);
+
+test.skipIf(!haveHermes)("a job that was paused before an install cut off there stays paused at the next one", () => {
+  const box = home();
+  expect(install(box).status).toBe(0);
+  const id = theJob(box).id;
+  expect(python(box, `from cron.jobs import pause_job; pause_job("${id}")`).status).toBe(0);
+  expect(python(box, CUT_AFTER_PAUSE, request(box, theJob(box))).status).toBe(9);
+  expect(python(box, JOB_API, request(box, theJob(box))).status).toBe(0);
+  expect(theJob(box)).toMatchObject({ id, enabled: false, paused_reason: null });
+}, 120_000);
+
+test.skipIf(!haveHermes)("two installs that both found no job make one: the second takes the first one's, also when they run at once", async () => {
+  const box = home();
+  expect(python(box, JOB_API, request(box)).status).toBe(0);
+  const id = theJob(box).id;
+  expect(python(box, JOB_API, request(box)).status).toBe(0);
+  expect(jobs(box).filter((job) => job.name === ZZZ_JOB_NAME).map((job) => [job.id, job.enabled])).toEqual([[id, false]]);
+
+  const fresh = home();
+  const env = { ...process.env, HERMES_HOME: fresh, HOME: fresh, PYTHONPATH: ref };
+  const runs = Array.from({ length: 4 }, () => Bun.spawn(["python", "-c", JOB_API], { env, stdin: new Blob([JSON.stringify(request(fresh))]), stdout: "ignore", stderr: "ignore" }));
+  expect(await Promise.all(runs.map((run) => run.exited))).toEqual([0, 0, 0, 0]);
+  expect(jobs(fresh).filter((job) => job.name === ZZZ_JOB_NAME)).toHaveLength(1);
+}, 120_000);

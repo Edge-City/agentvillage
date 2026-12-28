@@ -48,8 +48,14 @@ function regular(p: string) {
 function atomic(path: string, body: string) {
   regular(path);
   const tmp = path + "." + randomUUID() + ".tmp";
-  writeFileSync(tmp, body, { mode: 0o600, flag: "wx" });
-  renameSync(tmp, path);
+  try {
+    writeFileSync(tmp, body, { mode: 0o600, flag: "wx" });
+    renameSync(tmp, path);
+  } catch (err) {
+    // The resident config holds a credential: no copy stays beside it.
+    rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 export function residentConfiguration(path: string): ResidentConfig {
   regular(path);

@@ -720,6 +720,35 @@ test("the marker records restored, none and error, with the manifest key", async
   expect(marker(down)).toMatchObject({ status: "error", reason: "http_503" });
 });
 
+test("a second restore that fails after one failed half-way on an empty workspace still says empty; a restore that succeeds, or a day, ends that", async () => {
+  const home = tempDir("home");
+  // The first run failed with some of the files in place: what is here is not the whole memory.
+  const first = (at: number, over: Record<string, unknown> = {}) =>
+    writeTree(home, { "av-events/restore.json": JSON.stringify({ status: "error", manifest_key: null, workspace_empty: true, reason: "write_failed", at: new Date(at).toISOString(), ...over }) });
+  writeTree(home, { "MEMORY.md": "half\n" });
+  route.status = 503;
+  first(Date.now() - 60_000);
+  await restore(home);
+  expect(marker(home)).toMatchObject({ status: "error", reason: "http_503", workspace_empty: true });
+  // The first failure's time stays: the uploads wait a day from it, not a day from each try.
+  expect(Date.now() - Date.parse(marker(home).at)).toBeGreaterThanOrEqual(60_000);
+  await restore(home);
+  expect(marker(home)).toMatchObject({ workspace_empty: true });
+  expect(Date.now() - Date.parse(marker(home).at)).toBeGreaterThanOrEqual(60_000);
+
+  for (const [at, over] of [[Date.now() - 86_400_000, {}], [Date.now() + 600_000, {}], [Date.now(), { status: "restored" }], [Date.now(), { workspace_empty: false }], [Number.NaN, { at: "no time" }]] as const) {
+    first(Number.isNaN(at) ? 0 : at, over);
+    await restore(home);
+    expect(marker(home)).toMatchObject({ status: "error", workspace_empty: false });
+  }
+
+  route.status = 0;
+  publish(pythonSnapshot(FILES));
+  first(Date.now() - 60_000);
+  expect(await restore(home, { force: true })).toMatchObject({ status: "restored" });
+  expect(marker(home)).toMatchObject({ status: "restored", workspace_empty: false });
+});
+
 test("a read-only memory/ is write_failed, and nothing is written anywhere", async () => {
   publish(pythonSnapshot(FILES));
   const home = tempDir("home");

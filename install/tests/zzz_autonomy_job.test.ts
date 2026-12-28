@@ -7,7 +7,7 @@ import { REVIEWED_MINI_APPS } from "../install_miniapps";
 import { AUTONOMY_FILES, AUTONOMY_GATE, AUTONOMY_JOB_NAME, AUTONOMY_JOB_SCRIPT,
   AUTONOMY_SHIPPED, autonomyMarkers, autonomySchedule, INSTALLER_ACCEPTS_ANY_SLOT, reconcileAutonomyJob } from "../zzz_autonomy_job";
 import { withSymlinkPlantedAfterCheck } from "./plant_after_check";
-import { OWNED_FILE_MAX_BYTES } from "../zzz_managed_job";
+import { OWNED_FILE_MAX_BYTES, ZZZ_UPDATING_REASON } from "../zzz_managed_job";
 import { createHash } from "node:crypto";
 
 const repo = join(import.meta.dir, "../..");
@@ -550,6 +550,19 @@ test("only an ABSENT credential defers: anything else at village-bridge.json sti
     expect(JSON.parse(readFileSync(join(home,"mini-apps.json"),"utf8")).apps.map((app:{id:string})=>app.id)).toEqual(["zzzbot"]);
     expect(existsSync(join(home,"cron/jobs.json"))).toBe(false);
     expect(existsSync(join(home,"scripts",AUTONOMY_JOB_SCRIPT))).toBe(false);
+  }
+}, 60_000);
+
+test("a job an install left paused half-way through its update runs again at the next one; one paused for any other reason stays paused",()=>{
+  const {home,stage,jobs}=box();
+  mkdirSync(join(home,"av-events"));
+  writeFileSync(join(home,"av-events/post-village-policy.json"),'{"version":1,"enabled":["zzz_event_autonomy"]}');
+  expect(stage([zzzbot,autonomy]).status).toBe(0);
+  const id=jobs()[0].id;
+  for (const [paused_reason,enabled] of [[null,false],["Configuring ZZZ tool scope",false],[ZZZ_UPDATING_REASON,true]] as const) {
+    writeFileSync(join(home,"cron/jobs.json"),JSON.stringify({jobs:[{...jobs()[0],enabled:false,state:"paused",paused_reason}]}));
+    expect(stage([zzzbot,autonomy]).status).toBe(0);
+    expect(jobs()).toHaveLength(1); expect(jobs()[0]).toMatchObject({id,enabled});
   }
 }, 60_000);
 

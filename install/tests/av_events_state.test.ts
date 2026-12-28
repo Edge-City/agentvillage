@@ -93,3 +93,32 @@ test("reset --wipe-user removes a dangling symlink at knowledge/agentvillage too
   expect(removeWipeUserState(home)).toEqual([link]);
   expect(() => lstatSync(link)).toThrow();
 });
+
+/** A home with a previous user's files, and `reset.ts --wipe-user` run on it with a stand-in `hermes` on PATH (`script`: its body). */
+function wipe(script: string, jobs: unknown[]) {
+  const home = mkdtempSync(join(tmpdir(), "agentvillage-wipe-"));
+  const bin = join(home, "bin");
+  for (const dir of ["bin", "cron", "memory"]) mkdirSync(join(home, dir));
+  writeFileSync(join(home, "USER.md"), "previous user\n");
+  writeFileSync(join(home, "MEMORY.md"), "agent memory\n");
+  writeFileSync(join(home, "memory", "2026-12-01.md"), "a note\n");
+  writeFileSync(join(home, "cron", "jobs.json"), JSON.stringify({ jobs }));
+  writeFileSync(join(bin, "hermes"), `#!/bin/bash\necho "$*" >> "$HERMES_HOME/calls"\n${script}\nexit 0\n`, { mode: 0o755 });
+  const done = Bun.spawnSync([process.execPath, "--no-env-file", join(import.meta.dir, "..", "reset.ts"), "--wipe-user"], {
+    env: { ...process.env, HOME: home, HERMES_HOME: home, PATH: `${bin}:/usr/bin:/bin` }, stdout: "pipe", stderr: "pipe",
+  });
+  const left = ["USER.md", "MEMORY.md", "memory", "memories/USER.md", "memories/MEMORY.md"].filter((name) => existsSync(join(home, name)));
+  return { code: done.exitCode, stderr: done.stderr.toString(), left, calls: readFileSync(join(home, "calls"), "utf8").trim().split("\n") };
+}
+
+test("reset --wipe-user stops the gateway before it removes the user's files: a turn that ends at the stop leaves no note behind", () => {
+  const done = wipe(`if [ "$1 $2" = "gateway stop" ]; then mkdir -p "$HERMES_HOME/memory" "$HERMES_HOME/memories"; for f in MEMORY.md memory/2026-12-02.md memories/MEMORY.md; do echo late > "$HERMES_HOME/$f"; done; fi`, []);
+  expect(done).toMatchObject({ code: 0, left: [] });
+  expect(done.calls.slice(-2)).toEqual(["gateway stop", "gateway restart"]);
+});
+
+test("a job with no name in jobs.json is passed over: the Edge jobs and the user's files still go", () => {
+  const done = wipe("", [{ id: "0123456789ab" }, null, { id: "ba9876543210", name: "Edge — daily digest" }]);
+  expect(done).toMatchObject({ code: 0, stderr: "", left: [] });
+  expect(done.calls).toEqual(["--version", "cron remove ba9876543210", "gateway stop", "gateway restart"]);
+});

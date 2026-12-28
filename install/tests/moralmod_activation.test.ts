@@ -85,6 +85,20 @@ for (const phase of ["before", "after"] as const) {
   }
 }
 
+for (const target of ["config", "runtime", "hook", "receipt", "morning"] as const) {
+  test.skipIf(!havePlugin)(`an activation whose ${target} cannot be put in place leaves no temporary file behind`, () => {
+    const f = fixture(), release = f.release("one");
+    const refused = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (String(to) === (target === "morning" ? join(f.home, "plugins/index-network/morning.py") : f.paths[target])) throw Error("controlled rename refusal");
+      rename(from, to);
+    });
+    try {
+      expect(() => activateMoralmod(f.home, release, f.config)).toThrow("controlled rename refusal");
+      expect(fs.readdirSync(f.home, { recursive: true }).map(String).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+    } finally { refused.mockRestore(); fs.rmSync(f.home, { recursive: true, force: true }); }
+  });
+}
+
 test.skipIf(!havePlugin)("an interrupted verified release upgrade recovers with the previous ownership receipt", () => {
   const f = fixture(), first = f.release("one"), next = f.release("two");
   try {
