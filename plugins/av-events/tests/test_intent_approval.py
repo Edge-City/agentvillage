@@ -700,6 +700,23 @@ def test_a_request_index_calls_not_valid_is_not_put_down_to_the_residents_words(
     assert "vague" not in out["message"] and "clarif" not in out["message"]
 
 
+@pytest.mark.parametrize("source", ["ambient", "message"])
+def test_confirming_an_intention_index_refused_says_it_is_not_valid_and_asks_for_no_other_words(tctx, serve, index, mods, av, plugin, source):
+    index.answers = [http_error(422)]
+    iid = call(tctx, {"text": TEXT, "source": source})["intention_id"]
+    if source == "ambient":
+        serve.grant(f"{INFERRED}:{iid}")
+        poll(mods)
+    assert entry(mods, iid)["approval"]["state"] == "index_rejected"
+    before, sent, told = entry(mods, iid), len(index.requests), len(events(av, plugin))
+    for n in range(2):
+        out = call(tctx, {"action": "confirm", "intention_id": iid}, tool_call_id=f"again{n}")
+        assert out == {"success": True, "action": "confirm", "intention_id": iid, "published": False, "index_intent_id": None,
+                       "approval_state": "index_rejected", "publish_refused": "rejected", "message": NOT_VALID}
+    # Nothing is sent, recorded or changed by asking again.
+    assert (entry(mods, iid), len(index.requests), len(events(av, plugin))) == (before, sent, told)
+
+
 def test_a_cron_session_explicit_capture_is_proposed_as_inferred(tctx, serve, index, mods):
     tctx.fire("on_session_start", session_id="cron_job_1", platform="cron")
     out = call(tctx, {"text": TEXT, "source": "message"}, session="cron_job_1")
