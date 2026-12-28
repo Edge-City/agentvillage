@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { DIGEST_CRON_SPECS, reconcileDigestCronJobs, storedJobEnabled } from "../install_index";
 import { auditPostVillageJobs } from "../post_village_audit";
+import { ZZZ_UPDATING_REASON, zzzJobRuns } from "../zzz_managed_job";
 import { readJobsStore } from "../../skills/index-network/scripts/message-labels";
 import { postVillageKeyForJob } from "../../skills/index-network/scripts/post-village-policy";
 const keys = ["HERMES_HOME", "HERMES_BIN", "INDEX_API_KEY", "TOKEN_USAGE_AUDIT_CRON", "FAKE_HERMES_FAIL", "FAKE_HERMES_NOOP", "FAKE_HERMES_PAUSED", "PENDING_ALERT_ENABLED", "AV_SLEEP_MODE", "FAKE_HERMES_HANG"];
@@ -211,4 +212,23 @@ test("no jobs file is no jobs: each default job is created once, and the next in
   const created = () => calls().filter((args) => args[1] === "create").length;
   expect(created()).toBe(names.length);
   expect(reconcile()).toEqual([]); expect(created()).toBe(names.length);
+});
+// The two ZZZ jobs as an install leaves them when it is cut off between their pause and their resume.
+const HALF_UPDATED = [["a11111111111", "Edge — zzz pairs", "*/10 * * * *"], ["b11111111111", "Edge — zzz event autonomy", "2-59/5 * * * *"]]
+  .map(([id, name, expr]) => ({ id, name, enabled: false, state: "paused", paused_at: "2026-12-01T00:00:00Z", paused_reason: ZZZ_UPDATING_REASON, schedule: { kind: "cron", expr } }));
+const zzz = () => jobs().filter((job) => HALF_UPDATED.some((entry) => entry.id === job.id));
+for (const sleep of [false, true]) test(`a half-updated ZZZ job that the ${sleep ? "sleep mode" : "policy"} has off is paused for that reason, so no later install runs it by itself`, () => {
+  if (sleep) process.env.AV_SLEEP_MODE = "1";
+  expect(reconcile()).toEqual([]); save([...jobs(), ...HALF_UPDATED]); expect(zzz().map(zzzJobRuns)).toEqual([true, true]);
+  expect(reconcile()).toEqual([]);
+  expect(zzz().map((job) => [job.id, job.enabled, job.paused_reason])).toEqual(HALF_UPDATED.map((job) => [job.id, false, null]));
+  expect(zzz().map(zzzJobRuns)).toEqual([false, false]);
+  const paused = calls().filter((args) => args[1] === "pause").length; expect(reconcile()).toEqual([]);
+  expect(calls().filter((args) => args[1] === "pause")).toHaveLength(paused); expect(calls().some((args) => args[1] === "resume")).toBe(false);
+});
+test("a half-updated ZZZ job that is allowed keeps the install's reason, and a pause Hermes did not store is named", () => {
+  expect(reconcile()).toEqual([]); save([...jobs(), ...HALF_UPDATED]); mkdirSync(join(home, "av-events"), { recursive: true });
+  const policy = join(home, "av-events/post-village-policy.json"); writeFileSync(policy, '{"version":1,"enabled":["zzz_pairs","zzz_event_autonomy"]}');
+  expect(reconcile()).toEqual([]); expect(zzz()).toEqual(HALF_UPDATED);
+  rmSync(policy); process.env.FAKE_HERMES_NOOP = "pause"; expect(reconcile().sort()).toEqual(HALF_UPDATED.map((job) => job.name).sort()); expect(zzz()).toEqual(HALF_UPDATED);
 });

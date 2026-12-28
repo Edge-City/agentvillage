@@ -1911,7 +1911,8 @@ def _confirm(args: dict) -> dict:
     elif state == "expired":
         return _refuse("approval_expired")
     elif state == "index_rejected":
-        return _refuse("capture_again")
+        return {**base, "published": False, "index_intent_id": None, "approval_state": state,
+                "publish_refused": "rejected", "message": REJECTED_TAIL}
     elif state in ("index_failed", "start_unconfirmed"):
         return _refuse("publish_failed")
     elif state == "ambiguous":

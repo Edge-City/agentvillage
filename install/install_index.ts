@@ -101,7 +101,7 @@ import { HERMES_JOB_ID_RE, installedJobsPath, missedSlot, rawSchedule, readJobsS
 import { type HoldsRead, readHolds } from "../skills/index-network/scripts/pause-job";
 import { CRON_NAME_PREFIX, hermesHome } from "./paths";
 import { TEMPLATE_NAMES, type TemplateName, adminScheduleKeys, prunePreviewFiles, readJobSettings, scheduleAdminManaged } from "../skills/index-network/scripts/job-settings";
-import { isExactZzzManagedJob, readHermesJobs, readJobRegistry, writeJobRegistry } from "./zzz_job_registry";
+import { isExactZzzManagedJob, readHermesJobs, readJobRegistry, writeJobRegistry, ZZZ_UPDATING_REASON } from "./zzz_job_registry";
 import { zzzSleepOptIn } from "./zzz_sleep_gate";
 
 // Shared with the skill scripts that run on a box without install/ (DATA-376): one definition each.
@@ -1207,12 +1207,16 @@ export function reconcileDigestCronJobs(
     const key = postVillageKeyForJob(name);
     return key !== null && !postVillageAllowed(home, key);
   };
+  // A job that runs, or that its paused reason says runs again (ZZZ_UPDATING_REASON): it is paused here, and
+  // Hermes stores this pause's own reason in place of that one.
+  const runsOrWill = (job: Parameters<typeof storedJobEnabled>[0] & { paused_reason?: unknown }): boolean =>
+    storedJobEnabled(job) || job.paused_reason === ZZZ_UPDATING_REASON;
   // Failure preserves the job: no destructive fallback and no policy-safe success without readback.
-  const settlePolicyOff = (job: { id: string; name: string; enabled?: boolean; state?: string; paused_at?: string | null }, why = "post-village"): boolean => {
+  const settlePolicyOff = (job: { id: string; name: string; enabled?: boolean; state?: string; paused_at?: string | null; paused_reason?: string | null }, why = "post-village"): boolean => {
     try {
-      if (storedJobEnabled(job)) runHermes(["cron", "pause", job.id]);
+      if (runsOrWill(job)) runHermes(["cron", "pause", job.id]);
       const fresh = readCronJobs()?.find((entry) => entry.id === job.id);
-      if (!fresh || storedJobEnabled(fresh)) throw new Error("pause-readback");
+      if (!fresh || runsOrWill(fresh)) throw new Error("pause-readback");
       return true;
     } catch {
       failed.push(job.name);

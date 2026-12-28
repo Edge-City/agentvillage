@@ -403,7 +403,8 @@ def elicit_header_text() -> str:
 #: "ODIN" (any case, whole word; a leading "the" and a trailing "agent" folded in) on a follow-up card reads "the god agent" (Amita, 5 Nov 2026:
 #: residents see "a god agent", never ODIN). Display only: the statement's stored text, its id and the official ballot's
 #: cards are unchanged, so ratings stay keyed to the same statement.
-#: "an ODIN" reads "a god agent", "ODINs" reads "god agents", and a prefix stays: "a non-ODIN agent" reads "a non-god agent".
+#: "an ODIN" reads "a god agent", "ODINs" reads "god agents", and a prefix stays with its article: "a non-ODIN agent" reads
+#: "a non-god agent", "an anti-ODIN rule" reads "an anti-god-agent rule".
 _ODIN = re.compile(r"\b(?:(?P<article>the|an?)\s+)?(?P<prefix>\w+-)?odin(?:(?P<many>s|\s+agents)|(?P<agent>\s+agent))?\b", re.IGNORECASE)
 #: What stands before a sentence's first word: its start, with a bracket or a dash opened there, or an opening quote.
 _SENTENCE_START = re.compile(r"(?:(?:^|[.!?:]\s+|\n\s*)[(\[-]?|(?:^|[\s(\[])[\"'“‘])\s*$")
@@ -413,8 +414,8 @@ def god_agent_text(text: str) -> str:
     """`text` with every ODIN as "the god agent" ("The god agent" where a sentence starts); "ODIN's" keeps its 's."""
     def swap(m: "re.Match[str]") -> str:
         article, prefix, many = (m.group("article") or "").lower(), m.group("prefix") or "", m.group("many")
-        if article in ("a", "an"):
-            article = "a"
+        if article == "an" and not prefix:
+            article = "a"  # "god" follows it; before a prefix the statement's own article is already the right one
         elif not (article or prefix or many):
             article = "the"
         noun = "god agents" if many else "god-agent" if prefix and not m.group("agent") else "god agent"

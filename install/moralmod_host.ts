@@ -59,13 +59,21 @@ function atomic(path: string, body: string) {
 }
 /** The names `atomic` gives resident.json before its rename. */
 const RESIDENT_TEMP = /^resident\.json\.[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.tmp$/;
-/** The temporary resident configs a run that was ended left in `root` (index/moralmod), at least `ageMs` old. */
+/** The temporary resident configs a run that was ended left in `root` (index/moralmod), at least `ageMs` old. One that is gone by the time it is looked at is passed over. */
 function leftResidentTemps(root: string, ageMs: number): string[] {
+  let names: string[];
   try {
-    return readdirSync(root).filter((name) => RESIDENT_TEMP.test(name) && Date.now() - lstatSync(join(root, name)).mtimeMs >= ageMs).map((name) => join(root, name));
+    names = readdirSync(root).filter((name) => RESIDENT_TEMP.test(name));
   } catch {
     return [];
   }
+  return names.map((name) => join(root, name)).filter((path) => {
+    try {
+      return Date.now() - lstatSync(path).mtimeMs >= ageMs;
+    } catch {
+      return false;
+    }
+  });
 }
 export function residentConfiguration(path: string): ResidentConfig {
   regular(path);

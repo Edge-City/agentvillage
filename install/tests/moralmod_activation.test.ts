@@ -129,6 +129,28 @@ test("a box without MoralMod keeps no temporary resident config either, whatever
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
+test("a temporary resident config that goes away while they are looked for leaves the others to be removed", () => {
+  const home = fs.mkdtempSync(join(tmpdir(), "mm-retire-")), root = join(home, "index", "moralmod");
+  const names = ["0b7a", "1c8b", "2d9c"].map((start) => LEFT.replace("0b7a", start));
+  const listed = fs.readdirSync;
+  try {
+    fs.mkdirSync(root, { recursive: true });
+    for (const gone of names) {
+      for (const name of names) fs.writeFileSync(join(root, name), "{}", { mode: 0o600 });
+      // Listed, and gone before it is looked at.
+      const spy = spyOn(fs, "readdirSync").mockImplementation(((path: fs.PathLike, ...rest: unknown[]) => {
+        const found = (listed as (...args: unknown[]) => unknown)(path, ...rest);
+        if (path === root) fs.rmSync(join(root, gone), { force: true });
+        return found;
+      }) as typeof fs.readdirSync);
+      try {
+        expect(retireManagedAssets(home)).toEqual({ loader: null, cleaned: ["a temporary resident.json", "a temporary resident.json"], left: [] });
+      } finally { spy.mockRestore(); }
+      expect(fs.readdirSync(root)).toEqual([]);
+    }
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
 test.skipIf(!havePlugin)("an interrupted verified release upgrade recovers with the previous ownership receipt", () => {
   const f = fixture(), first = f.release("one"), next = f.release("two");
   try {

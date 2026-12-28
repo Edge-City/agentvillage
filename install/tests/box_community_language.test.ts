@@ -82,7 +82,7 @@ test("the line: one line, only for the value the trigger gives, and it keeps wha
 });
 
 test("tools.md of a community of its own explains the last line in both languages; less that, as before", () => {
-  const before = { own: "6bc542dc35a65a9367dc0b3d93d45d330f381d8cbddaeb30d58d118ad5297580", noTelegram: "3133f05f000dc8bf5998679833fe0a445c27a6d31d66860af0a2bb49469345e9" };
+  const before = { own: "a2ae69a31de655f3378a691320195499135f5b92d895cbc6057fd8dbeb5097c4", noTelegram: "e76bef5cb73aafb2e13e4c7178b149d42e95d1e812e92729c542fc6dfeb53b8f" };
   const rel = join("skills", "index-network", "tools.md");
   for (const [kind, sha] of Object.entries(before)) {
     const names = { community: COMMUNITY, agent: null, noTelegram: kind === "noTelegram" };

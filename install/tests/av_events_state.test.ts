@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -95,7 +95,7 @@ test("reset --wipe-user removes a dangling symlink at knowledge/agentvillage too
 });
 
 /** A home with a previous user's files, and `reset.ts --wipe-user` run on it with a stand-in `hermes` on PATH (`script`: its body). */
-function wipe(script: string, jobs: unknown[] | string) {
+function wipe(script: string, jobs: unknown[] | string, prepare: (home: string) => void = () => {}) {
   const home = mkdtempSync(join(tmpdir(), "agentvillage-wipe-"));
   const bin = join(home, "bin");
   for (const dir of ["bin", "cron", "memory"]) mkdirSync(join(home, dir));
@@ -104,6 +104,7 @@ function wipe(script: string, jobs: unknown[] | string) {
   writeFileSync(join(home, "memory", "2026-12-01.md"), "a note\n");
   writeFileSync(join(home, "cron", "jobs.json"), typeof jobs === "string" ? jobs : JSON.stringify({ jobs }));
   writeFileSync(join(bin, "hermes"), `#!/bin/bash\necho "$*" >> "$HERMES_HOME/calls"\n${script}\nexit 0\n`, { mode: 0o755 });
+  prepare(home);
   const done = Bun.spawnSync([process.execPath, "--no-env-file", join(import.meta.dir, "..", "reset.ts"), "--wipe-user"], {
     env: { ...process.env, HOME: home, HERMES_HOME: home, PATH: `${bin}:/usr/bin:/bin` }, stdout: "pipe", stderr: "pipe",
   });
@@ -145,6 +146,40 @@ test("reset --wipe-user says that the gateway is stopped once the user's files a
   }
   const names = resetSteps(true).map(([name]) => name);
   expect(names.slice(names.indexOf("stopGateway"))).toEqual(["stopGateway", "removeProjectFiles", "resetRecall", "sayGatewayStop", "removeWipeUserState", "restartGateway"]);
+});
+
+/** `wipe`, on a home where a step after the gateway's stop, or one before it, cannot finish. `gateway restart` keeps running, as a gateway in the foreground does. */
+function wipeThatFails(prepare: (home: string) => void) {
+  let home = "";
+  const done = wipe('if [ "$1 $2" = "gateway restart" ]; then echo up > "$HERMES_HOME/up"; sleep 5; echo ended > "$HERMES_HOME/ended"; fi', [], (at) => prepare((home = at)));
+  return { ...done, home, ended: existsSync(join(home, "ended")) };
+}
+
+test("reset --wipe-user starts the gateway again when a step after its stop fails, and still ends with that failure at once", async () => {
+  const cannotRead = wipeThatFails((home) => writeFileSync(join(home, "config.yaml"), "a: [1\n"));
+  const cannotRemove = wipeThatFails((home) => { mkdirSync(join(home, "memories")); writeFileSync(join(home, "memories", "USER.md"), "x\n"); chmodSync(join(home, "memories"), 0o500); });
+  chmodSync(join(cannotRemove.home, "memories"), 0o700);
+  for (const done of [cannotRead, cannotRemove]) {
+    for (let i = 0; i < 100 && !existsSync(join(done.home, "up")); i++) await Bun.sleep(50);
+    expect(existsSync(join(done.home, "up"))).toBe(true);
+    expect(readFileSync(join(done.home, "calls"), "utf8").trim().split("\n").slice(-2)).toEqual(["gateway stop", "gateway restart"]);
+    // The failure is said and is the exit code; the reset does not wait for the gateway, and never says that it is complete.
+    expect(done).toMatchObject({ code: 1, ended: false });
+    expect(done.stderr).toMatch(/^ {2}warning: the reset did not finish; the gateway is being started again\n[\s\S]*(YAMLParseError|EACCES)/m);
+    expect(done.stdout).not.toContain("reset complete");
+  }
+  // The line the control plane reads keeps its place: only once the user's files and the recall index are gone.
+  expect(cannotRead.stdout).not.toContain("→ gateway stopped");
+  expect(cannotRemove.stdout).toContain("→ gateway stopped");
+  expect(cannotRemove.left).toContain("memories/USER.md");
+});
+
+test("a reset that fails before it stops the gateway never touches the gateway", async () => {
+  const done = wipeThatFails((home) => { mkdirSync(join(home, "skills", "edgeos"), { recursive: true }); chmodSync(join(home, "skills"), 0o500); });
+  chmodSync(join(done.home, "skills"), 0o700);
+  expect(done.code).toBe(1);
+  await Bun.sleep(500);
+  expect(readFileSync(join(done.home, "calls"), "utf8")).not.toContain("gateway");
 });
 
 // The forms of cron/jobs.json that Hermes itself reads, and one it does not.

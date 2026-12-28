@@ -732,8 +732,8 @@ on the approval path also `approval_pending`, `approval_publishing`, `confirm_un
 
 **For the data side.** Reconciliation is the data repo's provisional ruling R11
 (`eligibility_v3`). A `publish_refused='rejected'` capture is ineligible (`index_rejected`); the
-clarified capture the agent is told to make is its own row, and `action=update` on the rejected one
-is refused (`capture_again`), so it never publishes. A `timeout` capture is ineligible
+agent is told not to retry it, and `action=update` on it is refused (`capture_again`), so it never
+publishes; a text captured anew is its own row. A `timeout` capture is ineligible
 (`index_duplicate_timeout`) only when an Index-side capture from the same tenant with the same
 `text_hash` falls between the timed-out call's start and one hour after the capture; the poller is
 timed only by Index's `createdAt`. Every other `publish_refused` code stays eligible.
@@ -908,8 +908,9 @@ publishes only on a grant read as above. A manual class with no grant is refused
 `awaiting_resident`. Other refusals: `confirm_unknown`, `confirm_not_held` (recorded locally on
 purpose, or withdrawn), `confirm_text_missing` (held before approvals were on: capture it again),
 `resident_declined`, `approval_expired`, `publish_failed` (`index_failed` or `start_unconfirmed`),
-`rule_needs_capture` (a policy-cleared proposal its capture call could not execute),
-`capture_again`. `update` of an intention whose proposal is open is refused `approval_pending`;
+`rule_needs_capture` (a policy-cleared proposal its capture call could not execute). For an
+intention Index refused (`index_rejected`) it answers `publish_refused: rejected`, and that it is not
+to be retried or rephrased. `update` of an intention whose proposal is open is refused `approval_pending`;
 `withdraw` ends the proposal (and withdraws a pending question on the daemon).
 
 **Who may execute what.** A start the policy clears (`cleared`) is executed only by the capture

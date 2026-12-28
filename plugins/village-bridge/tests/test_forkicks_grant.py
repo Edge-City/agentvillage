@@ -437,6 +437,43 @@ class ForKicksOnGrantTest(unittest.TestCase):
         self.assertEqual((self.sent, self.marker().exists()), ([], True))
         self.assertEqual(self.transport.call_args_list, [])
 
+    def started_before_the_files_end(self, **marker):
+        # A pass started the order and ended before it noted the confirm; then the file ran out.
+        self.ask()
+        self.daemon.state = 'started'
+        self.marker().write_text(json.dumps({**json.loads(self.marker().read_text()), 'phase': 'started', **marker}))
+        self.end_the_file()
+
+    def test_a_started_order_waits_for_a_renewed_file_and_is_placed_once(self):
+        self.started_before_the_files_end()
+        before = self.marker().read_text()
+        for _ in range(2):
+            self.run_pass()
+        self.assertEqual((self.sent, self.events, self.marker().read_text()), ([], [], before))
+        self.assertEqual(self.transport.call_args_list, [])
+        self.end_the_file('2099-01-01T00:00:00Z')
+        self.run_pass()
+        self.run_pass()
+        self.assertEqual((self.app.orders, self.sent), (1, [('42', PLACED)]))
+        self.daemon.start.assert_not_called()
+
+    def test_a_started_order_with_no_renewed_file_ends_with_its_quote(self):
+        self.started_before_the_files_end()
+        quote_end = fk.quote_expires(fk.load_preview(self.home, DRAFT, self.config))
+        self.run_pass()
+        self.assertEqual((self.sent, self.marker().exists()), ([], True))
+        with patch('time.time', lambda: quote_end + 1):
+            self.marker().write_text(json.dumps({**json.loads(self.marker().read_text()), 'since': int(quote_end) - 60}))
+            self.run_pass()
+        self.assertEqual((self.sent, self.marker().exists()), ([('42', self.EXPIRED_LINE)], False))
+        self.assertEqual(self.transport.call_args_list, [])
+
+    def test_a_started_order_with_no_renewed_file_ends_after_two_hours_at_the_latest(self):
+        self.started_before_the_files_end(since=int(time.time()) - grant.TTL_S - 1)
+        self.run_pass()
+        self.assertEqual((self.sent, self.marker().exists()), ([('42', self.EXPIRED_LINE)], False))
+        self.assertEqual(self.transport.call_args_list, [])
+
     def test_a_file_that_is_not_the_bridges_own_closes_nothing(self):
         self.ask(expires='2020-01-01T00:00:00+05:30', confirm=False)
         for change in ({'token': 'x'}, {'origin': 'http://a.example'}, {'ownerTelegramId': 'x'}, {'expiresAt': 'soon'}):

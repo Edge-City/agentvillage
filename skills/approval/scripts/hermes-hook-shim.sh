@@ -203,7 +203,8 @@
 # appended (one write each); a file over 32 lines is rewritten to its live
 # lines through a rename, and removed once none is live. Several calls may do
 # this at once: whoever replaces or removes the file puts back a line that
-# arrived meanwhile, and a line whose file has gone is written again. The installer's
+# arrived meanwhile, and a line whose file has gone is written again; a look
+# while the file is moved away reads it where it is. The installer's
 # pre-warm (source=prewarm) neither reads nor writes it.
 #
 # The credential goes to curl through a config on stdin, never argv, so it
@@ -666,6 +667,21 @@ const clear = (keep) => {
     if (kept.length) append(text(kept));
   } finally { fs.rmSync(old, { force: true }); }
 };
+// The lines of a file that a clear() of another call holds moved away. One it can read, with no line that keep() picks,
+// is left over: it goes.
+const moved = (keep) => {
+  const at = file.lastIndexOf("/") + 1, lines = [];
+  try {
+    for (const name of fs.readdirSync(file.slice(0, at))) {
+      if (!name.startsWith(file.slice(at)) || !/^[.][1-9][0-9]*[.]old$/.test(name.slice(file.length - at))) continue;
+      const found = read(file.slice(0, at) + name);
+      if (found === null) continue;
+      if (!found.some(keep)) fs.rmSync(file.slice(0, at) + name, { force: true });
+      lines.push(...found);
+    }
+  } catch {}
+  return lines;
+};
 try {
   const now = Number(nowArg);
   const e = JSON.parse(fs.readFileSync(envPath, "utf8"));
@@ -682,10 +698,11 @@ try {
   const recent = (m) => Math.abs(now - Number(m[1])) < WINDOW_MS;
   if (op === "check") {
     const lines = read(file);
-    if (lines === null) process.exit(0);
-    const hit = lines.find((m) => live(m) && m[2] === scope && m[4] === hash);
+    const mine = (all) => (all || []).find((m) => live(m) && m[2] === scope && m[4] === hash);
+    // Then where a clear() has it, then the file again: the clear() may have ended between the two reads.
+    const hit = mine(lines) || mine(moved(recent)) || mine(read(file));
     if (hit) process.stdout.write("repeat " + hit[3]);
-    else if (!lines.some(recent)) clear((all) => all.filter(recent));
+    else if (lines !== null && !lines.some(recent)) clear((all) => all.filter(recent));
   } else if (op === "arm" && (codeArg === "hook-timeout" || codeArg === "hook-expired")) {
     const entry = now + " " + scope + " " + codeArg + " " + hash;
     const own = (m) => m[0] === entry;
@@ -715,7 +732,10 @@ lapse_arm() {
   "$T_node" -e "$LAPSE_JS" arm "$LAPSE_FILE" "$TMP/envelope" "$lnow" "$1" >/dev/null 2>&1
   return 0
 }
-if [ -z "$SRC" ] && [ -n "$LAPSE_FILE" ] && [ "$T0" -gt 0 ] && [ -f "$LAPSE_FILE" ] && [ ! -L "$LAPSE_FILE" ] && [ -s "$LAPSE_FILE" ]; then
+lapse_there() { [ -f "$LAPSE_FILE" ] && [ -s "$LAPSE_FILE" ]; }
+# Whether another call holds the file moved away (clear, above).
+lapse_moved() { for old in "$LAPSE_FILE".*.old; do [ -f "$old" ] && return 0; done; return 1; }
+if [ -z "$SRC" ] && [ -n "$LAPSE_FILE" ] && [ "$T0" -gt 0 ] && [ ! -L "$LAPSE_FILE" ] && { lapse_there || lapse_moved || lapse_there; }; then
   VP=node
   lres=$("$T_node" -e "$LAPSE_JS" check "$LAPSE_FILE" "$TMP/envelope" "$T0" 2>/dev/null)
   case $lres in

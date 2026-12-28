@@ -849,6 +849,8 @@ def advance(home, config, transport, installed, draft_id, now=None, connected=Tr
     if phase == "started" and not quote_live:
         # A start is spent, but no confirm was ever sent: nothing was placed, and no re-quote is made.
         return _not_placed(home, draft_id, task, owner, marker_path, "expired", "quote_expired", "expired")
+    if phase == "started" and not connected:
+        return "not_connected"  # as an awaiting one: a file renewed in time confirms it, else the quote's end closes it above
     if not connected or not installed(home, "forkicks", "forkicks.order.confirm"):  # every branch returns: nothing is sent
         if late:  # review-a ov#468 N13 (Q4), release S1 (b): no confirm can be sent, so the marker stays (awaiting) and
             # a later pass that reads For Kicks installed sends the late confirm (the merchant answers). Only past the
