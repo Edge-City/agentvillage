@@ -677,6 +677,30 @@ def test_probe_counts_only_the_home_dm(plugin, home, db):
                                       "last_human_at": int((t0 + 20) * 1000)}
 
 
+def test_probe_counts_what_the_human_typed_and_no_injected_line(plugin, home, platform_db):
+    """The rows ``human_words`` keeps: no plugin's line, no rewound row, no compaction summary; a typed message, one
+    sent while a turn runs and one with no text all count."""
+    opened_at(plugin, home, platform_db, NOON - 3600)
+    platform_db.message("s-dm", "user", "[Rating recorded] Ann: 4/5", NOON - 3000, kind="internal_notification")
+    platform_db.message("s-dm", "user", "a rewound message", NOON - 2900, active=0)
+    platform_db.message("s-dm", "user", "summary of the chat so far", NOON - 2800, summary=1)
+    assert plugin.probe_payload(now=NOON) == {"human_messages_since": int((NOON - 3600) * 1000), "count": 0, "last_human_at": None}
+    platform_db.message("s-dm", "user", "a typed message", NOON - 2000, platform_id="11")
+    platform_db.message("s-dm", "user", "sent while a turn runs", NOON - 1900, kind="steer")
+    platform_db.message("s-dm", "user", None, NOON - 1800, platform_id="12")
+    platform_db.message("s-dm", "user", "[Rating recorded] Ann: 5/5", NOON - 1000, kind="internal_notification")
+    payload = plugin.probe_payload(now=NOON)
+    assert payload["count"] == 3 and payload["last_human_at"] == int((NOON - 1800) * 1000)
+
+
+def test_an_injected_line_does_not_count_as_the_human_writing_just_now(plugin, home, platform_db):
+    platform_db.session("s-dm")
+    platform_db.message("s-dm", "user", "[Rating recorded] Ann: 4/5", NOON - 60, kind="internal_notification")
+    assert plugin.busy_reason(now=NOON) is None
+    platform_db.message("s-dm", "user", "a typed message", NOON - 30, platform_id="11")
+    assert plugin.busy_reason(now=NOON) == "held_human_recent"
+
+
 def test_probe_needs_a_home_key(plugin, home, db, monkeypatch):
     opened(plugin, home, db)
     monkeypatch.setenv("TELEGRAM_HOME_CHANNEL", "")

@@ -80,7 +80,8 @@ While any `.txt` or `.done` exists and a window is open (the newest `*-open.done
 `closed` marker) with no recorded stop: count the `user`-role messages in the resident's home DM (session rows with
 `source='telegram'`, `chat_type='dm'` and the home session key, so a rotated session counts and groups and
 other chats never do) with `timestamp` at or after the newest `*-open.done` mtime, excluding rows whose content starts with `[Agent Village notice` (our own
-injected notices), and write `probe.json`. `state.db` is opened read-only (`mode=ro`); an unreadable store
+injected notices), lines another plugin injected (a `display_kind` other than `steer`), rewound rows and
+context-compaction summaries, and write `probe.json`. `state.db` is opened read-only (`mode=ro`); an unreadable store
 writes nothing. The control plane may still run its own probe when the file is more than 5 minutes stale.
 
 ## The tool: `elicitation_record`

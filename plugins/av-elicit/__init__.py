@@ -963,16 +963,21 @@ def dm_session_exists(key: str, home: Optional[str] = None) -> bool:
 
 def human_messages_since(since_s: float, home: Optional[str] = None) -> Optional[tuple]:
     """``(count, last_ms_or_None)`` of human user-role messages in the resident's home DM (every session row
-    under the home session key with ``chat_type='dm'``) at or after ``since_s``, notice-prefixed rows
-    excluded; None without a home key or when state.db cannot be read."""
+    under the home session key with ``chat_type='dm'``) at or after ``since_s``: the rows ``human_words`` reads
+    (``_kept_rows``: no line a plugin injected), notice-prefixed rows excluded; None without a home key or when
+    state.db cannot be read."""
     key = session_key(home)
     if not key:
         return None
+    path = state_db(home)
+    columns = _message_columns(path)
+    if columns is None:
+        return None
     rows = _sqlite_rows(
-        state_db(home),
+        path,
         "SELECT COUNT(*), MAX(m.timestamp) FROM messages m JOIN sessions s ON s.id = m.session_id "
         "WHERE s.source = 'telegram' AND s.chat_type = 'dm' AND s.session_key = ? AND m.role = 'user' "
-        "AND m.timestamp >= ? AND (m.content IS NULL OR substr(m.content, 1, ?) <> ?)",
+        "AND m.timestamp >= ? AND (m.content IS NULL OR substr(m.content, 1, ?) <> ?)" + _kept_rows(columns),
         (key, float(since_s), len(NOTICE_PREFIX), NOTICE_PREFIX),
     )
     if not rows:
@@ -988,6 +993,20 @@ def _message_columns(path: str) -> Optional[set]:
     if not rows:
         return None
     return {row[1] for row in rows if len(row) > 1}
+
+
+def _kept_rows(columns: set) -> str:
+    """The SQL condition both readers of the DM share, as far as the store has the columns: rows still active, no
+    context-compaction summary (neither side's words), and of the user rows only what the human typed: no
+    ``display_kind``, or ``steer`` (an injected row carries a machinery kind; see ``human_words``)."""
+    where = ""
+    if "active" in columns:
+        where += " AND m.active = 1"
+    if "_compressed_summary" in columns:
+        where += " AND m._compressed_summary = 0"
+    if "display_kind" in columns:
+        where += " AND (m.role = 'assistant' OR m.display_kind IS NULL OR m.display_kind = '" + STEER_KIND + "')"
+    return where
 
 
 def _filled(content: Any) -> bool:
@@ -1050,20 +1069,12 @@ def human_words(accepted_ms: int, home: Optional[str] = None) -> Optional[tuple]
     columns = _message_columns(path)
     if columns is None:
         return None
-    where = ""
-    if "active" in columns:
-        where += " AND m.active = 1"
-    if "_compressed_summary" in columns:
-        where += " AND m._compressed_summary = 0"  # a context-compaction summary is neither side's words
-    kind = "NULL"
-    if "display_kind" in columns:
-        kind = "m.display_kind"  # an injected user row is not the human's; a steer row is, inside its marker
-        where += " AND (m.role = 'assistant' OR m.display_kind IS NULL OR m.display_kind = '" + STEER_KIND + "')"
+    kind = "m.display_kind" if "display_kind" in columns else "NULL"  # a steer row is the human's, inside its marker
     rows = _sqlite_rows(
         path,
         "SELECT m.role, m.content, m.timestamp, " + kind + " FROM messages m JOIN sessions s ON s.id = m.session_id "
         "WHERE s.source = 'telegram' AND s.chat_type = 'dm' AND s.session_key = ? "
-        "AND m.role IN ('user', 'assistant') AND m.timestamp >= ?" + where
+        "AND m.role IN ('user', 'assistant') AND m.timestamp >= ?" + _kept_rows(columns)
         + " ORDER BY m.timestamp DESC, m.id DESC LIMIT ?",
         (key, accepted_ms / 1000.0, HUMAN_SCAN_ROWS),
     )
