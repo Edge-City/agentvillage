@@ -275,6 +275,21 @@ describe("the label: one of the six, read leniently, nothing else", () => {
     expect(existsSync(jobsLockPath(home))).toBe(false);
     expect(holdsText()).toBeNull();
   });
+
+  test("a jobs.json that begins with a byte order mark is read, as Hermes reads it; one mark, at the start, and nothing else more", () => {
+    roll();
+    const path = join(home, "cron", "jobs.json"), id = job(DIGEST).id, jobs = allJobs();
+    const text = JSON.stringify({ jobs });
+    writeFileSync(path, `\uFEFF${text}`);
+    expect(readJobsStore(home)).toEqual({ jobs });
+    expect(run("status").code).toBe(0);
+    expect(run("pause", "--label", "Daily digest")).toEqual({ code: 0, out: { ok: true, action: "pause", label: "Daily digest", jobs: [{ id, changed: true }], hold: "paused", holds: "ok" } });
+    expect(storedJobEnabled(allJobs().find((entry) => entry.id === id)!)).toBe(false);
+    for (const other of [`\uFEFF\uFEFF${text}`, ` \uFEFF${text}`, `\uFEFF`, `\uFEFF${JSON.stringify(jobs)}`, `\uFEFF{"jobs": {}}`, `\uFEFF{"jobs": [{"id": "a\nb"}]}`]) {
+      writeFileSync(path, other);
+      expect(readJobsStore(home)).toEqual({ unreadable: true });
+    }
+  });
 });
 
 describe("only the jobs the overlay installed", () => {

@@ -176,7 +176,7 @@ export function readJobsStore(home: string): { jobs: unknown[] } | { unreadable:
   }
   let raw: unknown;
   try {
-    raw = JSON.parse(text);
+    raw = JSON.parse(text.startsWith("\uFEFF") ? text.slice(1) : text); // a byte order mark is dropped, as Hermes drops it
   } catch {
     return { unreadable: true };
   }
