@@ -6,7 +6,9 @@ import { closeSync, constants, existsSync, fchmodSync, fsyncSync, fstatSync, lst
 import { dirname, isAbsolute, join } from "node:path";
 import { hermesBin, hermesExecEnv } from "./hermes_cli";
 import { hermesAvailable } from "../skills/index-network/scripts/hermes-cli";
-import { parseHermesJobs, syncZzzInstalledJobId } from "./zzz_job_registry";
+import { parseHermesJobs, syncZzzInstalledJobId, ZZZ_UPDATING_REASON } from "./zzz_job_registry";
+
+export { ZZZ_UPDATING_REASON };
 
 export const ZZZ_JOB_NAME = "Edge — zzz pairs";
 export const ZZZ_JOB_SCRIPT = "zzz_managed_runner.py";
@@ -65,13 +67,6 @@ export function zzzShippedFile(path: string, kind: ZzzShippedKind): "absent" | "
     return (ZZZ_SHIPPED_SHA256[kind] as readonly string[]).includes(sha) ? "ours" : "not_ours";
   } catch { return "not_ours"; } finally { if (fd !== undefined) closeSync(fd); }
 }
-
-/**
- * The reason on the pause an install puts on a running job while it updates it. The resume at the end clears it, and so
- * does any later pause (Hermes stores each pause's own reason), so a job that carries it was running when an install was
- * cut off half-way, and nobody has paused it since.
- */
-export const ZZZ_UPDATING_REASON = "Updating this ZZZ job; it runs again when the update is done";
 
 /** Whether the job runs, or ran until an install that was cut off paused it to update it. A job anybody paused does not. */
 export function zzzJobRuns(job: { enabled?: unknown; paused_reason?: unknown } | undefined): boolean {

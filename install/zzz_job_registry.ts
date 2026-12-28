@@ -7,6 +7,13 @@ export const ZZZ_JOB_NAME = "Edge — zzz pairs";
 export const ZZZ_JOB_SCRIPT = "zzz_managed_runner.py";
 const TOOLSETS = ["village", "no_mcp"];
 
+/**
+ * The reason on the pause an install puts on a running job while it updates it. The resume at the end clears it, and so
+ * does any later pause (Hermes stores each pause's own reason), so a job that carries it was running when an install was
+ * cut off half-way, and nobody has paused it since.
+ */
+export const ZZZ_UPDATING_REASON = "Updating this ZZZ job; it runs again when the update is done";
+
 type Registry = { ids: string[]; zzzJobId?: string };
 const emptyJobField = (value: unknown): boolean => value == null || value === ""
   || (Array.isArray(value) && value.length === 0);
