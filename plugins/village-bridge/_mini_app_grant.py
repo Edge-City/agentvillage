@@ -101,6 +101,24 @@ def track(home, app_id, operation, draft_id, task, now=None) -> bool:
     return True
 
 
+def card_task(home, app_id, draft_id):
+    """The task of the card this box already raised for this draft, or None: a later confirm only reads it."""
+    try:
+        task = _read(_path(home, app_id, draft_id, ".card")).get("task")
+    except FileNotFoundError:
+        return None
+    if not isinstance(task, str) or not TASK.fullmatch(task):
+        raise ValueError("marker_invalid")
+    return task
+
+
+def record_card(home, app_id, draft_id, task) -> bool:
+    """Record the first proposed task for this draft (O_EXCL), after the daemon answered `requested`."""
+    path = _path(home, app_id, draft_id, ".card")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return _create(path, {"task": task})
+
+
 def receipt_of(result):
     """The app's receipt `{id, summary?, ...}` from an (unframed) confirm answer `{receipt, ...}`, or None."""
     receipt = result.get("receipt") if isinstance(result, dict) and "error" not in result else None

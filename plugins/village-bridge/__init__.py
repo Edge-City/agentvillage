@@ -1852,6 +1852,14 @@ def _generic_error(result):
     return out
 
 
+def _mini_app_remember_card(home, app_id, draft_id, task):
+    """authorize_action's `on_proposed`: this draft's one card. Best effort: the card is out already."""
+    try:
+        _mini_app_grant.record_card(home, app_id, draft_id, task)
+    except Exception:  # noqa: BLE001 - a lost record only means core's idempotent propose on a retry
+        LOG.warning("village_bridge mini_app card_marker code=unwritable")
+
+
 def _generic_card_op(home, context, config, generic, args):
     """CARD-OV: a generic app's `prepare` op saves its preview for its needs-card op; a `needs-card` op goes through
     `authorize_action` (member class, a human card, start with grant) before the app call. Dark until the cp serves a
@@ -1900,8 +1908,14 @@ def _generic_card_op(home, context, config, generic, args):
     done = _mini_app_grant.placed(home, app_id, draft_id)
     if done is not None:  # the on-grant pass (or an earlier confirm) placed it: that receipt, and nothing is called
         return json.dumps({"data": {"receipt": done["receipt"]}, "handling": HANDLING}, ensure_ascii=False)
-    proof, refusal = _mini_app_card.authorize_action(saved, app_id, op, draft_id, declaration, on_requested=lambda task: _mini_app_grant.instruction_if_tracked(
-        home, app_id, op, draft_id, task, _ensure_mini_app_pass))
+    try:
+        known = _mini_app_grant.card_task(home, app_id, draft_id)
+    except Exception:  # a card may be out and its record cannot be read: never a second one
+        return json.dumps({"error": "approval_unavailable", "instruction": _mini_app_card.ACTION_UNCLEAR})
+    proof, refusal = _mini_app_card.authorize_action(
+        saved, app_id, op, draft_id, declaration, known_task=known,
+        on_proposed=lambda task: _mini_app_remember_card(home, app_id, draft_id, task),
+        on_requested=lambda task: _mini_app_grant.instruction_if_tracked(home, app_id, op, draft_id, task, _ensure_mini_app_pass))
     if refusal:
         return json.dumps(refusal)
     again = _mini_app_card.projected_operation(home, op)  # recheck after the daemon round trips, before any effect
