@@ -106,6 +106,12 @@ waits (the watcher looks again every 5 seconds); `busy` from the lease means not
 is retried at 30 seconds, then 2 minutes, with no lease, then left for the next trigger. Any other refusal is left for
 the next trigger. The mark never moves on a failure.
 
+**A store that starts again.** A box rebuilt without its message store counts its messages from 1 again, so a batch can
+have the marks of a batch its old store sent. The control plane compares what is offered and sent with what it holds
+there and answers 409 `marks_taken`; a receipt whose `plain_sha` is not the one sent, for as many rows as were sent, is
+read the same way. The pusher then offers the batch one row shorter, which gives it other marks. A batch of a single row
+is held (`held_marks_taken` in the status) until the next message. Nothing is skipped.
+
 **A push.** An offer, then rows. A batch is at most 500 rows of the store and 1 MiB of plain JSONL. The offer lists,
 with no text, the sessions of the rows that could be sent. On `take` the pusher sends the `user` and `assistant` rows
 of the listed sessions, off `skip_platforms`, redacted, gzip and base64, with `plain_sha`; everything else in the batch
