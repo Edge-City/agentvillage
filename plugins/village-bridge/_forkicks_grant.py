@@ -570,12 +570,13 @@ def _awaiting(home, limit=MAX_PER_PASS):
     return [name for _, name in sorted(found, reverse=True)[:limit]]
 
 
-def run_pass(home, config, transport, installed, now=None) -> dict:
-    """Advance at most MAX_PER_PASS awaited drafts once. Counts by code (for the log line)."""
+def run_pass(home, config, transport, installed, now=None, connected=True) -> dict:
+    """Advance at most MAX_PER_PASS awaited drafts once. Counts by code (for the log line). Not `connected` (the
+    bridge's file has run out): drafts past their quote are closed and told; nothing is started or sent to the app."""
     counts: dict = {}
     for draft_id in _awaiting(home):
         try:
-            code = advance(home, config, transport, installed, draft_id, now=now)
+            code = advance(home, config, transport, installed, draft_id, now=now, connected=connected)
         except Exception as error:  # noqa: BLE001 - one draft never costs the others
             code = "error_" + type(error).__name__
         counts[code] = counts.get(code, 0) + 1
@@ -735,7 +736,7 @@ def _expired_awaiting(home, draft_id, task, key, owner, marker_path, code, ttl):
     return _not_placed(home, draft_id, task, owner, marker_path, "expired", code, "expired")
 
 
-def advance(home, config, transport, installed, draft_id, now=None) -> str:
+def advance(home, config, transport, installed, draft_id, now=None, connected=True) -> str:
     now = float(now if now is not None else time.time())
     marker_path = _path(home, draft_id, ".await")
     try:
@@ -802,6 +803,8 @@ def advance(home, config, transport, installed, draft_id, now=None) -> str:
         # this confirm can only return an order already placed for this draftId, never create one. The app's
         # confirmForKicks forwards it with idempotencyKey = draftId (agentvillage-app forkicks.ts ~:207-213).
         late = True
+    elif phase == "awaiting" and not connected:
+        return "not_connected"  # no start: a file renewed in time places it, else the quote's end closes it above
     elif phase == "awaiting":
         ap = approval_modules()  # approval_unavailable: the marker waits for the next pass
         waited = ap.wait(task)
@@ -846,7 +849,7 @@ def advance(home, config, transport, installed, draft_id, now=None) -> str:
     if phase == "started" and not quote_live:
         # A start is spent, but no confirm was ever sent: nothing was placed, and no re-quote is made.
         return _not_placed(home, draft_id, task, owner, marker_path, "expired", "quote_expired", "expired")
-    if not installed(home, "forkicks", "forkicks.order.confirm"):
+    if not connected or not installed(home, "forkicks", "forkicks.order.confirm"):  # every branch returns: nothing is sent
         if late:  # review-a ov#468 N13 (Q4), release S1 (b): no confirm can be sent, so the marker stays (awaiting) and
             # a later pass that reads For Kicks installed sends the late confirm (the merchant answers). Only past the
             # TTL: one line that claims nothing about the order.

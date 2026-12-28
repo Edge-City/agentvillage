@@ -375,6 +375,77 @@ class ForKicksOnGrantTest(unittest.TestCase):
         self.run_pass()
         self.assertEqual((self.app.orders, self.sent), (1, [('42', PLACED)]))
 
+    # ---- the bridge's file has run out ---------------------------------------------------------------
+
+    EXPIRED_LINE = "Your For Kicks order wasn't placed: the approval or the price quote expired."
+
+    def end_the_file(self, at='2020-01-01T00:00:00Z'):
+        path = self.home / 'village-bridge.json'
+        path.write_text(json.dumps({**json.loads(path.read_text()), 'expiresAt': at}))
+        self.transport.reset_mock()
+
+    def test_a_tap_after_the_files_end_places_nothing_and_the_owner_hears_when_the_quote_is_over(self):
+        self.ask()
+        self.end_the_file()
+        self.daemon.state = 'granted'
+        quote_end = fk.quote_expires(fk.load_preview(self.home, DRAFT, self.config))
+        self.run_pass()
+        self.assertEqual((self.sent, self.marker().exists(), grant.tombstone_code(self.home, DRAFT)), ([], True, None))
+        self.daemon.withdraw = Mock(return_value=answer(0, ok=True))
+        with patch('time.time', lambda: quote_end + 1):
+            # As young as the quote: the marker's own two-hour end is not what closes it.
+            self.marker().write_text(json.dumps({**json.loads(self.marker().read_text()), 'since': int(quote_end) - 60}))
+            self.run_pass()
+            self.run_pass()
+        self.assertEqual(self.sent, [('42', self.EXPIRED_LINE)])
+        self.assertEqual((self.marker().exists(), grant.tombstone_code(self.home, DRAFT)), (False, 'expired'))
+        self.assertEqual(self.daemon.withdraw.call_args_list, [call(TASK, 'timeout', KEY)])
+        self.daemon.start.assert_not_called()
+        self.assertEqual(self.transport.call_args_list, [])
+        self.assertFalse(grant.awaiting_any(self.home))
+
+    def test_a_file_renewed_before_the_quotes_end_places_the_waiting_order(self):
+        self.ask()
+        self.end_the_file()
+        self.daemon.state = 'granted'
+        self.run_pass()
+        self.end_the_file('2099-01-01T00:00:00Z')
+        self.run_pass()
+        self.assertEqual((self.app.orders, self.sent), (1, [('42', PLACED)]))
+
+    def test_an_order_that_may_exist_is_never_called_not_placed_after_the_files_end(self):
+        # The agent's own confirm spent the grant: with no file to ask the app by, the marker waits, then one line that
+        # claims nothing about the order. Nothing is sent to the app.
+        self.ask(expires='2020-01-01T00:00:00+05:30', confirm=False)
+        self.end_the_file()
+        self.daemon.state = 'started'
+        self.run_pass()
+        self.assertEqual((self.sent, self.marker().exists(), grant.tombstone_code(self.home, DRAFT)), ([], True, None))
+        doc = json.loads(self.marker().read_text())
+        self.marker().write_text(json.dumps({**doc, 'since': int(time.time()) - grant.TTL_S - 1}))
+        self.run_pass()
+        self.assertEqual(self.sent, [('42', grant.UNCONFIRMED_NOT_INSTALLED_LINE)])
+        self.assertEqual(self.transport.call_args_list, [])
+
+    def test_a_confirm_with_no_answer_before_the_files_end_is_not_sent_again_or_called_not_placed(self):
+        self.ask()
+        self.end_the_file()
+        self.daemon.state = 'started'
+        doc = json.loads(self.marker().read_text())
+        self.marker().write_text(json.dumps({**doc, 'phase': 'attempted'}))
+        self.run_pass()
+        self.assertEqual((self.sent, self.marker().exists()), ([], True))
+        self.assertEqual(self.transport.call_args_list, [])
+
+    def test_a_file_that_is_not_the_bridges_own_closes_nothing(self):
+        self.ask(expires='2020-01-01T00:00:00+05:30', confirm=False)
+        for change in ({'token': 'x'}, {'origin': 'http://a.example'}, {'ownerTelegramId': 'x'}, {'expiresAt': 'soon'}):
+            with self.subTest(change=change):
+                path = self.home / 'village-bridge.json'
+                path.write_text(json.dumps({**self.config, 'expiresAt': '2020-01-01T00:00:00Z', **change}))
+                self.run_pass()
+                self.assertEqual((self.sent, self.marker().exists()), ([], True))
+
     def test_a_grant_read_needs_this_drafts_own_action_granted_and_a_grant_start(self):
         self.ask()
         for read in (granted(key=KEY + 'x'), granted(state='executed'), answer(0, ok=True, task=TASK, status='granted', actions=[]),

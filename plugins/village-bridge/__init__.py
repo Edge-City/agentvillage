@@ -1921,35 +1921,41 @@ def _generic_card_op(home, context, config, generic, args):
 LOCAL_PLATFORMS = frozenset({"cli", "tui", "desktop", "acp", "subagent", "local", ""})
 
 
-def _pass_config(home):
-    """The paired app config, checked as handle() checks it, or None (the pass then does nothing)."""
+def _paired_config(home):
+    """(the paired app config, whether it is still in date), checked as handle() checks it; (None, False) when it is
+    not this bridge's file."""
     try:
         path = home / "village-bridge.json"
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 2048:
-            return None
+            return None, False
         config = json.loads(path.read_text())
         origin = urlsplit(config.get("origin", ""))
         if origin.scheme != "https" or not origin.hostname or origin.username or origin.password or origin.path or origin.query or origin.fragment:
-            return None
+            return None, False
         if not re.fullmatch(r"avb_[A-Za-z0-9_-]{43}", config.get("token", "")):
-            return None
+            return None, False
         if not isinstance(config.get("ownerTelegramId"), str) or not re.fullmatch(r"[1-9]\d{0,19}", config["ownerTelegramId"]):
-            return None
-        if datetime.fromisoformat(config["expiresAt"].replace("Z", "+00:00")) <= datetime.now(timezone.utc):
-            return None
-        return config
+            return None, False
+        return config, datetime.fromisoformat(config["expiresAt"].replace("Z", "+00:00")) > datetime.now(timezone.utc)
     except Exception:
-        return None
+        return None, False
+
+
+def _pass_config(home):
+    """The paired app config in date, or None (the pass then does nothing)."""
+    config, live = _paired_config(home)
+    return config if live else None
 
 
 def _forkicks_grant_pass(execute=True):
     if not execute:
         return  # a one-shot pass outside the gateway never starts, confirms or sends (av-events S3)
     home = hermes_home()
-    config = _pass_config(home)
+    config, live = _paired_config(home)
     if config is None:
         return
-    _forkicks_grant.run_pass(home, config, transport, installed)
+    # A file that has run out still closes the drafts past their quote and tells the owner; nothing is started or sent.
+    _forkicks_grant.run_pass(home, config, transport, installed, connected=live)
 
 
 def _ensure_forkicks_pass():
