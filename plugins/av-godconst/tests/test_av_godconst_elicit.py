@@ -133,9 +133,10 @@ class Server:
         item = body["ratings"][0]
         if item["statement_id"] in self.unknown:
             return 422, {"error": "unknown_statement"}
+        unchanged = self.saved.get(item["statement_id"]) == item["rating"]
         self.saved[item["statement_id"]] = item["rating"]
-        self.revisions += 1
-        return 200, {"state": "saved", "revision": self.revisions}
+        self.revisions += 0 if unchanged else 1
+        return 200, {"state": "saved", "unchanged": unchanged, "revision": self.revisions}
 
 
 class _Response:
@@ -1252,6 +1253,15 @@ def test_the_ballot_key_stays_in_custody(plugin):
         assert '"AV_GODCONST_BALLOT_KEY"' in handle.read()
 
 
+def test_the_same_number_tapped_again_is_saved_but_not_changed(plugin, elicit):
+    bot, server = Bot(), Server(plugin, n=3)
+    write_trigger(elicit, ids=["s001", "s002", "s003"])
+    pass_(plugin, bot, server)
+    card = bot.cards()[0]
+    said = [tap(plugin, server, card, value).answers for value in (4, 4, 2)]
+    assert said == [["Saved: Support inclusion"], ["Saved: Support inclusion"], ["Saved: Oppose inclusion (changed)"]]
+
+
 def test_cards_say_the_god_agent_never_odin_and_only_on_screen():
     import importlib.util
     spec = importlib.util.spec_from_file_location("gc_logic", os.path.join(os.path.dirname(__file__), "..", "_logic.py"))
@@ -1265,6 +1275,13 @@ def test_cards_say_the_god_agent_never_odin_and_only_on_screen():
         "for the ODIN council": "for the god agent council",
         "ODINSON and Odinic stay": "ODINSON and Odinic stay",
         "No change here": "No change here",
+        "The system (ODIN) decides.": "The system (the god agent) decides.",
+        "It acts. (ODIN decides.)": "It acts. (The god agent decides.)",
+        "- ODIN decides": "- The god agent decides",
+        'It says "ODIN never lies."': 'It says "The god agent never lies."',
+        "A non-ODIN agent may act; no other non-ODIN rule holds.": "A non-god agent may act; no other non-god-agent rule holds.",
+        "An ODIN agent decides for an ODIN council": "A god agent decides for a god agent council",
+        "ODINs may differ, as two ODINs or the ODIN agents did": "God agents may differ, as two god agents or the god agents did",
     }
     for given, shown in cases.items():
         assert L.god_agent_text(given) == shown

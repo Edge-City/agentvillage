@@ -291,6 +291,27 @@ def test_a_stage_not_the_shape_or_stale_is_dropped_and_counted(plugin, home, on,
     assert not path.exists() and not bot.sent
 
 
+def test_a_stage_that_is_not_utf8_is_dropped_and_the_next_one_is_sent(plugin, home, on):
+    stage(home, plugin).write_bytes(b"\xff\xfe{}")
+    stage(home, plugin, opp=OPP2)
+    bot = Bot()
+    assert pickup(plugin, bot) == {"stage_dropped_unreadable": 1, "sent": 1}
+    assert list(ledger(home)["cards"]) == [OPP2] and len(bot.sent) == 1
+
+
+def test_a_key_or_a_ledger_that_is_not_utf8_is_unreadable_like_any_other(plugin, home, on):
+    """An av-events key that cannot be read leaves this plugin's own; a ledger that cannot be read is never written over."""
+    key_file = home / "av-events" / "hash.key"
+    key_file.write_bytes(b"\xff" * 8)
+    os.chmod(key_file, 0o600)
+    stage(home, plugin)
+    assert pickup(plugin, Bot()) == {"sent": 1}
+    book = home / "av-events" / "proactive" / "rated.json"
+    book.write_bytes(b"\xff{}")
+    assert pickup(plugin, Bot()) == {"ledger_unreadable": 1}
+    assert book.read_bytes() == b"\xff{}"
+
+
 def test_a_stage_for_a_card_already_sent_is_dropped(plugin, home, on):
     stage(home, plugin)
     pickup(plugin, Bot())
@@ -692,6 +713,35 @@ def test_a_card_is_written_ahead_of_its_send_and_never_sent_twice(plugin, home, 
     assert pickup(plugin, failing) == {"send_failed": 1}
     assert OPP2 not in ledger(home)["cards"]
     assert pickup(plugin, failing) == {"sent": 1}
+
+
+def test_a_pending_card_answered_before_the_next_pickup_is_still_recorded_as_asked(plugin, home, on):
+    """The gateway stopped between the send and the save, and the resident tapped the card before the next pass."""
+    path = stage(home, plugin)
+    staged = path.read_text()
+    bot = Bot()
+    pickup(plugin, bot)
+    (asked,) = records(home)
+    for name in os.listdir(home / "av-events" / "proactive" / "rating-events"):
+        os.unlink(home / "av-events" / "proactive" / "rating-events" / name)
+
+    def before_the_save(book):
+        book["cards"][OPP].update(message_id=None, sent_at=None, closes_at=None, pid=1)
+
+    plugin.ledger_update(None, before_the_save)
+    path.write_text(staged)
+    os.chmod(path, 0o600)
+    nonce = ledger(home)["cards"][OPP]["nonce"]
+    run(handler(plugin, now=T0 + 60)(types.SimpleNamespace(callback_query=Query(plugin.fit_callback(4, nonce), bot))))
+    sent = len(bot.sent)
+    assert pickup(plugin, bot, now=T0 + 120) == {"stage_resolved_pending": 1}
+    assert len(bot.sent) == sent and not path.exists()
+    assert [r for r in records(home) if r["event_type"] == "opportunity.rating_asked" and r["card"] == "fit"] == [asked]
+    card = ledger(home)["cards"][OPP]
+    assert card["message_id"] == 101 and card["fit"]["value"] == 4 and card["sent_at"] == plugin.now_iso(T0)
+    assert plugin.epoch_from_iso(card["closes_at"]) == pytest.approx(T0 + 60 + 24 * 3600)
+    stage(home, plugin)
+    assert pickup(plugin, bot, now=T0 + 180) == {"stage_dropped_already_asked": 1}
 
 
 def test_evicted_cards_leave_tombstones_that_stay_asked(plugin, home, on, monkeypatch):

@@ -152,8 +152,9 @@ class Server:
         if self.state == "submitted":
             return 409, {"error": "submitted"}
         assert body["pool_sha256"] == SHA
+        unchanged = self.ratings.get(body["statement_id"]) == body["rating"]
         self.ratings[body["statement_id"]] = body["rating"]
-        return 200, {"state": "saved", "unchanged": False, "revision": 9, "ratings": dict(self.ratings),
+        return 200, {"state": "saved", "unchanged": unchanged, "revision": 9, "ratings": dict(self.ratings),
                      "progress": {"answered": len(self.ratings), "total": len(self.order), "missing": 0}}
 
 
@@ -392,6 +393,53 @@ def test_a_rated_pair_brings_the_next_pair_and_a_retap_is_a_revision(plugin, hom
     assert_no_value_on_disk(home)
 
 
+@pytest.mark.parametrize("next_read", ["answers", "fails"])
+def test_two_cards_tapped_in_the_same_moment_are_both_known_rated(plugin, home, next_read):
+    """The second card is tapped, saved and noted while the first one's answer is still on its way to Telegram."""
+    bot, server = Bot(), Server(plugin)
+    start(plugin, bot, server)
+    handler = plugin.make_handler(None, make_button=make_button, make_markup=make_markup, caller=server, clock=lambda: DAY)
+    first, second = (Query(card.reply_markup.inline_keyboard[0][3].callback_data, card) for card in bot.cards())
+    answer = server.answer
+
+    def without_reads(path, body):
+        return (502, {"error": "upstream_unavailable"}) if CP_ROUTES[path] == "read" else answer(path, body)
+
+    async def both():
+        noted, say = asyncio.Event(), first.answer
+
+        async def slow(text=None):
+            await noted.wait()
+            await say(text)
+
+        first.answer = slow
+        tapped = asyncio.create_task(handler(type("Update", (), {"callback_query": first})()))
+        while "s001" not in server.ratings:
+            await asyncio.sleep(0.001)
+        if next_read == "fails":
+            server.answer = without_reads
+        await handler(type("Update", (), {"callback_query": second})())
+        noted.set()
+        await tapped
+
+    run(both())
+    assert first.answers == second.answers == ["Saved: Support inclusion"]
+    assert server.ratings == {"s001": 4, "s002": 4}
+    assert json.loads(ledger_text(home))["session"]["rated"] == [0, 1]
+    assert len(bot.cards()) == (4 if next_read == "answers" else 2)  # the next pair once, never twice
+    assert [op for op, _ in server.calls].count("read") == (2 if next_read == "answers" else 1)  # one more, by one tap
+    assert_no_value_on_disk(home)
+
+
+def test_the_same_number_tapped_again_is_saved_but_not_changed(plugin, home):
+    bot, server = Bot(), Server(plugin)
+    start(plugin, bot, server)
+    card = bot.cards()[0]
+    said = [tap(plugin, bot, server, card, value).answers for value in (4, 4, 2, 2)]
+    assert said == [["Saved: Support inclusion"], ["Saved: Support inclusion"],
+                    ["Saved: Oppose inclusion (changed)"], ["Saved: Oppose inclusion"]]
+
+
 def test_the_last_pair_ends_with_one_line(plugin, home):
     bot, server = Bot(), Server(plugin, n=4)
     start(plugin, bot, server)
@@ -459,6 +507,21 @@ def test_old_cards_bad_buttons_and_refusals(plugin, home):
     assert tap(plugin, bot, server, card, 4).answers == ["Your ballot is submitted, so rating is closed for you."]
 
 
+@pytest.mark.parametrize("refusal", [(404, "not found"), (403, "not_enabled")])
+def test_with_rating_by_telegram_off_every_button_says_so_and_nothing_ends(plugin, home, refusal):
+    """The control plane's two answers while its switch is off: the unknown-route 404 (its `error` is no code) and
+    `not_enabled`."""
+    bot, server = Bot(), Server(plugin)
+    start(plugin, bot, server)
+    card, nonce = bot.cards()[0], json.loads(ledger_text(home))["session"]["nonce"]
+    server.refuse = refusal
+    for data in (None, f"gcb:s:{nonce}", f"gcb:y:{nonce}"):  # a rating, Submit, Yes submit
+        assert tap(plugin, bot, server, card, 4, data=data).answers == [plugin.OFF]
+    assert json.loads(ledger_text(home))["session"]["status"] == "active"
+    server.refuse = (502, "upstream_unavailable")
+    assert tap(plugin, bot, server, card, 4, data=f"gcb:s:{nonce}").answers == [plugin.FAILED]
+
+
 def test_withdrawal_and_close_settle_the_session_without_a_message(plugin, home):
     bot, server = Bot(), Server(plugin)
     start(plugin, bot, server)
@@ -496,6 +559,36 @@ def test_stop_and_resume(plugin, home):
     start(plugin, bot, server, now=DAY + 2000)
     assert len(bot.cards()) == 4
     assert_no_value_on_disk(home)
+
+
+@pytest.mark.parametrize("rated, now, said", [
+    (0, DAY, "Resumed. The next statements come once you've rated these."),
+    (1, LATE, "Resumed. The next statements come once you've rated these."),
+    (2, DAY, "Resumed. The next statements come shortly."),
+    (2, LATE, "Resumed. The next statements come in the morning."),
+])
+def test_resume_says_when_the_next_statements_come(plugin, home, rated, now, said):
+    """`rated` of the pair in the chat are rated when the resident presses Resume; the pass right after does as said."""
+    bot, server = Bot(), Server(plugin)
+    start(plugin, bot, server)
+    header = bot.sent[0]
+
+    def press_header():
+        return tap(plugin, bot, server, header, 1, data=header.reply_markup.inline_keyboard[0][1].callback_data, clock=now)
+
+    press_header()
+    for card in bot.cards()[:rated]:
+        tap(plugin, bot, server, card, 3, clock=now)
+    assert press_header().answers == [said]
+    start(plugin, bot, server, now=now + 60)
+    assert len(bot.cards()) == (4 if said.endswith("shortly.") else 2)
+    for card in bot.cards()[rated:2]:  # the rest of the pair: the next one is the reply to the tap, at any hour
+        tap(plugin, bot, server, card, 3, clock=now + 120)
+    if said.endswith("rated these."):
+        assert len(bot.cards()) == 4
+    elif now == LATE:
+        start(plugin, bot, server, now=MORNING)
+        assert len(bot.cards()) == 4
 
 
 def test_a_blocked_bot_retries_then_gives_up(plugin, home):
@@ -878,7 +971,7 @@ def test_a_night_tick_holds_the_final_line_a_retry_and_a_resume(plugin, home):
         tap(plugin, bot, server, card, value)
     assert len(bot.cards()) == 2
     q = tap(plugin, bot, server, header, 1, data=header.reply_markup.inline_keyboard[0][1].callback_data, clock=LATE)
-    assert q.answers == ["Resumed. The next statements come shortly."]
+    assert q.answers == ["Resumed. The next statements come in the morning."]
     start(plugin, bot, server, now=LATE + 60)
     assert len(bot.cards()) == 2
     start(plugin, bot, server, now=MORNING)

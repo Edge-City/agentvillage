@@ -397,7 +397,7 @@ def _read_private_text(path: str, max_bytes: int) -> tuple[Optional[str], Option
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(fd, encoding="utf-8") as handle:
             raw = handle.read(max_bytes + 1)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None, "unreadable"
     if len(raw) > max_bytes:
         return None, "too_big"
@@ -1209,21 +1209,28 @@ async def _send_staged(bot: Any, adapter: Any, make_button: Callable[[str, str],
         nonce = make_nonce(key, opportunity_id)
         text = fit_text(stage["agent_name"], stage["name"], stage["headline"])
 
+        asked_at = now_iso(now)
+
         # Write-ahead: the card is on the ledger before the message exists.
         def reserve(ledger: dict) -> str:
+            nonlocal asked_at
             existing = ledger["cards"].get(opportunity_id)
             if opportunity_id in ledger["evicted"]:
                 return "already_asked"
             if existing is not None:
-                if existing.get("message_id") is not None or existing.get("sent_at") is not None:
+                if existing.get("sent_at") is not None:
                     return "already_asked"
-                # A pending card from an earlier pass that never got its message id: this process
-                # knows nothing about it, so it may have been sent. Never send it again.
+                # A pending card from an earlier pass that never got its send time: this process
+                # knows nothing about it, so it may have been sent (it was, when a tap gave it its
+                # message id). Never send it again.
                 pending_since = epoch_from_iso(existing.get("pending_since")) or 0.0
                 if now - pending_since > PENDING_MAX_AGE_S or existing.get("pid") != os.getpid():
                     existing["sent_at"] = existing.get("sent_at") or now_iso(pending_since or now)
                     existing["closes_at"] = existing.get("closes_at") or now_iso((pending_since or now) + WINDOW_S)
-                    existing["send_unknown"] = True
+                    if existing.get("message_id") is None:
+                        existing["send_unknown"] = True
+                    else:
+                        asked_at = existing["sent_at"]  # asked before it was answered
                     return "resolve_pending"
                 return "in_progress"
             ledger["cards"][opportunity_id] = {
@@ -1256,7 +1263,7 @@ async def _send_staged(bot: Any, adapter: Any, make_button: Callable[[str, str],
         if reserved == "resolve_pending":
             count("stage_resolved_pending")
             _unlink(path)
-            hand_off(asked_record(opportunity_id, stage["intention_id"], CARD_FIT, keyed_hash(key, text), now_iso(now)), home, now)
+            hand_off(asked_record(opportunity_id, stage["intention_id"], CARD_FIT, keyed_hash(key, text), asked_at), home, now)
             continue
         if reserved == "in_progress":
             count("send_in_progress")

@@ -165,6 +165,7 @@ REFUSAL_TEXT = {
     "submitted": SUBMITTED, "pool_not_rating": CLOSED, "stale_pool": CLOSED, "closed": CLOSED,
     "consent_withdrawn": WITHDRAWN, "research_grant_required": WITHDRAWN, "research_consent_required": WITHDRAWN,
     "not_enabled": OFF, "not_found": WITHDRAWN, "unauthorized": OFF,
+    "http_404": OFF,  # no such route at the control plane: its switch is off (the app's own 404 is not_found)
 }
 #: The refusal codes that end this box's session for the pool, and how.
 REFUSAL_STATUS = {
@@ -1266,7 +1267,7 @@ def make_handler(adapter: Any = None, *, make_button: Callable, make_markup: Cal
                 await _answer(query, CLOSED)
                 return
             if parsed[0] in ("stop", "resume"):
-                await _control(query, message, parsed[0], session, ledger, make_button, make_markup, home)
+                await _control(query, message, parsed[0], session, ledger, make_button, make_markup, home, clock())
                 return
             if parsed[0] in ("submit", "confirm", "cancel"):
                 await _submit(query, message, parsed[0], session, ledger, call, make_button, make_markup, home, clock)
@@ -1282,7 +1283,8 @@ def make_handler(adapter: Any = None, *, make_button: Callable, make_markup: Cal
                 await _refused(query, reply, session, ledger, home)
                 return
             ratings = reply.data.get("ratings") if isinstance(reply.data.get("ratings"), dict) else {}
-            changed = position in set(session.get("rated", []))
+            # The app says `unchanged` when the same number was already the saved one.
+            changed = position in set(session.get("rated", [])) and reply.data.get("unchanged") is not True
             _log("saved", revision=reply.data.get("revision", 0) if isinstance(reply.data.get("revision"), int) else 0)
             await _answer(query, f"Saved: {L.LABELS[value]}" + (" (changed)" if changed else ""))
             rows = getattr(getattr(message, "reply_markup", None), "inline_keyboard", None)
@@ -1292,6 +1294,7 @@ def make_handler(adapter: Any = None, *, make_button: Callable, make_markup: Cal
                     await query.edit_message_reply_markup(reply_markup=make_markup(marked))
                 except Exception:  # noqa: BLE001 - saved already; a stale check is cosmetic
                     _log("edit_failed")
+            rated = set(session["rated"])
             with _LEDGER_LOCK:
                 ledger, why = load_ledger(home)
                 fresh = ledger.get("session") if why is None else None
@@ -1304,11 +1307,14 @@ def make_handler(adapter: Any = None, *, make_button: Callable, make_markup: Cal
                         # nonce and position), but the ledger's card is the newer message, which still shows the old
                         # check: forget what it shows, so the next read re-marks it.
                         _SHOWN.pop((fresh["nonce"], position), None)
-                    fresh["rated"] = sorted(L.rated_positions(fresh["order"], ratings))
+                    # Another card tapped while this one was being saved put itself on the list meanwhile, and this
+                    # save's answer may be from before it: kept on the list. The next pair is the other tap's to bring.
+                    meanwhile = set(fresh.get("rated", [])) - rated
+                    rated = L.rated_positions(fresh["order"], ratings)
+                    fresh["rated"] = sorted(rated | meanwhile)
                     save_ledger(ledger, home)
                     session = fresh
             set_page_open(page_is_open(session, clock()), home)
-            rated = set(session["rated"])
             n = len(session["order"])
             if session["status"] == ACTIVE and L.page_done(int(session["page"]), n, rated):
                 # The pair is rated: read (for the next texts) and advance.
@@ -1369,7 +1375,7 @@ async def _submit(query: Any, message: Any, kind: str, session: dict, ledger: di
             if read.code in REFUSAL_STATUS:
                 await _refused(query, read, session, ledger, home)
             else:
-                await _answer(query, FAILED)
+                await _answer(query, REFUSAL_TEXT.get(read.code, FAILED))
             return
         if view["state"] != "open":
             await _answer(query, SUBMITTED if view["state"] == "submitted" else CLOSED)
@@ -1410,8 +1416,17 @@ async def _submit(query: Any, message: Any, kind: str, session: dict, ledger: di
         await _send(bot, str(chat), L.submitted_text(n_rated, len(session["order"])))
 
 
+def _resumed_text(session: dict, now: float) -> str:
+    """What Resume answers, by when the next statements come: once the statements already in the chat are rated, else
+    on the next pass, which sends in village daytime only (`_advance`)."""
+    n, page, rated = len(session["order"]), int(session["page"]), set(session.get("rated", []))
+    if not L.page_done(page, n, rated) and not L.to_send(page, n, rated, session["cards"].keys()):
+        return "Resumed. The next statements come once you've rated these."
+    return "Resumed. The next statements come shortly." if L.in_send_window(now) else "Resumed. The next statements come in the morning."
+
+
 async def _control(query: Any, message: Any, kind: str, session: dict, ledger: dict, make_button: Callable, make_markup: Callable,
-                   home: Optional[str]) -> None:
+                   home: Optional[str], now: float) -> None:
     """Stop: no more cards (taps still save). Resume: cards again from the next pass (or the next tap)."""
     if session["status"] in FINAL:
         await _answer(query, "This ballot's cards are finished.")
@@ -1428,7 +1443,7 @@ async def _control(query: Any, message: Any, kind: str, session: dict, ledger: d
     set_page_open(page_is_open(s, time.time()), home)
     _last_read["at"] = 0.0  # resume: the next pass reads at once
     _log("stopped" if stopped else "resumed")
-    await _answer(query, "Stopped. Your ratings are kept." if stopped else "Resumed. The next statements come shortly.")
+    await _answer(query, "Stopped. Your ratings are kept." if stopped else _resumed_text(s, now))
     try:
         await query.edit_message_reply_markup(reply_markup=make_markup(L.control_rows(session["nonce"], make_button, stopped=stopped)))
     except Exception:  # noqa: BLE001
@@ -2130,7 +2145,7 @@ async def _elicit_tap(query: Any, message: Any, parsed: tuple, data: str, call: 
         else:
             await _answer(query, ELICIT_FAILED)
         return
-    changed = position in set(session["rated"])
+    changed = position in set(session["rated"]) and reply.data.get("unchanged") is not True
     _log("elicit_saved", changed=int(changed))
     await _answer(query, f"Saved: {L.LABELS[value]}" + (" (changed)" if changed else ""))
     rows = getattr(getattr(message, "reply_markup", None), "inline_keyboard", None)

@@ -216,6 +216,20 @@ def test_a_script_that_runs_past_its_limit_is_killed(first, box, monkeypatch, sc
         assert len(notes) == 1 and "The name gate printed" not in notes[0]
 
 
+def test_the_welcome_is_out_before_the_name_script_runs(first, box, monkeypatch):
+    """The welcome script has claimed the welcome: a gateway that stops while the name script runs has sent it."""
+    run, sent_before = first._run_gate_script, {}
+
+    async def noted(home, script, timeout_s):
+        sent_before[Path(script).name] = [text for _, text, _ in box.runner.adapter.sent]
+        return await run(home, script, timeout_s)
+
+    monkeypatch.setattr(first, "_run_gate_script", noted)
+    (said,) = box.first_message()
+    assert sent_before == {"welcome.ts": [], "profile.ts": [WELCOME]}
+    assert "just sent to them" in said and NAME in said
+
+
 def test_no_bun_leaves_the_gates_to_the_agent(first, box, monkeypatch):
     monkeypatch.setattr(first, "_bun_path", lambda: None)
     assert box.first_message() == [first.FIRST_MESSAGE_GATES_NOTE]
