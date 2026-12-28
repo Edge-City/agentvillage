@@ -29,7 +29,9 @@ JOB_TOOLSETS = ["village", "no_mcp"]
 STATE_LIMIT = 65536
 THREAD_LIMIT = 256
 POLICY_PAUSE_SECONDS = 86400
-FAILURE_LIMIT = 8  # failed polls in a row: the longest wait between polls, and then a post that cannot be read is passed
+# Failed polls in a row that give the longest wait between polls; and, counted for each post on its own, failed reads in
+# a row after which the next one that fails passes the post.
+FAILURE_LIMIT = 8
 # An answer about the post itself: reading it again would say the same.
 READ_SETTLED = frozenset(("zzz_not_found", "zzz_invalid", "response_too_large"))
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z")
@@ -428,6 +430,9 @@ def poll(home: Path, transport, config, installed):
                      and value.get("requestId") == pairs[room]["requestId"]
                      and value.get("consentEpoch") == pairs[room]["consentEpoch"]}
             state["rooms"] = rooms
+            # {room: [cursor, count]}: the one post each room waits at, and its own failed reads in a row.
+            waits = state.get("failedReads", {})
+            waits = state["failedReads"] = {room: wait for room, wait in waits.items() if room in rooms}
             pending = state.get("pending")
             if isinstance(pending, dict) and (pending.get("roomId") not in pairs or
                 pairs[pending["roomId"]] != {"requestId": pending.get("requestId"), "consentEpoch": pending.get("consentEpoch")}):
@@ -452,7 +457,8 @@ def poll(home: Path, transport, config, installed):
             for room, identity in selected:
                 if not _pause_open(state, room):
                     continue
-                # A copy: a room's place moves only when its whole look, and an event's last check, was answered.
+                # A copy: a room's place moves past a post only when it was read or passed, and past an event's after its
+                # last check.
                 entry = dict(rooms[room]) if room in rooms else None
                 baseline = entry is None or entry.get("baseline") is True
                 first = entry is None
@@ -476,7 +482,7 @@ def poll(home: Path, transport, config, installed):
                         break
                     if not isinstance(change, dict) or not isinstance(change.get("cursor"), (str, int)) or not str(change["cursor"]).isdigit():
                         raise ValueError("cursor")
-                    entry["cursor"] = str(change["cursor"])
+                    before, entry["cursor"] = entry["cursor"], str(change["cursor"])
                     if baseline or event or state.get("pending") or change.get("kind") not in ("post.created", "thread.created"):
                         continue
                     post, thread = change.get("postId"), change.get("threadId")
@@ -493,10 +499,14 @@ def poll(home: Path, transport, config, installed):
                     except Exception:  # noqa: BLE001 - not read, as an error answer is
                         detail = None
                     posts = detail.get("posts") if isinstance(detail, dict) else None
+                    at, failed = waits.pop(room, (None, 0))
                     if not isinstance(posts, list):
                         settled = isinstance(detail, dict) and detail.get("error") in READ_SETTLED
-                        if not settled and state.get("failures", 0) < FAILURE_LIMIT:
-                            unread = room  # this room stays where it was; the other is still looked at
+                        failed = failed if at == entry["cursor"] else 0
+                        if not settled and failed < FAILURE_LIMIT:
+                            waits[room] = [entry["cursor"], failed + 1]
+                            entry["cursor"] = before  # this room waits before this post; the other is still looked at
+                            unread = room
                             break
                         continue
                     target = next((p for p in posts if isinstance(p, dict) and p.get("id") == post), None)
@@ -506,8 +516,7 @@ def poll(home: Path, transport, config, installed):
                 entry["baseline"] = bool(response.get("nextCursor")) if baseline else False
                 if event:
                     break
-                if unread != room:
-                    rooms[room] = entry
+                rooms[room] = entry
                 if inspected >= 3:
                     break
             if unread and not event:

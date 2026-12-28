@@ -374,7 +374,7 @@ class ManagedPairsTest(unittest.TestCase):
                 self.assertEqual(managed.poll(self.home, self.transport, {}, mini.installed), self.POST_B)
 
     def test_a_post_that_cannot_be_read_is_passed(self):
-        # zzz.bot's own answer about this post settles it at once; anything else after eight polls that failed in a row.
+        # zzz.bot's own answer about this post settles it at once; anything else after eight reads of it that failed in a row.
         for answer, polls in (({"error": "zzz_not_found"}, 1), ({"error": "zzz_invalid"}, 1), ({"error": "response_too_large"}, 1),
                               ({"error": "connection_or_request_refused"}, 9)):
             with self.subTest(answer=answer):
@@ -387,6 +387,55 @@ class ManagedPairsTest(unittest.TestCase):
                 self.assertEqual(len(calls), polls)
                 with managed.locked_state(self.home) as state:
                     self.assertEqual((state["rooms"]["room_a"]["cursor"], state["failures"]), ("2", 0))
+
+    def test_only_a_posts_own_failed_reads_count_toward_passing_it(self):
+        self.a_new_post_after_the_baseline()
+        waiting = self.items.pop()
+        for _ in range(8):  # no poll got as far as the room's list
+            self.next_slot()
+            self.assertIsNone(managed.poll(self.home, self.answering("zzz.pairs", TimeoutError()), {}, mini.installed))
+        self.items.append(waiting)
+        for _ in range(8):
+            self.next_slot()
+            self.assertIsNone(managed.poll(self.home, self.answering("zzz.read_thread", TimeoutError()), {}, mini.installed))
+            with managed.locked_state(self.home) as state:
+                self.assertEqual((state["rooms"]["room_a"]["cursor"], state["failures"]), ("1", 8))
+        self.next_slot()
+        self.assertEqual(managed.poll(self.home, self.transport, {}, mini.installed), self.POST_B)
+
+    def test_a_read_that_was_answered_starts_the_count_again(self):
+        def answered_and_then_no_pairs():
+            seen = []
+            def transport(config, payload):
+                seen.append(payload["operation"])
+                if seen.count("zzz.pairs") == 2:
+                    raise TimeoutError()
+                return self.transport(config, payload)
+            return transport
+        self.a_new_post_after_the_baseline()
+        for _ in range(2):
+            for _ in range(8):
+                self.next_slot()
+                self.assertIsNone(managed.poll(self.home, self.answering("zzz.read_thread", TimeoutError()), {}, mini.installed))
+            self.next_slot()
+            self.assertIsNone(managed.poll(self.home, answered_and_then_no_pairs(), {}, mini.installed))
+        self.next_slot()
+        self.assertEqual(managed.poll(self.home, self.transport, {}, mini.installed), self.POST_B)
+
+    def test_a_passed_post_stays_passed_while_the_next_one_waits(self):
+        self.a_new_post_after_the_baseline()
+        self.items.append({"cursor": "3", "kind": "post.created", "threadId": "thread_a", "postId": "post_c"})
+        calls = []
+        for _ in range(9):
+            self.next_slot()
+            self.assertIsNone(managed.poll(self.home, self.answering("zzz.read_thread", TimeoutError(), calls), {}, mini.installed))
+        # The ninth poll passed post_b and read post_c for the first time.
+        self.assertEqual([call["after"] for call in calls], ["1"] * 9 + ["2"])
+        with managed.locked_state(self.home) as state:
+            self.assertEqual(state["rooms"]["room_a"]["cursor"], "2")
+        self.next_slot()
+        self.assertIsNone(managed.poll(self.home, self.answering("zzz.read_thread", TimeoutError(), calls), {}, mini.installed))
+        self.assertEqual([call["after"] for call in calls[10:]], ["2"])
 
     def test_a_failed_last_pair_check_keeps_the_post_and_the_first_introduction(self):
         def last_check_fails():

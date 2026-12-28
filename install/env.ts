@@ -1,22 +1,33 @@
 import { randomBytes } from "node:crypto";
 import {
-  closeSync, existsSync, fchmodSync, fchownSync, fstatSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync,
-  rmSync, statSync, writeFileSync,
+  closeSync, existsSync, fchmodSync, fchownSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readlinkSync,
+  realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import { hermesHome } from "./paths";
+
+/** The path a file made at `path` has to be made at: `path`, or where its link leads when that is not there yet. */
+function newFileAt(path: string): string {
+  let at = path;
+  for (let links = 0; lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink(); links++) {
+    if (links === 40) throw new Error(`${path}: too many links`);
+    at = resolve(realpathSync(dirname(at)), readlinkSync(at));
+  }
+  return at;
+}
 
 /**
  * Write `data` as the whole of the file at `path`: a temporary file beside it (0600, a name of its own), flushed to the
  * disk, then renamed over it, so a reader finds the old file or the new one and a write that stops part of the way
  * changes nothing. A file that is there keeps its mode and owner, and its group where this user may give it; a new one
- * is 0600. A link at `path` stays, and the file it names is the one replaced; a pipe or a device is written to as it is.
+ * is 0600. A link at `path` stays, and the file it names is the one replaced, or made when it is not there yet; a pipe or
+ * a device is written to as it is.
  * The temporary file is named `.env.*` whatever the file is, so whatever keeps `.env.*` private covers it too.
  */
 export function writeFileWhole(path: string, data: string | Uint8Array): void {
   const present = existsSync(path);
-  const target = present ? realpathSync(path) : path;
+  const target = present ? realpathSync(path) : newFileAt(path);
   const old = present ? statSync(target) : null;
   if (old && !old.isFile()) {
     writeFileSync(target, data);

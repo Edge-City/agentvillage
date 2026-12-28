@@ -29,7 +29,7 @@ import { allowPostVillageFixture } from "../../skills/index-network/scripts/test
 // The community pack arguments of `wake` are in sleep_wake_pack.test.ts. Since them, the
 // staleness rule below is `wake` with sleep mode OFF; under sleep mode a bare wake syncs nothing.
 
-const keys = ["HERMES_HOME", "HERMES_BIN", "INDEX_API_KEY", "TOKEN_USAGE_AUDIT_CRON", "FAKE_HERMES_FAIL", "FAKE_HERMES_NOOP", "FAKE_HERMES_PAUSED", "FAKE_HERMES_HANG", "FAKE_HERMES_RUN_OUTCOME", "PENDING_ALERT_ENABLED", "AV_SLEEP_MODE"];
+const keys = ["HERMES_HOME", "HERMES_BIN", "INDEX_API_KEY", "TOKEN_USAGE_AUDIT_CRON", "PENDING_ALERT_CRON", "FAKE_HERMES_FAIL", "FAKE_HERMES_NOOP", "FAKE_HERMES_PAUSED", "FAKE_HERMES_HANG", "FAKE_HERMES_RUN_OUTCOME", "PENDING_ALERT_ENABLED", "AV_SLEEP_MODE"];
 let saved: Record<string, string | undefined>;
 let home: string;
 const repo = join(import.meta.dir, "../..");
@@ -176,6 +176,11 @@ test("fire: refused before anything changes for a post-village OFF job, a hold, 
 });
 
 test("fire: an allowed covered job runs; the pending alert runs only with its switch on", () => {
+  // The pending alert's default slot comes every hour, and a fire within FIRE_SLOT_GUARD_MS of a job's own slot ends
+  // `slot-due` before the gate this test is about (sleep_fire_recheck.test.ts): its slot is half an hour from now,
+  // whenever the file runs.
+  const minute = (Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", minute: "numeric" }).format(new Date())) + 30) % 60;
+  process.env.PENDING_ALERT_CRON = `${minute} * * * *`;
   expect(reconcile()).toEqual([]);
   allow("daily_digest", "pending_alert");
   expect(fire("brief").out).toMatchObject({ ok: true, outcome: "succeeded", paused: true });

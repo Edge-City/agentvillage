@@ -144,7 +144,7 @@ describe("a box told its community by another sign than its name", () => {
   test("an .env that is there and cannot be read is not the default community's", async () => {
     const i = index();
     const env = join(home, ".env");
-    for (const make of [() => mkdirSync(env), () => writeFileSync(env, Buffer.from([0x41, 0x3d, 0xff, 0xfe]))]) {
+    for (const make of [() => mkdirSync(env), () => writeFileSync(env, Buffer.from([0xff, 0xfe, 0x41, 0x3d]))]) {
       rmSync(env, { recursive: true, force: true });
       expect(indexNetwork(home)).toEqual({ id: null, code: null });
       make();
@@ -152,6 +152,30 @@ describe("a box told its community by another sign than its name", () => {
       expect(await createIntentDirect(target(i.fetch), LINES[0]!)).toMatchObject({ ok: false, badNetwork: "index_network_community_unknown" });
     }
     expect(i.bodies).toEqual([]);
+  });
+  // As the Python twin reads them (plugins/av-events/tests/test_index_network.py OTHER_LINES, DOUBTFUL_LINES).
+  const bytes = (text: string) => writeFileSync(join(home, ".env"), Buffer.from(text, "latin1"));
+  test("a line of .env that is not UTF-8 and names another setting is passed over", () => {
+    for (const end of ["\n", "\r\n", "\r"])
+      for (const line of ["# caf\xe9", "  #AV_COMMUNITY_ID=caf\xe9", "MY_NOTE=caf\xe9", "export MY_NOTE=caf\xe9", "MY_AV_COMMUNITY_ID=caf\xe9", "MY_NOTE=AV_INDEX_NETWORK_ID=caf\xe9"]) {
+        bytes(["\xef\xbb\xbfAV_COMMUNITY_TIMEZONE=Asia/Kolkata", line, ""].join(end));
+        expect({ line, got: indexNetwork(home) }).toEqual({ line, got: { id: null, code: null } });
+        bytes([line, "AV_COMMUNITY_ID=harbor", ""].join(end));
+        expect({ line, got: indexNetwork(home) }).toEqual({ line, got: { id: null, code: "index_network_unset" } });
+      }
+    bytes(`MY_NOTE=caf\xe9\nAV_INDEX_NETWORK_ID=${NETWORK}\n`);
+    expect(indexNetwork(home)).toEqual({ id: NETWORK, code: null });
+  });
+  test("a line that is not UTF-8 and may be the setting asked for is never read as no network", () => {
+    const named = ["AV_INDEX_NETWORK_ID", "AV_COMMUNITY_TIMEZONE", "AV_COMMUNITY_ID"].flatMap((name) => [`${name} =caf\xe9`, `export ${name} =caf\xe9`]);
+    for (const line of [...named, "AV_INDEX_NETWORK\xe9_ID=x", "\xff\xfeA=1", "caf\xe9"]) {
+      bytes(`${line}\nAV_COMMUNITY_TIMEZONE=Asia/Kolkata\n`);
+      // The setting's own bad line reads as a value that is no id.
+      expect({ line, got: indexNetwork(home) }).toEqual({ line, got: { id: null, code: /INDEX_NETWORK_ID /.test(line) ? "index_network_invalid" : "index_network_community_unknown" } });
+      // After a blank id line too: the last line that names the id is the one read, as Hermes loads the file.
+      bytes(`AV_INDEX_NETWORK_ID=\n${line}\nAV_COMMUNITY_TIMEZONE=Asia/Kolkata\n`);
+      expect({ line, got: indexNetwork(home) }).toEqual({ line, got: { id: null, code: /INDEX_NETWORK_ID /.test(line) ? "index_network_invalid" : "index_network_community_unknown" } });
+    }
   });
   test("the default community's own zone and a blank id are no sign", () => {
     writeFileSync(join(home, ".env"), "AV_COMMUNITY_TIMEZONE='Asia/Kolkata' # India\nAV_COMMUNITY_ID= # none\n#AV_COMMUNITY_ID=harbor\nMY_AV_COMMUNITY_ID=harbor\n");
