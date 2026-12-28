@@ -12,7 +12,7 @@
 
 import { existsSync, lstatSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import YAML from "yaml";
 
 import {
@@ -231,6 +231,24 @@ function restartGateway(): void {
   }
 }
 
+/**
+ * After a step that failed once the gateway's stop had run: the gateway is started again, in a session of its own with
+ * no stdio, and nothing waits for it. Where no service manager runs the gateway, `hermes gateway restart` is the gateway
+ * itself and does not return, and the reset owes its caller the failure and the exit code at once (the control plane
+ * goes by the exit code when there is one, and by the log's lines only when there is none).
+ */
+function restartGatewayAfterFailure(): void {
+  try {
+    const child = spawn("hermes", ["gateway", "restart"], { detached: true, stdio: "ignore" });
+    child.on("error", () => {});
+    child.unref();
+    if (child.pid === undefined) throw new Error("not started");
+    console.warn("  warning: the reset did not finish; the gateway is being started again");
+  } catch {
+    console.warn("  warning: could not restart gateway — run: hermes gateway restart");
+  }
+}
+
 export type ResetStep = [name: string, run: () => void];
 
 /**
@@ -258,6 +276,20 @@ export function resetSteps(wipeUser: boolean): ResetStep[] {
   return steps;
 }
 
+/** Run the steps in order. A step that fails ends the reset with its error, and the gateway is up again if its stop had run. */
+function runSteps(steps: ResetStep[]): void {
+  let stopRan = false;
+  try {
+    for (const [name, run] of steps) {
+      if (name === "stopGateway") stopRan = true;
+      run();
+    }
+  } catch (error) {
+    if (stopRan) restartGatewayAfterFailure();
+    throw error;
+  }
+}
+
 function main(): void {
   const wipeUser = process.argv.includes("--wipe-user");
 
@@ -265,7 +297,7 @@ function main(): void {
   console.log("=================");
   console.log("");
 
-  for (const [, run] of resetSteps(wipeUser)) run();
+  runSteps(resetSteps(wipeUser));
 
   console.log("");
   console.log("✓ reset complete");
