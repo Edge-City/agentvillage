@@ -4382,14 +4382,38 @@ describe("a lapsed request is not asked again in the same turn (the installed sh
   /**
    * The shim's own lapse program, run as the shim runs it, with one thing another call does put in at the moment it
    * matters: `during` is JavaScript run once, just before the first `fs.<call>` whose arguments name the lapse file.
+   * With `step`, just before the step-th of all the program's `fs` calls instead, and `others` are whole runs of the
+   * program for other calls, started there and waited for.
    */
-  function lapseProgram(o: { op: "check" | "arm"; now: number; lines: string[]; envelope: string; call?: string; during?: string }) {
+  function lapseProgram(o: {
+    op: "check" | "arm"; now: number; lines: string[]; envelope: string; call?: string; during?: string;
+    step?: number; others?: { op: "check" | "arm"; envelope: string }[];
+  }) {
     const js = /\nLAPSE_JS='\n([\s\S]*?)\n'\n/.exec(readFileSync(SHIM_SOURCE, "utf8"))?.[1];
     if (!js || !NODE) throw new Error("no LAPSE_JS or no node");
     const dir = scratch("av-approval-lapse-js-");
     const file = join(dir, "approval-lapses");
     writeFileSync(file, o.lines.map((l) => `${l}\n`).join(""));
     writeFileSync(join(dir, "envelope"), o.envelope);
+    if (o.step !== undefined) {
+      const others = (o.others ?? []).map((other, i) => {
+        writeFileSync(join(dir, `envelope-${i}`), other.envelope);
+        return ["-e", js, other.op, file, join(dir, `envelope-${i}`), String(o.now), "hook-timeout"];
+      });
+      const taken = join(dir, "other.taken");
+      writeFileSync(
+        join(dir, "other.cjs"),
+        `const fs = require("fs"); const { spawnSync } = require("child_process"); const real = { ...fs }; let n = 0;
+for (const name of ["openSync", "fstatSync", "lstatSync", "readFileSync", "writeSync", "renameSync", "rmSync", "closeSync"]) fs[name] = (...a) => {
+  if (n >= 0 && ++n === ${o.step}) { n = -1; real.writeFileSync(${JSON.stringify(taken)}, ""); for (const args of ${JSON.stringify(others)}) spawnSync(process.execPath, args); }
+  return real[name](...a);
+};\n`,
+      );
+      const p = Bun.spawnSync([NODE, "-r", join(dir, "other.cjs"), "-e", js, o.op, file, join(dir, "envelope"), String(o.now), "hook-timeout"]);
+      expect([p.exitCode, p.stderr.toString()]).toEqual([0, ""]);
+      const left = readdirSync(dir).filter((name) => !name.startsWith("envelope") && !name.startsWith("other.")).sort();
+      return { out: p.stdout.toString(), lines: existsSync(file) ? readFileSync(file, "utf8").trim().split("\n") : null, left, taken: existsSync(taken) };
+    }
     const calls = o.call ? o.call.split("|") : [];
     writeFileSync(
       join(dir, "other.cjs"),
@@ -4405,6 +4429,7 @@ for (const name of ${JSON.stringify(calls)}) fs[name] = (...a) => {
       out: p.stdout.toString(),
       lines: existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean) : null,
       left: readdirSync(dir).sort(),
+      taken: undefined,
     };
   }
   const T = V0_S * 1000;
@@ -4425,16 +4450,54 @@ for (const name of ${JSON.stringify(calls)}) fs[name] = (...a) => {
     }
   });
 
+  test("several lapses at once on a long file are all remembered, at every step of the one that cuts it", () => {
+    const own = (command: string) => hermesEnvelope({ command });
+    const names = ["ls /tmp/a", "ls /tmp/b", "ls /tmp/c"];
+    const hashOf = (command: string) => lapseProgram({ op: "arm", now: T, lines: [], envelope: own(command) }).lines![0]!;
+    const want = names.map(hashOf);
+    const files: [string, string[]][] = [
+      ["live lines", Array.from({ length: 40 }, (_, i) => lapse(T - 1000, `live-${i}`))],
+      ["old lines", Array.from({ length: 40 }, (_, i) => lapse(T - 11 * 60_000, `old-${i}`))],
+      ["a file too long to read", ["x".repeat(70_000)]],
+    ];
+    const lost: string[] = [];
+    for (const [name, lines] of files) {
+      let step = 1;
+      for (; ; step++) {
+        const r = lapseProgram({
+          op: "arm", now: T, lines, envelope: own(names[0]!), step,
+          others: [{ op: "arm", envelope: own(names[1]!) }, { op: "arm", envelope: own(names[2]!) }],
+        });
+        if (!r.taken) break; // the program has no such step
+        for (const [i, line] of want.entries()) if (!r.lines?.includes(line)) lost.push(`${name}, step ${step}: ${names[i]}`);
+        expect(r.left).toEqual(["approval-lapses"]);
+      }
+      expect(step).toBeGreaterThan(8);
+    }
+    expect(lost).toEqual([]);
+  }, SLOW);
+
+  test("a call that clears the file at any step of a lapse leaves that lapse remembered", () => {
+    const envelope = hermesEnvelope({ command: "ls /tmp/a" });
+    const want = lapseProgram({ op: "arm", now: T, lines: [], envelope }).lines![0]!;
+    const lines = Array.from({ length: 40 }, (_, i) => lapse(T - 11 * 60_000, `old-${i}`));
+    for (let step = 1; ; step++) {
+      const r = lapseProgram({ op: "arm", now: T, lines, envelope, step, others: [{ op: "check", envelope: hermesEnvelope({ command: "ls /tmp/b" }) }] });
+      if (!r.taken) break;
+      expect([step, r.lines?.includes(want)]).toEqual([step, true]);
+    }
+  }, SLOW);
+
   test("a lapse that cuts a long file keeps a line another call writes meanwhile", () => {
     const envelope = hermesEnvelope({ command: "ls /tmp/arm" });
     const full = Array.from({ length: 40 }, (_, i) => lapse(T - 1000, `live-${i}`));
     const other = lapse(T + 5, "another call's");
     const during = `real.appendFileSync(file, ${JSON.stringify(`${other}\n`)});`;
     const r = lapseProgram({ op: "arm", now: T, lines: full, envelope, call: "renameSync", during });
-    expect(r.lines).toHaveLength(33);
-    expect(r.lines!.slice(0, 31)).toEqual(full.slice(-31));
-    expect(r.lines![31]).toMatch(LAPSE_LINE);
-    expect(r.lines![32]).toBe(other);
+    expect(r.lines).toHaveLength(32);
+    expect(r.lines!.slice(0, 30)).toEqual(full.slice(-30));
+    expect(r.lines![30]).toStartWith(`${T} t hook-timeout `);
+    expect(r.lines![31]).toBe(other);
     expect(r.left).toEqual(FILES);
   });
 

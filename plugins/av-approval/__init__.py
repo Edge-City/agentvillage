@@ -228,7 +228,7 @@ GATED_MATCHERS: tuple[str, ...] = (
 #: sha256 of the vendored shim (skills/approval/scripts/hermes-hook-shim.sh), the bytes the installer
 #: writes to agent-hooks/. A test on each side holds this equal to the file and to what the installer
 #: records, so a shim change that forgets it fails CI.
-VENDORED_SHIM_SHA256 = "c27e7cb55c6a41f94c9727cd2511c49653057e6ceab4457c5491c043603df11f"
+VENDORED_SHIM_SHA256 = "35168c5cda32f5cb4b0b0216b9752d2f48bbdf4231136e69792ffead1657b88a"
 #: The plugin-bus event (the host namespaces it `av-approval:`) and the code names it may carry.
 GATE_EVENT = "gate.unverified"
 GATE_CODE_NAMES: tuple[str, ...] = (
