@@ -12,7 +12,8 @@
  *   mini-app is installed here (`mini-apps.json`), whose tool reads all three.
  * - `simocracy`, `agent-commons`: no `EDGE_AGENT_CONTROL_PLANE_URL` or no `ADMIN_TOKEN`, without which their one script
  *   makes no request.
- * - `agent-plaza`: none of the settings or files its script takes a selfie or a villager from.
+ * - `agent-plaza`: none of the settings or files its script takes a selfie or a villager from (its switch turned off is
+ *   none).
  * - `record-intention`: installed with `--skip-index` and the tool's switch (`AV_RECORD_INTENTION`) not on.
  *
  * A setting that arrives later brings its skill back at the next install. What cannot be read counts as there. No
@@ -80,7 +81,8 @@ export function skillsNotHere(
   }
   if (!has("EDGE_AGENT_CONTROL_PLANE_URL") || !has("ADMIN_TOKEN")) out.add("agent-commons").add("simocracy");
   const plaza = (has("TURING_FALLS_AGENT_ID") && has("TURING_FALLS_CLAIM_TOKEN"))
-    || has("AGENT_PLAZA_SELFIE_PACKET_URL") || has("AGENT_PLAZA_SELFIE_PACKET_FILE") || has("AGENT_PLAZA_SELFIE_ENABLED")
+    || has("AGENT_PLAZA_SELFIE_PACKET_URL") || has("AGENT_PLAZA_SELFIE_PACKET_FILE")
+    || !["", "0", "false", "no", "off"].includes(setting("AGENT_PLAZA_SELFIE_ENABLED", { ...env, HERMES_HOME: box.home }).trim().toLowerCase())
     || PLAZA_FILES.some((file) => existsSync(join(box.home, file)));
   if (!plaza) out.add("agent-plaza");
   const intentions = setting("AV_RECORD_INTENTION", { ...env, HERMES_HOME: box.home }).toLowerCase();
