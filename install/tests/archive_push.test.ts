@@ -533,6 +533,70 @@ test("A3: seen [G1, G2], mark 0, one row, (0, 1) recorded under G1: the offer ge
   expect(b.intake.objects[1]!.lines.map((l) => l.content)).toEqual([text]);
 });
 
+/** A box whose store starts again: the old one sent (0, 2]; the new one counts its rows from 1 and has forgotten its mark. */
+async function startedAgain(b: ReturnType<typeof box>, session = "new-1"): Promise<{ old: string[]; fresh: string[] }> {
+  const old = [words("old-a"), words("old-b")];
+  b.store.session({ id: "old-1", source: "discord" });
+  for (const t of old) b.store.add({ session_id: "old-1", role: "user", content: t, timestamp: sec(NOW) - 7200 });
+  b.intake.grant("71");
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  b.store.db.exec("DELETE FROM messages; DELETE FROM sessions; DELETE FROM sqlite_sequence;");
+  rmSync(join(b.home, MARK_REL));
+  const fresh = [words("new-a"), words("new-b")];
+  b.store.session({ id: session, source: "discord" });
+  for (const t of fresh) b.store.add({ session_id: session, role: "user", content: t, timestamp: sec(NOW) - 60 });
+  return { old, fresh };
+}
+
+test("a store that starts again: marks its old store used are refused (marks_taken), the batch goes one row shorter, and every new row is stored (mutant: the refusal only retried)", async () => {
+  const b = box();
+  const { old, fresh } = await startedAgain(b);
+  const r = await pushRun(b.ctx());
+  expect([r.code, r.retryable, b.mark()]).toEqual(["done", false, 2]);
+  expect(b.intake.lines().map((l) => l.content).sort()).toEqual([...old, ...fresh].sort());
+});
+
+test("a store that starts again, one row: the row is held, not lost, and goes with the next one", async () => {
+  const b = box();
+  b.store.session({ id: "old-1", source: "discord" });
+  b.store.add({ session_id: "old-1", role: "user", content: words("old"), timestamp: sec(NOW) - 7200 });
+  b.intake.grant("72");
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  b.store.db.exec("DELETE FROM messages; DELETE FROM sessions; DELETE FROM sqlite_sequence;");
+  rmSync(join(b.home, MARK_REL));
+  const fresh = [words("one"), words("two")];
+  b.store.session({ id: "new-1", source: "discord" });
+  b.store.add({ session_id: "new-1", role: "user", content: fresh[0], timestamp: sec(NOW) - 60 });
+  const r = await pushRun(b.ctx());
+  expect([r.code, r.retryable, b.mark()]).toEqual(["held_marks_taken", false, 0]);
+  expect(JSON.parse(readFileSync(join(b.home, STATUS_REL), "utf8")).last_error).toBe("held_marks_taken");
+  b.store.add({ session_id: "new-1", role: "user", content: fresh[1], timestamp: sec(NOW) - 30 });
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect(b.mark()).toBe(2);
+  expect(b.intake.lines().map((l) => l.content).slice(1)).toEqual(fresh);
+});
+
+test("a receipt for other rows is not this batch's: an older control plane answers what it holds at these marks; a receipt that kept every row sent but names another sha never moves the mark past them (mutant: the sha not compared)", async () => {
+  const b = box();
+  const { old, fresh } = await startedAgain(b, "old-1"); // the same session name, so the replayed take lists it
+  b.intake.comparesSha = false;
+  const r = await pushRun(b.ctx());
+  expect([r.code, b.mark()]).toEqual(["done", 2]);
+  expect(b.intake.lines().map((l) => l.content).sort()).toEqual([...old, ...fresh].sort());
+});
+
+test("a lost answer still gets its receipt: the same rows at the same marks, the mark moved once, nothing sent twice", async () => {
+  const b = box();
+  b.store.session({ id: "s-1", source: "discord" });
+  b.store.add({ session_id: "s-1", role: "user", content: words("q"), timestamp: sec(NOW) - 60 });
+  b.intake.grant("73");
+  b.intake.drop = { path: "/relay/archive/rows", afterWrite: true };
+  expect((await pushRun(b.ctx())).code).toBe("network");
+  expect(b.mark()).toBe(0);
+  expect((await pushRun(b.ctx())).code).toBe("done");
+  expect([b.mark(), b.intake.objects.length]).toEqual([1, 1]);
+});
+
 test("deleted material never returns (consolidation item 6): a session the resident deleted from the store is absent from the new grant's rewind; what is still held is sent", async () => {
   const b = box();
   b.store.session({ id: "kept", source: "discord" }).session({ id: "gone", source: "discord" });

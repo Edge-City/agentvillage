@@ -32,7 +32,15 @@ export class FakeIntake {
   settleS = 600;
   /** Answers by marks, then by the interval they were given under ("0": a wait). */
   offers = new Map<string, Map<string, unknown>>();
-  batches = new Map<string, { plainSha: string; receipt: Record<string, unknown> }>();
+  batches = new Map<string, { plainSha: string; sentSha: string; receipt: Record<string, unknown> }>();
+  /** The sessions each recorded take's offer listed, by "<from>-<to>-<interval>". */
+  offered = new Map<string, string[]>();
+  /**
+   * The control plane compares what a box offers and sends at marks already written with what was offered and sent there
+   * before, and answers 409 `marks_taken` when it is not the same. false: an older one, which replays the old take and
+   * the old receipt whatever the box holds now.
+   */
+  comparesSha = true;
   /** Answer as the cp did before its A2/A3 fold: a recorded take replayed by marks alone, whatever is open now. */
   legacyReplay = false;
   objects: StoredObject[] = [];
@@ -179,7 +187,11 @@ export class FakeIntake {
       return [200, wait];
     }
     const recorded = byInterval.get(this.open.id);
-    if (recorded) return [200, this.withOwed(recorded)];
+    const names = sessions.map((s) => String(s.session_id));
+    const before = this.offered.get(`${key}-${this.open.id}`) ?? [];
+    if (recorded && (!this.comparesSha || names.every((n) => before.includes(n)))) return [200, this.withOwed(recorded)];
+    if (recorded && this.batches.has(`${key}-${this.open.id}`)) return [409, { code: "marks_taken" }];
+    this.offered.set(`${key}-${this.open.id}`, names);
     const skip = this.briefsR2.includes(this.open.brief) ? [] : ["discord"];
     const reach = this.open.reachFrom ? Date.parse(this.open.reachFrom) : null;
     const listed = sessions.filter((s) => !skip.includes(s.platform as string) && !(reach !== null && (s.newest_at as number) * 1000 < reach)).map((s) => s.session_id);
@@ -232,7 +244,7 @@ export class FakeIntake {
     const key = `${from}-${to}-${grant}${n ? `-s${n}` : ""}`;
     const sup = n ? { supplement: n } : {};
     const written = this.batches.get(key);
-    if (written) return [200, written.receipt];
+    if (written) return this.comparesSha && written.sentSha !== b.plain_sha ? [409, { code: "marks_taken" }] : [200, written.receipt];
     const owedKey = `${from}-${to}-${grant}`;
     const owedHere = n ? this.owed.get(owedKey) ?? null : null;
     if (owedHere) owedHere.triedAt = ++this.tick; // the turn, whatever comes of the try
@@ -350,7 +362,7 @@ export class FakeIntake {
     const object = `c/popup/${this.tenant}/delta.${from}-${to}.i${grant}${n ? `.s${n}` : ""}.${keptSha}.jsonl.gz.age`; // the cp's name: one object per grant (cp 1686a27d), a supplement's .s<n>
     this.objects.push({ from, to, interval: answer.take.interval_id, redaction: String(b.redaction), redactionSha: rsha, lines: kept, supplement: n as number });
     const receipt = { acked_through: to, kept: kept.length, plain_sha: keptSha, object, ...sup };
-    this.batches.set(key, { plainSha: keptSha, receipt });
+    this.batches.set(key, { plainSha: keptSha, sentSha: String(b.plain_sha), receipt });
     return [200, { ...receipt, ...dm }, plain];
   }
 }

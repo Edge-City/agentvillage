@@ -49,7 +49,9 @@
  *   the box, frozen with it, that calls nothing while the store is quiet). The 30-second keep-awake lease
  *   (`sleep.ts hold`) is taken on the FIRST attempt of a trigger only; `busy` from it: nothing this time. A failure
  *   (no network, 5xx, 408, 409, 429) is retried at 30 s, then 2 minutes, then left for the next trigger; any other
- *   refusal is left for the next trigger. The mark never moves on a failure. And while something is owed,
+ *   refusal is left for the next trigger. The mark never moves on a failure. One 409 is not retried: `marks_taken`, the
+ *   control plane holds other rows at these marks (a box rebuilt empty counts its messages from 1 again), and the batch
+ *   is offered again one row shorter. And while something is owed,
  *   the watcher runs a push with nothing past the mark on the owed cadence (OWED_IDLE_MIN_MS), with no lease:
  *   every run asks for what is owed, an idle one by the empty offer at its mark.
  * - THE DM PROOF, PER ROW (Discord spec switch 9 row 3 restated; cp archive-intake.js
@@ -907,6 +909,9 @@ export function signedPost(relay: Relay, fetchFn: typeof fetch = fetch, clock: (
 
 const RETRYABLE_STATUS = new Set([408, 409, 429]);
 
+/** The control plane's answer (httpCode below) when it holds other rows at the marks offered or sent. */
+const MARKS_TAKEN = "http_409_marks_taken";
+
 /** A receipt as the pusher reads it. */
 interface Receipt { acked_through?: unknown; kept?: unknown; plain_sha?: unknown; left_out?: unknown; supplement?: unknown }
 
@@ -1198,6 +1203,17 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean; fe
   };
 
   let limit = MAX_ROWS;
+  /**
+   * The control plane holds other rows at this batch's marks: this store started again (a box rebuilt empty counts its
+   * messages from 1), and the old one had reached the same marks. Offer one row fewer: other marks. A batch of one row is
+   * held for the next message, which makes its marks new; the mark never moves past a row nobody stored.
+   */
+  const marksTaken = (batch: Batch): RunResult | null => {
+    log(`archive-push: marks taken from=${batch.from} to=${batch.to}`);
+    if (batch.rows.length <= 1) return { code: "held_marks_taken", retryable: false, batches };
+    limit = batch.rows.length - 1;
+    return null;
+  };
   while (batches < MAX_BATCHES_PER_RUN) {
     if (off()) return finish(offResult());
     let rows: StoreRow[];
@@ -1209,7 +1225,13 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean; fe
     if (rows.length === 0) return ended({ code: "done", retryable: false, batches });
     const batch = formBatch(rows, state.mark, ctx.redaction);
     const a = await offer({ from_mark: batch.from, to_mark: batch.to, sessions: batch.sessions, dm_proof: DM_PROOF_VERSION });
-    if (!("take" in a)) return finish(a);
+    if (!("take" in a)) {
+      if (a.code !== MARKS_TAKEN) return finish(a);
+      batches += 1;
+      const held = marksTaken(batch);
+      if (held) return finish(held);
+      continue;
+    }
     batches += 1;
     noteOwed(a);
     if (!a.take) {
@@ -1251,9 +1273,21 @@ export async function pushRun(ctx: PushContext, opts: { emptyOffer?: boolean; fe
     const plain = Buffer.from(send.map((l) => `${JSON.stringify(l)}\n`).join(""), "utf8");
     const res = await postRows(batch.from, batch.to, a.take, send, batch, plain);
     if ("error" in res) return finish({ code: "network", retryable: true, batches });
+    if (res.status !== 200 && httpCode(res) === MARKS_TAKEN) {
+      const held = marksTaken(batch);
+      if (held) return finish(held);
+      continue;
+    }
     if (res.status !== 200) return finish({ code: httpCode(res), retryable: res.status >= 500 || RETRYABLE_STATUS.has(res.status), batches });
     const receipt = res.body as Receipt | null;
     if (!receipt || receipt.acked_through !== batch.to || typeof receipt.kept !== "number") return finish({ code: "receipt_invalid", retryable: false, batches });
+    // A receipt that kept every row sent names their sha. Another sha is the receipt of other rows, from a control plane
+    // that does not compare. (Fewer kept: its sha is of the rows it kept, so it says nothing here.)
+    if (receipt.kept >= send.length && typeof receipt.plain_sha === "string" && receipt.plain_sha !== sha256hex(plain)) {
+      const held = marksTaken(batch);
+      if (held) return finish(held);
+      continue;
+    }
     // The DM proof: rows the control plane refused are counted by its codes; the mark moves past them, so no later row
     // waits on another; what can still come back is the control plane's to keep and to list (owed).
     tallyRefused(receipt);
