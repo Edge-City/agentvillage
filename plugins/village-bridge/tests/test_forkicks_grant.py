@@ -340,6 +340,41 @@ class ForKicksOnGrantTest(unittest.TestCase):
                 self.assertEqual([e['outcome'] for e in self.events], [outcome])
                 self.assertFalse(self.marker().exists())
 
+    #: Core's refusal docs for a log it could not read: no `status`, and exit 3 is an expired card's code too.
+    UNREAD = ((4, 'log-unreadable'), (3, 'log-torn-tail'), (7, 'log-torn-tail'))
+
+    def test_a_wait_that_names_no_state_closes_no_draft_and_tells_the_owner_nothing(self):
+        # While the quote lives, after it, and at the marker's end: the order may exist, so nothing is said about it.
+        for exit_code, code in self.UNREAD:
+            for expires, aged in (('2099-01-01T00:00:00+05:30', False), ('2020-01-01T00:00:00+05:30', False),
+                                  ('2020-01-01T00:00:00+05:30', True), ('2099-01-01T00:00:00+05:30', True)):
+                with self.subTest(exit=exit_code, expires=expires[:4], aged=aged):
+                    self.daemon.state = 'requested'
+                    self.ask(expires=expires, confirm=False)
+                    if aged:
+                        doc = json.loads(self.marker().read_text())
+                        self.marker().write_text(json.dumps({**doc, 'since': int(time.time()) - grant.TTL_S - 1}))
+                    self.daemon.withdraw = Mock(return_value=answer(1, ok=False))
+                    self.daemon.wait.side_effect = lambda task: answer(exit_code, ok=False, error={'code': code, 'message': 'x'})
+                    self.run_pass()
+                    self.daemon.wait.side_effect = self.daemon._wait
+                    self.assertEqual((self.sent, self.confirms()), ([], []))
+                    self.assertIsNone(grant.tombstone_code(self.home, DRAFT))
+                    self.daemon.withdraw.assert_not_called()
+                    self.daemon.start.assert_not_called()
+                    self.assertEqual(self.marker().exists(), not aged)
+                    for path in self.home.glob('forkicks-drafts/*'):
+                        os.unlink(path)
+
+    def test_an_order_waiting_while_the_log_cannot_be_read_is_placed_once_it_can(self):
+        self.ask()
+        self.daemon.wait.side_effect = lambda task: answer(3, ok=False, error={'code': 'log-torn-tail', 'message': 'x'})
+        self.run_pass()
+        self.daemon.wait.side_effect = self.daemon._wait
+        self.daemon.state = 'granted'
+        self.run_pass()
+        self.assertEqual((self.app.orders, self.sent), (1, [('42', PLACED)]))
+
     def test_a_grant_read_needs_this_drafts_own_action_granted_and_a_grant_start(self):
         self.ask()
         for read in (granted(key=KEY + 'x'), granted(state='executed'), answer(0, ok=True, task=TASK, status='granted', actions=[]),
