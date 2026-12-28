@@ -8,8 +8,8 @@ plugin writes) and 3c (what the agent's tool writes). Everything lives under
                                 may be ``#trigger=<opener|answer|idle|human_message|replan>``; it is metadata,
                                 stripped before injection, and read back for the tool's records.
   inject/<file>.done            this plugin: the gateway accepted the injection (rename; mtime = accept time).
-  inject/<file>.skipped         this plugin: ``closed`` marker present, the human's stop recorded, older than the
-                                24 h age cap, or unusable.
+  inject/<file>.skipped         this plugin: ``closed`` marker present, the human's stop recorded (also one said
+                                before the opener went in), older than the 24 h age cap, or unusable.
   closed                        the control plane's empty marker: inject nothing, skip what is pending.
   probe.json                    this plugin, every 60 s while a window is open and has no recorded stop: human
                                 messages since T0.
@@ -745,8 +745,10 @@ def window_state(home: Optional[str] = None, now: Optional[float] = None) -> Opt
     """The newest window's state, or None before any opener was accepted. The first time a ``closed`` marker
     that applies to this window is seen, its close time (the marker's mtime, never later than now) and reason
     are written into ``window.json``: from then on the window stays closed, whatever happens to the marker,
-    and the 24 h late period runs from that time. ``stopped`` is true from the moment a ``stop`` record of this
-    window is on disk, whether or not ``window.json`` carries the flag yet."""
+    and the 24 h late period runs from that time. A withdrawal after the close (the control plane writes the
+    window's marker again as ``withdrawn``) becomes the stored reason; the close time stays. ``stopped`` is true
+    from the moment a ``stop`` record of this window is on disk, whether or not ``window.json`` carries the flag
+    yet."""
     current = current_window(home)
     if current is None:
         return None
@@ -757,11 +759,14 @@ def window_state(home: Optional[str] = None, now: Optional[float] = None) -> Opt
             state["stopped"] = True
             save_window_state(state, home)
         state["accepted_ms"] = int(round(accepted * 1000))
-        if state["closed_at_ms"] is None:
+        if state["close_reason"] != "withdrawn":  # None while open; a stored close can still become a withdrawal
             marker = read_closed_marker(home)
-            if marker is not None and marker_applies(marker, window_ms, accepted):
+            closed = state["closed_at_ms"] is not None
+            if (marker is not None and marker_applies(marker, window_ms, accepted)
+                    and (not closed or marker["reason"] == "withdrawn")):
                 stamp = time.time() if now is None else now
-                state["closed_at_ms"] = int(min(marker["mtime"], stamp) * 1000)
+                if not closed:
+                    state["closed_at_ms"] = int(min(marker["mtime"], stamp) * 1000)
                 state["close_reason"] = marker["reason"]
                 save_window_state({k: v for k, v in state.items() if k != "accepted_ms"}, home)
                 _log("window_closed", reason=marker["reason"] if marker["reason"] in CLOSE_REASONS_LOGGED else "other")
@@ -815,9 +820,9 @@ def window_questions(window_ms: int, home: Optional[str] = None) -> int:
 RECORD_FILE = re.compile(r"^\d{10,16}-[0-9a-f-]{36}\.json")
 
 
-def _window_records(kind: str, window_ms: int, home: Optional[str] = None) -> list:
-    """Names in ``records/`` with any suffix (``.json``, ``.sent``, ``.refused-...``: the control plane renames
-    records) of this window's question or stop records."""
+def _records_of(kind: str, home: Optional[str] = None) -> list:
+    """``(name, window_ms)`` of every record of this kind in ``records/``, with any suffix (``.json``, ``.sent``,
+    ``.refused-...``: the control plane renames records)."""
     directory = records_dir(home)
     try:
         names = os.listdir(directory)
@@ -828,9 +833,14 @@ def _window_records(kind: str, window_ms: int, home: Optional[str] = None) -> li
         if not RECORD_FILE.match(name):
             continue
         body = _read_json(os.path.join(directory, name), 16 * 1024)
-        if isinstance(body, dict) and body.get("kind") == kind and body.get("window_ms") == window_ms:
-            out.append(name)
+        if isinstance(body, dict) and body.get("kind") == kind:
+            out.append((name, body.get("window_ms")))
     return out
+
+
+def _window_records(kind: str, window_ms: int, home: Optional[str] = None) -> list:
+    """The names of this window's records of this kind."""
+    return [name for name, window in _records_of(kind, home) if window == window_ms]
 
 
 def recount_questions(window_ms: int, home: Optional[str] = None) -> int:
@@ -842,6 +852,57 @@ def stop_time(window_ms: int, home: Optional[str] = None) -> Optional[float]:
     """Seconds since the epoch when this window's first ``stop`` was recorded (its record's name), or None."""
     names = _window_records("stop", window_ms, home)
     return min(int(name.split("-", 1)[0]) for name in names) / 1000.0 if names else None
+
+
+# A stop said before the first question: the opener still waits (behind the rating cards, the quiet hours or a
+# hold), so its window has no accepted opener yet. The stop's record names that window, and the record alone keeps it:
+# ``window.json`` stays the current window's, so an earlier conversation's late day goes on as it was.
+
+
+def opener_states(home: Optional[str] = None) -> dict:
+    """``{window_ms: "txt" | "sending" | "done" | "skipped"}`` of every opener's file, from one listing."""
+    try:
+        names = os.listdir(inject_dir(home))
+    except OSError:
+        return {}
+    out = {}
+    for name in names:
+        parsed, state = parse_stage_name(name), name.rpartition(".")[2]
+        if parsed and parsed[1] == "open" and state in ("txt", "sending", "done", "skipped"):
+            out[parsed[0]] = state
+    return out
+
+
+def waiting_window(home: Optional[str] = None, now: Optional[float] = None) -> Optional[int]:
+    """The ``window_ms`` of the newest opener that has not reached the chat: its file waits or is being injected, or
+    the rating cards' file already names the window (it is written first) and that window is not closed. None when
+    nothing waits."""
+    openers = opener_states(home)
+    waiting = [window for window, state in openers.items() if state in ("txt", "sending")]
+    cards = cards_hold(home, now)
+    if cards is not None and cards["window_ms"] not in openers:
+        marker = read_closed_marker(home)
+        if marker is None or not marker_applies(marker, cards["window_ms"]):
+            waiting.append(cards["window_ms"])
+    return max(waiting) if waiting else None
+
+
+def early_stop(state: Optional[dict], home: Optional[str] = None) -> Optional[int]:
+    """The newest window a ``stop`` record names, when that window came after the current one (``state``, None before
+    any opener was accepted): it was stopped before it opened. Else None."""
+    windows = [w for _, w in _records_of("stop", home) if isinstance(w, int) and not isinstance(w, bool)]
+    newest = max(windows, default=0)
+    return newest if newest > (state["window_ms"] if state is not None else 0) else None
+
+
+def early_stop_covers(name: str, stopped: Optional[int], openers: dict) -> bool:
+    """A staged file that ``early_stop``'s window ends: an opener of that window or of an earlier one, or a follow-up
+    staged after such an opener and before any newer one."""
+    parsed = parse_stage_name(name)
+    if stopped is None or parsed is None:
+        return False
+    window = parsed[0] if parsed[1] == "open" else max((w for w in openers if w <= parsed[0]), default=0)
+    return window <= stopped
 
 
 def assign_question_no(kind: str, agent_no: int, asked: int) -> int:
@@ -902,16 +963,21 @@ def dm_session_exists(key: str, home: Optional[str] = None) -> bool:
 
 def human_messages_since(since_s: float, home: Optional[str] = None) -> Optional[tuple]:
     """``(count, last_ms_or_None)`` of human user-role messages in the resident's home DM (every session row
-    under the home session key with ``chat_type='dm'``) at or after ``since_s``, notice-prefixed rows
-    excluded; None without a home key or when state.db cannot be read."""
+    under the home session key with ``chat_type='dm'``) at or after ``since_s``: the rows ``human_words`` reads
+    (``_kept_rows``: no line a plugin injected), notice-prefixed rows excluded; None without a home key or when
+    state.db cannot be read."""
     key = session_key(home)
     if not key:
         return None
+    path = state_db(home)
+    columns = _message_columns(path)
+    if columns is None:
+        return None
     rows = _sqlite_rows(
-        state_db(home),
+        path,
         "SELECT COUNT(*), MAX(m.timestamp) FROM messages m JOIN sessions s ON s.id = m.session_id "
         "WHERE s.source = 'telegram' AND s.chat_type = 'dm' AND s.session_key = ? AND m.role = 'user' "
-        "AND m.timestamp >= ? AND (m.content IS NULL OR substr(m.content, 1, ?) <> ?)",
+        "AND m.timestamp >= ? AND (m.content IS NULL OR substr(m.content, 1, ?) <> ?)" + _kept_rows(columns),
         (key, float(since_s), len(NOTICE_PREFIX), NOTICE_PREFIX),
     )
     if not rows:
@@ -927,6 +993,20 @@ def _message_columns(path: str) -> Optional[set]:
     if not rows:
         return None
     return {row[1] for row in rows if len(row) > 1}
+
+
+def _kept_rows(columns: set) -> str:
+    """The SQL condition both readers of the DM share, as far as the store has the columns: rows still active, no
+    context-compaction summary (neither side's words), and of the user rows only what the human typed: no
+    ``display_kind``, or ``steer`` (an injected row carries a machinery kind; see ``human_words``)."""
+    where = ""
+    if "active" in columns:
+        where += " AND m.active = 1"
+    if "_compressed_summary" in columns:
+        where += " AND m._compressed_summary = 0"
+    if "display_kind" in columns:
+        where += " AND (m.role = 'assistant' OR m.display_kind IS NULL OR m.display_kind = '" + STEER_KIND + "')"
+    return where
 
 
 def _filled(content: Any) -> bool:
@@ -989,20 +1069,12 @@ def human_words(accepted_ms: int, home: Optional[str] = None) -> Optional[tuple]
     columns = _message_columns(path)
     if columns is None:
         return None
-    where = ""
-    if "active" in columns:
-        where += " AND m.active = 1"
-    if "_compressed_summary" in columns:
-        where += " AND m._compressed_summary = 0"  # a context-compaction summary is neither side's words
-    kind = "NULL"
-    if "display_kind" in columns:
-        kind = "m.display_kind"  # an injected user row is not the human's; a steer row is, inside its marker
-        where += " AND (m.role = 'assistant' OR m.display_kind IS NULL OR m.display_kind = '" + STEER_KIND + "')"
+    kind = "m.display_kind" if "display_kind" in columns else "NULL"  # a steer row is the human's, inside its marker
     rows = _sqlite_rows(
         path,
         "SELECT m.role, m.content, m.timestamp, " + kind + " FROM messages m JOIN sessions s ON s.id = m.session_id "
         "WHERE s.source = 'telegram' AND s.chat_type = 'dm' AND s.session_key = ? "
-        "AND m.role IN ('user', 'assistant') AND m.timestamp >= ?" + where
+        "AND m.role IN ('user', 'assistant') AND m.timestamp >= ?" + _kept_rows(columns)
         + " ORDER BY m.timestamp DESC, m.id DESC LIMIT ?",
         (key, accepted_ms / 1000.0, HUMAN_SCAN_ROWS),
     )
@@ -1153,7 +1225,8 @@ def _mtime(path: str) -> Optional[float]:
 
 
 def inject_pass(ctx: Any = None, home: Optional[str] = None, now: Optional[float] = None) -> str:
-    """One pass, at most one injection. In order: orphaned claims and invalid names are skipped; a closed
+    """One pass, at most one injection. In order: orphaned claims and invalid names are skipped; a window stopped
+    before its opener went in skips that opener and its follow-ups; a closed
     window, or one whose stop is recorded, skips what was staged before its close or stop (and anything but a
     new ``open`` after it); files past the 24 h age cap are skipped; quiet hours, an open ballot page, a recent
     human message or a running turn hold; then the oldest file is claimed (``.sending``), checked, injected, and
@@ -1180,6 +1253,15 @@ def inject_pass(ctx: Any = None, home: Optional[str] = None, now: Optional[float
     pending = [n for n in pending if valid_inject_name(n)]
     state = window_state(home, stamp)
     stopped = state is not None and state["stopped"]
+    early, openers = early_stop(state, home), opener_states(home)
+    covered = [n for n in pending if early_stop_covers(n, early, openers)]
+    if covered:
+        for name in covered:
+            _rename_now(os.path.join(directory, name), ".skipped", home, stamp)
+        _log("skipped_stopped", skipped=len(covered))
+        pending = [n for n in pending if n not in covered]  # one that would not rename is not injected either
+        if not pending:
+            return "skipped_stopped"
     cutoff: Optional[float] = None
     ended = "skipped_closed"
     if state is not None and state["closed_at_ms"] is not None:
@@ -1255,7 +1337,8 @@ def inject_pass(ctx: Any = None, home: Optional[str] = None, now: Optional[float
         _log_once(busy, pending=len(fresh))
         return busy
     latest = window_state(home, stamp)
-    if latest is not None and latest["stopped"] and not stopped:
+    if (latest is not None and latest["stopped"] and not stopped
+            or early_stop_covers(fresh[0], early_stop(latest, home), opener_states(home))):
         return "held_stopped"  # a stop recorded since this pass began: the next pass skips what it covers
     context = ctx if ctx is not None else _CTX
     inject_fn = getattr(context, "inject_message", None)
@@ -1449,10 +1532,15 @@ def confirmation(record: dict) -> str:
 
 
 NO_WINDOW = "No ODIN constitution conversation is open; nothing was recorded."
+WITHDRAWN = "This conversation was withdrawn; nothing was recorded."
+STOPPED = "Your human already said stop; nothing more is recorded for this conversation."
 
 
 def record_elicitation(args: Any, session_id: Any, home: Optional[str] = None, now: Optional[float] = None) -> str:
-    """Gate, validate and write one record. Returns the line the agent reads; raises Refused."""
+    """Gate, validate and write one record. Returns the line the agent reads; raises Refused.
+
+    A ``stop`` while no conversation is running and an opener waits is that opener's: it is written with the waiting
+    window's ``window_ms`` (never an earlier conversation's), and from then on the inject pass skips the opener."""
     if not telegram_dm_session(session_id, home):
         raise Refused("not_dm", "elicitation_record works only in your Telegram DM with your human.")
     fields = validate_record(args)
@@ -1461,21 +1549,36 @@ def record_elicitation(args: Any, session_id: Any, home: Optional[str] = None, n
     with _RECORD_LOCK:
         if len(_listing(directory, ".json")) >= RECORDS_MAX:
             raise Refused("records_full", "This conversation already holds the most records allowed.")
+        waiting = waiting_window(home, stamp)  # read first: an opener accepted meanwhile is the current window below
         state = window_state(home, stamp)
-        if state is None:
-            raise Refused("no_window", NO_WINDOW)
-        late = state["closed_at_ms"] is not None
-        if late and state["close_reason"] == "withdrawn":
-            raise Refused("withdrawn", "This conversation was withdrawn; nothing was recorded.")
-        if state["stopped"]:  # from the stop's record on, whether or not the window is closed yet
-            raise Refused("stopped", "Your human already said stop; nothing more is recorded for this conversation.")
-        if late:
-            if fields["kind"] == "question":
+        if waiting is not None and state is not None and waiting <= state["window_ms"]:
+            waiting = None
+        early = False
+        if fields["kind"] != "answer" and (state is None or state["closed_at_ms"] is not None or state["stopped"]):
+            ended = early_stop(state, home)
+            if ended is not None and (waiting is None or waiting <= ended):
+                raise Refused("stopped", STOPPED)
+            early = fields["kind"] == "stop" and waiting is not None
+        if early:
+            marker = read_closed_marker(home)
+            if marker is not None and marker["reason"] == "withdrawn" and marker_applies(marker, waiting):
+                raise Refused("withdrawn", WITHDRAWN)
+            window_ms, late, asked = waiting, False, 0
+        else:
+            if state is None:
                 raise Refused("no_window", NO_WINDOW)
-            if stamp - state["closed_at_ms"] / 1000.0 > LATE_ANSWER_S:
-                raise Refused("no_window", NO_WINDOW)
-        window_ms = state["window_ms"]
-        asked = max(state["questions"], recount_questions(window_ms, home))
+            late = state["closed_at_ms"] is not None
+            if late and state["close_reason"] == "withdrawn":
+                raise Refused("withdrawn", WITHDRAWN)
+            if state["stopped"]:  # from the stop's record on, whether or not the window is closed yet
+                raise Refused("stopped", STOPPED)
+            if late:
+                if fields["kind"] == "question":
+                    raise Refused("no_window", NO_WINDOW)
+                if stamp - state["closed_at_ms"] / 1000.0 > LATE_ANSWER_S:
+                    raise Refused("no_window", NO_WINDOW)
+            window_ms = state["window_ms"]
+            asked = max(state["questions"], recount_questions(window_ms, home))
         fields["late"] = late
         fields["window_ms"] = window_ms
         fields["agent_question_no"] = fields["question_no"]
@@ -1498,12 +1601,13 @@ def record_elicitation(args: Any, session_id: Any, home: Optional[str] = None, n
             write_private_json(path, record)
         except OSError as exc:
             raise Refused("write_failed", "Could not record that right now; try once more.") from exc
-        with _STATE_LOCK:
-            latest = load_window_state(window_ms, home)
-            latest["questions"] = max(latest["questions"], asked + 1 if record["kind"] == "question" else asked)
-            if record["kind"] == "stop":
-                latest["stopped"] = True
-            save_window_state(latest, home)  # a failure is logged; the recount backs the next number up
+        if not early:  # an early stop is its record alone: window.json is still the current window's
+            with _STATE_LOCK:
+                latest = load_window_state(window_ms, home)
+                latest["questions"] = max(latest["questions"], asked + 1 if record["kind"] == "question" else asked)
+                if record["kind"] == "stop":
+                    latest["stopped"] = True
+                save_window_state(latest, home)  # a failure is logged; the recount backs the next number up
         if record["kind"] == "answer":
             try:
                 write_private_json(last_answer_path(home), {"at_ms": int(stamp * 1000)})

@@ -295,7 +295,9 @@ file `$HERMES_HOME/av-events/godconst/page-open` (0600, in a 0700 directory, no 
 - on Stop;
 - on submit;
 - at window close or the owner's Close;
-- on withdrawal (the app's 403 / 404).
+- on withdrawal (the app's 403 / 404);
+- while the ballot is off: switched off on the box, or not on for the resident by the last read. The session is kept,
+  and once the ballot is on again an open page holds again.
 
 Each page sent touches the marker (refreshes its mtime). At plugin start it is reconciled with the ledger and removed
 unless a sent page has unrated cards inside an open window, so a crash or a restart never leaves it stale. The

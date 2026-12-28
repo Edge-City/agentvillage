@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import stat
+import types
 import uuid
 from datetime import datetime, timezone
 
@@ -676,6 +677,30 @@ def test_probe_counts_only_the_home_dm(plugin, home, db):
                                       "last_human_at": int((t0 + 20) * 1000)}
 
 
+def test_probe_counts_what_the_human_typed_and_no_injected_line(plugin, home, platform_db):
+    """The rows ``human_words`` keeps: no plugin's line, no rewound row, no compaction summary; a typed message, one
+    sent while a turn runs and one with no text all count."""
+    opened_at(plugin, home, platform_db, NOON - 3600)
+    platform_db.message("s-dm", "user", "[Rating recorded] Ann: 4/5", NOON - 3000, kind="internal_notification")
+    platform_db.message("s-dm", "user", "a rewound message", NOON - 2900, active=0)
+    platform_db.message("s-dm", "user", "summary of the chat so far", NOON - 2800, summary=1)
+    assert plugin.probe_payload(now=NOON) == {"human_messages_since": int((NOON - 3600) * 1000), "count": 0, "last_human_at": None}
+    platform_db.message("s-dm", "user", "a typed message", NOON - 2000, platform_id="11")
+    platform_db.message("s-dm", "user", "sent while a turn runs", NOON - 1900, kind="steer")
+    platform_db.message("s-dm", "user", None, NOON - 1800, platform_id="12")
+    platform_db.message("s-dm", "user", "[Rating recorded] Ann: 5/5", NOON - 1000, kind="internal_notification")
+    payload = plugin.probe_payload(now=NOON)
+    assert payload["count"] == 3 and payload["last_human_at"] == int((NOON - 1800) * 1000)
+
+
+def test_an_injected_line_does_not_count_as_the_human_writing_just_now(plugin, home, platform_db):
+    platform_db.session("s-dm")
+    platform_db.message("s-dm", "user", "[Rating recorded] Ann: 4/5", NOON - 60, kind="internal_notification")
+    assert plugin.busy_reason(now=NOON) is None
+    platform_db.message("s-dm", "user", "a typed message", NOON - 30, platform_id="11")
+    assert plugin.busy_reason(now=NOON) == "held_human_recent"
+
+
 def test_probe_needs_a_home_key(plugin, home, db, monkeypatch):
     opened(plugin, home, db)
     monkeypatch.setenv("TELEGRAM_HOME_CHANNEL", "")
@@ -1305,6 +1330,49 @@ def test_m2_withdrawn_refuses_late_records(plugin, home, db):
     assert info.value.code == "withdrawn"
 
 
+@pytest.mark.parametrize("seen", [True, False])
+@pytest.mark.parametrize("kind", ["answer", "stop"])
+def test_a_withdrawal_after_a_close_refuses_every_later_record(plugin, home, db, kind, seen):
+    """The control plane writes the window's marker again as ``withdrawn``; ``seen``: the first close was read before."""
+    opened_at(plugin, home, db, NOON - 7200)
+    rec(plugin, home, "question", 1, NOON - 7100)
+    write_marker(home, {"reason": "idle", "window_ms": WIN}, NOON - 3600)
+    if seen:
+        assert plugin.window_state(now=NOON - 3500)["close_reason"] == "idle"
+    write_marker(home, {"reason": "withdrawn", "window_ms": WIN}, NOON - 1800)
+    db.message("s-dm", "user", SECRET, NOON - 60)
+    before = [p.name for p in records(home)]
+    args = {"kind": kind, "question_no": 1, **({"text": "a"} if kind == "answer" else {})}
+    with pytest.raises(plugin.Refused) as info:
+        plugin.record_elicitation(args, "s-dm", now=NOON)
+    assert info.value.code == "withdrawn"
+    assert str(info.value) == "This conversation was withdrawn; nothing was recorded."
+    assert [p.name for p in records(home)] == before
+    assert not (home / "av-events" / "elicit" / "last_answer.json").exists()
+    assert plugin.late_window_start(now=NOON) is None
+
+
+def test_a_heard_withdrawal_stays_whatever_becomes_of_the_marker(plugin, home, db):
+    opened_at(plugin, home, db, NOON - 7200)
+    write_marker(home, {"reason": "cap", "window_ms": WIN}, NOON - 3600)
+    closed = plugin.window_state(now=NOON - 3500)["closed_at_ms"]
+    write_marker(home, {"reason": "withdrawn", "window_ms": WIN}, NOON - 1800)
+    assert plugin.probe_pass(now=NOON - 1700, force=True) == "probe_no_window"  # the loop hears it, with no call
+    write_marker(home, {"reason": "idle", "window_ms": WIN + 5000}, NOON - 900)  # a newer window's marker
+    state = plugin.window_state(now=NOON)
+    assert state["close_reason"] == "withdrawn" and state["closed_at_ms"] == closed
+
+
+@pytest.mark.parametrize("reason,later", [("manual", 0), ("withdrawn", 5000)])
+def test_only_this_windows_withdrawal_changes_a_stored_close(plugin, home, db, reason, later):
+    opened_at(plugin, home, db, NOON - 7200)
+    write_marker(home, {"reason": "idle", "window_ms": WIN}, NOON - 3600)
+    before = plugin.window_state(now=NOON - 3500)
+    write_marker(home, {"reason": reason, "window_ms": WIN + later}, NOON - 1800)
+    assert plugin.window_state(now=NOON) == before
+    assert rec(plugin, home, "answer", 1, NOON)["late"] is True
+
+
 def test_m2_late_records_stop_after_a_stop(plugin, home, db):
     opened_at(plugin, home, db, NOON - 7200)
     rec(plugin, home, "question", 1, NOON - 7100)
@@ -1440,6 +1508,205 @@ def test_stop_stays_when_the_window_closes_after_it(plugin, home, db):
     assert not plugin.window_open(now=NOON)
     state = elicit_json(home, "window.json")
     assert state["stopped"] is True and state["close_reason"] == "stopped" and state["closed_at_ms"] == int((NOON - 900) * 1000)
+
+
+# A stop said before the first question: the rating cards are up, the note and the brief are on the box, and the
+# opener waits in its file (or is about to be written).
+
+
+def waiting_opener(home, at, name="open", text=OPENER):
+    """An opener staged at ``at``; returns its window (the file name's number)."""
+    path = stage(home, name, text, at)
+    os.utime(path, (at, at))
+    return int(at * 1000)
+
+
+def test_a_stop_before_the_first_question_is_kept_and_no_question_goes_out(plugin, home, db):
+    db.session("s-dm")
+    window = waiting_opener(home, NOON - 60)
+    line = plugin.elicitation_record_tool({"kind": "stop", "question_no": 3, "text": "not now please"}, session_id="s-dm")
+    assert line == "Recorded stop: send a one-line thanks and ask nothing more about the constitution."
+    (path,) = records(home)
+    body = json.loads(path.read_text())
+    assert body["window_ms"] == window and body["kind"] == "stop" and body["late"] is False
+    assert body["question_no"] == 1 and body["agent_question_no"] == 3 and body["trigger"] is None
+    ctx = Ctx()
+    assert plugin.inject_pass(ctx, now=NOON) == "skipped_stopped" and ctx.calls == []
+    assert names(home, ".txt") == [] and names(home, ".skipped") == [f"{window}-open.skipped"]
+    assert plugin.inject_pass(ctx, now=NOON + 3600) == "idle" and ctx.calls == []
+
+
+def test_an_early_stop_record_has_the_shape_of_every_stop_record(plugin, home, db):
+    db.session("s-dm")
+    waiting_opener(home, NOON - 600)
+    early = rec(plugin, home, "stop", 1, NOON - 500)
+    waiting_opener(home, NOON - 60)
+    assert plugin.inject_pass(Ctx(), now=NOON) == "injected"
+    usual = rec(plugin, home, "stop", 1, NOON + 60)
+    assert list(early) == list(usual) and early["window_ms"] < usual["window_ms"]
+    assert {k: v for k, v in early.items() if k not in ("record_id", "window_ms", "recorded_at")} == {
+        k: v for k, v in usual.items() if k not in ("record_id", "window_ms", "recorded_at")}
+
+
+def test_an_early_stop_holds_behind_the_cards_and_after_their_release(plugin, home, db, cards_on):
+    db.session("s-dm")
+    waiting_opener(home, NOON - 600)
+    cards_file(home, NOON - 600)
+    ctx = Ctx()
+    assert plugin.inject_pass(ctx, now=NOON - 500) == "held_elicit_cards"
+    rec(plugin, home, "stop", 1, NOON - 400)
+    release(home)
+    assert plugin.inject_pass(ctx, now=NOON) == "skipped_stopped" and ctx.calls == []
+
+
+def test_an_early_stop_is_kept_while_only_the_cards_are_there(plugin, home, db, cards_on):
+    """The cards file names the window before its opener's file is written."""
+    db.session("s-dm")
+    cards_file(home, NOON - 600)
+    assert rec(plugin, home, "stop", 1, NOON - 500)["window_ms"] == int((NOON - 600) * 1000)
+    late = stage(home, "open", OPENER, NOON - 600)  # written after the stop, under the window's own name
+    os.utime(late, (NOON - 100, NOON - 100))
+    ctx = Ctx()
+    assert plugin.inject_pass(ctx, now=NOON) == "skipped_stopped" and ctx.calls == []
+
+
+def test_cards_of_a_closed_window_are_not_a_waiting_one(plugin, home, db, cards_on):
+    db.session("s-dm")
+    cards_file(home, NOON - 600)
+    write_marker(home, {"reason": "not_delivered", "window_ms": int((NOON - 600) * 1000)}, NOON - 300)
+    with pytest.raises(plugin.Refused) as info:
+        plugin.record_elicitation({"kind": "stop", "question_no": 1}, "s-dm", now=NOON)
+    assert info.value.code == "no_window" and records(home) == []
+
+
+@pytest.mark.parametrize("suffix", ["", ".sent", ".refused.404", ".refused.window_mismatch"])
+def test_an_early_stop_survives_a_restart_whatever_its_record_is_called(plugin, home, db, suffix):
+    db.session("s-dm")
+    window = waiting_opener(home, NOON - 600)
+    rec(plugin, home, "stop", 1, NOON - 500, text="\u20ac" * 4000)
+    if suffix:
+        records(home)[0].rename(str(records(home)[0]) + suffix)
+    again = types.ModuleType(plugin.__name__)  # a new process: nothing in memory
+    again.__file__, again.__package__ = plugin.__file__, plugin.__package__
+    plugin.__spec__.loader.exec_module(again)
+    ctx = Ctx()
+    assert again.inject_pass(ctx, now=NOON) == "skipped_stopped" and ctx.calls == []
+    # The same window's file written once more does not start it.
+    waiting_opener(home, window / 1000.0)
+    assert again.inject_pass(ctx, now=NOON + 5) == "skipped_stopped" and ctx.calls == []
+
+
+@pytest.mark.parametrize("name,trigger", [("next", "idle"), ("next", "answer"), ("replan", "replan")])
+def test_no_follow_up_goes_out_for_a_window_stopped_before_it_opened(plugin, home, db, name, trigger):
+    db.session("s-dm")
+    waiting_opener(home, NOON - 600)
+    rec(plugin, home, "stop", 1, NOON - 500)
+    ctx = Ctx()
+    assert plugin.inject_pass(ctx, now=NOON - 400) == "skipped_stopped"
+    waiting_opener(home, NOON - 60, name, NEXT_IDLE.replace("#trigger=idle", f"#trigger={trigger}"))
+    assert plugin.inject_pass(ctx, now=NOON) == "skipped_stopped" and ctx.calls == []
+    assert names(home, ".txt") == []
+
+
+@pytest.mark.parametrize("reason", ["cap", "idle", "stopped", "withdrawn"])
+def test_an_early_stop_is_the_new_rounds_and_leaves_the_earlier_one_as_it_was(plugin, home, db, reason):
+    """Round 1 closed an hour ago: the stop goes to the round that waits, whatever ended round 1."""
+    opened_at(plugin, home, db, NOON - 7200)
+    rec(plugin, home, "question", 1, NOON - 7100)
+    if reason == "stopped":
+        rec(plugin, home, "stop", 1, NOON - 7000)
+    write_marker(home, {"reason": reason, "window_ms": WIN}, NOON - 3600)
+    before = plugin.window_state(now=NOON - 3500)
+    window = waiting_opener(home, NOON + 600)
+    body = rec(plugin, home, "stop", 1, NOON + 700)
+    assert body["window_ms"] == window and body["late"] is False
+    assert plugin.window_state(now=NOON + 710) == before  # window.json is still round 1's
+    ctx = Ctx()
+    assert plugin.inject_pass(ctx, now=NOON + 800) == "skipped_stopped" and ctx.calls == []
+    if reason in ("cap", "idle"):  # round 1's late day goes on
+        late = rec(plugin, home, "answer", 1, NOON + 900)
+        assert late["window_ms"] == WIN and late["late"] is True
+    # Said twice, it is still the new round's: never written into round 1.
+    n = len(records(home))
+    with pytest.raises(plugin.Refused) as info:
+        plugin.record_elicitation({"kind": "stop", "question_no": 1}, "s-dm", now=NOON + 1000)
+    assert info.value.code == "stopped" and str(info.value) == STOPPED and len(records(home)) == n
+
+
+def test_after_an_early_stop_no_question_is_recorded_and_a_new_round_can_start(plugin, home, db):
+    db.session("s-dm")
+    waiting_opener(home, NOON - 900)
+    rec(plugin, home, "stop", 1, NOON - 800)
+    with pytest.raises(plugin.Refused) as info:
+        plugin.record_elicitation({"kind": "question", "question_no": 1, "text": "q"}, "s-dm", now=NOON - 700)
+    assert info.value.code == "stopped"
+    ctx = Ctx()
+    assert plugin.inject_pass(ctx, now=NOON - 650) == "skipped_stopped"
+    window = waiting_opener(home, NOON - 600)
+    assert plugin.inject_pass(ctx, now=NOON) == "injected" and len(ctx.calls) == 1
+    assert rec(plugin, home, "question", 1, NOON + 60)["window_ms"] == window
+
+
+def test_a_stop_covers_every_opener_that_waits(plugin, home, db):
+    db.session("s-dm")
+    waiting_opener(home, NOON - 900)
+    newest = waiting_opener(home, NOON - 600)
+    assert rec(plugin, home, "stop", 1, NOON - 500)["window_ms"] == newest
+    ctx = Ctx()
+    assert plugin.inject_pass(ctx, now=NOON) == "skipped_stopped" and ctx.calls == []
+    assert len(names(home, ".skipped")) == 2 and names(home, ".txt") == []
+
+
+def test_a_stop_in_a_running_conversation_stays_that_conversations(plugin, home, db):
+    opened_at(plugin, home, db, NOON - 3600)
+    waiting_opener(home, NOON + 600)
+    assert rec(plugin, home, "stop", 1, NOON + 700)["window_ms"] == WIN
+    ctx = Ctx()
+    assert plugin.inject_pass(ctx, now=NOON + 800) == "skipped_stopped" and ctx.calls == []
+
+
+def test_an_early_stop_recorded_while_a_pass_is_checking_holds_the_opener(plugin, home, db, monkeypatch):
+    db.session("s-dm")
+    waiting_opener(home, NOON - 600)
+
+    def stop_then_idle(*_a, **_k):
+        rec(plugin, home, "stop", 1, NOON - 1)
+        return None
+
+    monkeypatch.setattr(plugin, "busy_reason", stop_then_idle)
+    ctx = Ctx()
+    assert plugin.inject_pass(ctx, now=NOON) == "held_stopped" and ctx.calls == []
+    assert plugin.inject_pass(ctx, now=NOON + 5) == "skipped_stopped" and ctx.calls == []
+
+
+def test_a_stop_said_as_the_opener_goes_in_is_that_windows(plugin, home, db):
+    """The opener's file is claimed (``.sending``) when the stop is written: once it is in the chat, nothing follows."""
+    db.session("s-dm")
+    waiting_opener(home, NOON - 600)
+
+    class Stops(Ctx):
+        def inject_message(self, content, role="user", *, session_key=None):
+            assert rec(plugin, home, "stop", 1, NOON)["window_ms"] == int((NOON - 600) * 1000)
+            return super().inject_message(content, role, session_key=session_key)
+
+    assert plugin.inject_pass(Stops(), now=NOON) == "injected"
+    assert plugin.window_state()["stopped"] is True and not plugin.window_open()
+    waiting_opener(home, NOON + 60, "next", NEXT_IDLE)
+    ctx = Ctx()
+    assert plugin.inject_pass(ctx, now=NOON + 120) == "skipped_stopped" and ctx.calls == []
+
+
+def test_an_early_stop_needs_the_dm_and_an_unwithdrawn_window(plugin, home, db):
+    db.session("s-dm")
+    db.session("s-group", key="agent:main:telegram:group:-100", chat_type="group")
+    window = waiting_opener(home, NOON - 600)
+    for sid, code in (("s-group", "not_dm"), ("s-dm", "withdrawn")):
+        if code == "withdrawn":
+            write_marker(home, {"reason": "withdrawn", "window_ms": window}, NOON - 300)
+        with pytest.raises(plugin.Refused) as info:
+            plugin.record_elicitation({"kind": "stop", "question_no": 1}, sid, now=NOON)
+        assert info.value.code == code
+    assert records(home) == []
 
 
 def test_m2_marker_for_another_window_does_not_close_this_one(plugin, home, db):
