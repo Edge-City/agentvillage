@@ -1004,3 +1004,14 @@ test("install.ts runs the LINE display step once, unconditionally, right after t
   expect(main.indexOf("configureLineDisplay();")).toBeLessThan(main.indexOf("restartGateway();"));
   expect(text).toMatch(/^import \{[^}]*\bconfigureLineDisplay\b[^}]*\} from "\.\/display_defaults";$/m);
 });
+
+test("the README's install steps name the streaming key the Telegram step writes, and no top-level one", () => {
+  const path = withDoc({ streaming: { enabled: true, transport: "edit" } });
+  expect(configureTelegramDisplay()).toContain("streaming");
+  expect(read(path).streaming).toEqual({ enabled: true, transport: "edit" });
+  const readme = readFileSync(join(import.meta.dir, "..", "..", "README.md"), "utf8");
+  const steps = readme.split("\n").filter((line) => /^\d+\. .*streamed into Telegram/.test(line));
+  expect(steps).toEqual([
+    "3. Sets `display.platforms.telegram.streaming: false` in Hermes's `config.yaml` so intermediate tool-call text cannot be streamed into Telegram.",
+  ]);
+});
