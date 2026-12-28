@@ -113,3 +113,14 @@ test("two jobs of one covered name: both are paused when the policy has it off, 
   expect(jobs().find((job) => job.id === first.id).enabled).toBe(false);
   expect(calls().some((args) => args[1] === "remove" || args[1] === "resume")).toBe(false);
 });
+test("a row with no name in jobs.json is passed over: the install reconciles every job of its own and leaves the row as it is", () => {
+  expect(reconcile()).toEqual([]);
+  const before = jobs();
+  const odd = [{ id: "a33333333333", enabled: true, schedule: { kind: "cron", expr: "0 9 * * *" }, prompt: "mine" }, null, { id: "b33333333333", name: 7 }];
+  save([odd[0], ...before.filter((job) => job.name !== "Edge — evening questions"), odd[1], odd[2]]);
+  expect(reconcile()).toEqual([]);
+  const after = jobs();
+  for (const row of odd) expect(after).toContainEqual(row);
+  expect(after.filter((job) => job?.name === "Edge — evening questions")).toHaveLength(1);
+  expect(after).toHaveLength(before.length + odd.length);
+});

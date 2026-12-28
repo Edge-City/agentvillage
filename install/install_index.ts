@@ -253,12 +253,14 @@ export function storedSchedule(job: StoredCronJob): string {
   return (job.schedule?.expr ?? job.schedule_display ?? "").trim();
 }
 
+/** The jobs in `cron/jobs.json`. A row with no name is none of the installer's: it is passed over and left as it is. */
 export function readCronJobs(home: string = hermesHome()): StoredCronJob[] {
   const jobsPath = join(home, "cron", "jobs.json");
   if (!existsSync(jobsPath)) return [];
   try {
     const parsed = JSON.parse(readFileSync(jobsPath, "utf8")) as { jobs?: StoredCronJob[] };
-    return parsed.jobs ?? [];
+    const jobs = parsed.jobs ?? [];
+    return Array.isArray(jobs) ? jobs.filter((job) => typeof job?.name === "string") : jobs;
   } catch {
     return [];
   }
