@@ -810,7 +810,7 @@ def _strip_host_urls(text: str) -> tuple[str, int]:
         run = None
         if raw and tail >= no_raw_query_to:
             run = _trim_trailing(text[tail : _url_run_end(text, tail, False)])
-            if _RAW_QUERY.search(run) is None:
+            if _RAW_QUERY.search(run) is None and _ANY_QUERY.search(run) is not None:
                 no_raw_query_to = tail + len(run)
                 run = None
         if run is None:
