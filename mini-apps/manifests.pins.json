@@ -2,7 +2,7 @@
   "manifest": 2,
   "note": "the sha256 of the two shared files of mini-app manifest v2: the validator module (agentvillage-controlplane control-plane/src/mini-apps-manifests.js = agentvillage-app src/lib/server/mini-apps/manifests/mini-apps-manifests.cjs = agentvillage scripts/mini-apps-manifests.cjs) and the JSON Schema (control-plane/src/mini-apps/manifest.v2.schema.json = src/lib/server/mini-apps/manifests/manifest.v2.schema.json = mini-apps/manifest.v2.schema.json). This file is byte-identical in the three repos, and each repo's test also hard-codes these two values and this file's own sha256: change all of them in all three repos together",
   "sha256": {
-    "module": "1f11b9b4c983508a10e26a8f98a67f262dd12fc4bf0e9447e38970a323556ed1",
+    "module": "2a04f23ee277477dbe477535d11708622df821b05ba7195e63993c11ead6691e",
     "schema": "13de632e759feb71a02694b9a10335b2662ab6e5d27393927623fab0757f8a92"
   }
 }
