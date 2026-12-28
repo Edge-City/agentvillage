@@ -2,8 +2,8 @@
  * The redaction seam (Discord spec v2.2 D15 "Redaction before the offer", 7.5b, T-A20). Every row the pusher sends
  * passes the data repo's own redaction (agentvillage-data `src/archive/redact.ts`, rule set `archive_redaction_v5`:
  * signed capabilities in Index and portal links cut, one-time sign-in links cut, compaction summaries dropped, the
- * village-memory profile dropped). That module is private and is never in this public repo, in any branch (lead
- * ANSWER L73733). The box gets it at install from the control plane, over the channel it already authenticates on
+ * village-memory profile dropped). That module is private and is never in this public repo, in any branch.
+ * The box gets it at install from the control plane, over the channel it already authenticates on
  * (the archive intake's relay signature: `archive_redaction_install.ts`), into `$HERMES_HOME/archive-redact/`.
  *
  * REDACTION_PIN below is the image's manifest of it: each file's sha256 (a hash, not the code). The module is used
@@ -69,7 +69,7 @@ export interface Redaction {
 }
 
 /**
- * Why the box's own copy of the module cannot be loaded. `redaction_module_pin_mismatch` (review-b VERDICT L74480 N7):
+ * Why the box's own copy of the module cannot be loaded. `redaction_module_pin_mismatch`:
  * a copy on disk whose bytes are not the pin's; named apart from the control plane's 422 `redaction_pin_mismatch` (a
  * batch whose module sha is not the one the cp serves), which the box reports as `http_422_redaction_pin_mismatch`.
  */

@@ -16,19 +16,19 @@ SUMMARY_MAX_BYTES = 4096
 # Telegram technical cards reserve the rest of a 3600-character segment for labels.
 SUMMARY_HTML_MAX_BYTES = 3000
 
-# The For Kicks flat order card (Carter P0, 21 Oct; product L17668 (a), nonav L17696/L17701, approval L17700/L17702).
+# The For Kicks flat order card.
 # The APP builds the approval payload at prepare and hashes it (agentvillage-app forkicks.ts); the box never builds
-# it. Two shapes are accepted, so the box can ship before the app switches (nonav's ordering trap L17692):
+# it. Two shapes are accepted, so the box can ship before the app switches:
 #   LEGACY_KEYS: {appId, operation, preview} (today's shape);
 #   CARD_KEYS:   exactly {order, total, pickup, name}, the strings the minimal card quotes. The app returns the
 #                order's `preview` BESIDE the payload in its prepare answer; the box saves it in the per-draftId record
 #                and re-derives the four strings from it (card_fields), refusing any difference.
-# Both shapes are proposed under the same class and per-draftId key as before (approval L17713: no class change in the
+# Both shapes are proposed under the same class and per-draftId key as before (no class change in the
 # v2.1.10 hotfix). Spec + golden vectors: tests/vectors/forkicks-approval-card.{md,json}.
 APPROVAL_CLASS = "marketplace.app.action"
 # CARD_CLOSED_STATES (_mini_apps.py, one set for Gold Stars and For Kicks): a card core will never grant again (wait
 # exit 1 rejected/revoked/withdrawn/not-registered, 3 expired, 7 void).
-# The card refusals the prepare path answers by preparing once more in the legacy shape (__init__.py, lead L17847).
+# The card refusals the prepare path answers by preparing once more in the legacy shape (__init__.py).
 CARD_FALLBACK_ERRORS = frozenset({"approval_card_invalid", "approval_card_not_minimal", "approval_card_too_long"})
 LEGACY_KEYS = frozenset({"appId", "operation", "preview"})
 CARD_KEYS = frozenset({"order", "total", "pickup", "name"})
@@ -43,7 +43,7 @@ CARD_VALUE_REFUSED = frozenset("\u00ab\u23ce\u115f\u1160\u3164\uffa0\u2800")  # 
 CARD_MARKS_MAX = 2
 CARD_MARKS_REFUSED = frozenset([0x034F, 0x17B4, 0x17B5, *range(0x180B, 0x1810), *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0)])
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-# Product owns these words (product-confirm, L17668): how the payment method reads after the total.
+# How the payment method reads after the total.
 PAYMENT_WORDS = {"upi": "pay by UPI", "card_on_pickup": "card at pickup"}
 
 def approval_summary(payload):
@@ -139,10 +139,10 @@ def card_value_fits(value, lines=False):
 #   items[i]              exactly {itemId, optionIds, qty}, equal to quote.lines[i] (bound);
 #   fulfilment            exactly type (shown), locationId (equal to the quote's location id when it names one), date
 #                         (shown), deliveryAddress (shown; only for delivery);
-#   note                  text the agent writes to the café: NOT on the card. KNOWN GAP accepted by Carter (lead L17772,
-#                         21 Oct: "it's fine for now if there is a note the agent sends without the resident seeing it").
+#   note                  text the agent writes to the café;
+#                         not shown on the card
 FULFILMENT_KEYS = frozenset({"type", "locationId", "date", "deliveryAddress"})
-# No phantom lines (product + lead L17778): the Order row puts ONE item per line, joined with U+000A, so a separator
+# No phantom lines: the Order row puts ONE item per line, joined with U+000A, so a separator
 # inside a name cannot fake a line, and no text may hold a line break of its own: control/format characters (Cc, Cf,
 # incl. U+000A/U+000D and bidi controls; also Cs, Zl, Zp: U+2028/U+2029) in any order text are refused by
 # approval_summary (approval_card_invalid; no shape carries them, as today) and core's marked characters by
@@ -203,7 +203,7 @@ def card_fields(preview):
                   "pickup": f"{where} · {when}", "name": preview["displayName"]}
         place = quote["location"]["name"] if fulfilment["type"] == "pickup" else fulfilment["deliveryAddress"]
         names = [line["name"] for line in quote["lines"]] + [o for line in quote["lines"] for o in line["options"]]
-        # review-b ov#446 S1: a delivery address is the agent's free text (app forkicks-schema.ts:14), so today only a
+        # S1: a delivery address is the agent's free text (app forkicks-schema.ts:14), so today only a
         # PICKUP order gets the flat card; a delivery order keeps the technical card (an address allowlist: v2.1.12).
         if fulfilment["type"] != "pickup" or card_place_like_delivery(place) or card_place_fakes_date(place) or \
                 any(card_name_fakes_line(name) for name in names):
@@ -316,17 +316,17 @@ def authorize_order(record, draft_id, on_requested=None, known_task=None, on_pro
                     guard_adopt=None, on_quote_expired=None, now=None):
     """The human grant for this exact saved order, or a refusal. Never places anything itself.
 
-    FK-CARD-AT-PREPARE (approval L19920 (2), one live card per draft): `known_task` is the task this box already
+    FK-CARD-AT-PREPARE (one live card per draft): `known_task` is the task this box already
     proposed for this draft (`_forkicks_grant.card_task`). With it, the daemon is NOT asked again: the task is only
     read (`wait --timeout 0`), so a looping confirm can never re-file a card (core re-asks a withdrawn or expired
     request on a repeated propose). Without it, the one propose runs and `on_proposed(task)` records it, only after
     the daemon answered `requested` for these exact bytes.
 
-    Quote expiry (lead L20310, approval L20313): with `on_quote_expired`, a confirm past the quote's `expiresAt` that
+    Quote expiry: with `on_quote_expired`, a confirm past the quote's `expiresAt` that
     would propose, wait for a tap or start answers ORDER_CARD_CLOSED and calls `on_quote_expired(task or None)`
     (`_forkicks_grant.close_expired`: tombstone + withdraw), never "tap Approve" for a quote that is gone. A spent
     grant (an order in flight) is still adopted: the app answers its idempotency key. That includes a start the close
-    itself finds (its own read under the drafts lock, approval L20892): `on_quote_expired` answers False, nothing is
+    itself finds (its own read under the drafts lock): `on_quote_expired` answers False, nothing is
     closed, and the start is adopted."""
     payload = record["payload"]
     held = checked_payload(payload, draft_id, record["payloadHash"], record.get("preview"))
@@ -346,11 +346,11 @@ def authorize_order(record, draft_id, on_requested=None, known_task=None, on_pro
         task = answer.doc.get("task")
         # Purchases ALWAYS require a human grant, even when Gold Stars uses autonomous policy. `irreversible=True` asks
         # core for SPEC section 7's floor (a card under every setting, no policy start: approval.md APRV-537); a core
-        # without the flag (0.4.8) refuses it and av-events proposes once more without it (lead RULED L60017).
+        # without the flag (0.4.8) refuses it and av-events proposes once more without it.
         if not answer.ok or not isinstance(task, str) or not re.fullmatch(r"propose:[a-f0-9]{32}", task) or answer.doc.get("payload_hash") != record["payloadHash"] or answer.doc.get("decision") != "requested":
             if not answer.ok and getattr(answer, "error_code", None) == "already-decided":
                 # approval.md#681: a person already decided this draft's key unflagged, so it can never be floored;
-                # this draft is closed for good (lead, read of #629): only a new preview, under a new key, can order.
+                # this draft is closed for good: only a new preview, under a new key, can order.
                 return None, {"error": "approval_refused", "instruction": ORDER_CARD_CLOSED}
             return None, {"error": "approval_refused"}
         if on_proposed is not None:
@@ -359,7 +359,7 @@ def authorize_order(record, draft_id, on_requested=None, known_task=None, on_pro
         if answer.doc.get("state") == "executed":
             # Adopted (the same draft is merchant-idempotent) only on a person's grant of this draft's own action, spent
             # by a start: core also answers `executed` after a policy start under the agent's own credential once the
-            # card was withdrawn or expired and the setting moved (lead RULED 9a55e501 (2), page probe353).
+            # card was withdrawn or expired and the setting moved.
             try:
                 waited = ap.wait(task)
             except Exception:  # noqa: BLE001 - read as "neither" below, never as a grant or a closed card
@@ -368,10 +368,10 @@ def authorize_order(record, draft_id, on_requested=None, known_task=None, on_pro
                 return _adopted(proof, guard_adopt)
             if waited is not None and started_without_grant(waited, key):
                 return None, {"error": "approval_card_closed", "instruction": ORDER_CARD_CLOSED}
-            # Neither read (review-b #628 S1): a wait that fails, and a wait that answers anything else (a refusal doc
+            # Neither read (S1): a wait that fails, and a wait that answers anything else (a refusal doc
             # for an unreadable log, no actions, junk) proves neither a grant nor its absence. A person's grant may be
             # spent and the order placed, so never "nothing was ordered": the honest "could not run", retried by the
-            # same draftId (the recorded task is then read by the known-task path). `started` (review-b #628 N2): the
+            # same draftId (the recorded task is then read by the known-task path). `started` (N2): the
             # draft was already started, so prepare never says a new card was sent (the confirm answer drops it).
             return None, {"error": "approval_unavailable", "instruction": ORDER_APPROVAL_UNAVAILABLE, "started": True}
     else:
@@ -393,7 +393,7 @@ def authorize_order(record, draft_id, on_requested=None, known_task=None, on_pro
         # gets no second card: nothing was ordered, and only a new preview can be approved.
         return None, {"error": "approval_card_closed", "instruction": ORDER_CARD_CLOSED}
     if known_task is not None and granted.exit_code == 0 and granted.status in ("nothing-to-wait-for", "executed"):
-        # Review-b #628 N3: this draft's task is already started, but not on its own spent grant (adopted above), so
+        # N3: this draft's task is already started, but not on its own spent grant (adopted above), so
         # no card is live and "approve it on its card" would point at nothing. Read as the propose answer's
         # `executed` branch reads it: a policy start of this draft's action (proved) is the closed card; any other
         # spent read proves neither, so the honest "could not run" (the same draftId again; never a new card).
@@ -403,7 +403,7 @@ def authorize_order(record, draft_id, on_requested=None, known_task=None, on_pro
     if on_quote_expired is not None and _quote_gone(record, now):
         # Quote expiry: neither a tap nor a start can place this draft any more; its card is withdrawn.
         if on_quote_expired(task) is False:
-            # FK-N6 (approval L20892): the close read the wait again under the drafts lock and found it spent (the
+            # FK-N6: the close read the wait again under the drafts lock and found it spent (the
             # on-grant pass's start landed after this wait): an order in flight, never "nothing was ordered". It is
             # adopted like any spent grant; the app answers its idempotency key, and the merchant refuses a new create
             # past the quote (forkicks lib/orders.ts:33-44).

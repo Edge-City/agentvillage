@@ -432,7 +432,7 @@ function restartGateway(): void {
 }
 
 /**
- * The archive pusher's redaction module (lead ANSWER L73733; install/archive_redaction_install.ts), fetched from the
+ * The archive pusher's redaction module (install/archive_redaction_install.ts), fetched from the
  * control plane over the box's relay signature, checked against the image's pin. Its own process (the fetch is
  * async; this installer is not), bounded at 60 s. Never fatal: the pusher sends nothing without the module, and its
  * `start` fetches it again when it is missing. Returns the step's code; nothing runs with the switch off.
@@ -689,7 +689,7 @@ function main(): void {
   // N3: the av-approval plugin only after its hooks block is written.
   copyPluginFiles("after-approval");
   const indexPluginFailed = installIndexHermesPlugin();
-  // Slice 7 (lead ANSWER L73733): with the archive switch on only, the redaction module from the control plane.
+  // Slice 7: with the archive switch on only, the redaction module from the control plane.
   const archiveRedaction = archivePushOn(process.env) ? installArchiveRedaction() : null;
 
   // Read-only even when reconciliation/context copying was skipped. Audit actual records, never infer OFF from a flag.

@@ -53,7 +53,7 @@ the gateway process (see `_intent_approval.maybe_start`), runs every
 registered pass (`register_pass`) every `AV_APPROVAL_POLL_S` seconds (default
 30, at least 5), or every MIN_POLL_S (5) while any registered busy probe
 (`register_busy`) says a pass has live work (adaptive polling: an approval card
-waiting for its tap, approval L19771 (c); core has no push). A pass is also run once, in its own short-lived thread, on
+waiting for its tap; core has no push). A pass is also run once, in its own short-lived thread, on
 `kick()` (session start, a confirm). Passes are serialised within the process
 and across processes (`flock` on `$HERMES_HOME/av-events/approval-pass.lock`,
 non-blocking: a pass another process is running is skipped, not queued). The
@@ -538,7 +538,7 @@ def propose(cls: str, key: str, summary: str, payload_json: str, irreversible: b
     """`irreversible=True` sends `--irreversible` (core SPEC section 7's floor for this key: a person is always asked,
     and core refuses a policy start of it; approval.md APRV-537). A core that does not know the flag (0.4.8 and
     older) refuses it before anything is written; that one refusal, and nothing else, is retried ONCE without the
-    flag, which proposes exactly as before (lead RULED L60017)."""
+    flag, which proposes exactly as before."""
     flags: dict[str, Any] = {"--class": cls, "--key": key, "--summary": summary, "--payload-json": payload_json,
                              "--json": True}
     if irreversible is not True:

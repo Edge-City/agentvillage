@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * The archive redaction module's install step (lead ANSWER L73733). The data estate's redaction module is private, so
+ * The archive redaction module's install step. The data estate's redaction module is private, so
  * it is never in this repo: the box fetches it from the control plane's archive intake, `GET /relay/archive/redaction`
  * (cp `src/archive-redaction-module.js`), signed with the box's own relay key exactly as the pusher's offer and rows
  * are (`x-relay-id`, `x-relay-ts`, `x-relay-sig` over "GET\n<path>\n<ts>\n<sha256 of no bytes>"). No new credential.

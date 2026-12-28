@@ -1,7 +1,7 @@
 /**
  * Slice 7 items 7.5 and 7.5b, the box's archive pusher (install/archive_push.ts), against a session store with
  * Hermes's own tables and a fake intake that speaks the control plane's wire (archive_intake_fake.ts). Discord spec
- * v2.2 D15 and 3.5c, with the errata after v2.2 and the lead's RULED L73293: A11 first, then T-A1, T-A4, T-A9,
+ * v2.2 D15 and 3.5c, with the errata after v2.2: A11 first, then T-A1, T-A4, T-A9,
  * T-A13, T-A18, T-A20, T-A21, the rewind once, the reach, the stale recorded answer, the signature, the limits.
  * Every text here is synthetic.
  */
@@ -35,7 +35,7 @@ const scratch = (): string => {
 };
 
 /**
- * The redaction module is the private data repo's and is never in this public repo (lead ANSWER L73733): a box gets
+ * The redaction module is the private data repo's and is never in this public repo: a box gets
  * it from the control plane at install (archive_redaction_install.ts). A run with a copy of the pinned files points
  * AV_ARCHIVE_REDACT_TEST_DIR at them (the lane uses the cp's own copy); then T-A20 tests the real rules. Otherwise
  * the push tests run with this synthetic stand-in: it keeps every message as it is, under a rule name of its own, so
@@ -118,7 +118,7 @@ test("A11 (the first test): a user row the box cannot show is its resident's own
   expect([...AUTHOR_ROUTED_PLATFORMS]).toEqual(["discord"]);
 });
 
-test("S4 (lead ANSWER L74148): the agent's rows go only from the resident's own conversations with it: a DM, or a Discord mention exchange; group, channel, thread, cron and api sessions' assistant rows never leave, and are counted (mutant: assistant rows on every session)", async () => {
+test("S4: the agent's rows go only from the resident's own conversations with it: a DM, or a Discord mention exchange; group, channel, thread, cron and api sessions' assistant rows never leave, and are counted (mutant: assistant rows on every session)", async () => {
   const b = box();
   const t = sec(NOW) - 60;
   b.store
@@ -159,7 +159,7 @@ test("S4 (lead ANSWER L74148): the agent's rows go only from the resident's own 
   expect(status.left_out.assistant_not_own_conversation).toBe(out.length);
 });
 
-test("lead ANSWER L74485: the agent's DM rows go only on platforms the resident's brief names (the take's dm_platforms); others stay out, counted platform_not_in_brief; a take without the list names none (fail closed); a malformed list is no answer; the intake refuses them too (mutant: dm_platforms ignored)", async () => {
+test("the agent's DM rows go only on platforms the resident's brief names (the take's dm_platforms); others stay out, counted platform_not_in_brief; a take without the list names none (fail closed); a malformed list is no answer; the intake refuses them too (mutant: dm_platforms ignored)", async () => {
   const fill = (b: ReturnType<typeof box>) => {
     const t = sec(NOW) - 60;
     b.store.session({ id: "discord-dm", source: "discord", chat_type: "dm" }).session({ id: "discord-guild", source: "discord", chat_type: "group" })
@@ -219,7 +219,7 @@ test("LINE is closed to the archive (absent from the approved consent): line is 
   }
 });
 
-test("S3 (review-b VERDICT L74480): a store the pusher refuses (store_not_wal: Hermes keeps DELETE mode on a WAL-reset SQLite) sends nothing, not even the start's empty offer, so the cp sees the box silent; the refusal is counted by code in the status and logged; a busy store is not counted and the start's offer still goes (mutant: the empty offer sent first)", async () => {
+test("S3: a store the pusher refuses (store_not_wal: Hermes keeps DELETE mode on a WAL-reset SQLite) sends nothing, not even the start's empty offer, so the cp sees the box silent; the refusal is counted by code in the status and logged; a busy store is not counted and the start's offer still goes (mutant: the empty offer sent first)", async () => {
   const b = box();
   b.intake.grant("1");
   const lines: string[] = [];
@@ -238,7 +238,7 @@ test("S3 (review-b VERDICT L74480): a store the pusher refuses (store_not_wal: H
   // (a real store left in DELETE mode is refused store_not_wal: archive_store_wal.test.ts, "a store not in WAL mode")
 });
 
-test("S4 (review-b VERDICT L74480): a lock left by a stopped holder whose pid is alive again is taken over: the file records the holder's identity (boot id and start time), and a live pid of another identity, or this process's own pid in a lock it does not hold, is stale; a live holder of the same identity, an older pusher's lock naming a live pid, and this process's own held lock stay busy (mutant: the identity not compared)", () => {
+test("S4: a lock left by a stopped holder whose pid is alive again is taken over: the file records the holder's identity (boot id and start time), and a live pid of another identity, or this process's own pid in a lock it does not hold, is stale; a live holder of the same identity, an older pusher's lock naming a live pid, and this process's own held lock stay busy (mutant: the identity not compared)", () => {
   const path = join(scratch(), "archive.lock");
   const ident = (pid: number): string | null => (pid === 1 ? "boot-b:5" : `boot-b:${pid}`);
   writeFileSync(path, "1 deadbeefdeadbeef boot-a:100\n"); // pid 1 now is another process (another boot)
@@ -438,7 +438,7 @@ test("reach_from non-null (an answer from an intake built to the superseded rule
   expect(b.mark()).toBe(2);
 });
 
-test("S5 (lead ANSWER L74148): after an executed withdrawal deletion the cp bounds the regrant's take by reach_from = the withdrawal instant + 1 ms; the rewind sends nothing at or before that instant, the mark moves past it", async () => {
+test("S5: after an executed withdrawal deletion the cp bounds the regrant's take by reach_from = the withdrawal instant + 1 ms; the rewind sends nothing at or before that instant, the mark moves past it", async () => {
   const b = box();
   b.store.session({ id: "s-1", source: "discord" });
   const W = NOW - 3600_000; // the withdrawal instant, in ms
@@ -497,7 +497,7 @@ test("the guard: an intake that replays a take of an older interval (the cp befo
   expect(readMark(b.home)).toEqual({ mark: 2, intervals: ["20", "21"] });
 });
 
-test("A2 (Codex L73685): a quiet box: G1 takes everything; a withdrawal; G2 with NO new message: the start's empty offer at the unchanged mark learns G2, one rewind, every row sent again under G2; the next start does not rewind", async () => {
+test("A2: a quiet box: G1 takes everything; a withdrawal; G2 with NO new message: the start's empty offer at the unchanged mark learns G2, one rewind, every row sent again under G2; the next start does not rewind", async () => {
   const b = box();
   b.store.session({ id: "s-1", source: "discord" });
   const texts = [words("q1"), words("q2")];
@@ -517,7 +517,7 @@ test("A2 (Codex L73685): a quiet box: G1 takes everything; a withdrawal; G2 with
   expect([status.rewinds, b.intake.objects.length]).toEqual([1, 2]);
 });
 
-test("A3 (Codex L73687): seen [G1, G2], mark 0, one row, (0, 1) recorded under G1: the offer gets a fresh take of G2 and a receipt, never held_stale", async () => {
+test("A3: seen [G1, G2], mark 0, one row, (0, 1) recorded under G1: the offer gets a fresh take of G2 and a receipt, never held_stale", async () => {
   const b = box();
   b.store.session({ id: "s-1", source: "discord" });
   const text = words("one");
@@ -696,7 +696,7 @@ test("the relay key: the connector base as Hermes derives it; plain http only to
   expect(relayFromEnv({ GATEWAY_RELAY_URL: "wss://c.example/relay", GATEWAY_RELAY_ID: id })).toBeNull();
 });
 
-test("S1 (review-b): the relay id and secret are read from $HERMES_HOME/.env, where the control plane writes them and Hermes reads them; the URL from the process environment only", async () => {
+test("S1: the relay id and secret are read from $HERMES_HOME/.env, where the control plane writes them and Hermes reads them; the URL from the process environment only", async () => {
   const home = scratch();
   const id = randomUUID();
   const secret = randomBytes(32).toString("hex");
@@ -789,7 +789,7 @@ test("the watcher: a push about 20 s after the store stops growing, with the lea
   expect(leases).toBe(1);
 });
 
-test("S2 (review-b): while another pusher holds the lock, neither the watcher nor a trigger takes the lease; the watcher takes its one lease once it holds the lock (mutant: the lease before the lock)", async () => {
+test("S2: while another pusher holds the lock, neither the watcher nor a trigger takes the lease; the watcher takes its one lease once it holds the lock (mutant: the lease before the lock)", async () => {
   const b = box();
   b.store.session({ id: "s-1", source: "discord" });
   b.store.add({ session_id: "s-1", role: "user", content: words("s2"), timestamp: sec(NOW) - 600 });
@@ -868,7 +868,7 @@ test("the switch and relay-only are read again before each batch, trigger attemp
   expect(pushedAt.length).toBe(1);
   expect(b.mark()).toBe(1);
   expect(poll).toBeLessThan(40); // it returned, not ran out its polls
-  // its refusal is noted by reason, once, and nothing more was pushed (Codex L74586)
+  // its refusal is noted by reason, once, and nothing more was pushed
   const st = JSON.parse(readFileSync(join(b.home, STATUS_REL), "utf8"));
   expect([st.relay_refused, st.last_relay_refusal?.code]).toEqual([{ relay_in_config: 1 }, "relay_in_config"]);
 });
@@ -883,7 +883,7 @@ test("the command: refused off, as root and with no relay key; on, it pushes", a
   expect((await runArchiveCommand(["status"], env, b.home)).out.ok).toBe(true);
 });
 
-test.if(VENDORED)("N1 (review-b VERDICT L74480): the command's own wiring re-reads the switch and relay-only between batches: a .env that turns direct platforms on after the first batch stops the second (mutants m03b, m03c: the command's stillOn removed, or always true)", async () => {
+test.if(VENDORED)("N1: the command's own wiring re-reads the switch and relay-only between batches: a .env that turns direct platforms on after the first batch stops the second (mutants m03b, m03c: the command's stillOn removed, or always true)", async () => {
   const b = box({ now: Date.now() }); // the command signs with the real clock
   b.store.session({ id: "s-1", source: "discord" });
   for (let i = 0; i < 600; i += 1) b.store.add({ session_id: "s-1", role: "user", content: `row ${i}`, timestamp: sec(b.clock.now) - 600 });
@@ -900,7 +900,7 @@ test.if(VENDORED)("N1 (review-b VERDICT L74480): the command's own wiring re-rea
   try {
     const r = await runArchiveCommand(["push"], env, b.home);
     expect([r.out.code, b.intake.objects.length, b.mark()]).toEqual(["archive_push_off", 1, 500]);
-    // the mid-run refusal is named in the answer and kept in the status the run itself writes (Codex L74582: a
+    // the mid-run refusal is named in the answer and kept in the status the run itself writes (a
     // separate write was overwritten by the run's finish)
     expect(r.out.reason).toBe("allow_direct_dotenv");
     const st = JSON.parse(readFileSync(join(b.home, "av-events", "archive-status.json"), "utf8"));
@@ -910,7 +910,7 @@ test.if(VENDORED)("N1 (review-b VERDICT L74480): the command's own wiring re-rea
   }
 });
 
-test("N1 (review-b's surviving mutants): the summary flag reaches the redaction; skip_platforms is honoured by the box itself; a 200 that is not this batch's receipt never moves the mark", async () => {
+test("N1: the summary flag reaches the redaction; skip_platforms is honoured by the box itself; a 200 that is not this batch's receipt never moves the mark", async () => {
   // m09: the module decides on `_compressed_summary`, so the flag must reach it as Hermes stored it.
   const seen: Record<string, unknown>[] = [];
   const capture: Redaction = { rule: "archive_redaction_test", sha: redaction!.sha, transcript: (ms) => { seen.push(...(ms as Record<string, unknown>[])); return SYNTHETIC_REDACTION.transcript(ms); } };
@@ -958,7 +958,7 @@ test("formBatch: rows a take could never send are counted by reason; sessions li
   expect([batch.from, batch.to, batch.redacted]).toEqual([0, 4, false]);
 });
 
-test("lineage (lead ANSWER L74302 (3)): lineageRoot walks parent_session_id to the root, a session with no parent its own root; capped at LINEAGE_MAX_DEPTH steps, never a session twice; a broken walk gives the last id reached and cut", () => {
+test("lineage: lineageRoot walks parent_session_id to the root, a session with no parent its own root; capped at LINEAGE_MAX_DEPTH steps, never a session twice; a broken walk gives the last id reached and cut", () => {
   const chain = (m: Record<string, string | null>) => (x: string) => (x in m ? m[x] : undefined);
   expect(lineageRoot("a", chain({ a: null }))).toEqual({ root: "a", cut: false });
   expect(lineageRoot("a", chain({ a: "" }))).toEqual({ root: "a", cut: false });
@@ -970,7 +970,7 @@ test("lineage (lead ANSWER L74302 (3)): lineageRoot walks parent_session_id to t
   expect(lineageRoot("c", chain({ c: "gone", }))).toEqual({ root: "gone", cut: true });
   // a parent id not shaped as a session id: the walk stops where it was
   expect(lineageRoot("c", chain({ c: "bad id!" }))).toEqual({ root: "c", cut: true });
-  // at exactly the cap, the walk ends on a session with no row: cut, as a shorter chain to a missing session is (Codex VERDICT on eeb26135)
+  // at exactly the cap, the walk ends on a session with no row: cut, as a shorter chain to a missing session is
   const atCap: Record<string, string | null> = {};
   for (let i = 0; i < LINEAGE_MAX_DEPTH; i += 1) atCap[`s${i}`] = `s${i + 1}`;
   expect(lineageRoot("s0", chain(atCap))).toEqual({ root: `s${LINEAGE_MAX_DEPTH}`, cut: true });
@@ -1012,7 +1012,7 @@ test("lineage on the wire: each row carries its session's lineage_root from the 
   expect(status.lineage_cut).toBe(2);
 });
 
-// ── the DM proof (lead RULED L74580): each direct-conversation row against the relay's own record ──────────────────
+// ── the DM proof: each direct-conversation row against the relay's own record ──────────────────
 
 /** A synthetic chat id (a Discord snowflake's shape), unique per test so a search for it means something. */
 const chatId = () => `9${randomBytes(8).readBigUInt64BE().toString().padStart(17, "0").slice(0, 17)}`;
@@ -1026,7 +1026,7 @@ const delivered = (b: ReturnType<typeof box>, session: string, chat: string, t: 
   return b.store.add({ session_id: session, role: "user", content, timestamp: t, platform_message_id: relayId });
 };
 
-test("the per-row DM proof on the wire (lead RULED L74765; review-b L74763 S2): dm_proof on every offer and rows request; beside the plain rows, never in a line or an offer, dm_chats only for DM sessions on the take's dm_provable platforms (a Telegram chat id never leaves) and only for sessions sent, and dm_msgs each sent resident DM row's relay id (mutants: the chat id in the line; a Telegram chat id sent; every session's chat id sent)", async () => {
+test("the per-row DM proof on the wire: dm_proof on every offer and rows request; beside the plain rows, never in a line or an offer, dm_chats only for DM sessions on the take's dm_provable platforms (a Telegram chat id never leaves) and only for sessions sent, and dm_msgs each sent resident DM row's relay id (mutants: the chat id in the line; a Telegram chat id sent; every session's chat id sent)", async () => {
   const b = box();
   b.intake.proofOn();
   const t = sec(NOW) - 60;
@@ -1058,7 +1058,7 @@ test("the per-row DM proof on the wire (lead RULED L74765; review-b L74763 S2): 
     dmProvable({ platform: "telegram", chat_type: "dm" }, ["discord"]), dmProvable({ platform: "discord", chat_type: "dm" }, [])]).toEqual([true, false, false, false]);
 });
 
-test("S5 (lead RULED L74765 (2)): a box without the proof capability (a pusher at #666) is held at the offer, 409 dm_proof_required, and its mark does not move past the rows; once the pusher is updated the same rows are sent, proven and admitted", async () => {
+test("S5: a box without the proof capability (a pusher at #666) is held at the offer, 409 dm_proof_required, and its mark does not move past the rows; once the pusher is updated the same rows are sent, proven and admitted", async () => {
   const b = box();
   b.intake.proofOn();
   const t = sec(NOW) - 60;
@@ -1079,7 +1079,7 @@ test("S5 (lead RULED L74765 (2)): a box without the proof capability (a pusher a
   expect([r.code, b.mark(), b.intake.lines().length]).toEqual(["done", 2, 2]);
 });
 
-test("WHAT IS OWED (lead RULED L74751; Codex L74749 H1): the agent wrote first: its rows are refused dm_unproven and the mark moves past them; the box keeps nothing (no list in the mark file); the next take lists the entry; after the resident answers, the run sends its delta first and then supplement 1, which is admitted under its own name; the status counts served, waiting and admitted (mutant: the catch-up ignoring owed)", async () => {
+test("WHAT IS OWED: the agent wrote first: its rows are refused dm_unproven and the mark moves past them; the box keeps nothing (no list in the mark file); the next take lists the entry; after the resident answers, the run sends its delta first and then supplement 1, which is admitted under its own name; the status counts served, waiting and admitted (mutant: the catch-up ignoring owed)", async () => {
   const b = box();
   b.intake.proofOn();
   const t = sec(NOW) - 60;
@@ -1109,7 +1109,7 @@ test("WHAT IS OWED (lead RULED L74751; Codex L74749 H1): the agent wrote first: 
   expect([...b.intake.owed.values()].map((o) => [...o.sessions])).toEqual([["disc-x"]]);
 });
 
-test("Codex H1 acceptance (L74749), with no filler (Codex L74804): 101 sessions the agent wrote first, over 101 runs: the mark advances past each, nothing is evicted (the cp keeps all 101 owed); the first one's resident answers; its original rows arrive by supplement on runs with no new row in the store (idle runs ask for what is owed), with no new grant and no reset; the tied entry is listed first (mutants: the idle run ignores owed; the rotation removed, in the fake as in the cp)", async () => {
+test("H1 acceptance, with no filler: 101 sessions the agent wrote first, over 101 runs: the mark advances past each, nothing is evicted (the cp keeps all 101 owed); the first one's resident answers; its original rows arrive by supplement on runs with no new row in the store (idle runs ask for what is owed), with no new grant and no reset; the tied entry is listed first (mutants: the idle run ignores owed; the rotation removed, in the fake as in the cp)", async () => {
   const b = box();
   b.intake.proofOn();
   const t = sec(NOW) - 60;
@@ -1145,7 +1145,7 @@ test("Codex H1 acceptance (L74749), with no filler (Codex L74804): 101 sessions 
   expect([b.intake.owed.size, statusOf(b).rewinds, statusOf(b).owed_fetches]).toEqual([100, 0, 2]); // asked after the delta (its admitted row tied dm-0), then by the idle run
 });
 
-test("Codex H2 acceptance (L74749): stored receipts with other bytes already exist at the original's marks and at the obvious alternative marks (4, 9], (3, 9], (2, 9], (1, 9]; a later run still makes progress, because the supplement has its own identity (marks, grant, n) (mutant: a supplement keyed like the original)", async () => {
+test("H2 acceptance: stored receipts with other bytes already exist at the original's marks and at the obvious alternative marks (4, 9], (3, 9], (2, 9], (1, 9]; a later run still makes progress, because the supplement has its own identity (marks, grant, n) (mutant: a supplement keyed like the original)", async () => {
   const b = box();
   b.intake.proofOn();
   const t = sec(NOW) - 60;
@@ -1165,7 +1165,7 @@ test("Codex H2 acceptance (L74749): stored receipts with other bytes already exi
   expect(b.intake.owed.size).toBe(0);
 });
 
-test("review-b L74763 S3: a supplement answered with a non-retryable refusal does not end the run before its delta: the delta is sent first, the catch-up stops and notes owed_error, the run answers done; the next run serves the entry", async () => {
+test("S3: a supplement answered with a non-retryable refusal does not end the run before its delta: the delta is sent first, the catch-up stops and notes owed_error, the run answers done; the next run serves the entry", async () => {
   const b = box();
   b.intake.proofOn();
   const t = sec(NOW) - 60;
@@ -1185,7 +1185,7 @@ test("review-b L74763 S3: a supplement answered with a non-retryable refusal doe
   expect([r.code, b.mark(), statusOf(b).owed_error, statusOf(b).last_error]).toEqual(["done", 2, "http_422_row_fields", null]);
   expect(r.owed).toEqual({ count: 1, served: 0, error: "http_422_row_fields", admitted: 0 });
   expect(b.intake.lines().some((l) => l.id === first)).toBe(false);
-  // the next run, with no new row (Codex L74804: an idle run asks for what is owed and serves it)
+  // the next run, with no new row (an idle run asks for what is owed and serves it)
   const max = withStore(b.home, (s) => s.maxId());
   const again = await pushRun(b.ctx());
   expect([again.code, again.owed]).toEqual(["done", { count: 1, served: 1, error: null, admitted: 1 }]);
@@ -1193,7 +1193,7 @@ test("review-b L74763 S3: a supplement answered with a non-retryable refusal doe
   expect(withStore(b.home, (s) => s.maxId())).toBe(max);
 });
 
-test("review-b L74763 S1, under owed: a receipt lost after the write (the mark not moved) loses nothing: the retry gets the stored receipt, the mark moves, and the cp already holds what is owed; a new grant's rewind re-sends from the store's start, the old interval's entries are not served, and the rows are owed again under the new grant until proven", async () => {
+test("S1, under owed: a receipt lost after the write (the mark not moved) loses nothing: the retry gets the stored receipt, the mark moves, and the cp already holds what is owed; a new grant's rewind re-sends from the store's start, the old interval's entries are not served, and the rows are owed again under the new grant until proven", async () => {
   const b = box();
   b.intake.proofOn();
   const t = sec(NOW) - 60;
@@ -1242,7 +1242,7 @@ test("an owed entry the box no longer holds (Hermes deleted the session) is sent
   expect(statusOf(b).left_out.dm_platform_unprovable).toBe(1);
 });
 
-test("the security fold, and lead RULED L75100 (1) (review-b VERDICT L75094 S1): a resident row whose stored text is not what the relay delivered under its id is refused (dm_content_mismatch) and never owed, and refuses only itself: the tied resident row of its session and the agent row are admitted; a session whose only resident row is so refused has its agent row owed, not lost, and supplement 1 brings it once the resident writes again, with no new grant (mutant: the session refused whole, in the fake as in the cp)", async () => {
+test("a refused resident row refuses only itself: a resident row whose stored text is not what the relay delivered under its id is refused (dm_content_mismatch) and never owed, and refuses only itself: the tied resident row of its session and the agent row are admitted; a session whose only resident row is so refused has its agent row owed, not lost, and supplement 1 brings it once the resident writes again, with no new grant (mutant: the session refused whole, in the fake as in the cp)", async () => {
   const b = box();
   b.intake.proofOn();
   const t = sec(NOW) - 60;
@@ -1275,7 +1275,7 @@ test("the security fold, and lead RULED L75100 (1) (review-b VERDICT L75094 S1):
   expect(cut).toBeLessThan(owedAnswer);
 });
 
-// ── Codex VERDICT L74804 H3: idle runs fetch and serve what is owed; the watcher's owed cadence ───────────────────────
+// ── H3: idle runs fetch and serve what is owed; the watcher's owed cadence ───────────────────────
 
 /**
  * The watcher over `polls` polls of WATCH_POLL_MS on the box's clock; every request it sends recorded with its time and
@@ -1304,7 +1304,7 @@ async function watchFor(b: ReturnType<typeof box>, polls: number, opts: { failRo
   return { log, leases };
 }
 
-test("Codex H3 acceptance (L74804): more owed entries than OWED_PER_RUN; the resident's row ties a waiting session; its forward push runs and its first supplement fails (503); then no new message, no restart, no new grant, no reset, no filler: the watcher's own cadence retries at 30 s and serves every proven earlier row on idle runs, the payable entries first; with only unpayable entries left it waits an hour, not a poll, and takes no lease for any of it (mutant: the idle run ignores owed)", async () => {
+test("H3 acceptance: more owed entries than OWED_PER_RUN; the resident's row ties a waiting session; its forward push runs and its first supplement fails (503); then no new message, no restart, no new grant, no reset, no filler: the watcher's own cadence retries at 30 s and serves every proven earlier row on idle runs, the payable entries first; with only unpayable entries left it waits an hour, not a poll, and takes no lease for any of it (mutant: the idle run ignores owed)", async () => {
   const b = box();
   b.intake.proofOn();
   const t = sec(NOW) - 600;
@@ -1350,7 +1350,7 @@ test("Codex H3 acceptance (L74804): more owed entries than OWED_PER_RUN; the res
   expect(statusOf(b).owed_fetches).toBeGreaterThanOrEqual(runs.length);
 }, 60_000);
 
-test("Codex H3, the cadence's bounds: with nothing owed the watcher sends nothing while the store is quiet (no request per poll); with only unpayable entries owed it runs at 1 h, then 2 h, 4 h, ..., at most every 24 h; a start's own run seeds it (its failed supplement retried at 30 s); a forward push resets the wait to an hour", async () => {
+test("H3, the cadence's bounds: with nothing owed the watcher sends nothing while the store is quiet (no request per poll); with only unpayable entries owed it runs at 1 h, then 2 h, 4 h, ..., at most every 24 h; a start's own run seeds it (its failed supplement retried at 30 s); a forward push resets the wait to an hour", async () => {
   // nothing owed: a pushed box, then an idle day of polls
   const a = box();
   a.intake.proofOn();
@@ -1396,9 +1396,9 @@ test("Codex H3, the cadence's bounds: with nothing owed the watcher sends nothin
   const cr = [...new Set(cz.log.map((r) => r.at))].map((x) => x - t0);
   expect(cr.length).toBe(2);
   expect(cr[1]! - cr[0]!).toBe(H);
-}, 120_000); // review-b VERDICT L75094 N12: over 5 s under load (5.67 s at load 46; it timed out here at load 45)
+}, 120_000); // N12: over 5 s under load (5.67 s at load 46; it timed out here at load 45)
 
-// ── Codex L74836 (the H3 residual): a run that got no answer is no word that nothing is owed ─────────────────────────
+// ── H3: a run that got no answer is no word that nothing is owed ─────────────────────────
 
 /**
  * Owed work known to the watcher (13 entries, 10 of them payable once the resident's row ties disc-w), the box at its
@@ -1427,7 +1427,7 @@ async function owedAtMark() {
   return { b, first, owedW, reply, max };
 }
 
-test("Codex L74836 acceptance (the H3 residual): the watcher has payable owed entries and an owed run due, the box at its mark; that run's first store read fails once (store_busy, store_unopenable, store_timeout), the next would succeed; with no new message, no restart, no filler and no grant change, the watcher still tries again (at 30 s, a failed supplement's backoff) and every proven earlier row is admitted; the max and the mark never move; a bounded number of requests, no lease (mutant: the retryable error setting the schedule to never)", async () => {
+test("H3 acceptance, a run with no answer: the watcher has payable owed entries and an owed run due, the box at its mark; that run's first store read fails once (store_busy, store_unopenable, store_timeout), the next would succeed; with no new message, no restart, no filler and no grant change, the watcher still tries again (at 30 s, a failed supplement's backoff) and every proven earlier row is admitted; the max and the mark never move; a bounded number of requests, no lease (mutant: the retryable error setting the schedule to never)", async () => {
   for (const code of ["store_busy", "store_unopenable", "store_timeout"] as const) {
     const { b, first, owedW, reply, max } = await owedAtMark();
     expect([first.code, first.owed!.error, first.owed!.admitted > 0, first.owed!.count > first.owed!.served]).toEqual(["done", null, true, true]);
@@ -1469,7 +1469,7 @@ test("Codex L74836 acceptance (the H3 residual): the watcher has payable owed en
   }
 }, 120_000);
 
-test("Codex L74836: only the control plane says nothing is owed: an owed run whose store keeps failing is tried again on the failed supplement's backoff (30 s, 2 min, then 1 h doubling), never left at never; an owed run answered wait (the grant withdrawn: no grant, nothing owed) ends the cadence; a start that got no answer at all asks on the same backoff (mutant: the retryable error setting the schedule to never)", async () => {
+test("H3: only the control plane says nothing is owed: an owed run whose store keeps failing is tried again on the failed supplement's backoff (30 s, 2 min, then 1 h doubling), never left at never; an owed run answered wait (the grant withdrawn: no grant, nothing owed) ends the cadence; a start that got no answer at all asks on the same backoff (mutant: the retryable error setting the schedule to never)", async () => {
   // the store fails at every owed run: no request at all, and yet the tries go on (bounded: 30 s, 2 min, 1 h, 30 s, ...)
   const a = await owedAtMark();
   const start = a.b.clock.now;
@@ -1513,7 +1513,7 @@ test("Codex L74836: only the control plane says nothing is owed: an owed run who
   expect(s.owedW.filter((id) => !got.has(id))).toEqual([]);
 }, 120_000);
 
-// ── lead ANSWER L74842 (1): the box's history retention, read as the pinned Hermes reads it, sent in every offer ────────
+// ── the box's history retention, read as the pinned Hermes reads it, sent in every offer ────────
 
 /** Hermes's own reading of a config.yaml (PyYAML, its defaults deep-merged, gateway/run.py:4723-4734), when PyYAML is here. */
 function hermesReads(text: string): number | null | "no_pyyaml" {
@@ -1532,7 +1532,7 @@ function hermesReads(text: string): number | null | "no_pyyaml" {
   return out === "null" ? null : Number(out);
 }
 
-test("lead ANSWER L74842 (1): the box's history retention as the pinned Hermes reads it: no config.yaml or no sessions key is Hermes's default (90); sessions.retention_days in days; auto_prune off (or a negative retention) is null, the store keeps its history; what this reader cannot read is RETENTION_UNREADABLE (lead ANSWER L74871 (3)); each known answer is Hermes's own (PyYAML over its defaults, when present) (mutant: the box's retention ignored)", () => {
+test("the box's history retention as the pinned Hermes reads it: no config.yaml or no sessions key is Hermes's default (90); sessions.retention_days in days; auto_prune off (or a negative retention) is null, the store keeps its history; what this reader cannot read is RETENTION_UNREADABLE; each known answer is Hermes's own (PyYAML over its defaults, when present) (mutant: the box's retention ignored)", () => {
   const home = scratch();
   const cfg = join(home, "config.yaml");
   expect(historyRetentionDays(home, null)).toBe(HERMES_RETENTION_DAYS_DEFAULT);
@@ -1560,10 +1560,10 @@ test("lead ANSWER L74842 (1): the box's history retention as the pinned Hermes r
     ["sessions:\n\tretention_days: 365\n", U],
     ["sessions:\n  retention_days: \"${DAYS}\"\n", U],
     ["sessions:\n  auto_prune: ${PRUNE}\n", U],
-    ["sessions:\n  auto_prune: \"${PRUNE}\"\n", U], // Codex HOLD L74971: quoted, still expanded by Hermes
+    ["sessions:\n  auto_prune: \"${PRUNE}\"\n", U], // quoted, still expanded by Hermes
     ["sessions:\n  auto_prune: '${PRUNE}'\n  retention_days: 30\n", U],
     ["sessions:\n  auto_prune: true\n  retention_days: '${DAYS}'\n", U],
-    // review-b VERDICT L75094 S4: a deeper line after a retention key continues that key's value (a multi-line plain
+    // S4: a deeper line after a retention key continues that key's value (a multi-line plain
     // scalar or a nested block), which this reader cannot read; after another key it is skipped; a comment is no value
     ["sessions:\n  auto_prune:\n    true\n", U], // Hermes reads true and prunes
     ["sessions:\n  auto_prune:\n    \"${PRUNE}\"\n", U], // expanded by Hermes
@@ -1587,7 +1587,7 @@ test("lead ANSWER L74842 (1): the box's history retention as the pinned Hermes r
   }
 });
 
-test("lead ANSWER L74842 (1): every offer carries the box's retention as read once a run (the forward offer, the empty offer, a supplement's); unreadable: retention_unreadable, no retention_days (L74871 (3)); the fake intake keeps the latest", async () => {
+test("every offer carries the box's retention as read once a run (the forward offer, the empty offer, a supplement's); unreadable: retention_unreadable, no retention_days; the fake intake keeps the latest", async () => {
   const b = box();
   writeFileSync(join(b.home, "config.yaml"), "sessions:\n  retention_days: 200\n");
   b.store.session({ id: "g", source: "discord", chat_type: "group" });
@@ -1612,9 +1612,9 @@ test("lead ANSWER L74842 (1): every offer carries the box's retention as read on
   expect(b.intake.retentionDays).toBe("unreadable"); // said as unreadable: not the last word, not none
 });
 
-// ── lead ANSWER L74871 (3): an unreadable retention is said as such, never as none ────────────────────────────────────
+// ── an unreadable retention is said as such, never as none ────────────────────────────────────
 
-test("lead ANSWER L74871 (3): the three cases on the wire, each offer exactly: retention set (whole days), auto_prune off (retention_days null), unreadable (flow style, ${VAR}, a managed-scope config: retention_unreadable true and no retention_days) (mutant: the unreadable case reported as auto_prune off)", async () => {
+test("the three cases on the wire, each offer exactly: retention set (whole days), auto_prune off (retention_days null), unreadable (flow style, ${VAR}, a managed-scope config: retention_unreadable true and no retention_days) (mutant: the unreadable case reported as auto_prune off)", async () => {
   const b = box();
   b.store.session({ id: "g", source: "discord", chat_type: "group" });
   b.intake.grant("1");
@@ -1642,7 +1642,7 @@ test("lead ANSWER L74871 (3): the three cases on the wire, each offer exactly: r
   }
 });
 
-test("lead ANSWER L74871 (3): a managed-scope config.yaml (Hermes managed_scope.py get_managed_dir: $HERMES_MANAGED_DIR when a directory, else /etc/hermes) makes the retention unreadable, whatever the box's own file says; no file there, the box's own file is read; the default run reads the scope from the process environment", async () => {
+test("a managed-scope config.yaml (Hermes managed_scope.py get_managed_dir: $HERMES_MANAGED_DIR when a directory, else /etc/hermes) makes the retention unreadable, whatever the box's own file says; no file there, the box's own file is read; the default run reads the scope from the process environment", async () => {
   const home = scratch();
   writeFileSync(join(home, "config.yaml"), "sessions:\n  retention_days: 200\n");
   const scope = scratch();
@@ -1673,7 +1673,7 @@ test("lead ANSWER L74871 (3): a managed-scope config.yaml (Hermes managed_scope.
   expect(b.intake.retentionDays).toBe("unreadable");
 });
 
-test("review-b VERDICT L75094 S5 (lead ANSWER L74871 (3)): the box's own config.yaml that cannot be looked up (a name too long; a home this process cannot search) or cannot be read (mode 000) is unreadable and counted, never read as absent (Hermes's 90); only ENOENT is absent (mutants m04b, m04c: either read as 90)", () => {
+test("S5: the box's own config.yaml that cannot be looked up (a name too long; a home this process cannot search) or cannot be read (mode 000) is unreadable and counted, never read as absent (Hermes's 90); only ENOENT is absent (mutants m04b, m04c: either read as 90)", () => {
   const U = RETENTION_UNREADABLE;
   // a stat error other than ENOENT, whoever runs the test: ENAMETOOLONG
   expect(historyRetentionDays(join(scratch(), "h".repeat(300)), null)).toBe(U);
@@ -1701,9 +1701,9 @@ test("review-b VERDICT L75094 S5 (lead ANSWER L74871 (3)): the box's own config.
   expect(historyRetentionDays(home, null)).toBe(200);
 });
 
-// ── Codex HOLD L74971: a managed scope that cannot be looked up is unknown, never absent ─────────────────────────────
+// ── a managed scope that cannot be looked up is unknown, never absent ─────────────────────────────
 
-test("Codex HOLD L74971: the managed scope's lookup: only ENOENT or ENOTDIR (or a non-directory) is no scope; EACCES, EIO or any other stat error is unknown, and the retention is then unreadable, whatever the box's own file says (mutant: the stat error read as absent)", () => {
+test("the managed scope's lookup: only ENOENT or ENOTDIR (or a non-directory) is no scope; EACCES, EIO or any other stat error is unknown, and the retention is then unreadable, whatever the box's own file says (mutant: the stat error read as absent)", () => {
   const home = scratch();
   writeFileSync(join(home, "config.yaml"), "sessions:\n  retention_days: 200\n");
   const throwing = (code: string) => () => { throw Object.assign(new Error(code), { code }); };
@@ -1729,7 +1729,7 @@ test("Codex HOLD L74971: the managed scope's lookup: only ENOENT or ENOTDIR (or 
   }
 });
 
-test("Codex HOLD L74971: through a run with the default reader, a managed scope whose lookup fails with EACCES sends retention_unreadable and no retention_days; once the scope is confirmed absent, the box's own days are sent", async () => {
+test("through a run with the default reader, a managed scope whose lookup fails with EACCES sends retention_unreadable and no retention_days; once the scope is confirmed absent, the box's own days are sent", async () => {
   const b = box();
   b.store.session({ id: "g", source: "discord", chat_type: "group" });
   b.intake.grant("1");

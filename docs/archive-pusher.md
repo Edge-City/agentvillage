@@ -1,12 +1,12 @@
 # The archive pusher (Discord spec slice 7, the box's half)
 
 The research copy of a Mox resident's conversations with their agent (Discord spec v2.2 D15 and 3.5c, slice 7 items
-7.0, 7.5, 7.5b and 7.6, with the errata after v2.2 and the lead's rulings of 3 Dec 2026). A Mox box has no public
+7.0, 7.5, 7.5b and 7.6, with the errata after v2.2). A Mox box has no public
 address, so nothing can pull its sessions: the box pushes the new part of Hermes's session store to the connector's
 archive intake (control plane `src/archive-intake.js`, which holds the wire in its header). The intake checks consent,
 writes the batch to the archive bucket encrypted to the research estate's key, and answers.
 
-**What relay-only is, and is not (review-b VERDICT L74573 S1, lead ANSWER L74575).** Every relay-only check below reads
+**What relay-only is, and is not.** Every relay-only check below reads
 text in the box's own files, which the agent's own user can change (a YAML key split by an escaped line break, or
 `ALLOW_DIRECT=true` in another env file, passes them). So these checks guard against an accident: they are not proof that
 a row came through the relay. A box refused by them writes its reason into `archive-status.json` (`relay_refused`, by code:
@@ -24,7 +24,7 @@ prints and does exactly what it did before. The `.env` side is read failing clos
 python-dotenv does, so only the name's absence, or exactly one plain `GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=` line in a
 file with no unterminated quote, counts as unset; any other form (quoted, exported, spaced, a second assignment, a
 multi-line value) turns the pusher off. Two more Hermes paths hand a box back its native adapters, and both turn the
-pusher off, read by text (review-b VERDICT L74480 S1): `GATEWAY_RELAY_URL` named in `$HERMES_HOME/.env` at all (Hermes
+pusher off, read by text: `GATEWAY_RELAY_URL` named in `$HERMES_HOME/.env` at all (Hermes
 loads it over the environment, and blank it leaves direct platforms on), and the relay platform named in
 `$HERMES_HOME/config.yaml` or `gateway.json` (where `platforms.relay.enabled: false` stops the relay owning the
 platforms): neither file may hold the word `relay`, in any case, or a quoted escape (`\x`, `\u`, `\U`, `\N`) that could
@@ -53,11 +53,11 @@ sleeps with an unpushed delta exactly as without one: it goes after the next wak
 | The pusher | `install/archive_push.ts`, run as the agent from the overlay checkout; refused as root |
 | The store read | `install/archive_store.ts`: `$HERMES_HOME/state.db` opened read-only in a child process (below) |
 | The redaction | The data repo's `src/archive/redact.ts` (`archive_redaction_v5`) is private and never in this repo. The box fetches it at install from the control plane, `GET /relay/archive/redaction`, signed with its relay key like the offer and rows (`install/archive_redaction_install.ts`, run by `install.ts` with the switch on, and again by the pusher's `start` when it is missing), into `$HERMES_HOME/archive-redact/` (0700, files 0600, the pusher's user's). `install/archive_redaction.ts` holds the image's pin (each file's sha256) and loads only bytes that match it; without them no row is sent |
-| The module sha | Every rows request carries `redaction_sha`, the sha of the redaction module that made the batch: the hex SHA-256 of the UTF-8 bytes of, for each pinned file in pin order, `<file> <sha256>\n` (name, one space, its 64 lowercase hex sha256, a newline), then `rule <rule>\n`. The box computes it from the files it verified against its pin (`moduleSha`), the control plane from the pin it serves; for the current pin it is `e34f25f2a9330db11868bb51d1bb8c6d77c283d6661bbfba21c840d93a9f2e20`. Another sha is refused 422 `redaction_pin_mismatch` (the mark stays; the box sends again once it holds the served module; the box reports it as `http_422_redaction_pin_mismatch`, and its own copy failing its pin at load is named apart, `redaction_module_pin_mismatch`, review-b N7); a control plane that cannot read its own module answers 503 `redaction_unavailable` (retried) |
+| The module sha | Every rows request carries `redaction_sha`, the sha of the redaction module that made the batch: the hex SHA-256 of the UTF-8 bytes of, for each pinned file in pin order, `<file> <sha256>\n` (name, one space, its 64 lowercase hex sha256, a newline), then `rule <rule>\n`. The box computes it from the files it verified against its pin (`moduleSha`), the control plane from the pin it serves; for the current pin it is `e34f25f2a9330db11868bb51d1bb8c6d77c283d6661bbfba21c840d93a9f2e20`. Another sha is refused 422 `redaction_pin_mismatch` (the mark stays; the box sends again once it holds the served module; the box reports it as `http_422_redaction_pin_mismatch`, and its own copy failing its pin at load is named apart, `redaction_module_pin_mismatch`); a control plane that cannot read its own module answers 503 `redaction_unavailable` (retried) |
 | Lineage | Each line carries `lineage_root`: the root of its session's `sessions.parent_session_id` chain (a session with no parent is its own root), walked at most `LINEAGE_MAX_DEPTH` (64) steps, never through a session twice. When the walk breaks (the cap, a cycle, a parent with no session row or a malformed id) the root sent is the last id reached, with `lineage_cut: true`, counted in the status as `lineage_cut` |
 | The mark | `$HERMES_HOME/state/archive.mark`: `{"v":1,"mark":<messages.id>,"intervals":[...]}` and nothing else (what is still owed is the control plane's, below), written temp, fsync, rename |
-| One pusher | `$HERMES_HOME/state/archive.lock`; the watcher's own `state/archive.watch`. Each holds `<pid> <token> <identity>`, the identity on Linux the boot id and the process's start time (`/proc`). A lock is taken over when its pid is dead, or alive but another process (another identity: a pid reused after a stop or restart, pid 1 included), or this process's own pid in a lock it does not hold (review-b VERDICT L74480 S4); an older pusher's lock with no identity is judged by its pid alone |
-| The agent's DM rows | Only on a platform the resident's brief names as a way the agent connects (lead ANSWER L74485): the take's `dm_platforms`, from the cp's `AGENT_DM_PLATFORMS_BY_BRIEF` (the Mox brief Discord and Telegram, India's av2 briefs Telegram). An agent row of a DM, or of any session off Discord, on another platform stays out, counted `left_out.platform_not_in_brief`; a take with no list (an older cp) names none; a malformed list is no answer. The cp refuses such a row too (422 `row_platform_not_in_brief`) |
+| One pusher | `$HERMES_HOME/state/archive.lock`; the watcher's own `state/archive.watch`. Each holds `<pid> <token> <identity>`, the identity on Linux the boot id and the process's start time (`/proc`). A lock is taken over when its pid is dead, or alive but another process (another identity: a pid reused after a stop or restart, pid 1 included), or this process's own pid in a lock it does not hold; an older pusher's lock with no identity is judged by its pid alone |
+| The agent's DM rows | Only on a platform the resident's brief names as a way the agent connects: the take's `dm_platforms`, from the cp's `AGENT_DM_PLATFORMS_BY_BRIEF` (the Mox brief Discord and Telegram, India's av2 briefs Telegram). An agent row of a DM, or of any session off Discord, on another platform stays out, counted `left_out.platform_not_in_brief`; a take with no list (an older cp) names none; a malformed list is no answer. The cp refuses such a row too (422 `row_platform_not_in_brief`) |
 | What the operator sees | `$HERMES_HOME/av-events/archive-status.json`: batches, messages and bytes today, the oldest take with no receipt, the last answer and error, the rows left out by reason (with the control plane's per-row codes, below), the rows sent with a broken lineage walk (`lineage_cut`), the runs ended on a refused store by code (`store_refused`), the last run's owed entries served (`owed_served`) and still waiting (`owed_waiting`), the code that ended its catch-up early (`owed_error`), the rows supplements got admitted (`owed_admitted`), the empty offers idle runs sent to ask what is owed (`owed_fetches`), the mark. Codes and counts only |
 
 **Triggers.** Never a timer that could wake anything, never in front of a sleep:
@@ -69,7 +69,7 @@ sleeps with an unpushed delta exactly as without one: it goes after the next wak
 - **About 20 seconds after a turn ends.** The watcher stats `state.db` and its `-wal` every 5 seconds, reads the
   highest id when they change, and pushes once `messages` has not grown for 20 seconds with rows past the mark. It
   runs inside the box, is frozen with it, and calls nothing while the store is quiet, unless something is owed (next).
-- **While something is owed (Codex VERDICT L74804 H3).** Every run asks for what is owed and serves it, an idle run
+- **While something is owed.** Every run asks for what is owed and serves it, an idle run
   included: a run that had no offer answered (nothing past the mark) sends the empty offer at its mark first (a repeat
   of a recorded answer: the control plane records and charges nothing), and so does a run whose delta got rows admitted
   while something was owed (those rows may have tied a session the entries wait on). With nothing past the mark, the
@@ -80,7 +80,7 @@ sleeps with an unpushed delta exactly as without one: it goes after the next wak
   control plane says nothing is owed (an answer listing no entry, or a wait: no grant). An owed run that got no answer
   (its store read failed first, `store_busy`, `store_unopenable` or `store_timeout` among them, or a request failed)
   learnt nothing: what was known owed stays owed, and it is tried again on a failed supplement's backoff (30 seconds,
-  2 minutes, then the idle wait; Codex L74836). So is a start whose run got no answer at all. Such a run takes
+  2 minutes, then the idle wait). So is a start whose run got no answer at all. Such a run takes
   no lease and never runs while rows wait past the mark. Why this and not a request per poll: an owed entry becomes
   payable only when the resident writes in its session, which reaches the box as a new row whose own push asks and
   serves (the control plane lists the payable entries, a session of them tied, first); the idle cadence catches only
@@ -88,14 +88,14 @@ sleeps with an unpushed delta exactly as without one: it goes after the next wak
   empty offer and at most 4 supplements (8 requests): at most 9 requests an hour from a box owed rows it cannot pay,
   falling to 9 a day, until the entries expire (90 days, the control plane's purge horizon, or the box's own retention
   when longer, at most 365 days: below).
-- **The box's history retention (lead ANSWER L74842 (1)).** Every offer carries `retention_days`: how many days the
+- **The box's history retention.** Every offer carries `retention_days`: how many days the
   box's Hermes keeps an ended session's messages, read once a run from `$HERMES_HOME/config.yaml` as Hermes v2026.9.24
   reads it (`sessions.retention_days`, default 90; `null` when `sessions.auto_prune` is off or the retention negative:
   the store keeps its history; `install/archive_push.ts` `historyRetentionDays`, which cites the Hermes lines). When
-  the pusher cannot read it (lead ANSWER L74871 (3): a `config.yaml` its text reader does not parse, such as a flow
+  the pusher cannot read it (a `config.yaml` its text reader does not parse, such as a flow
   mapping, or `${VAR}` in the value, quoted or not, which Hermes expands; or a managed-scope `config.yaml` in
   `$HERMES_MANAGED_DIR` or `/etc/hermes`, which Hermes merges over the box's own; or a scope whose lookup failed with
-  anything but "absent", such as EACCES or an I/O error: Codex HOLD L74971), the offer says
+  anything but "absent", such as EACCES or an I/O error), the offer says
   `retention_unreadable: true` instead, with no `retention_days`. The control plane
   keeps the box's owed entries for max(90 days, these days), never longer than 365 days; an unreadable box's for 90
   days, and it counts the box on its status read.
@@ -110,9 +110,9 @@ the next trigger. The mark never moves on a failure.
 with no text, the sessions of the rows that could be sent. On `take` the pusher sends the `user` and `assistant` rows
 of the listed sessions, off `skip_platforms`, redacted, gzip and base64, with `plain_sha`; everything else in the batch
 is discarded. There is no lower bound in time: a new research agreement reaches the resident's own still-held
-conversations before it and across earlier withdrawals (Carter's A137; the spec's 4 Dec consolidation, item 6), and
+conversations before it and across earlier withdrawals (A137; the spec's 4 Dec consolidation, item 6), and
 the paired control plane answers `reach_from: null`, except after a withdrawal whose deletion of the research copies the
-control plane records as executed: then what that deletion removed does not come back (lead ANSWER of 4 Dec, S5), and
+control plane records as executed: then what that deletion removed does not come back, and
 the take carries `reach_from` = that withdrawal's instant + 1 ms, so the rewind sends nothing at or before it. A
 non-null `reach_from` (that, an answer from an intake built to the earlier "reach stops at the last withdrawal" rule,
 or under a brief whose text limits time) is honoured, rows before it left out, and so are `withdrawn_gaps` (under a brief whose own text keeps withdrawn time out of research, Agent
@@ -142,7 +142,7 @@ stay out, counted (`left_out.assistant_not_own_conversation`): the agent's reply
 and one person's consent never takes another's. A Discord row goes with the type Hermes gave its session, and the
 control plane refuses one that is not typed `dm` (`dm_unproven_label`, below).
 
-**The DM proof, per row (lead RULED L74580, L74751, L74765; Discord spec switch 9 row 3 restated).** The control
+**The DM proof, per row (Discord spec switch 9 row 3 restated).** The control
 plane, not the box, decides whether a row goes to the R2 archive, by its own judgement, never by the row's labels alone:
 only a row typed exactly `dm` on a platform it can prove (the take's `dm_provable`: Discord only), each resident row
 tied to the message the relay itself delivered (the relay's own id for it, recorded by the relay when it accepted the
@@ -184,10 +184,10 @@ message), each agent row inside a session so tied. The box's part:
   limits read on the relay's own delivery time; there is no other time window on the tie, so a row Hermes stamped long
   after or before its delivery is provable); a label the control plane does not know (`row_label_unknown`). Each of
   the five resident-row codes (`dm_no_relay_id`, `dm_untied`, `dm_content_mismatch`, `dm_delivered_before_reach`,
-  `dm_delivered_in_gap`) refuses that row only (cp lead RULED L75100 (1)): a tied resident row of the same session in
+  `dm_delivered_in_gap`) refuses that row only: a tied resident row of the same session in
   the batch is admitted, and so are its agent rows; a session left with no tied resident row has its agent rows owed
   (`dm_unproven`, above), not lost. Every row off Discord is refused, so Edge City India's av2
-  Telegram rows never enter this intake: India's archive is its own path (lead ANSWER L74805 (5), N9). Owed rows of a closed interval are not
+  Telegram rows never enter this intake: India's archive is its own path. Owed rows of a closed interval are not
   served again: a new grant's rewind re-sends them and they are owed again under it.
 
 ## Reading the store (7.0)
@@ -207,10 +207,10 @@ The read:
 
 A store the pusher refuses (`store_not_wal`, `store_schema`, ...; not a busy store or a read past its time) ends the
 run before anything is sent, the start's empty offer included, and is counted in the status (`store_refused`) and
-logged by code (review-b VERDICT L74480 S3). With no offer the control plane sees the box silent: its
+logged by code. With no offer the control plane sees the box silent: its
 `archive_silent` alarm fires after 48 hours. This is a counted, visible state, not a fallback: a reader of a DELETE-mode
 store would block the gateway's commits. Hermes keeps a store out of WAL on a SQLite with the WAL-reset bug (3.7.0 to
-3.51.2; `hermes_state_wal.py`), which is what CI's runner Python links (review-b M1: the 7.0 live-writer test now asks
+3.51.2; `hermes_state_wal.py`), which is what CI's runner Python links (the 7.0 live-writer test now asks
 the writer's Python and uses the plain writer there, and a test of its own checks the refusal of Hermes's DELETE-mode
 store). The box image's Hermes links 3.53.4, outside that range.
 
@@ -223,7 +223,7 @@ store). The box image's Hermes links 3.53.4, outside that range.
 - The keep-awake lease holds a real Hermes awake for the push: one lease of at most 30 seconds per trigger, so the box
   is never held past Hermes's own idle tail by more than that lease (D15's bound; by design, not measured).
 - U21: a delta left unpushed across a real suspend arrives after the wake.
-- `PRAGMA journal_mode` on the box's `state.db` reads `wal` (review-b S3): the image's SQLite is outside the WAL-reset
+- `PRAGMA journal_mode` on the box's `state.db` reads `wal`: the image's SQLite is outside the WAL-reset
   range, so Hermes keeps WAL; a box that reads `delete` shows `store_refused.store_not_wal` in its status and goes
   silent to the control plane.
 - A Hermes upgrade that changes `messages` or `sessions` stops the read (`store_schema`) until the column lists in
@@ -240,7 +240,7 @@ store). The box image's Hermes links 3.53.4, outside that range.
   0700 and its files 0600, the pusher's user's. The pusher runs as the agent's user, so the agent can read it (it
   cannot change what is loaded: the pin is checked on every load).
 
-## What the box does not guard (review-b S6)
+## What the box does not guard
 
 The pusher runs as the agent's user, with a relay key the agent can read (its own `$HERMES_HOME/.env`). So the agent
 itself can run `archive_push.ts push` with an environment of its choosing (the switch is advisory against it), edit
