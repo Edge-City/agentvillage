@@ -101,7 +101,7 @@ import { HERMES_JOB_ID_RE, installedJobsPath, missedSlot, rawSchedule, readJobsS
 import { type HoldsRead, readHolds } from "../skills/index-network/scripts/pause-job";
 import { CRON_NAME_PREFIX, hermesHome } from "./paths";
 import { TEMPLATE_NAMES, type TemplateName, adminScheduleKeys, prunePreviewFiles, readJobSettings, scheduleAdminManaged } from "../skills/index-network/scripts/job-settings";
-import { isExactZzzManagedJob, readJobRegistry, writeJobRegistry } from "./zzz_job_registry";
+import { isExactZzzManagedJob, parseHermesJobs, readJobRegistry, writeJobRegistry } from "./zzz_job_registry";
 import { zzzSleepOptIn } from "./zzz_sleep_gate";
 
 // Shared with the skill scripts that run on a box without install/ (DATA-376): one definition each.
@@ -260,17 +260,19 @@ export function storedSchedule(job: StoredCronJob): string {
   return (job.schedule?.expr ?? job.schedule_display ?? "").trim();
 }
 
-/** The jobs in `cron/jobs.json`. A row with no name is none of the installer's: it is passed over and left as it is. */
-export function readCronJobs(home: string = hermesHome()): StoredCronJob[] {
-  const jobsPath = join(home, "cron", "jobs.json");
-  if (!existsSync(jobsPath)) return [];
+/**
+ * The jobs in `cron/jobs.json`, in every form Hermes reads (parseHermesJobs). No file is no jobs; a file that is there
+ * and cannot be read is null, never "no jobs". A row with no name is none of the installer's: it is passed
+ * over and left as it is.
+ */
+export function readCronJobs(home: string = hermesHome()): StoredCronJob[] | null {
+  let jobs: unknown[] | null;
   try {
-    const parsed = JSON.parse(readFileSync(jobsPath, "utf8")) as { jobs?: StoredCronJob[] };
-    const jobs = parsed.jobs ?? [];
-    return Array.isArray(jobs) ? jobs.filter((job) => typeof job?.name === "string") : jobs;
-  } catch {
-    return [];
+    jobs = parseHermesJobs(new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(join(home, "cron", "jobs.json"))));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
   }
+  return jobs && jobs.filter((job): job is StoredCronJob => typeof (job as StoredCronJob | null)?.name === "string");
 }
 
 export interface DigestCronSpec {
@@ -862,15 +864,15 @@ export function recordSleepPaused(home: string, ids: Iterable<string>): void {
  * back (a resume Hermes saved before the failure would otherwise leave the passed slot due), stays
  * listed for the next roll and is named; a job the list names that is found running (a pause back
  * that failed, a resume from elsewhere) has a passed slot re-anchored before it leaves the list.
- * Unreadable jobs or holds keep the whole list.
+ * Unreadable jobs or holds keep the whole list, and a job whose row cannot be read any more stays on it.
  *
  * A job still paused with sleep mode's own reason counts as listed (review S1): sleep mode created it
  * paused, and nothing has resumed or paused it since (Hermes clears the reason on a resume, and a CLI
  * pause stores none), but the install that created it was killed before it could list it. On a box
  * that never ran sleep mode no job carries that reason, so nothing changes there.
  */
-export function resumeSleepPaused(home: string, runHermes: (args: string[]) => void, readJobs: () => StoredCronJob[], failed: string[], now: Date = new Date()): void {
-  const adopted = readJobs()
+export function resumeSleepPaused(home: string, runHermes: (args: string[]) => void, readJobs: () => StoredCronJob[] | null, failed: string[], now: Date = new Date()): void {
+  const adopted = (readJobs() ?? [])
     .filter((job) => job.paused_reason === SLEEP_PAUSED_REASON && !storedJobEnabled(job) && HERMES_JOB_ID_RE.test(job.id))
     .map((job) => job.id);
   const listed = [...new Set([...readSleepPaused(home), ...adopted])];
@@ -882,9 +884,21 @@ export function resumeSleepPaused(home: string, runHermes: (args: string[]) => v
     return;
   }
   const keep: string[] = [];
-  const current = (id: string) => readJobs().find((entry) => entry.id === id);
+  const current = (id: string) => {
+    const jobs = readJobs();
+    if (jobs === null) throw new Error("jobs-unreadable");
+    return jobs.find((entry) => entry.id === id);
+  };
   for (const id of listed) {
-    const job = current(id);
+    let job: StoredCronJob | undefined;
+    try {
+      job = current(id);
+    } catch {
+      keep.push(id);
+      failed.push("sleep-paused jobs");
+      console.warn("  warning: sleep mode off: the jobs file cannot be read any more; a paused job stays paused until the next roll");
+      continue;
+    }
     if (!job || !job.name.startsWith(CRON_NAME_PREFIX) || postVillageKeyForJob(job.name) || job.name === PENDING_ALERT_JOB) continue;
     if (holds.holds.get(id)?.state === "paused") continue;
     const missed = missedSlot(job, now);
@@ -945,7 +959,12 @@ function removePendingAlert(id: string, run: (args: string[]) => void): PendingA
     console.warn(`  warning: could not remove cron "${PENDING_ALERT_JOB}"${err instanceof HermesTimeout ? " (timed out)" : ""}; it may be running`);
     return "failed";
   }
-  if (readCronJobs().some((entry) => entry.id === id)) {
+  const left = readCronJobs();
+  if (left === null) {
+    console.warn(`  warning: the removal of cron "${PENDING_ALERT_JOB}" could not be read back`);
+    return "failed";
+  }
+  if (left.some((entry) => entry.id === id)) {
     console.warn(`  warning: cron "${PENDING_ALERT_JOB}" is still there after its removal; it may be running`);
     return "failed";
   }
@@ -958,7 +977,8 @@ function removePendingAlert(id: string, run: (args: string[]) => void): PendingA
  * (pendingAlertStep), read it back, and record its id as settled. Every
  * Hermes call is killed at the timeout (`run`, hermesRunner).
  *   - A pause that fails, times out or does not read back paused: the job is
- *     removed (removePendingAlert), never left running until the next roll.
+ *     removed (removePendingAlert), never left running until the next roll. With
+ *     the jobs file unreadable: `failed`, and the job is left as it is.
  *   - A resume that fails or does not read back: `failed`; the job is left
  *     as it is (paused, unless Hermes saved the resume and then failed).
  *   - A resume whose next run is already due re-applies the stored schedule,
@@ -977,7 +997,12 @@ function settlePendingAlert(job: StoredCronJob, sw: PendingAlertSwitch, run: (ar
       console.warn(`  warning: could not pause cron "${PENDING_ALERT_JOB}"${err instanceof HermesTimeout ? " (timed out)" : ""}`);
       paused = false;
     }
-    const now = paused ? readCronJobs().find((entry) => entry.id === job.id) : undefined;
+    const rows = readCronJobs();
+    if (rows === null) {
+      console.warn(`  warning: the pause of cron "${PENDING_ALERT_JOB}" could not be read back; the job is left as it is`);
+      return "failed";
+    }
+    const now = paused ? rows.find((entry) => entry.id === job.id) : undefined;
     if (!now || storedJobEnabled(now)) {
       if (paused) console.warn(`  warning: cron "${PENDING_ALERT_JOB}" did not read back paused`);
       return removePendingAlert(job.id, run);
@@ -990,7 +1015,7 @@ function settlePendingAlert(job: StoredCronJob, sw: PendingAlertSwitch, run: (ar
       console.warn(`  warning: could not resume cron "${PENDING_ALERT_JOB}"${err instanceof HermesTimeout ? " (timed out)" : ""}`);
       return "failed";
     }
-    const now = readCronJobs().find((entry) => entry.id === job.id);
+    const now = readCronJobs()?.find((entry) => entry.id === job.id);
     if (!now || !storedJobEnabled(now)) {
       console.warn(`  warning: cron "${PENDING_ALERT_JOB}" did not read back running`);
       return "failed";
@@ -1055,12 +1080,14 @@ export function ensureCronScriptInstalled(spec: DigestCronSpec, home: string, pr
 // (`$HERMES_HOME/av-events/installed_jobs.json`, DATA-92) live beside the
 // skill scripts (hermes-cli.ts, message-labels.ts) and are re-exported above.
 
-/** Replace Index IDs while preserving only a previously confirmed, still exact ZZZ job. */
+/** Replace Index IDs while preserving only a previously confirmed, still exact ZZZ job. An unreadable jobs file leaves the record as it is. */
 export function writeInstalledJobIds(home: string, ids: string[]): void {
   try {
     const previous = readJobRegistry(home);
     const zzzJobId = previous.zzzJobId;
-    const matches = readCronJobs(home).filter((job) => job.name === "Edge — zzz pairs");
+    const jobs = readCronJobs(home);
+    if (jobs === null) throw new Error("jobs-unreadable");
+    const matches = jobs.filter((job) => job.name === "Edge — zzz pairs");
     const verified = zzzJobId && matches.length === 1
       && isExactZzzManagedJob(matches[0]) && matches[0].id === zzzJobId;
     const indexIds = ids.filter((id) => id !== zzzJobId);
@@ -1087,10 +1114,14 @@ export function reconcileOrder(specs: DigestCronSpec[]): DigestCronSpec[] {
   ];
 }
 
+/** What reconcile returns as failed, in place of a job's name, when `cron/jobs.json` is there and cannot be read. */
+export const JOBS_FILE_FAILED = "Hermes job file";
+
 /**
  * Reconcile the Index cron jobs. Every job is attempted even after one fails;
  * the names of those whose remove, create or shape edit failed are returned
- * and named in one summary line at the end (B1-fix F9). A failed schedule
+ * and named in one summary line at the end (B1-fix F9). A jobs file that cannot
+ * be read stops it before any create or change (JOBS_FILE_FAILED). A failed schedule
  * migration only warns: the job keeps working on its old default slot.
  */
 export function reconcileDigestCronJobs(
@@ -1118,12 +1149,17 @@ export function reconcileDigestCronJobs(
   if (!sleepModeOn(env)) resumeSleepPaused(home, hermesRunner(bin, env, hermesTimeoutMs), readCronJobs, failed);
 
   const existing = readCronJobs();
+  // Its jobs are unknown, not absent: a create here could be a second job of the same name.
+  if (existing === null) {
+    console.warn("  warning: cron/jobs.json is there and cannot be read: no cron job was created or changed; run the install again once Hermes reads the file");
+    return [...new Set([...failed.map(sayJobName), JOBS_FILE_FAILED])];
+  }
   const idsBefore = new Set(existing.map((job) => job.id));
   // The job ids this run leaves in place as ours (DATA-92), and the id a
   // `cron create` just added under `name`, read back from jobs.json.
   const installed: string[] = [];
   const createdId = (name: string): string | undefined =>
-    readCronJobs().find((job) => job.name === name && !idsBefore.has(job.id))?.id;
+    readCronJobs()?.find((job) => job.name === name && !idsBefore.has(job.id))?.id;
   // v3 sleep mode (docs/sleep-mode.md): no Edge job on Hermes's ticker. The knowledge sync is
   // not installed (an existing one is removed as retired; `install/sleep.ts wake` runs it when
   // stale), and every other job is created, and kept, paused for the control plane to fire.
@@ -1146,7 +1182,7 @@ export function reconcileDigestCronJobs(
   const settlePolicyOff = (job: { id: string; name: string; enabled?: boolean; state?: string; paused_at?: string | null }, why = "post-village"): boolean => {
     try {
       if (storedJobEnabled(job)) runHermes(["cron", "pause", job.id]);
-      const fresh = readCronJobs().find((entry) => entry.id === job.id);
+      const fresh = readCronJobs()?.find((entry) => entry.id === job.id);
       if (!fresh || storedJobEnabled(fresh)) throw new Error("pause-readback");
       return true;
     } catch {
@@ -1345,13 +1381,13 @@ export function reconcileDigestCronJobs(
     // took the create and not the pause) is removed at once; one that cannot
     // be read back at all counts as failed.
     if (postVillageKeyForJob(spec.name)) {
-      const fresh = created === undefined ? undefined : readCronJobs().find((entry) => entry.id === created);
+      const fresh = created === undefined ? undefined : readCronJobs()?.find((entry) => entry.id === created);
       if (!fresh || storedJobEnabled(fresh)) {
         failed.push(spec.name);
         console.warn("  warning: post-village atomic paused create could not be confirmed; job preserved");
       }
     } else if (spec.name === PENDING_ALERT_JOB) {
-      const fresh = created === undefined ? undefined : readCronJobs().find((entry) => entry.id === created);
+      const fresh = created === undefined ? undefined : readCronJobs()?.find((entry) => entry.id === created);
       if (fresh) {
         if (pendingSwitch !== "on" && storedJobEnabled(fresh)) {
           console.warn(`  warning: cron "${spec.name}" was created running`);
@@ -1366,7 +1402,7 @@ export function reconcileDigestCronJobs(
     } else if (sleep) {
       // Listed as soon as it is read back, a create that Hermes saved and then failed on too (review S1);
       // a Hermes that took the create and not `--paused`: pause it now, read back.
-      const fresh = created === undefined ? undefined : readCronJobs().find((entry) => entry.id === created);
+      const fresh = created === undefined ? undefined : readCronJobs()?.find((entry) => entry.id === created);
       if (fresh) {
         if (listSleepPaused(fresh)) settlePolicyOff(fresh, "sleep mode");
       } else if (!createFailed) {

@@ -95,14 +95,14 @@ test("reset --wipe-user removes a dangling symlink at knowledge/agentvillage too
 });
 
 /** A home with a previous user's files, and `reset.ts --wipe-user` run on it with a stand-in `hermes` on PATH (`script`: its body). */
-function wipe(script: string, jobs: unknown[]) {
+function wipe(script: string, jobs: unknown[] | string) {
   const home = mkdtempSync(join(tmpdir(), "agentvillage-wipe-"));
   const bin = join(home, "bin");
   for (const dir of ["bin", "cron", "memory"]) mkdirSync(join(home, dir));
   writeFileSync(join(home, "USER.md"), "previous user\n");
   writeFileSync(join(home, "MEMORY.md"), "agent memory\n");
   writeFileSync(join(home, "memory", "2026-12-01.md"), "a note\n");
-  writeFileSync(join(home, "cron", "jobs.json"), JSON.stringify({ jobs }));
+  writeFileSync(join(home, "cron", "jobs.json"), typeof jobs === "string" ? jobs : JSON.stringify({ jobs }));
   writeFileSync(join(bin, "hermes"), `#!/bin/bash\necho "$*" >> "$HERMES_HOME/calls"\n${script}\nexit 0\n`, { mode: 0o755 });
   const done = Bun.spawnSync([process.execPath, "--no-env-file", join(import.meta.dir, "..", "reset.ts"), "--wipe-user"], {
     env: { ...process.env, HOME: home, HERMES_HOME: home, PATH: `${bin}:/usr/bin:/bin` }, stdout: "pipe", stderr: "pipe",
@@ -145,4 +145,15 @@ test("reset --wipe-user says that the gateway is stopped once the user's files a
   }
   const names = resetSteps(true).map(([name]) => name);
   expect(names.slice(names.indexOf("stopGateway"))).toEqual(["stopGateway", "removeProjectFiles", "resetRecall", "sayGatewayStop", "removeWipeUserState", "restartGateway"]);
+});
+
+// The forms of cron/jobs.json that Hermes itself reads, and one it does not.
+test("reset removes the Edge jobs of a bare list and of a map keyed by job id, and passes over a file that cannot be read", () => {
+  const name = "Edge — daily digest";
+  for (const file of [JSON.stringify([{ id: "ba9876543210", name }]), JSON.stringify({ jobs: { ba9876543210: { name } } })]) {
+    expect(wipe("", file).calls).toEqual(["--version", "cron remove ba9876543210", "gateway stop", "gateway restart"]);
+  }
+  const done = wipe("", `{"jobs": [{"id": "ba9876543210", "name": "${name}`);
+  expect(done).toMatchObject({ code: 0, left: [], calls: ["--version", "gateway stop", "gateway restart"] });
+  expect(done.stdout).toContain("→ could not read cron jobs, skipping\n");
 });

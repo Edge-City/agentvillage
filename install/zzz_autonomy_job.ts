@@ -5,7 +5,8 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { hermesBin, hermesExecEnv } from "./hermes_cli";
 import { hermesAvailable } from "../skills/index-network/scripts/hermes-cli";
-import { jobApi, jobPython, OWNED_FILE_MAX_BYTES, parseHermesJobs, replaceFileNoFollow, ZZZ_UPDATING_REASON, zzzJobRuns } from "./zzz_managed_job";
+import { jobApi, jobPython, OWNED_FILE_MAX_BYTES, replaceFileNoFollow, ZZZ_UPDATING_REASON, zzzJobRuns } from "./zzz_managed_job";
+import { parseHermesJobs } from "./zzz_job_registry";
 
 export const AUTONOMY_GATE = "zzz-autonomy-runner";
 export const AUTONOMY_JOB_NAME = "Edge — zzz event autonomy";

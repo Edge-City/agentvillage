@@ -14,6 +14,7 @@ import {
   PREFETCH_PROMPT,
   reconcileDigestCronJobs,
   staggeredSchedule,
+  writeInstalledJobIds,
 } from "../install_index";
 import { cronFailedLine, installStatusPath, writeInstallStatus } from "../install_status";
 import { isExactZzzManagedJob, syncZzzInstalledJobId, ZZZ_JOB_NAME, ZZZ_JOB_SCRIPT } from "../zzz_job_registry";
@@ -443,6 +444,22 @@ test("only a confirmed ZZZ job gains registry provenance and survives Index reco
   writeJobs(ours);
   syncZzzInstalledJobId(home, null);
   expect(installedIds()).toEqual(ours.map((job) => job.id as string).sort());
+});
+
+test("the record of installed jobs is left as it is when the jobs file cannot be read", () => {
+  const zzz = currentZzzJob("0123456789ab");
+  writeJobs([zzz]);
+  syncZzzInstalledJobId(home, zzz.id);
+  const record = readFileSync(join(home, "av-events", "installed_jobs.json"), "utf8");
+  writeFileSync(join(home, "cron", "jobs.json"), "{");
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    writeInstalledJobIds(home, ["ba9876543210"]);
+    expect(warn).toHaveBeenCalledTimes(1);
+  } finally {
+    warn.mockRestore();
+  }
+  expect(readFileSync(join(home, "av-events", "installed_jobs.json"), "utf8")).toBe(record);
 });
 
 test("a ZZZ name or stale registry marker cannot label a lookalike", () => {

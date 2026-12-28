@@ -68,6 +68,7 @@ import { join } from "node:path";
 import YAML from "yaml";
 
 import { cronNeverFires, nextFiring, parseStoredCron, parseStrictCron } from "../../skills/index-network/scripts/job-settings";
+import { parseHermesJobs } from "../zzz_job_registry";
 
 const home = process.env.HERMES_HOME!;
 const argv = process.argv.slice(2);
@@ -80,8 +81,11 @@ const ZONE = "Asia/Kolkata";
 type Job = Record<string, unknown> & { id: string; name: string };
 const jobsPath = join(home, "cron", "jobs.json");
 
+/** As load_jobs: no file is no jobs, and a file Hermes refuses fails the command. */
 function load(): Job[] {
-  return existsSync(jobsPath) ? (JSON.parse(readFileSync(jobsPath, "utf8")).jobs as Job[]) : [];
+  if (!existsSync(jobsPath)) return [];
+  const jobs = parseHermesJobs(readFileSync(jobsPath, "utf8"));
+  return jobs === null ? fail("Cron database corrupted") : (jobs as Job[]);
 }
 
 function hang(): Promise<never> {

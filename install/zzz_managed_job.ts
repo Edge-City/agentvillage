@@ -6,7 +6,7 @@ import { closeSync, constants, existsSync, fchmodSync, fsyncSync, fstatSync, lst
 import { dirname, isAbsolute, join } from "node:path";
 import { hermesBin, hermesExecEnv } from "./hermes_cli";
 import { hermesAvailable } from "../skills/index-network/scripts/hermes-cli";
-import { syncZzzInstalledJobId } from "./zzz_job_registry";
+import { parseHermesJobs, syncZzzInstalledJobId } from "./zzz_job_registry";
 
 export const ZZZ_JOB_NAME = "Edge — zzz pairs";
 export const ZZZ_JOB_SCRIPT = "zzz_managed_runner.py";
@@ -257,44 +257,6 @@ function stateDirUsable(home: string): void {
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
-
-/** Python json.loads(strict=False): raw control characters are allowed inside strings. Escape them for JSON.parse. */
-function escapeControlsInStrings(raw: string): string {
-  let out = "";
-  let inString = false;
-  let escaped = false;
-  for (const char of raw) {
-    const code = char.charCodeAt(0);
-    if (inString && !escaped && code < 0x20) { out += "\\u" + code.toString(16).padStart(4, "0"); continue; }
-    out += char;
-    if (escaped) escaped = false;
-    else if (inString && char === "\\") escaped = true;
-    else if (char === '"') inString = !inString;
-  }
-  return out;
-}
-
-/**
- * review-b N2: the job list exactly as Hermes v2026.9.24 cron/jobs.py load_jobs() reads cron/jobs.json, or null where
- * Hermes itself refuses the store. utf-8-sig (a BOM is dropped), strict JSON then strict=False; the canonical
- * {"jobs": [...]}, an id-keyed {"jobs": {id: job}} map (flattened: the inline id wins, non-object entries skipped), an
- * object without "jobs" (no jobs), or a bare list (Hermes wraps it on its next save). Any other shape is corruption.
- */
-export function parseHermesJobs(raw: string): Job[] | null {
-  const text = raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
-  let data: unknown;
-  try { data = JSON.parse(text); } catch {
-    try { data = JSON.parse(escapeControlsInStrings(text)); } catch { return null; }
-  }
-  if (Array.isArray(data)) return data;
-  if (!isObject(data)) return null;
-  if (!("jobs" in data)) return [];
-  const list = data.jobs;
-  if (Array.isArray(list)) return list;
-  if (isObject(list))
-    return Object.entries(list).filter(([, job]) => isObject(job)).map(([key, job]) => ({ ...(job as Job), id: (job as Job).id || key }));
-  return null;
-}
 
 /** The store's text names the managed job (as written, or as Python's ensure_ascii writes the em dash). */
 const NAMES_ZZZ_JOB = /Edge (?:\u2014|\\u2014) zzz pairs/i;

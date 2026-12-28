@@ -24,7 +24,7 @@ import {
   targetWorkspace,
 } from "./paths";
 import { writeConfig } from "./config";
-import { sayJobName } from "./install_index";
+import { readCronJobs, sayJobName } from "./install_index";
 import { HERMES_JOB_ID_RE } from "../skills/index-network/scripts/message-labels";
 import { RECALL_SKILL, resetRecall } from "./install_recall";
 import { describeResult, regenerateKnowledgeIndex } from "./knowledge-index";
@@ -52,23 +52,18 @@ function removeLegacyWorkspaceEdge(): void {
 }
 
 function removeCronJobs(): void {
-  const jobsPath = join(hermesHome(), "cron", "jobs.json");
-  if (!existsSync(jobsPath)) {
+  if (!existsSync(join(hermesHome(), "cron", "jobs.json"))) {
     console.log("→ no cron jobs file found, skipping");
     return;
   }
 
-  let parsed: { jobs?: unknown } | null;
-  try {
-    parsed = JSON.parse(readFileSync(jobsPath, "utf8"));
-  } catch {
+  const jobs = readCronJobs();
+  if (jobs === null) {
     console.log("→ could not read cron jobs, skipping");
     return;
   }
 
-  // A row with no name is not ours and is passed over.
-  const edgeJobs = (Object.values(parsed?.jobs ?? []) as Array<{ id: string; name?: unknown } | null>)
-    .filter((j): j is { id: string; name: string } => typeof j?.name === "string" && j.name.startsWith(CRON_NAME_PREFIX));
+  const edgeJobs = jobs.filter((job) => job.name.startsWith(CRON_NAME_PREFIX));
   if (edgeJobs.length === 0) {
     console.log("→ no Edge cron jobs found");
     return;

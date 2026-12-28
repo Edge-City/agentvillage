@@ -293,6 +293,23 @@ test("off again: unreadable jobs keep the whole list, with no Hermes call", () =
   expect(readSleepPaused(home)).toEqual([job.id as string]);
 });
 
+test("off again: a jobs file that stops being readable part-way keeps the job on the list, with no Hermes call", () => {
+  const job = overdue();
+  recordSleepPaused(home, [job.id]);
+  const failed: string[] = [], seen: string[][] = [];
+  const reads: (any[] | null)[] = [[job], null];
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    resumeSleepPaused(home, (args) => { seen.push(args); }, () => reads.shift() ?? null, failed);
+  } finally {
+    console.warn = warn;
+  }
+  expect(seen).toEqual([]);
+  expect(failed).toEqual(["sleep-paused jobs"]);
+  expect(readSleepPaused(home)).toEqual([job.id]);
+});
+
 // ── review S1 (#644): the list must survive an install killed part-way ──
 // The list was written once, after every pause and create: an install the control plane's exec limit
 // killed in between left jobs paused and unlisted, and switching sleep mode off never resumed them.

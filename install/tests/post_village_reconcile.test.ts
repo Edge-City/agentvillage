@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { DIGEST_CRON_SPECS, reconcileDigestCronJobs, storedJobEnabled } from "../install_index";
@@ -123,4 +123,50 @@ test("a row with no name in jobs.json is passed over: the install reconciles eve
   for (const row of odd) expect(after).toContainEqual(row);
   expect(after.filter((job) => job?.name === "Edge — evening questions")).toHaveLength(1);
   expect(after).toHaveLength(before.length + odd.length);
+});
+
+// The forms of cron/jobs.json that Hermes's load_jobs reads beside its own {"jobs": [...]}.
+function keyedById(rows: any[]): Record<string, unknown> { return Object.fromEntries(rows.map(({ id, ...rest }) => [id, rest])); }
+const readForms: [string, (rows: any[]) => string][] = [
+  ["a bare list", (rows) => JSON.stringify(rows)],
+  ["a map keyed by job id", (rows) => JSON.stringify({ jobs: keyedById(rows) })],
+  ["a raw line break inside a string", (rows) => JSON.stringify({ jobs: [...rows, { id: "a44444444444", name: "mine", prompt: "one@@two" }] }).replace("@@", "\n")],
+];
+for (const [form, write] of readForms) test(`the default jobs in ${form}: an install creates no job and leaves the file as it is`, () => {
+  expect(reconcile()).toEqual([]);
+  const ids = JSON.parse(readFileSync(join(home, "av-events/installed_jobs.json"), "utf8")).ids;
+  const text = write(jobs()); writeFileSync(join(home, "cron/jobs.json"), text);
+  const seen = calls().length;
+  expect(reconcile()).toEqual([]);
+  expect(calls().slice(seen).filter((args) => args[1] === "create")).toEqual([]);
+  expect(readFileSync(join(home, "cron/jobs.json"), "utf8")).toBe(text);
+  expect(JSON.parse(readFileSync(join(home, "av-events/installed_jobs.json"), "utf8")).ids).toEqual(ids);
+});
+const unreadable: [string, string | Uint8Array][] = [
+  ["is cut short", '{"jobs": [{"id": "a55555555555", "name": "Edge'],
+  ["is empty", ""],
+  ["holds another shape", '{"jobs": 7}'],
+  ["is not UTF-8", Buffer.concat([Buffer.from('{"jobs": [{"id": "a55555555555", "name": "'), Buffer.from([0xff]), Buffer.from('"}]}')])],
+];
+for (const [what, bytes] of unreadable) test(`a jobs file that ${what} is not "no jobs": nothing is created or changed, one line says so, and the run fails`, () => {
+  expect(reconcile()).toEqual([]);
+  const ids = readFileSync(join(home, "av-events/installed_jobs.json"), "utf8");
+  writeFileSync(join(home, "cron/jobs.json"), bytes);
+  const seen = calls().length;
+  const done = Bun.spawnSync([process.execPath, "--no-env-file", join(repo, "install/reconcile_digest_crons.ts")], { env: { ...process.env }, stdout: "pipe", stderr: "pipe" });
+  expect(calls().slice(seen).filter((args) => args[0] === "cron")).toEqual([]);
+  expect(done.exitCode).toBe(1);
+  expect(done.stderr.toString()).toContain("1 Index cron job(s) failed to update (Hermes job file)");
+  expect((done.stdout.toString() + done.stderr.toString()).split("\n").filter((line) => line.includes("cron/jobs.json"))).toEqual(["  warning: cron/jobs.json is there and cannot be read: no cron job was created or changed; run the install again once Hermes reads the file"]);
+  expect(Buffer.from(readFileSync(join(home, "cron/jobs.json"))).equals(Buffer.from(bytes))).toBe(true);
+  expect(readFileSync(join(home, "av-events/installed_jobs.json"), "utf8")).toBe(ids);
+});
+test("no jobs file is no jobs: each default job is created once, and the next install creates none", () => {
+  expect(existsSync(join(home, "cron/jobs.json"))).toBe(false);
+  expect(reconcile()).toEqual([]);
+  const names = jobs().map((job) => job.name);
+  expect(names.length).toBeGreaterThan(6); expect(new Set(names).size).toBe(names.length);
+  const created = () => calls().filter((args) => args[1] === "create").length;
+  expect(created()).toBe(names.length);
+  expect(reconcile()).toEqual([]); expect(created()).toBe(names.length);
 });
