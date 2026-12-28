@@ -911,6 +911,17 @@ def test_an_ambiguous_index_answer_is_never_retried(tctx, serve, index, mods):
     assert entry(mods, iid)["approval"]["state"] == "ambiguous" and len(index.creates()) == 1
 
 
+def test_a_withdrawal_after_an_unanswered_approved_publish_says_it_may_be_on_index(tctx, serve, index, mods):
+    iid = call(tctx, {"text": TEXT, "source": "ambient"})["intention_id"]
+    serve.grant(f"{INFERRED}:{iid}")
+    index.answers = [http_error(502)]
+    poll(mods)
+    sent = len(index.requests)
+    out = call(tctx, {"action": "withdraw", "intention_id": iid}, tool_call_id="c2")
+    assert out["success"] is True and out["published"] is False and len(index.requests) == sent
+    assert "It may still be on Index" in out["message"] and "not on Index" not in out["message"]
+
+
 def test_the_rate_cap_holds_the_start_back(tctx, serve, index, mods, monkeypatch):
     monkeypatch.setenv("AV_RECORD_INTENTION_MAX_PUBLISH_PER_HOUR", "0")
     iid = call(tctx, {"text": TEXT, "source": "ambient"})["intention_id"]

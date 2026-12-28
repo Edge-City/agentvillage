@@ -496,6 +496,64 @@ class DispatchTest(Base):
         self.daemon.start.assert_not_called()
         self.assertEqual(self.confirms(), [])
 
+    def core_asks_again(self):
+        """As core's propose does: a withdrawn or expired request is asked again under the same registration."""
+        real = self.daemon.propose.side_effect
+
+        def propose(*args):
+            if self.daemon.state in ('withdrawn', 'expired', 'void'):
+                self.daemon.state = 'requested'
+            return real(*args)
+        self.daemon.propose.side_effect = propose
+
+    def test_a_card_that_was_out_and_is_closed_is_called_closed_and_never_asked_again(self):
+        for state in ('withdrawn', 'expired', 'void', 'rejected', 'revoked'):
+            with self.subTest(state=state):
+                self.daemon = Daemon()
+                self.core_asks_again()
+                for module in (mc, mg):
+                    module.approval_modules.return_value = self.daemon
+                self.prepare()
+                self.assertEqual(self.confirm()['error'], 'approval_required')
+                self.daemon.state = state
+                for _ in range(2):
+                    self.assertEqual(self.confirm(), {'error': 'approval_card_closed', 'instruction': mc.ACTION_CARD_CLOSED})
+                self.assertEqual((self.daemon.propose.call_count, self.daemon.state), (1, state))
+                self.daemon.start.assert_not_called()
+                self.assertEqual(self.confirms(), [])
+                for path in self.draft_dir().iterdir():
+                    path.unlink()
+
+    def test_a_later_confirm_reads_the_first_card_and_runs_on_its_grant(self):
+        self.prepare()
+        self.assertEqual(self.confirm()['error'], 'approval_required')
+        self.daemon.state = 'granted'
+        self.transport.side_effect = lambda config, payload, **kw: {'error': 'village_unavailable'}
+        self.assertEqual(self.confirm()['error'], 'village_unavailable')  # started, its answer lost
+        self.transport.side_effect = self.app_server
+        self.assertEqual(self.confirm()['data']['receipt'], RECEIPT)  # the spent grant is adopted
+        self.assertEqual((self.daemon.propose.call_count, self.daemon.start.call_count, self.orders), (1, 1, 1))
+
+    def test_a_later_confirm_that_cannot_read_its_card_or_finds_no_persons_grant_runs_nothing(self):
+        self.prepare()
+        self.confirm()
+        spent = {'ok': True, 'task': TASK, 'status': 'nothing-to-wait-for'}
+        unavailable = {'error': 'approval_unavailable', 'instruction': mc.ACTION_UNCLEAR}
+        closed = {'error': 'approval_card_closed', 'instruction': mc.ACTION_CARD_CLOSED}
+        for name, waited, expected in (
+                ('log unreadable', answer(4, ok=False, error={'code': 'log-unreadable'}), unavailable),
+                ('torn tail', answer(3, ok=False, error={'code': 'log-torn-tail'}), unavailable),
+                ('spent, no action', answer(0, **spent), unavailable),
+                ('started with no grant', answer(0, **spent, actions=[{'action_key': KEY, 'state': 'executed'}]), closed)):
+            with self.subTest(name):
+                self.daemon.wait = Mock(return_value=waited)
+                self.assertEqual(self.confirm(), expected)
+        (self.draft_dir() / (DRAFT + '.card')).write_text('not json')
+        self.assertEqual(self.confirm(), unavailable)
+        self.assertEqual(self.daemon.propose.call_count, 1)
+        self.daemon.start.assert_not_called()
+        self.assertEqual(self.confirms(), [])
+
     def test_no_telegram_the_agent_is_not_sent_to_the_bot(self):
         self.prepare()
         with no_telegram():

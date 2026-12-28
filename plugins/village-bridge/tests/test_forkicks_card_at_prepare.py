@@ -448,6 +448,12 @@ class CardAtPrepareTest(unittest.TestCase):
         self.assertNotIn("End the turn and wait for the resident's approval", flat)
         self.assertNotIn('Ask the resident to approve this exact order.', flat)
 
+    def test_the_tools_draft_id_text_names_the_card_as_the_only_confirmation(self):
+        text = bridge.SCHEMA['parameters']['properties']['draftId']['description']
+        self.assertIn("For Kicks order.confirm checks the prepared order; the owner approving its card is the only "
+                      "confirmation.", text)
+        self.assertNotIn('later-turn', text)
+
 
 if __name__ == '__main__':
     unittest.main()

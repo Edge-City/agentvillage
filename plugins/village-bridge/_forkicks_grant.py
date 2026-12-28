@@ -60,7 +60,7 @@ import time
 import uuid
 from datetime import date as _date, datetime, timedelta, timezone
 
-from ._forkicks import cache_path, canonical, checked_payload, grant_spent, load_preview, order_preview, quote_expires as _expires
+from ._forkicks import _unread, cache_path, canonical, checked_payload, grant_spent, load_preview, order_preview, quote_expires as _expires
 from ._mini_apps import ORDER_PLACED_ON_APPROVAL, approval_modules
 
 LOG = logging.getLogger("village_bridge")
@@ -570,12 +570,13 @@ def _awaiting(home, limit=MAX_PER_PASS):
     return [name for _, name in sorted(found, reverse=True)[:limit]]
 
 
-def run_pass(home, config, transport, installed, now=None) -> dict:
-    """Advance at most MAX_PER_PASS awaited drafts once. Counts by code (for the log line)."""
+def run_pass(home, config, transport, installed, now=None, connected=True) -> dict:
+    """Advance at most MAX_PER_PASS awaited drafts once. Counts by code (for the log line). Not `connected` (the
+    bridge's file has run out): drafts past their quote are closed and told; nothing is started or sent to the app."""
     counts: dict = {}
     for draft_id in _awaiting(home):
         try:
-            code = advance(home, config, transport, installed, draft_id, now=now)
+            code = advance(home, config, transport, installed, draft_id, now=now, connected=connected)
         except Exception as error:  # noqa: BLE001 - one draft never costs the others
             code = "error_" + type(error).__name__
         counts[code] = counts.get(code, 0) + 1
@@ -658,6 +659,8 @@ def close_expired(home, draft_id, task) -> bool:
                     waited = approval_modules().wait(task)
                 except Exception as error:  # noqa: BLE001 - not known to be unstarted: nothing is closed
                     raise WaitUnreadable() from error
+                if _unclear(waited):
+                    raise WaitUnreadable()
                 if _spent(waited, KEY_PREFIX + draft_id):
                     LOG.info("village_bridge forkicks expired_close code=spent")
                     return False
@@ -674,6 +677,13 @@ def close_expired(home, draft_id, task) -> bool:
     except Exception:  # noqa: BLE001 - the tombstone still closes the draft on this box
         LOG.info("village_bridge forkicks expired_withdraw code=unsent")
     return True
+
+
+def _unclear(waited) -> bool:
+    """The wait names no state of the card, so nothing is known about it: core's refusal doc for a log it could not
+    read (exit 4, or exit 3 for a torn tail, the code of an expired card too) or junk. Exit 1 with no status is
+    `not-registered`: core holds no such request, which is an answer."""
+    return waited.exit_code != 1 and _unread(waited)
 
 
 def _spent(waited, key) -> bool:
@@ -705,13 +715,16 @@ def _expired_awaiting(home, draft_id, task, key, owner, marker_path, code, ttl):
     used to end there with no line, though nothing may have been ordered). Not spent: the close, whose own read under
     the lock (approval L20892) may still find a start that landed after this read: then the marker stays for the next
     pass, which reads it spent. An unreadable wait leaves the marker for the next pass; past the TTL, today's line
-    without the close (nothing about the card is known)."""
+    without the close (nothing about the card is known). A wait that names no state (`_unclear`) leaves it too, and past
+    the TTL the marker ends with no line."""
     try:
         waited = approval_modules().wait(task)
     except Exception:  # noqa: BLE001 - approval_unavailable (or no answer)
         if not ttl:
             return "approval_unavailable"
         return _not_placed(home, draft_id, task, owner, marker_path, "expired", code, "expired")
+    if _unclear(waited):  # an order may exist: nothing is closed or said, and the TTL stays the bound
+        return _finish(home, draft_id, task, owner, marker_path, "failed", "uncertain_ttl", None) if ttl else "wait_unclear"
     if _spent(waited, key):
         return None
     try:
@@ -723,7 +736,7 @@ def _expired_awaiting(home, draft_id, task, key, owner, marker_path, code, ttl):
     return _not_placed(home, draft_id, task, owner, marker_path, "expired", code, "expired")
 
 
-def advance(home, config, transport, installed, draft_id, now=None) -> str:
+def advance(home, config, transport, installed, draft_id, now=None, connected=True) -> str:
     now = float(now if now is not None else time.time())
     marker_path = _path(home, draft_id, ".await")
     try:
@@ -790,6 +803,8 @@ def advance(home, config, transport, installed, draft_id, now=None) -> str:
         # this confirm can only return an order already placed for this draftId, never create one. The app's
         # confirmForKicks forwards it with idempotencyKey = draftId (agentvillage-app forkicks.ts ~:207-213).
         late = True
+    elif phase == "awaiting" and not connected:
+        return "not_connected"  # no start: a file renewed in time places it, else the quote's end closes it above
     elif phase == "awaiting":
         ap = approval_modules()  # approval_unavailable: the marker waits for the next pass
         waited = ap.wait(task)
@@ -818,13 +833,13 @@ def advance(home, config, transport, installed, draft_id, now=None) -> str:
             return _not_placed(home, draft_id, task, owner, marker_path, "denied", status, "denied")
         elif status == "withdrawn":
             return _not_placed(home, draft_id, task, owner, marker_path, "denied", "withdrawn", "withdrawn")
-        elif waited.exit_code in (3, 7) or status in ("expired", "void"):
+        elif status in ("expired", "void"):  # by its status: an exit 3 or 7 without one is unclear, below
             try:
                 if not close_expired(home, draft_id, task):
                     return "close_spent"  # its read under the lock found a start: the next pass reads it again
             except WaitUnreadable:
                 return "approval_unavailable"
-            return _not_placed(home, draft_id, task, owner, marker_path, "expired", status or "expired", "expired")
+            return _not_placed(home, draft_id, task, owner, marker_path, "expired", status, "expired")
         elif waited.exit_code == 1:
             return _not_placed(home, draft_id, task, owner, marker_path, "failed", "not_registered", "failed")
         else:
@@ -834,7 +849,7 @@ def advance(home, config, transport, installed, draft_id, now=None) -> str:
     if phase == "started" and not quote_live:
         # A start is spent, but no confirm was ever sent: nothing was placed, and no re-quote is made.
         return _not_placed(home, draft_id, task, owner, marker_path, "expired", "quote_expired", "expired")
-    if not installed(home, "forkicks", "forkicks.order.confirm"):
+    if not connected or not installed(home, "forkicks", "forkicks.order.confirm"):  # every branch returns: nothing is sent
         if late:  # review-a ov#468 N13 (Q4), release S1 (b): no confirm can be sent, so the marker stays (awaiting) and
             # a later pass that reads For Kicks installed sends the late confirm (the merchant answers). Only past the
             # TTL: one line that claims nothing about the order.

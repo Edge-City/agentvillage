@@ -84,7 +84,7 @@ SCHEMA = {
         "met": {"type": "boolean", "description": "rolodex.meeting: true to mark met; false to undo, only at the owner's request."},
         "note": {"type": "string", "description": "Exact user-provided or reviewed plain-text note: Gold Stars max500 characters; For Kicks max140 characters. For Kicks requests not exact menu options (e.g. less ice, decaf if possible) belong here verbatim, never invented optionIds. Show in preview; the café may not be able to honour it. Empty string for no note."},
         "visibility": {"type": "string", "enum": ["named", "anonymous"], "description": "Explicit sharing choice for the preview. Named posts both names and note to Telegram. Anonymous hides both names and note there; recipient and admins still know identities."},
-        "draftId": {"type": ["string", "null"], "description": "Exact prepared draft id. Slopfolio requires the returned lowercase UUID; omit or null only for a new private draft. gold-stars.send sends the prepared draft; a card only when the owner's policy asks first. For Kicks order.confirm requires later-turn confirmation AND real manual daemon approval. Gold Stars status safely checks uncertain delivery."},
+        "draftId": {"type": ["string", "null"], "description": "Exact prepared draft id. Slopfolio requires the returned lowercase UUID; omit or null only for a new private draft. gold-stars.send sends the prepared draft; a card only when the owner's policy asks first. For Kicks order.confirm checks the prepared order; the owner approving its card is the only confirmation. Gold Stars status safely checks uncertain delivery."},
         "appId": {"type": "string", "description": "Installed reviewed app id for mini-app.read, or, when its entry carries them, for mini-app.context.read (a read) or mini-app.context.write (a write: saves the owner's notes in that app's own context namespace, only when the owner asks); use the installed skill's contract."},
         "tool": {"type": "string", "description": "Exact public read tool named in the app's reviewed catalog."},
         "arguments": {"type": "object", "description": "Arguments matching the reviewed app tool schema, or the installed skill's context read/write input. No URL, credentials or arbitrary MCP tools."},
@@ -1852,6 +1852,14 @@ def _generic_error(result):
     return out
 
 
+def _mini_app_remember_card(home, app_id, draft_id, task):
+    """authorize_action's `on_proposed`: this draft's one card. Best effort: the card is out already."""
+    try:
+        _mini_app_grant.record_card(home, app_id, draft_id, task)
+    except Exception:  # noqa: BLE001 - a lost record only means core's idempotent propose on a retry
+        LOG.warning("village_bridge mini_app card_marker code=unwritable")
+
+
 def _generic_card_op(home, context, config, generic, args):
     """CARD-OV: a generic app's `prepare` op saves its preview for its needs-card op; a `needs-card` op goes through
     `authorize_action` (member class, a human card, start with grant) before the app call. Dark until the cp serves a
@@ -1900,8 +1908,14 @@ def _generic_card_op(home, context, config, generic, args):
     done = _mini_app_grant.placed(home, app_id, draft_id)
     if done is not None:  # the on-grant pass (or an earlier confirm) placed it: that receipt, and nothing is called
         return json.dumps({"data": {"receipt": done["receipt"]}, "handling": HANDLING}, ensure_ascii=False)
-    proof, refusal = _mini_app_card.authorize_action(saved, app_id, op, draft_id, declaration, on_requested=lambda task: _mini_app_grant.instruction_if_tracked(
-        home, app_id, op, draft_id, task, _ensure_mini_app_pass))
+    try:
+        known = _mini_app_grant.card_task(home, app_id, draft_id)
+    except Exception:  # a card may be out and its record cannot be read: never a second one
+        return json.dumps({"error": "approval_unavailable", "instruction": _mini_app_card.ACTION_UNCLEAR})
+    proof, refusal = _mini_app_card.authorize_action(
+        saved, app_id, op, draft_id, declaration, known_task=known,
+        on_proposed=lambda task: _mini_app_remember_card(home, app_id, draft_id, task),
+        on_requested=lambda task: _mini_app_grant.instruction_if_tracked(home, app_id, op, draft_id, task, _ensure_mini_app_pass))
     if refusal:
         return json.dumps(refusal)
     again = _mini_app_card.projected_operation(home, op)  # recheck after the daemon round trips, before any effect
@@ -1921,35 +1935,41 @@ def _generic_card_op(home, context, config, generic, args):
 LOCAL_PLATFORMS = frozenset({"cli", "tui", "desktop", "acp", "subagent", "local", ""})
 
 
-def _pass_config(home):
-    """The paired app config, checked as handle() checks it, or None (the pass then does nothing)."""
+def _paired_config(home):
+    """(the paired app config, whether it is still in date), checked as handle() checks it; (None, False) when it is
+    not this bridge's file."""
     try:
         path = home / "village-bridge.json"
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 2048:
-            return None
+            return None, False
         config = json.loads(path.read_text())
         origin = urlsplit(config.get("origin", ""))
         if origin.scheme != "https" or not origin.hostname or origin.username or origin.password or origin.path or origin.query or origin.fragment:
-            return None
+            return None, False
         if not re.fullmatch(r"avb_[A-Za-z0-9_-]{43}", config.get("token", "")):
-            return None
+            return None, False
         if not isinstance(config.get("ownerTelegramId"), str) or not re.fullmatch(r"[1-9]\d{0,19}", config["ownerTelegramId"]):
-            return None
-        if datetime.fromisoformat(config["expiresAt"].replace("Z", "+00:00")) <= datetime.now(timezone.utc):
-            return None
-        return config
+            return None, False
+        return config, datetime.fromisoformat(config["expiresAt"].replace("Z", "+00:00")) > datetime.now(timezone.utc)
     except Exception:
-        return None
+        return None, False
+
+
+def _pass_config(home):
+    """The paired app config in date, or None (the pass then does nothing)."""
+    config, live = _paired_config(home)
+    return config if live else None
 
 
 def _forkicks_grant_pass(execute=True):
     if not execute:
         return  # a one-shot pass outside the gateway never starts, confirms or sends (av-events S3)
     home = hermes_home()
-    config = _pass_config(home)
+    config, live = _paired_config(home)
     if config is None:
         return
-    _forkicks_grant.run_pass(home, config, transport, installed)
+    # A file that has run out still closes the drafts past their quote and tells the owner; nothing is started or sent.
+    _forkicks_grant.run_pass(home, config, transport, installed, connected=live)
 
 
 def _ensure_forkicks_pass():

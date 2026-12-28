@@ -632,7 +632,6 @@ const canon = (v) => Array.isArray(v) ? "[" + v.map(canon).join(",") + "]"
   : v !== null && typeof v === "object" ? "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + canon(v[k])).join(",") + "}"
   : (JSON.stringify(v) ?? "null");
 const text = (lines) => lines.map((m) => m[0] + "\n").join("");
-// From where the last read of this fd ended, so a second call gives only what was added since.
 const parse = (fd) => fs.readFileSync(fd, "utf8").split("\n").map((l) => LINE.exec(l)).filter(Boolean);
 const read = (path) => {
   let fd;
@@ -657,11 +656,15 @@ const append = (added) => {
     } finally { fs.closeSync(fd); }
   }
 };
-const replace = (lines) => {
-  const tmp = file + "." + process.pid + ".tmp";
-  const fd = fs.openSync(tmp, C.O_WRONLY | C.O_CREAT | C.O_EXCL | NOFOLLOW, 0o600);
-  try { fs.writeSync(fd, text(lines)); } finally { fs.closeSync(fd); }
-  try { fs.renameSync(tmp, file); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+// Moves the file away and appends back the lines that keep() picks from it, so no line another call writes meanwhile
+// is written over: it is in the file moved away, or append() finds the file moved and writes it again.
+const clear = (keep) => {
+  const old = file + "." + process.pid + ".old";
+  fs.renameSync(file, old);
+  try {
+    const kept = keep(read(old) || []);
+    if (kept.length) append(text(kept));
+  } finally { fs.rmSync(old, { force: true }); }
 };
 try {
   const now = Number(nowArg);
@@ -682,30 +685,21 @@ try {
     if (lines === null) process.exit(0);
     const hit = lines.find((m) => live(m) && m[2] === scope && m[4] === hash);
     if (hit) process.stdout.write("repeat " + hit[3]);
-    else if (!lines.some(recent)) {
-      const old = file + "." + process.pid + ".old";
-      fs.renameSync(file, old);
-      try {
-        const kept = (read(old) || []).filter(recent);
-        if (kept.length) append(text(kept));
-      } finally { fs.rmSync(old, { force: true }); }
-    }
+    else if (!lines.some(recent)) clear((all) => all.filter(recent));
   } else if (op === "arm" && (codeArg === "hook-timeout" || codeArg === "hook-expired")) {
     const entry = now + " " + scope + " " + codeArg + " " + hash;
+    const own = (m) => m[0] === entry;
     append(entry + "\n");
-    const fd = fs.openSync(file, C.O_RDONLY | NOFOLLOW);
-    try {
-      const st = fs.fstatSync(fd);
-      if (st.size > MAX_BYTES) replace([LINE.exec(entry)]);
-      else {
-        const lines = parse(fd);
-        if (lines.length > KEEP && here(st)) {
-          replace(lines.filter(recent).slice(-KEEP));
-          const late = parse(fd);
-          if (late.length) append(text(late));
-        }
-      }
-    } finally { fs.closeSync(fd); }
+    const lines = read(file);
+    if (lines === null || lines.length > KEEP) {
+      try {
+        clear((all) => {
+          // By date: a line another call put back stands after newer ones.
+          const kept = all.filter(recent).sort((a, b) => Number(a[1]) - Number(b[1])).slice(-KEEP);
+          return kept.some(own) ? kept : [...kept, LINE.exec(entry)];
+        });
+      } catch { append(entry + "\n"); } // another call is clearing it
+    } else if (!lines.some(own)) append(entry + "\n");
   }
 } catch {}
 '

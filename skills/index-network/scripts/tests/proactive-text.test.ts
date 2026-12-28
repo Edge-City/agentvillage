@@ -25,6 +25,18 @@ describe("a name or a title cut at its limit", () => {
     }
   });
 
+  test("a cut that leaves only punctuation before its ellipsis gives no title", () => {
+    const digits = Array.from({ length: 20 }, (_, i) => String(i % 10)).join("---");
+    for (const cut of ["codepoint", "word"] as const) {
+      for (const [raw, max] of [["1234567890123456", 12], ["98765 43210 12345 67890", 16], [digits, 60]] as const) {
+        expect({ raw, cut, title: cleanTitle(raw, max, cut) }).toEqual({ raw, cut, title: null });
+      }
+      expect(cleanTitle("Dinner 1234567890123456", 20, cut)).toBe("Dinner\u2026");
+      expect(cleanTitle("\u{1F389}".repeat(30), 12, cut)).toBe(`${"\u{1F389}".repeat(11)}\u2026`);
+      expect(cleanTitle("1".repeat(100), 60, cut)).toBe(`${"1".repeat(59)}\u2026`);
+    }
+  });
+
   test("a cut without such a run is as before", () => {
     expect(cleanName(`${"Maya ".repeat(9)}`)).toBe("Maya ".repeat(8).trim());
     expect(cleanTitle("Breakfast on the terrace with everyone", 12)).toBe("Breakfast o\u2026");

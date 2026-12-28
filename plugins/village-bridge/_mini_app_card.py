@@ -36,8 +36,8 @@ import stat
 import unicodedata
 from pathlib import Path
 
-from ._forkicks import (CARD_VALUE_MAX, SUMMARY_HTML_MAX_BYTES, SUMMARY_MAX_BYTES, canonical, card_name_fakes_line,
-                        card_value_fits)
+from ._forkicks import (CARD_VALUE_MAX, SUMMARY_HTML_MAX_BYTES, SUMMARY_MAX_BYTES, _unread, canonical, card_name_fakes_line,
+                        card_value_fits, grant_spent, started_without_grant)
 from ._mini_apps import APPROVALS_CHAT_LINE, CARD_CLOSED_STATES, approval_modules, instruction_for_box, projection
 
 PARENT_CLASS = "marketplace.app.action"
@@ -424,10 +424,13 @@ def load_preview(home, app_id, draft_id, config, card_op):
 # ---- authorize ---------------------------------------------------------------------------------------------------------
 
 
-def authorize_action(record, app_id, operation, draft_id, declaration, on_requested=None):
+def authorize_action(record, app_id, operation, draft_id, declaration, on_requested=None, known_task=None, on_proposed=None):
     """`authorize_order` generalised: propose the op's member class with the four-string payload, require `requested`
     (a human card), read the decision once, start with `authorization: grant`. `(proof, None)` or `(None, refusal)`; the
-    proof is `{taskId, payloadHash, payload, preview}` (the cp's generic body: the preview BESIDE the payload)."""
+    proof is `{taskId, payloadHash, payload, preview}` (the cp's generic body: the preview BESIDE the payload).
+
+    One card per draft, as For Kicks: `on_proposed(task)` records the first `requested` propose, and with that task as
+    `known_task` the card is only read, never proposed again (core asks a withdrawn or expired request again)."""
     if (not isinstance(record, dict) or record.get("appId") != app_id or record.get("operation") != operation
             or not isinstance(operation, str) or operation.split(".", 1)[0] != app_id):
         return None, {"error": "approval_preview_unavailable"}
@@ -439,6 +442,8 @@ def authorize_action(record, app_id, operation, draft_id, declaration, on_reques
         return None, {"error": str(error)}
     key = action_key(operation, draft_id)
     ap = approval_modules()
+    if known_task is not None:
+        return _known_card(ap, record, key, held, known_task, on_requested)
     answer = ap.propose(member_class(operation), key, summary, held)
     task = answer.doc.get("task")
     if not answer.ok or not isinstance(task, str) or not TASK.fullmatch(task) or answer.doc.get("payload_hash") != record["payloadHash"]:
@@ -450,10 +455,33 @@ def authorize_action(record, app_id, operation, draft_id, declaration, on_reques
         return None, {"error": "approval_card_unpinned", "instruction": ACTION_UNPINNED}
     if decision != "requested":
         return None, {"error": "approval_refused"}
-    proof = {"taskId": task, "payloadHash": record["payloadHash"], "payload": record["payload"], "preview": record["preview"]}
+    if on_proposed is not None:
+        on_proposed(task)
     if answer.doc.get("state") == "executed":
-        return proof, None  # an earlier start of this draft: the cp re-reads the grant; the app replays its receipt
-    granted = ap.wait(task)
+        return _proof(record, task), None  # an earlier start of this draft: the cp re-reads the grant; the app replays its receipt
+    return _decided(ap, record, key, held, task, ap.wait(task), on_requested)
+
+
+def _proof(record, task):
+    return {"taskId": task, "payloadHash": record["payloadHash"], "payload": record["payload"], "preview": record["preview"]}
+
+
+def _known_card(ap, record, key, held, task, on_requested):
+    """This draft's card, already out: read once. A person's grant that a start already spent is adopted (the app
+    replays its receipt). A read that proves neither that nor a closed or waiting card runs nothing and says nothing
+    about the card."""
+    waited = ap.wait(task)
+    if grant_spent(waited, key):
+        return _proof(record, task), None
+    if started_without_grant(waited, key):
+        return None, {"error": "approval_card_closed", "instruction": ACTION_CARD_CLOSED}
+    if _unread(waited) or (waited.exit_code == 0 and waited.status != "granted"):
+        return None, {"error": "approval_unavailable", "instruction": ACTION_UNCLEAR}
+    return _decided(ap, record, key, held, task, waited, on_requested)
+
+
+def _decided(ap, record, key, held, task, granted, on_requested):
+    """Act on one read of the card: closed, still waiting, or granted (then the start, which must be the grant's)."""
     if granted.status in CARD_CLOSED_STATES:
         return None, {"error": "approval_card_closed", "instruction": ACTION_CARD_CLOSED}
     if granted.exit_code != 0 or granted.status != "granted":
@@ -462,4 +490,4 @@ def authorize_action(record, app_id, operation, draft_id, declaration, on_reques
     started = ap.start(task, key, held)
     if not started.ok or started.doc.get("authorization") != "grant":
         return None, {"error": "approval_not_started"}
-    return proof, None
+    return _proof(record, task), None

@@ -212,6 +212,9 @@ function capped(plain: string, max: number, cut: TitleCut = "codepoint"): string
 /** Spaces and the punctuation a cut should not leave dangling before its ellipsis (`AI /…` too). */
 const CUT_TAIL = /[\s,;:/\u2013\u2014-]+$/u;
 
+/** Something to read beside the ellipsis: a cut that leaves only punctuation is no title. */
+const NOT_PUNCTUATION = /[^\p{P}\p{Sm}\p{Z}]/u;
+
 /** The kept part of a cut, cleaned again: no phone-shaped run (cutPhoneRuns), then no dangling tail. Only ever shortens. */
 function cutClean(kept: string): string {
   return cutPhoneRuns(kept).replace(CUT_TAIL, "");
@@ -283,7 +286,8 @@ export function cleanText(raw: unknown, max: number): string | null {
  * stays), after a combining mark directly after a dot is dropped
  * (withoutDomains). At most `max` code points: cut at the cap with an ellipsis (no phone-shaped run left by the cut), or,
  * with `cut` "word" (the welcome's intent titles, DATA-374), at a word
- * boundary before it (cutAtWord). Null only when nothing visible is left or Hermes's scanner would
+ * boundary before it (cutAtWord). Null only when nothing visible is left (or, after a cut, only
+ * punctuation), or Hermes's scanner would
  * block on it. Words that read as an instruction cannot be cleaned away; the
  * prompts say the Script Output is data. A match field (Index's headline, the
  * resident's intent) does not come through here: cleanMatchField withholds it
@@ -311,8 +315,10 @@ export function cleanTitle(raw: unknown, max: number, cut: TitleCut = "codepoint
     .replace(EDGE_SLASHES, "")
     .trim();
   const out = capped(plain, max, cut);
+  if (out === null || out === plain) return out;
   // cutAtWord cleans its own cut; one at the cap itself is cleaned here.
-  return out === null || out === plain || cut === "word" ? out : `${cutPhoneRuns(out.slice(0, -1))}\u2026`;
+  const kept = cut === "word" ? out.slice(0, -1) : cutPhoneRuns(out.slice(0, -1));
+  return NOT_PUNCTUATION.test(kept) ? `${kept}\u2026` : null;
 }
 
 

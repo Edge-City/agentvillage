@@ -147,7 +147,7 @@ counts; never the intention's text, never the key.
 **Local map (F5, R9 revised).** `$HERMES_HOME/av-events/intentions.json`
 (0600), guarded by `fcntl.flock` on the sibling `intentions.json.lock` around
 every read-modify-write: id -> `{published, source}`, `refused: rejected` for a
-local capture Index rejected, `local_reason` for a capture kept local on purpose
+local capture Index rejected (`refused: timeout` for one it may have taken), `local_reason` for a capture kept local on purpose
 (DATA-311), plus `held_norm_hash`
 for a held ambient entry only: sha256 of its text case-folded with whitespace
 collapsed, used for this check alone and never emitted. Beside it (DATA-387),
@@ -1437,8 +1437,9 @@ def remember(
                 entry[HELD_HASH_KEY] = norm_hash
                 if norm_hash_v2 is not None:
                     entry[HELD_HASH_V2_KEY] = norm_hash_v2
-            # M2: a label (a code), for a local capture Index rejected.
-            if refused == "rejected" and not published:
+            # M2: a label (a code), for a local capture Index rejected, and for
+            # one Index may have taken (no usable answer came back).
+            if refused in ("rejected", AMBIGUOUS) and not published:
                 entry["refused"] = refused
             # Kept local on purpose (a code): tells a personal or resident-asked
             # entry from a held ambient one, whatever its source.
@@ -1955,6 +1956,11 @@ def _confirm(args: dict) -> dict:
     return result
 
 
+def _maybe_on_index(entry: dict) -> bool:
+    """Index may hold this intention although no id for it came back: its publish ended in `timeout`."""
+    return entry.get("refused") == AMBIGUOUS or (_ia().approval_of(entry) or {}).get("state") == "ambiguous"
+
+
 def _update_or_withdraw(action: str, args: dict, held: Optional[str]) -> dict:
     if _blank(args.get("intention_id")):
         return _refuse("intention_id_required")
@@ -2067,7 +2073,13 @@ def _update_or_withdraw(action: str, args: dict, held: Optional[str]) -> dict:
                 mark_archived(intention_id)
         if code is not None:
             result["publish_refused"] = code
-    if not published:
+    if not published and _maybe_on_index(entry):
+        # Nothing is sent: Index's own id for it never came back.
+        result["message"] = (
+            f"{verb} intention {intention_id} in the local record only. It may still be on Index: no usable answer "
+            "came back when it was published. The resident's own list on Index (list_intents) shows whether it is there."
+        )
+    elif not published:
         result["message"] = f"{verb} intention {intention_id} (kept locally; it is not on Index)."
     elif already_archived and action == "withdraw":
         result["message"] = f"{verb} intention {intention_id}; it was already withdrawn on Index."

@@ -433,6 +433,48 @@ def test_an_unmarked_entry_keeps_its_stated_items(g):
                                               "- Tool library (you)")
 
 
+#: The control plane's pointer to the cards its entry had no room for (context-claims-render.js cardsPointer).
+POINTERS = ["1 more card, whole, in knowledge/agentvillage/_cards.md",
+            "2 more cards, whole, in knowledge/agentvillage/_cards.md",
+            "10 more cards, whole, in knowledge/agentvillage/_cards.md",
+            "999999 more cards, whole, in knowledge/agentvillage/_cards.md"]
+
+
+@pytest.mark.parametrize("pointer", POINTERS)
+def test_an_unmarked_entry_that_ends_with_the_cards_pointer_keeps_its_stated_items(g, index, pointer):
+    entry = tags("Here to:", "- Seed library (setup)", "- A guess (guess)", "Working on:", "- Tool library (you)", pointer)
+    assert g.tags_entry_shared(entry) == tags("Here to:", "- Seed library (setup)", "Working on:", "- Tool library (you)")
+    _never_wider(g, index, entry)
+    marked = tags("Here to:", "- Seed library (setup)", "- Tool library (you, village)", pointer)
+    assert g.tags_entry_shared(marked) == tags("Here to:", "- Tool library (you, village)")
+
+
+@pytest.mark.parametrize("line", [
+    "0 more cards, whole, in knowledge/agentvillage/_cards.md",
+    "1 more cards, whole, in knowledge/agentvillage/_cards.md",
+    "2 more card, whole, in knowledge/agentvillage/_cards.md",
+    "02 more cards, whole, in knowledge/agentvillage/_cards.md",
+    "1000000 more cards, whole, in knowledge/agentvillage/_cards.md",
+    "\u0663 more cards, whole, in knowledge/agentvillage/_cards.md",
+    "3 More cards, whole, in knowledge/agentvillage/_cards.md",
+    "3 more cards, whole, in knowledge/agentvillage/_cards.md.",
+    "3 more cards, whole, in knowledge/agentvillage/_cards-2.md",
+    "3 more cards, whole, in knowledge/agentvillage/_cards.md (you, private)",
+    "3 more cards, whole, in knowledge/agentvillage/_cards.md, and housing policy",
+    "Housing policy, 3 more cards, whole, in knowledge/agentvillage/_cards.md",
+    " 3 more cards, whole, in knowledge/agentvillage/_cards.md",
+    "3 more cards, whole, in knowledge/agentvillage/_cards.md ",
+    "3 more cards, whole, in knowledge/agentvillage/_cards.md\u2028Housing policy",
+])
+def test_a_line_that_is_not_exactly_the_cards_pointer_leaves_no_unmarked_item(g, line):
+    assert g.tags_entry_shared(tags("Here to:", "- Seed library (setup)", line)) == tags()
+
+
+def test_the_cards_pointer_is_allowed_as_the_last_line_only(g):
+    assert g.tags_entry_shared(tags("Here to:", POINTERS[1], "- Seed library (setup)")) == tags()
+    assert g.tags_entry_shared(tags("Here to:", "- Seed library (setup)", POINTERS[1], POINTERS[1])) == tags()
+
+
 @pytest.mark.parametrize("extra", [
     "- Housing policy (you, private)",            # one mark anywhere: the entry is marked
     "- Shared (you, village)",

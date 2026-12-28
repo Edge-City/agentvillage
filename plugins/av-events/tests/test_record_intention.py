@@ -2239,12 +2239,13 @@ def test_update_of_a_rejected_capture_is_refused_capture_again(tctx, index, ri, 
     assert gone["success"] is True and gone["published"] is False
 
 
-@pytest.mark.parametrize("code_answer", [http_error(503), {"success": True}])
-def test_only_rejected_is_labelled_in_the_map(tctx, index, ri, code_answer):
+@pytest.mark.parametrize("code_answer,label", [(http_error(503), None), ({"success": True}, "timeout")])
+def test_only_rejected_and_unanswered_are_labelled_in_the_map(tctx, index, ri, code_answer, label):
+    """An unanswered create is labelled too, so a later change does not say it is not on Index; it can be updated."""
     index.tool = code_answer
     out = call(tctx, {"text": TEXT, "source": "message"})
     assert out["publish_refused"] != "rejected"
-    assert "refused" not in ri.lookup(out["intention_id"])
+    assert ri.lookup(out["intention_id"]).get("refused") == label
     upd = call(tctx, {"action": "update", "intention_id": out["intention_id"], "text": TEXT + "!"}, tool_call_id="c2")
     assert upd["success"] is True
 
@@ -3179,3 +3180,38 @@ def test_memory_signals_never_falls_back_to_create_intent():
     for line in prompt.splitlines():
         if "create_intent" in line:
             assert "Never call" in line, line
+
+
+# ---- An intention whose publish got no usable answer ------------------------
+
+
+@pytest.mark.parametrize("action,verb", [("withdraw", "Withdrew"), ("update", "Updated")])
+def test_a_change_after_an_unanswered_publish_says_it_may_be_on_index(tctx, index, ri, action, verb):
+    """Index's id for it is not known, so nothing is sent and the resident's own list is named."""
+    index.tool = http_error(504)
+    cap = call(tctx, {"text": TEXT, "source": "message"})
+    assert cap["publish_refused"] == "timeout" and "may already be on" in cap["message"]
+    index.requests.clear()
+    args = {"action": action, "intention_id": cap["intention_id"]}
+    if action == "update":
+        args["text"] = TEXT + " indoors"
+    for n in range(2):
+        out = call(tctx, args, tool_call_id=f"c{n + 2}")
+        assert out["success"] is True and out["published"] is False and out["index_intent_id"] is None
+        assert out["message"] == (
+            f"{verb} intention {cap['intention_id']} in the local record only. It may still be on Index: no usable answer "
+            "came back when it was published. The resident's own list on Index (list_intents) shows whether it is there."
+        )
+    assert index.requests == []
+
+
+@pytest.mark.parametrize("answer", [None, 422, 403, 503])
+def test_a_withdrawal_of_an_intention_index_never_took_says_it_is_not_there(tctx, index, answer):
+    args = {"text": TEXT, "source": "message"}
+    if answer is None:
+        args["reason"] = "personal"
+    else:
+        index.tool = http_error(answer)
+    iid = call(tctx, args)["intention_id"]
+    out = call(tctx, {"action": "withdraw", "intention_id": iid}, tool_call_id="c2")
+    assert out["message"] == f"Withdrew intention {iid} (kept locally; it is not on Index)."
