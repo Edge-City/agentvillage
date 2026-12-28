@@ -109,8 +109,9 @@ refused (`reason_invalid`), and so is one that would be sent to Index with
 requested `message`/`onboarding`/`note` into ambient, the event carries
 `publish_refused="held_cron"` or `"held_unknown"`. A capture passed as
 `message` with `confirmed_in_chat=silence` from any other session is held the
-same way with `"held_silence"` (DATA-410). [Reversal: no code; the
-event says only `source=ambient`.]
+same way with `"held_silence"` (DATA-410). When the resident's own policy
+publishes a held capture in the same call, it is published and carries no such
+code. [Reversal: no code; the event says only `source=ambient`.]
 
 **Held updates (F4, M3).** In a held session `action=update` of a published id
 never mirrors to Index; the local event carries `publish_refused` `held_cron` or
@@ -1663,10 +1664,7 @@ def _capture(args: dict, held: Optional[str]) -> dict:
             intention_id = uuid7()
             result.update(intention_id=intention_id, index_intent_id=None, published=False, publish_refused=code)
             if code == "rejected":
-                tail = (
-                    "Index did not accept it, most likely as too vague. Ask the resident one clarifying "
-                    "question; if they clarify, capture the clarified version. Do not retry with a paraphrase."
-                )
+                tail = REJECTED_TAIL
             elif code == AMBIGUOUS:
                 # B1: the request may have landed. Never say Index could not take it.
                 tail = (
@@ -1760,11 +1758,15 @@ NO_NETWORK_TAIL = (
     "team has to set it. It is recorded; do not retry it or publish it another way."
 )
 
+#: Index's 422 on a create: the request itself was not valid (`status_code`). Other words would not change that.
+REJECTED_TAIL = (
+    "Index refused the request as not valid. It is recorded; do not retry it, and do not ask the resident to rephrase it."
+)
+
 
 def _index_tail(code: str) -> str:
     if code == "rejected":
-        return ("Index did not accept it, most likely as too vague. Ask the resident one clarifying "
-                "question; if they clarify, capture the clarified version. Do not retry with a paraphrase.")
+        return REJECTED_TAIL
     if code == AMBIGUOUS:
         return ("Whether Index took it is unknown: no usable answer came back, and it may already be on "
                 "Index. It is recorded; do not retry it.")
@@ -1793,6 +1795,7 @@ def _held_through_approval(result: dict, intention_id: str, text: str, norm: str
     held = f"Held as an ambient intention (intention_id {intention_id})."
     if outcome.state == "published":
         result.update(index_intent_id=outcome.index_intent_id, published=True, held=False)
+        result.pop("publish_refused", None)  # it was held, and the resident's policy then published it
         if outcome.approved_by:
             result["approved_by"] = outcome.approved_by
         result["message"] = (
@@ -1939,10 +1942,7 @@ def _confirm(args: dict) -> dict:
         return _refuse("approval_expired")
     elif outcome.state == "index_rejected":
         result["publish_refused"] = outcome.code
-        result["message"] = (
-            "The resident approved it, but Index did not accept it, most likely as too vague. Ask the resident "
-            "one clarifying question; if they clarify, capture the clarified version."
-        )
+        result["message"] = f"The resident approved it. {REJECTED_TAIL}"
     elif outcome.state == "ambiguous":
         result["publish_refused"] = outcome.code
         result["message"] = f"The resident approved it. {_index_tail(AMBIGUOUS)}"

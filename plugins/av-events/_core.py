@@ -609,7 +609,9 @@ def register_literal_secret(value: str) -> None:
 # is a second belt for every string an event sends, not the fix (the fix is
 # the archive's redaction rule 4, `archive_redaction_v3`, in agentvillage-data
 # `src/archive/redact.ts`, whose header has the full definition and its
-# accepted limits). The rule is the same there and here; keep them in step:
+# accepted limits). What that rule removes is removed here too; keep them in
+# step. This one also reads a link that is encoded up to `_DEPTH` times more,
+# or that has only its `?` encoded, and an Index link inside a portal link:
 #
 # - pass 1: a URL whose host is `index.network` or any subdomain of it (any
 #   case, a root dot and a port allowed; with or without a scheme) loses its
@@ -633,12 +635,16 @@ _CAPABILITY_HOSTS = ("index.network", "edgecity.live")
 _MAX_HOST_CHARS = 253
 _LABEL_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 _HOST_GLUE = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.%-")
-_ENCODED_SLASH_BEFORE = re.compile(r"%(?:25){0,2}2[Ff]\Z")
-_AUTHORITY_SLASHES = re.compile(r"(?:/|\\/)(?:/|\\/)\Z|:(?:/|\\/)\Z")
+#: How many times over a percent sign may be encoded again (`%252526`), and the characters such a sequence takes.
+_DEPTH = 8
+_AGAIN = f"(?:25){{0,{_DEPTH}}}"
+_ENCODED_CHARS = 3 + 2 * _DEPTH
+_ENCODED_SLASH_BEFORE = re.compile(rf"%{_AGAIN}2[Ff]\Z")
+_AUTHORITY_SLASHES = re.compile(r"(?:\\*/){2}\Z|:\\*/\Z")
 _RAW_TAIL = re.compile(r"(?:[/?#]|\\+/|\\+u00(?:2[fF]|3[fF]|23))")
-_ENCODED_TAIL = re.compile(r"%(?:25){0,2}(?:2[fF]|3[fF]|23)")
-_RAW_QUERY = re.compile(r"[?#]|\\u00(?:3[fF]|23)")
-_ENCODED_QUERY = re.compile(r"%(?:25){0,2}(?:3[fF]|23)|[?#]|\\u00(?:3[fF]|23)")
+_ENCODED_TAIL = re.compile(rf"%{_AGAIN}(?:2[fF]|3[fF]|23)")
+_RAW_QUERY = re.compile(r"[?#]|(?<!\\)\\+u00(?:3[fF]|23)")
+_ANY_QUERY = re.compile(rf"%{_AGAIN}(?:3[fF]|23)|{_RAW_QUERY.pattern}")
 _PORT = re.compile(r":[0-9]{1,5}")
 _URL_STOP_CHARS = frozenset(
     [chr(c) for c in range(0x00, 0x21)]
@@ -653,20 +659,24 @@ _TRAILING = frozenset(".,:;!?*_~'")
 _CLOSERS = {")": "(", "]": "[", "}": "{"}
 # `\Z`, not `$`: Python's `$` also matches before a final newline, and `_decoded_lower` makes `%0A` one.
 _CAPABILITY_PARAM = re.compile(r"(?:^|[?&#;])(?:sig|viewer)(?:[=&#;]|\Z)")
+_ENCODED_BEFORE = "|".join(f"(?<=%{'25' * n}{code})" for n in range(_DEPTH + 1) for code in ("26", "3[Ff]", "23"))
 _CAPABILITY_TOKEN = re.compile(
-    r"(?:(?<![A-Za-z0-9_-])|(?<=%26)|(?<=%2526)|(?<=%252526)|(?<=%3[Ff])|(?<=%253[Ff])|(?<=%23)|(?<=%2523)"
+    rf"(?=[SsVv])(?:(?<![A-Za-z0-9_-])|{_ENCODED_BEFORE}"
     r"|(?<=\\u0026)|(?<=\\u003[fF])|(?<=\\u0023))"
-    r"(sig|viewer)(=|%(?:25){0,2}3[dD]|\\u003[dD])",
+    rf"(sig|viewer)(=|%{_AGAIN}3[dD]|\\+u003[dD])",
     # `re.ASCII`: without it IGNORECASE folds `ſ`, `K` (Kelvin), `ı` and `İ` into s, k and i, which JS `/i`
     # (no `u` flag, as in redact.ts) does not; the two implementations must give the same bytes.
     re.IGNORECASE | re.ASCII,
 )
 _CAPABILITY_HINT = re.compile(r"index\.network|edgecity\.live|sig|viewer", re.IGNORECASE | re.ASCII)
 _VALUE_STOP = frozenset("&#()[]{}'\"<>\\")
+#: A value after an `=` encoded up to three times ends at an encoded `&` or `#`. After one encoded more times it
+#: does not: what follows is redacted with it.
+_ENCODED_EQUALS = re.compile(r"%(?:25){0,2}3[dD]")
 _ENCODED_VALUE_END = re.compile(r"%(?:25){0,2}(?:26|23)")
 _VALUE_TRAILING = frozenset(".,:;!?*_~")
 _REDACTED_VALUE = "[redacted]"
-_UNICODE_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
+_UNICODE_ESCAPE = re.compile(r"(?<!\\)\\+u([0-9a-fA-F]{4})")
 _PERCENT = re.compile(r"%([0-9a-fA-F]{2})")
 _ASCII_LOWER = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}
 
@@ -724,7 +734,7 @@ def _trim_trailing(run: str) -> str:
 
 def _decoded_lower(text: str) -> str:
     t = _UNICODE_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
-    for _ in range(3):
+    for _ in range(_DEPTH + 1):
         nxt = _PERCENT.sub(lambda m: chr(int(m.group(1), 16)), t)
         if nxt == t:
             break
@@ -751,7 +761,7 @@ def _host_at(text: str, at: int, length: int) -> Optional[tuple[int, int]]:
         if p < at and text[p] == ".":
             continue
         before = text[p - 1] if p > 0 else ""
-        if before == "" or before not in _HOST_GLUE or _ENCODED_SLASH_BEFORE.search(text[max(0, p - 7) : p]):
+        if before == "" or before not in _HOST_GLUE or _ENCODED_SLASH_BEFORE.search(text[max(0, p - _ENCODED_CHARS) : p]):
             start = p
             break
     if start < 0:
@@ -768,41 +778,55 @@ def _host_at(text: str, at: int, length: int) -> Optional[tuple[int, int]]:
 def _strip_host_urls(text: str) -> tuple[str, int]:
     lower = text.translate(_ASCII_LOWER)
     next_at = [lower.find(h) for h in _CAPABILITY_HOSTS]
+    #: Where each host is looked for next.
+    search_from = [0] * len(_CAPABILITY_HOSTS)
     out: list[str] = []
     last = 0
     stripped = 0
-    pos = 0
+    #: Up to here the characters are one URL's, with no `?` or `#` of its own.
+    no_raw_query_to = 0
     while True:
         which = -1
         for k, name in enumerate(_CAPABILITY_HOSTS):
-            if 0 <= next_at[k] < pos:
-                next_at[k] = lower.find(name, pos)
+            if 0 <= next_at[k] < search_from[k]:
+                next_at[k] = lower.find(name, search_from[k])
             if next_at[k] >= 0 and (which < 0 or next_at[k] < next_at[which]):
                 which = k
         if which < 0:
             break
         at = next_at[which]
         name = _CAPABILITY_HOSTS[which]
-        pos = at + 1
+        search_from[which] = at + 1
         host = _host_at(text, at, len(name))
         if host is None:
             continue
         start, tail = host
-        if start > 0 and text[start - 1] == "/" and not _AUTHORITY_SLASHES.search(text[max(0, start - 8) : start]):
+        if start > 0 and text[start - 1] == "/" and not _AUTHORITY_SLASHES.search(text[max(0, start - 40) : start]):
             continue
-        rest = text[tail : tail + 16]
+        rest = text[tail : tail + 24]
         raw = _RAW_TAIL.match(rest) is not None
         if not raw and _ENCODED_TAIL.match(rest) is None:
             continue
-        run = _trim_trailing(text[tail : _url_run_end(text, tail, not raw)])
-        pos = max(pos, tail + len(run))
-        q = (_RAW_QUERY if raw else _ENCODED_QUERY).search(run)
+        run = None
+        if raw and tail >= no_raw_query_to:
+            run = _trim_trailing(text[tail : _url_run_end(text, tail, False)])
+            if _RAW_QUERY.search(run) is None and _ANY_QUERY.search(run) is not None:
+                no_raw_query_to = tail + len(run)
+                run = None
+        if run is None:
+            # Encoded, whole or from its `?` on: a plain `&` belongs to the URL around it.
+            run = _trim_trailing(text[tail : _url_run_end(text, tail, True)])
+        end = tail + len(run)
+        q = _ANY_QUERY.search(run)
+        if name == "edgecity.live" and (q is None or not _CAPABILITY_PARAM.search(_decoded_lower(run[q.start() :]))):
+            # Kept, but an Index link inside it is still looked for.
+            search_from[which] = max(search_from[which], end)
+            continue
+        search_from = [max(at_least, end) for at_least in search_from]
         if q is None:
             continue
-        if name == "edgecity.live" and not _CAPABILITY_PARAM.search(_decoded_lower(run[q.start() :])):
-            continue
         out.append(text[last : tail + q.start()])
-        last = tail + len(run)
+        last = end
         stripped += 1
     if not stripped:
         return text, 0
@@ -836,14 +860,16 @@ def _redact_capability_tokens(text: str) -> tuple[str, int]:
             break
         start = m.end()
         sep = m.group(2)
-        end = _value_end(text, start, sep != "=" and not sep.startswith("\\"))
-        pos = m.end()
+        pos = start
+        if start < last:
+            continue  # inside a value already redacted
+        end = _value_end(text, start, _ENCODED_EQUALS.fullmatch(sep) is not None)
         if end == start:
             continue
         out.append(text[last:start])
         out.append(_REDACTED_VALUE)
         last = end
-        pos = end
+        pos = max(start, end - len("viewer"))  # a value can end in the name of the next one
         stripped += 1
     if not stripped:
         return text, 0
@@ -1263,6 +1289,14 @@ class Buffer:
         seconds = epoch_from_iso(stamp) if isinstance(stamp, str) else None
         return int(seconds * 1000) if seconds is not None else None
 
+    def _keep_owner_lock(self) -> None:
+        """Take the owner lock again when its file went away under us (a wipe,
+        an operator's `rm`): the lock we hold is then on a file nobody can
+        find. Looked at once per batch."""
+        if self._owner_lock is not None and not _same_inode(self._lock_path(self._pid), self._owner_lock):
+            self.release_owner_lock()
+            _state, self._owner_lock = self._take_owner_lock()
+
     def release_owner_lock(self) -> None:
         """Close the lock handle, so the next buffer of this process (after a
         plugin reload) takes `current-<pid>.lock` as its own. The file stays."""
@@ -1342,6 +1376,7 @@ class Buffer:
                 os.close(fd)
             if self._started_ms is None:
                 self._started_ms = int(time.time() * 1000)
+                self._keep_owner_lock()
             self._count += 1
             if self._count >= FLUSH_MAX_EVENTS:
                 self._rotate_locked()

@@ -184,10 +184,12 @@ def main(argv: list[str]) -> None:
     thread.join(max(0.0, deadline - time.monotonic()))
     if thread.is_alive():
         out["timedOut"] = True
-    sys.stdout.write(json.dumps(out, sort_keys=True) + "\n")
+    # The work may still be writing `out`: the line and the exit go by one copy.
+    said = dict(out)
+    sys.stdout.write(json.dumps(said, sort_keys=True) + "\n")
     sys.stdout.flush()
     # No atexit drain and no waiting on the daemon thread: the budget is the bound.
-    os._exit(outcome(out))
+    os._exit(outcome(said))
 
 
 if __name__ == "__main__":

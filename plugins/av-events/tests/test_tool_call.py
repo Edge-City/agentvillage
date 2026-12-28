@@ -128,9 +128,11 @@ def test_status_and_ok(live, ctx, av, status, ok, normalised):
 def test_error_message_never_leaves_and_error_type_only_as_a_name(live, ctx, av):
     fire(ctx, status="error", error_type="ToolError", error_message=f"failed reading {SECRET_ARG}")
     fire(ctx, status="error", error_type="failed reading the notes about alice", tool_call_id="call-2")
+    fire(ctx, status="error", error_type="ToolError\n", tool_call_id="call-3")
     events = tool_calls(av, live)
     assert events[0]["payload"]["error_type"] == "ToolError"
     assert events[1]["payload"]["error_type"] is None
+    assert events[2]["payload"]["error_type"] is None
     assert "notes" not in json.dumps(events)
 
 

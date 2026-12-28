@@ -344,6 +344,20 @@ def test_an_archive_over_the_cap_is_not_uploaded(collector, backup_env, monkeypa
     assert collector.counters.get("backup_too_large") == 1
 
 
+@pytest.mark.parametrize("why", ["each file over the file cap", "nothing within the total"])
+def test_files_that_are_all_too_large_say_too_large_and_not_empty(collector, backup_env, monkeypatch, why):
+    write_tree(backup_env, {"MEMORY.md": b"- walks by the river on Sundays\n"})
+    if why == "nothing within the total":
+        monkeypatch.setenv("AV_BACKUP_MAX_BYTES", "8")
+        collector.reload_config()
+    else:
+        backup = __import__(f"{type(collector).__module__.rsplit('.', 1)[0]}._backup", fromlist=["_backup"])
+        monkeypatch.setattr(backup, "MAX_FILE_BYTES", 8)
+    assert collector.snapshot_once(now=NOW) == "too_large"
+    assert collector.backup_uploader.calls == []
+    assert collector.counters.get("backup_too_large") == 1 and "backup_empty" not in collector.counters
+
+
 # --------------------------------------------------------------------------
 # The event
 # --------------------------------------------------------------------------

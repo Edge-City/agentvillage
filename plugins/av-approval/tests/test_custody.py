@@ -360,6 +360,44 @@ def test_config_yaml_turns_it_off_and_touches_nothing(caplog, value):
     assert [r.getMessage() for r in caplog.records] == [c.OFF_LINE]
 
 
+@pytest.mark.parametrize("reloaded", [False, True], ids=["same module", "module imported again"])
+def test_switched_off_without_a_restart_the_line_says_what_is_still_withheld(caplog, reloaded):
+    c = custody()
+    config: dict = {}
+    importer, modules, providers = fake_hermes(config=config)
+    modules["hermes_cli.config"].read_raw_config = lambda: config
+    assert all(c.install(importer=importer).values())
+    config["av_approval"] = {"custody": False}
+    c = custody() if reloaded else c
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="av-approval.custody"):
+        covered = c.install(importer=importer)
+    env = {"INDEX_API_KEY": PH, "KEPT": "1"}
+    assert modules["tools.environments.local"]._make_run_env(env).get("INDEX_API_KEY") is None
+    assert modules["tools.code_execution_env"]._scrub_child_env(env) == {"KEPT": "1"}
+    assert covered == {"provider": True, "foreground": True, "execute_code": True}
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
+        (logging.WARNING, "av-approval: custody off (config.yaml av_approval.custody: false), but this process still "
+                          "withholds the service keys from agent-run code (provider, foreground, execute_code) "
+                          "until the gateway restarts")]
+
+
+def test_switched_off_the_line_names_only_the_levers_still_in_place(caplog):
+    c = custody()
+    config: dict = {}
+    importer, modules, providers = fake_hermes(config=config)
+    modules["hermes_cli.config"].read_raw_config = lambda: config
+    c.install(importer=importer)
+    config["av_approval"] = {"custody": False}
+    modules["tools.environments.local"]._make_run_env = lambda env: dict(env)  # Hermes imported that module again
+    providers.clear()
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="av-approval.custody"):
+        assert c.install(importer=importer) == {"provider": False, "foreground": False, "execute_code": True}
+    assert [r.getMessage() for r in caplog.records] == [
+        c.STILL_FMT.format(covered="execute_code"), c.UNCOVERED_FMT.format(missing="provider, foreground")]
+
+
 @pytest.mark.parametrize("config", [None, {}, {"av_approval": {}}, {"av_approval": {"custody": True}},
                                     {"av_approval": {"custody": "yes"}}, {"av_approval": "off"}])
 def test_anything_else_in_config_is_on(config):

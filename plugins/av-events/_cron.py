@@ -82,9 +82,10 @@ AUDIT_SLACK_S = 2.0
 #: is `uuid4().hex[:12]`, an execution id `uuid4().hex`. Any other shape (a
 #: hand-edited jobs.json) would have its `cron.run` and every `message.*` of
 #: its sessions quarantined, so it is nulled or skipped here (DATA-92).
-_JOB_ID = re.compile(r"^[0-9a-f]{12}$")
-_EXECUTION_ID = re.compile(r"^[0-9a-f]{32}$")
-_CRON_SESSION = re.compile(r"^cron_(.+)_\d{8}_\d{6}$")
+#: `\Z`, not `$`, which also matches before a line end.
+_JOB_ID = re.compile(r"^[0-9a-f]{12}\Z")
+_EXECUTION_ID = re.compile(r"^[0-9a-f]{32}\Z")
+_CRON_SESSION = re.compile(r"^cron_(.+)_\d{8}_\d{6}\Z")
 _CRON_TASK = re.compile(r"^cron:([^:]+):")
 
 

@@ -664,6 +664,42 @@ def test_under_an_autonomous_inferred_policy_the_capture_publishes_at_once(tctx,
     assert event["payload"]["index_intent_id"] == INDEX_ID and event["payload"]["source"] == "ambient"
 
 
+@pytest.mark.parametrize("how", ["cron", "silence"])
+def test_a_held_capture_the_policy_publishes_at_once_is_not_also_refused(tctx, serve, index, mods, av, plugin, how):
+    serve.autonomy[INFERRED] = "autonomous"
+    args, session = {"text": TEXT, "source": "message"}, SESSION
+    if how == "cron":
+        session = "cron_job_1"
+        tctx.fire("on_session_start", session_id=session, platform="cron")
+    else:
+        args["confirmed_in_chat"] = "silence"
+    out = call(tctx, args, session=session)
+    assert out["published"] is True and out["source"] == "ambient" and "publish_refused" not in out
+    assert out["url"] == f"https://agents.edgecity.live/intents-v2/{INDEX_ID}"
+    [event] = events(av, plugin)
+    assert event["payload"]["index_intent_id"] == INDEX_ID and event["payload"]["publish_refused"] is None
+
+
+NOT_VALID = ("Index refused the request as not valid. It is recorded; do not retry it, and do not ask the resident to "
+             "rephrase it.")
+
+
+@pytest.mark.parametrize("path", ["stated", "inferred", "confirm", "no approvals"])
+def test_a_request_index_calls_not_valid_is_not_put_down_to_the_residents_words(tctx, serve, index, mods, monkeypatch, path):
+    index.answers = [http_error(422)]
+    if path == "no approvals":
+        monkeypatch.delenv("AV_APPROVAL_ENABLED")
+    if path == "inferred":
+        serve.autonomy[INFERRED] = "autonomous"
+    out = call(tctx, {"text": TEXT, "source": "ambient" if path in ("inferred", "confirm") else "message"})
+    if path == "confirm":
+        serve.grant(f"{INFERRED}:{out['intention_id']}")
+        out = call(tctx, {"action": "confirm", "intention_id": out["intention_id"]}, tool_call_id="c2")
+    assert out["published"] is False and out["publish_refused"] == "rejected"
+    assert out["message"].endswith(f" {NOT_VALID}"), out["message"]
+    assert "vague" not in out["message"] and "clarif" not in out["message"]
+
+
 def test_a_cron_session_explicit_capture_is_proposed_as_inferred(tctx, serve, index, mods):
     tctx.fire("on_session_start", session_id="cron_job_1", platform="cron")
     out = call(tctx, {"text": TEXT, "source": "message"}, session="cron_job_1")

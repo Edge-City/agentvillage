@@ -37,10 +37,11 @@ OTHER_STATUS = "other"
 
 #: An `error_type` leaves only when it looks like a class or category name.
 #: `error_message` never leaves: it can quote the arguments that caused it.
-_ERROR_TYPE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,63}$")
+#: `\Z`, not `$`, which also matches before a line end.
+_ERROR_TYPE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,63}\Z")
 
-_CATEGORY = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
-_NAME = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+_CATEGORY = re.compile(r"^[a-z][a-z0-9_]{0,31}\Z")
+_NAME = re.compile(r"^[A-Za-z0-9_.:-]{1,128}\Z")
 
 
 def load_categories(path: str = SEED_FILE) -> tuple[Optional[str], dict[str, str]]:
