@@ -232,7 +232,9 @@ python3 -m pytest plugins/av-elicit/tests
   time a marker for the current window is seen, its close time (the marker's mtime, never later than now) and
   reason are written into `window.json`. Deleting or re-touching the marker then never reopens the window or extends
   the 24 h late period. After closure, pending files staged before it, and anything but a new `open`, are skipped.
-- **Withdrawal and stop.** `withdrawn` refuses every record, late ones included. A recorded `stop` refuses every
+- **Withdrawal and stop.** `withdrawn` refuses every record, late ones included, also when the withdrawal comes
+  after an ordinary close: the window's marker, written again as `withdrawn`, becomes the stored reason (the close
+  time stays). A recorded `stop` refuses every
   later record of that window, open or closed. It stands on either the flag in `window.json` or the window's `stop`
   record in `records/`, with any suffix.
 - **Numbering.** `question_no` = max(`window.json` count, a recount of this window's question records in `records/`

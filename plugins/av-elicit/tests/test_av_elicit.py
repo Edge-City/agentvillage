@@ -1306,6 +1306,49 @@ def test_m2_withdrawn_refuses_late_records(plugin, home, db):
     assert info.value.code == "withdrawn"
 
 
+@pytest.mark.parametrize("seen", [True, False])
+@pytest.mark.parametrize("kind", ["answer", "stop"])
+def test_a_withdrawal_after_a_close_refuses_every_later_record(plugin, home, db, kind, seen):
+    """The control plane writes the window's marker again as ``withdrawn``; ``seen``: the first close was read before."""
+    opened_at(plugin, home, db, NOON - 7200)
+    rec(plugin, home, "question", 1, NOON - 7100)
+    write_marker(home, {"reason": "idle", "window_ms": WIN}, NOON - 3600)
+    if seen:
+        assert plugin.window_state(now=NOON - 3500)["close_reason"] == "idle"
+    write_marker(home, {"reason": "withdrawn", "window_ms": WIN}, NOON - 1800)
+    db.message("s-dm", "user", SECRET, NOON - 60)
+    before = [p.name for p in records(home)]
+    args = {"kind": kind, "question_no": 1, **({"text": "a"} if kind == "answer" else {})}
+    with pytest.raises(plugin.Refused) as info:
+        plugin.record_elicitation(args, "s-dm", now=NOON)
+    assert info.value.code == "withdrawn"
+    assert str(info.value) == "This conversation was withdrawn; nothing was recorded."
+    assert [p.name for p in records(home)] == before
+    assert not (home / "av-events" / "elicit" / "last_answer.json").exists()
+    assert plugin.late_window_start(now=NOON) is None
+
+
+def test_a_heard_withdrawal_stays_whatever_becomes_of_the_marker(plugin, home, db):
+    opened_at(plugin, home, db, NOON - 7200)
+    write_marker(home, {"reason": "cap", "window_ms": WIN}, NOON - 3600)
+    closed = plugin.window_state(now=NOON - 3500)["closed_at_ms"]
+    write_marker(home, {"reason": "withdrawn", "window_ms": WIN}, NOON - 1800)
+    assert plugin.probe_pass(now=NOON - 1700, force=True) == "probe_no_window"  # the loop hears it, with no call
+    write_marker(home, {"reason": "idle", "window_ms": WIN + 5000}, NOON - 900)  # a newer window's marker
+    state = plugin.window_state(now=NOON)
+    assert state["close_reason"] == "withdrawn" and state["closed_at_ms"] == closed
+
+
+@pytest.mark.parametrize("reason,later", [("manual", 0), ("withdrawn", 5000)])
+def test_only_this_windows_withdrawal_changes_a_stored_close(plugin, home, db, reason, later):
+    opened_at(plugin, home, db, NOON - 7200)
+    write_marker(home, {"reason": "idle", "window_ms": WIN}, NOON - 3600)
+    before = plugin.window_state(now=NOON - 3500)
+    write_marker(home, {"reason": reason, "window_ms": WIN + later}, NOON - 1800)
+    assert plugin.window_state(now=NOON) == before
+    assert rec(plugin, home, "answer", 1, NOON)["late"] is True
+
+
 def test_m2_late_records_stop_after_a_stop(plugin, home, db):
     opened_at(plugin, home, db, NOON - 7200)
     rec(plugin, home, "question", 1, NOON - 7100)

@@ -745,8 +745,10 @@ def window_state(home: Optional[str] = None, now: Optional[float] = None) -> Opt
     """The newest window's state, or None before any opener was accepted. The first time a ``closed`` marker
     that applies to this window is seen, its close time (the marker's mtime, never later than now) and reason
     are written into ``window.json``: from then on the window stays closed, whatever happens to the marker,
-    and the 24 h late period runs from that time. ``stopped`` is true from the moment a ``stop`` record of this
-    window is on disk, whether or not ``window.json`` carries the flag yet."""
+    and the 24 h late period runs from that time. A withdrawal after the close (the control plane writes the
+    window's marker again as ``withdrawn``) becomes the stored reason; the close time stays. ``stopped`` is true
+    from the moment a ``stop`` record of this window is on disk, whether or not ``window.json`` carries the flag
+    yet."""
     current = current_window(home)
     if current is None:
         return None
@@ -757,11 +759,14 @@ def window_state(home: Optional[str] = None, now: Optional[float] = None) -> Opt
             state["stopped"] = True
             save_window_state(state, home)
         state["accepted_ms"] = int(round(accepted * 1000))
-        if state["closed_at_ms"] is None:
+        if state["close_reason"] != "withdrawn":  # None while open; a stored close can still become a withdrawal
             marker = read_closed_marker(home)
-            if marker is not None and marker_applies(marker, window_ms, accepted):
+            closed = state["closed_at_ms"] is not None
+            if (marker is not None and marker_applies(marker, window_ms, accepted)
+                    and (not closed or marker["reason"] == "withdrawn")):
                 stamp = time.time() if now is None else now
-                state["closed_at_ms"] = int(min(marker["mtime"], stamp) * 1000)
+                if not closed:
+                    state["closed_at_ms"] = int(min(marker["mtime"], stamp) * 1000)
                 state["close_reason"] = marker["reason"]
                 save_window_state({k: v for k, v in state.items() if k != "accepted_ms"}, home)
                 _log("window_closed", reason=marker["reason"] if marker["reason"] in CLOSE_REASONS_LOGGED else "other")
