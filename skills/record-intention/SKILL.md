@@ -159,6 +159,6 @@ leave it: it is published when they approve.
 
 ## When Index says no
 
-If the result says Index did not accept the intention (too vague), it has
-still been recorded locally. Ask the resident one clarifying question; if they
-clarify, capture the clarified version. Do not retry with a paraphrase.
+If the result says Index refused the request as not valid, it has still been
+recorded locally. Do not retry it, in the same words or in others, and do not
+ask the resident to rephrase it.

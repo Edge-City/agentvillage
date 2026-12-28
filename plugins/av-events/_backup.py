@@ -806,6 +806,10 @@ def _run_once(collector: Any, now: float, timeout: float) -> str:
     if not collected.files:
         # Nothing to back up. Never upload an empty snapshot: it would become
         # "latest" and a recreate would restore nothing over a real backup.
+        if collected.skipped.get("too_large") or collected.skipped.get("over_budget"):
+            # There are files, and none of them fits.
+            collector.count("backup_too_large")
+            return "too_large"
         collector.count("backup_empty")
         return "empty"
 

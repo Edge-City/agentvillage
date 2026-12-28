@@ -183,6 +183,8 @@ def test_no_text_reaches_the_event(live, home, av):
     {**RECORD, "headline_length": True},
     {**RECORD, "headline_length": "23"},
     "not a record",
+    {**RECORD, "reason_code": ["shape_withheld"]},
+    {**RECORD, "stage": {"shape": 1}},
 ])
 def test_a_record_not_exactly_the_shape_is_dropped_and_counted_and_the_good_ones_still_go(live, home, av, record):
     path = hand_off(home, body(record, dict(RECORD)))

@@ -33,8 +33,10 @@ classified, nothing sent; the listener and the tick still run for the model obse
 `av_approval.model_observer` is on, SEC-6 half 2 fix round 1 S1, and nothing at all is subscribed when both are off). YAML reads a bare `off` as false, which is taken as `off`. In `quarantine` an unknown
 plugin is unlisted (`dashboard_set_agent_plugin_enabled(key, enabled=False)`: its key goes into
 `plugins.disabled`) before it ever loads, and a loaded one is unloaded live (`PluginManager.unload`) and
-unlisted, so the next start is clean. Its directory and metadata stay as evidence. A key that an expected
-or bundled plugin also holds is never unlisted (`unlist_failed`). Never an exit, never a sticky block.
+unlisted, so the next start is clean. Its directory and metadata stay as evidence. A key that an expected,
+bundled or allowed plugin in the same list also holds is never unlisted (`unlist_failed`). A user directory
+that overrides a bundled plugin takes its place in Hermes's list, so there the key is unlisted, and with it
+the bundled plugin of that name. Never an exit, never a sticky block.
 
 Publishing (the contract in `plugins/av-events/tests/vectors/plugin_events_contract.json`):
 `ctx.emit("plugin.inventory" | "plugin.unknown", payload)`; the host namespaces it `av-approval:`. A fresh
@@ -116,6 +118,7 @@ TICK_SKIPPED_LINE = "av-approval: plugins: tick skipped (a discovery sweep is ru
 _ANCHOR = logging.getLogger("av-approval")
 _STATE_ATTR = "_av_approval_plugins"
 _LOGGED_ATTR = "_av_approval_plugins_logged"
+_METADATA_ATTR = "_av_approval_plugins_metadata"
 
 
 # ---------------------------------------------------------------------------
@@ -180,12 +183,22 @@ def parse_allow(cfg: Optional[dict]) -> tuple[tuple[str, str], ...]:
 
 
 def read_metadata(home: Path) -> dict:
-    """Hermes's `plugins/.install-metadata.json` ({dir name: {source, revision, pinned}}); {} when unreadable."""
+    """Hermes's `plugins/.install-metadata.json` ({dir name: {source, revision, pinned}}); {} when there is no file.
+    One that cannot be read says nothing about the plugins: the records this process read last still hold ({} when it
+    has read none). They are kept on the logger, which outlives a module reload."""
+    path = home / "plugins" / ".install-metadata.json"
+    last = getattr(_ANCHOR, _METADATA_ATTR, None)
+    last = last[1] if isinstance(last, tuple) and last[0] == str(path) else {}
     try:
-        data = json.loads((home / "plugins" / ".install-metadata.json").read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = {}
     except Exception:  # noqa: BLE001
-        return {}
-    return data if isinstance(data, dict) else {}
+        return last
+    if not isinstance(data, dict):
+        return last
+    setattr(_ANCHOR, _METADATA_ATTR, (str(path), data))
+    return data
 
 
 def set_version(data: Mapping[str, Any]) -> str:
@@ -274,7 +287,8 @@ def classify(records: list, *, expected: Mapping[str, Any], metadata: Mapping[st
              allow: tuple = (), bundled_root: Optional[Path] = None, bundled_keys: frozenset = frozenset(),
              enabled: frozenset = frozenset(), disabled: frozenset = frozenset()) -> dict:
     """Counts plus one entry per unknown record. A record: {key, name, source, path, loaded, tools, hooks,
-    dashboard_only}. `protected`: keys an expected, bundled or allowed record holds (never unlisted)."""
+    dashboard_only}. `protected`: keys an expected, bundled or allowed record of `records` holds (never unlisted). A
+    bundled plugin that a user directory overrides has no record there, so its key is not among them."""
     present: set = set()
     protected: set = {SELF}
     bundled_loaded = allowed = 0
@@ -738,6 +752,6 @@ def _reset() -> None:
                 state["unsubscribe"]()
             except Exception:  # noqa: BLE001
                 pass
-    for attr in (_STATE_ATTR, _LOGGED_ATTR):
+    for attr in (_STATE_ATTR, _LOGGED_ATTR, _METADATA_ATTR):
         if hasattr(_ANCHOR, attr):
             delattr(_ANCHOR, attr)
