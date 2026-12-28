@@ -220,6 +220,9 @@ TAGS_GIFT_ITEM = re.compile("- " + _TAGS_WORDS + r" \(gift [0-9a-f]+\)")
 TAGS_GROUP_ITEM = re.compile("- " + _TAGS_WORDS + r" \(group [0-9a-f]{12}\)")
 TAGS_GROUP_HEADING = "From the village group"
 TAGS_GIFT_CARD = "Can offer"
+#: The control plane's pointer to the cards its entry had no room for, whole (context-claims-render.js cardsPointer).
+TAGS_CARDS_POINTER = re.compile(r"(?:1 more card|(?:[2-9]|[1-9][0-9]{1,5}) more cards), whole, in "
+                                r"knowledge/agentvillage/_cards\.md")
 TAGS_STATED_MARKERS = frozenset({"setup", "you", "telegram"})
 _TAGS_PRINTABLE = re.compile(r"[\x20-\x7e]*")
 #: Line breaks other than `\n` that some reader may split on (str.splitlines' set, less `\n` and `\r`).
@@ -543,9 +546,12 @@ def _tags_group_heading(raw: str) -> bool:
 def _tags_unmarked(lines: List[str]) -> bool:
     """The whole entry is in the second allowlist, with no sections note: the Index readers read it as
     unmarked (VISIBILITY B3). Allowed: Shape S, Shape U, a gift line, a group post under the village-group
-    heading (and that heading), a Summary line. Any other line, a tail that is not one of those exact
-    parentheses included, makes the entry marked."""
+    heading (and that heading), a Summary line, and the control plane's cards pointer as the last line, byte
+    for byte (never kept). Any other line, a tail that is not one of those exact parentheses included, makes
+    the entry marked."""
     village = False
+    if lines and TAGS_CARDS_POINTER.fullmatch(lines[-1]) is not None:
+        lines = lines[:-1]
     for raw in lines:
         if raw.strip() in TAGS_SECTIONS_NOTES:
             return False
