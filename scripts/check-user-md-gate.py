@@ -15,7 +15,7 @@ For each it reads `gate_state()`: `seam` (the per-session gate on `agent.system_
 prompt build reaches by bare name), `snapshot` (the fail-closed store gate: no seam on this Hermes) or `none`.
 
 Prints one line, `user_md_gate provider=<state> av-events=<state>`, and exits 0 when both are `seam`, 1 when
-the worst is `snapshot` (fail closed: the private DM's prompt has neither the agent's notes nor MEMORY.md), 2 when either
+the worst is `snapshot` (fail closed: the private DM's prompt has neither those entries nor MEMORY.md), 2 when either
 is `none` or a path failed. Standard library only; reads no USER.md text and prints none.
 """
 
