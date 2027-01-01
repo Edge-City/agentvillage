@@ -1,8 +1,8 @@
 """village-memory: the built-in USER.md outside a private session (review-b L32588).
 
 Hermes core puts `memories/USER.md` into every session's prompt (`agent/system_prompt.py`
-`_memory_parts`). `register()` wraps that seam: a session that is not private gets the USER.md block
-without the app's raw setup-profile entry; a private one is untouched. MEMORY.md is part of the prompt in
+`_memory_parts`). `register()` wraps that seam: a session that is not private gets the USER.md block with the
+entries every session may see, and no other (test_user_md_notes.py); a private one is untouched. MEMORY.md is part of the prompt in
 the member's private chat only, as workspace/AGENTS.md says. Hermes is not imported here
 (a stand-in `agent.system_prompt`); `test_village_memory_hermes.py` drives the real one. Synthetic
 fixtures only.
@@ -18,7 +18,9 @@ import pytest
 SEP = "═" * 46
 MARK = "[Edge City profile, written at setup]"
 SETUP = f"{MARK}\nSynthetic Resident, Tidepool Bay. Builds kelp sensors."
-NOTE = "Prefers calls before noon."
+#: An entry every session sees: a card the app keeps, shared by its person.
+NOTE = "[Context tags, kept in the Agent Village app]\nOutside work:\n- Bread baking (you)"
+DM_NOTE = "Prefers calls before noon."  # a note of the agent's own: the private chat's alone
 TAGS = "[Context tags, kept in the Agent Village app]\nHere to:\n- Meet people who repair things (setup)"
 
 
@@ -65,11 +67,12 @@ def hermes_sp(monkeypatch):
 # ---- the filter ------------------------------------------------------------------------------------
 
 
-def test_shared_block_drops_only_the_setup_profile_entry_and_keeps_the_header(vm):
-    block = user_block(SETUP, NOTE, TAGS)
+def test_shared_block_holds_the_entries_every_session_may_see_and_keeps_the_header(vm):
+    """The setup profile and the agent's own notes about its person stay in the private chat."""
+    block = user_block(SETUP, NOTE, DM_NOTE, TAGS)
     shared = vm.shared_user_block(block)
     assert shared == user_block(NOTE, TAGS)
-    assert MARK not in shared and "kelp sensors" not in shared
+    assert MARK not in shared and "kelp sensors" not in shared and DM_NOTE not in shared
     # The header is kept; its usage figure counts only the entries kept (review-b ov#565 S1-r4: the file's
     # figure would tell a group whether its add was deduped).
     assert shared.splitlines()[1] != block.splitlines()[1]
@@ -82,11 +85,12 @@ def test_the_entry_goes_wherever_it_sits(vm, entries):
     assert vm.shared_user_block(user_block(*entries)) == user_block(NOTE, TAGS)
 
 
-def test_a_block_with_only_the_setup_profile_is_dropped(vm):
-    assert vm.shared_user_block(user_block(SETUP)) == ""
+def test_a_block_with_nothing_every_session_may_see_is_dropped(vm):
+    for entries in ((SETUP,), (DM_NOTE,), (SETUP, DM_NOTE)):
+        assert vm.shared_user_block(user_block(*entries)) == ""
 
 
-def test_a_block_without_the_mark_is_returned_as_is(vm):
+def test_a_block_with_only_such_entries_is_returned_as_is(vm):
     block = user_block(NOTE, TAGS)
     assert vm.shared_user_block(block) is block
     assert vm.shared_user_block(None) is None and vm.shared_user_block("") == ""
@@ -96,8 +100,11 @@ def test_a_block_without_the_mark_is_returned_as_is(vm):
     f"USER PROFILE [1%]\n{SETUP}",                                       # no separator lines
     f"{SEP}\nSOMETHING ELSE [1%]\n{SEP}\n{SETUP}\n§\n{NOTE}",           # a renamed title
     f"{SETUP}",                                                          # bare text
+    f"USER PROFILE [1%]\n{NOTE}",                                        # the same with no mark in it
+    f"{SEP}\nSOMETHING ELSE [1%]\n{SEP}\n{NOTE}",
+    NOTE,
 ])
-def test_an_unknown_shape_holding_the_mark_is_dropped_whole(vm, shape):
+def test_an_unknown_shape_is_dropped_whole(vm, shape):
     """Fail closed: a later Hermes that renders the block differently never lets the entry through."""
     assert vm.shared_user_block(shape) == ""
 
@@ -254,14 +261,16 @@ def test_the_memory_md_block_is_told_by_hermess_own_render(vm, hermes_sp, sessio
     agent._memory_store.format_for_system_prompt = lambda target: "A new title\nnotes" if target == "memory" else quoting
     assert vm._is_memory_part(agent, "A new title\nnotes") and not vm._is_memory_part(agent, quoting)
     vm.register(h.FakeCtx())
-    assert hermes_sp._memory_parts(agent) == [quoting]
+    quoting = user_block(NOTE, f"Quotes a title: {MEMORY_BLOCK}")
+    assert hermes_sp._memory_parts(agent) == [user_block(NOTE)]  # the USER.md part, as the gate renders it
 
 
-def test_a_failing_gate_leaves_memory_md_out(vm, hermes_sp, session, h, monkeypatch):
-    """With no verdict on the session, the build keeps USER.md's shared entries and leaves MEMORY.md out."""
+def test_a_failing_gate_leaves_both_memory_blocks_out(vm, hermes_sp, session, h, monkeypatch):
+    """With no verdict on the session, the build goes on with neither USER.md nor MEMORY.md."""
     vm.register(h.FakeCtx())
     monkeypatch.setattr(vm, "agent_is_private", lambda _agent: (_ for _ in ()).throw(RuntimeError("no verdict")))
-    assert hermes_sp._memory_parts(fake_agent(session, "group", user=user_block(NOTE))) == [user_block(NOTE)]
+    for entry in (NOTE, DM_NOTE):
+        assert hermes_sp._memory_parts(fake_agent(session, "group", user=user_block(entry))) == []
 
 
 def test_f1_renders_through_the_same_gate(vm, hermes_sp, session, h):
@@ -291,8 +300,8 @@ def test_without_hermes_register_installs_nothing_and_logs_no_warning(vm, h, cap
 
 
 def test_a_hermes_without_the_seam_fails_closed_for_every_session(vm, h, caplog, monkeypatch):
-    """Review-b #558 S1: no `_memory_parts` seam means the store's USER.md block leaves the Private entries
-    out for EVERY session (the DM keeps the setup text under _profile.md), with one WARNING. The store cannot
+    """Review-b #558 S1: no `_memory_parts` seam means the store's USER.md block holds what every session may
+    see, for EVERY session (the DM keeps the setup text under _profile.md), with one WARNING. The store cannot
     tell the session, so MEMORY.md is part of no prompt on such a Hermes."""
 
     class Store:
@@ -314,7 +323,7 @@ def test_a_hermes_without_the_seam_fails_closed_for_every_session(vm, h, caplog,
     levels = [r.levelname for r in caplog.records if "no _memory_parts" in r.getMessage()]
     assert levels == ["WARNING", "DEBUG"]
     assert vm.gate_state() == "snapshot"
-    block = Store(user_block(SETUP, NOTE, TAGS))
+    block = Store(user_block(SETUP, NOTE, DM_NOTE, TAGS))
     assert block.format_for_system_prompt("user") == user_block(NOTE, TAGS)  # whatever the session
     assert Store(user_block(SETUP)).format_for_system_prompt("user") is None
     assert block.format_for_system_prompt("memory") is None
