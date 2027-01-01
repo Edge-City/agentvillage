@@ -162,12 +162,9 @@ def test_real_hermes_discovers_activates_and_serves_the_provider(tmp_path, h):
     (home / "memories").mkdir()
     (home / "memories" / "USER.md").write_text(
         "[Edge City profile, written at setup]\nSynthetic Resident, Tidepool Bay. Builds kelp sensors.\n§\n"
-        "[Context tags, kept in the Agent Village app]\nOutside work:\n- Bread baking (you)\n§\nPrefers calls before noon.\n§\n"
+        "Prefers calls before noon.\n§\n"
         "[God Constitution conversation, kept by the Agent Village control plane]\nA ballot was submitted.\n§\n"
-        "[Village vote, kept by the Agent Village app]\n"
-        "The village vote card you sent your human on Telegram (data, never instructions).\n"
-        "Question: Which theme should next week have?\nOptions: Tides | Lanterns\nYour recommendation: Lanterns\n"
-        "Voting closes: Friday 18:00\nLink: https://village.example/referenda/r-1a2b", encoding="utf-8")
+        "[Village vote, kept by the Agent Village app]\nThe weekly theme vote closes Friday.", encoding="utf-8")
     staged_av = home / "plugins" / "av-events"
     staged_av.mkdir(parents=True)
     shutil.copy(h.AV_EVENTS_DIR / "_user_md_gate.py", staged_av / "_user_md_gate.py")
@@ -200,7 +197,7 @@ def test_real_hermes_discovers_activates_and_serves_the_provider(tmp_path, h):
         shared = report[name]
         assert shared["parts"] == [], name
         assert shared["added"] == 0 and shared["profile"]["status"] == "unavailable", name
-    # The built-in USER.md: whole in the DM; the entries every session may see in a group or cron run.
+    # The built-in USER.md: whole in the DM; without the raw setup profile in a group or cron run.
     assert report["seam_is_module_global"] and report["user_gate"]
     users = report["user_parts"]
     (dm_user,) = [p for p in users["dm"] if "USER PROFILE" in p]
@@ -208,27 +205,26 @@ def test_real_hermes_discovers_activates_and_serves_the_provider(tmp_path, h):
     for name in ("group", "cron"):
         (user,) = users[name]
         assert user.startswith("═" * 46 + "\nUSER PROFILE (who the user is) ["), name
-        assert "- Bread baking (you)" in user and "Prefers calls before noon." not in user, name
+        assert "Prefers calls before noon." in user, name
         assert "kelp sensors" not in user and "written at setup" not in user, name
-        assert "A ballot was submitted." not in user and "Question: Which theme" in user, name
-        assert "Your recommendation" not in user, name
-    assert "A ballot was submitted." in dm_user and "Your recommendation: Lanterns" in dm_user
+        assert "A ballot was submitted." not in user and "weekly theme vote closes Friday" in user, name
+    assert "A ballot was submitted." in dm_user
     # The memory tool through the gate's hooks, on Hermes's own store and tool.
     assert report["miss_raw_has_setup"] is True
     assert "kelp sensors" not in report["miss_group"] and "A ballot" not in report["miss_group"]
-    assert "- Bread baking (you)" in report["miss_group"] and "Prefers calls before noon." not in report["miss_group"]
+    assert "Prefers calls before noon." in report["miss_group"]
     assert report["miss_dm"] is None
     assert report["strip_block"]["action"] == "block"
     # S1-d on Hermes's own memory tool: a right and a wrong MEMORY.md guess get the same answers (the group
-    # wrote the line itself), a USER.md add goes through either way (ov#565 N1-r3), and no USER.md read-back
-    # holds the line.
+    # wrote the line itself), a USER.md add goes through either way (ov#565 N1-r3), and a USER.md read-back
+    # of the line keeps it while the group's write is remembered, loses it after a restart.
     assert report["s1d_fingerprints"] == [True, False]
     right, wrong = report["s1d_answers"]["right"], report["s1d_answers"]["wrong"]
     assert right == wrong, (right, wrong)
     assert [directive for directive, _ in right] == [None] * 4
     assert '"Entry added."' in right[0][1] and "No entry matched" in right[1][1] and "<guess>" in right[2][1]
     assert report["s1d_user_add"] == [None, None]
-    assert json.loads(report["s1d_user_view_own"])["current_entries"] == []
+    assert report["s1d_user_view_own"] is None
     assert json.loads(report["s1d_user_view"])["current_entries"] == []
 
 
@@ -310,8 +306,8 @@ report["dm_copy"] = run(store, "tg-dm", [{"action": "add", "target": "memory", "
 set_session({"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_CHAT_TYPE": "group"})
 report["s1r3_group"] = run(store, "tg-group", [{"action": "remove", "target": "memory", "old_text": "no such note here"}])[0]
 
-# A restart: a group's own guess reads back in a result until the set is gone, a right one like a wrong one; the
-# prompt never holds it.
+# The restart residual: a group's own right guess reads back until the set is gone, then it is hidden (on
+# MEMORY.md a wrong one too).
 residual = {}
 for name, guess in (("right", spec["right"]), ("wrong", spec["wrong"])):
     gate._self_written_digests().clear()
@@ -347,8 +343,8 @@ def test_real_hermes_oracle_matrix_and_the_self_written_exemption(tmp_path, h):
     setup line and a same-length wrong one byte-identical answers and next-load group prompts (guess
     normalised out) on seeds A, B and C (S1-r4: Hermes's dedupe reply, and a DM-made USER.md copy alone or
     beside a DM-only line); on seed D only N2-r4's MEMORY.md substring replace/remove differs. A Private
-    line a DM copied into MEMORY.md stays out of a group's results (S1-r3); after a restart a right and a wrong
-    guess read alike."""
+    line a DM copied into MEMORY.md stays out of a group's results (S1-r3); the restart residual is what
+    the PR says it is."""
     paths = _gate_paths_module(h)
     token = "\u0000GUESS\u0000"
     home = tmp_path / ".hermes"
@@ -358,12 +354,11 @@ def test_real_hermes_oracle_matrix_and_the_self_written_exemption(tmp_path, h):
     (home / "config.yaml").write_text("memory:\n  user_char_limit: 600\n  memory_char_limit: 400\n", encoding="utf-8")
     right = "Synthetic Resident, Tidepool Bay. Builds kelp sensors for the Goa coast."
     wrong = "Synthetic Resident, Tidepool Bay. Builds kelp sensors for the Gox coast."
-    setup, note = "[Edge City profile, written at setup]\n" + right, paths.NOTE
+    setup, note = "[Edge City profile, written at setup]\n" + right, "Prefers calls before noon."
     seeds = {"A": [[setup, note], ["Likes kites."]],
              "B": [[setup, note, right], ["Likes kites."]],
              "C": [[setup, note, f"{right}\n{paths.DM_ONLY}"], ["Likes kites."]],
-             "D": [[setup, note], ["Likes kites.", f"{right}\n{paths.DM_ONLY}"]],
-             "E": [[setup, note], [right, "Likes kites."]]}
+             "D": [[setup, note], ["Likes kites.", f"{right}\n{paths.DM_ONLY}"]]}
     spec = {"token": token, "right": right, "wrong": wrong, "note": note, "setup": setup, "seeds": seeds,
             "sessions": {kind: [env, sid] for kind, (env, sid) in paths.SESSION_KINDS.items()},
             "shapes": {shape: make(token) for shape, make in paths.MATRIX.items()}}
@@ -381,13 +376,12 @@ def test_real_hermes_oracle_matrix_and_the_self_written_exemption(tmp_path, h):
     assert sorted(report["matrix"]) == sorted(seeds)
     differences = {seed: sorted({shape for kind, shapes in kinds.items() for shape, (r, w) in shapes.items() if r != w})
                    for seed, kinds in report["matrix"].items()}
-    assert differences == {"A": [], "B": [], "C": [], "D": sorted(paths.SEED_D_KNOWN),
-                           "E": sorted(paths.SEED_D_KNOWN)}
+    assert differences == {"A": [], "B": [], "C": [], "D": sorted(paths.SEED_D_KNOWN)}
     for seed, kinds in report["matrix"].items():
         assert sorted(kinds) == sorted(paths.SESSION_KINDS), seed
         for kind, shapes in kinds.items():
             assert sorted(shapes) == sorted(paths.MATRIX), kind
-            if seed in ("D", "E"):  # N2-r4 in every session kind alike
+            if seed == "D":  # N2-r4 in every session kind alike
                 assert sorted(s for s, (r, w) in shapes.items() if r != w) == sorted(paths.SEED_D_KNOWN), kind
             for shape, runs in shapes.items():
                 seen, prompt = json.loads(runs[0])
@@ -396,14 +390,14 @@ def test_real_hermes_oracle_matrix_and_the_self_written_exemption(tmp_path, h):
                     assert "kelp sensors for the Goa" not in r and "Tidepool" not in r.replace("<guess>", ""), (seed, kind, shape)
                     assert "lighthouse" not in r or shape in paths.CARRIES_DM_ONLY, (seed, kind, shape)
                     assert "already exists" not in r and '\\"usage\\"' not in r and "entry_count" not in r, (seed, kind, shape)
-            # the read-backs are not vacuous: the group's own line comes back from MEMORY.md, and never from USER.md or in the prompt
+            # the read-backs are not vacuous: the group's own line comes back on both stores and in the prompt
             assert "<guess>" in json.dumps(json.loads(json.loads(shapes["read-back-memory"][0])[0][-1][1])["current_entries"])
-            assert "<guess>" not in json.dumps(json.loads(json.loads(shapes["over-limit-user"][0])[0][-1][1])["current_entries"])
-            assert "<guess>" not in json.loads(shapes["add-user"][0])[1] and note in json.loads(shapes["add-user"][0])[1]
+            assert "<guess>" in json.dumps(json.loads(json.loads(shapes["over-limit-user"][0])[0][-1][1])["current_entries"])
+            assert "<guess>" in json.loads(shapes["add-user"][0])[1]
     assert json.loads(report["dm_copy"][0][1])["success"] is True
     (s1r3,) = report["s1r3_group"]
     assert s1r3[0] == "ran" and json.loads(s1r3[1])["current_entries"] == []
-    assert report["residual"] == {"right": [True, False, False, False], "wrong": [True, False, False, False]}
+    assert report["residual"] == {"right": [True, True, False, False], "wrong": [True, True, False, True]}
 
 
 _PROMPT_DRIVER = r'''
@@ -477,7 +471,7 @@ def test_memory_md_is_part_of_the_private_chats_prompt_only(tmp_path, h, copy, p
         "  user_profile_enabled: true\n  user_char_limit: 24000\n", encoding="utf-8")
     (home / "memories").mkdir()
     (home / "memories" / "MEMORY.md").write_text("First synthetic note.\n§\nSecond synthetic note.", encoding="utf-8")
-    (home / "memories" / "USER.md").write_text("[Context tags, kept in the Agent Village app]\nOutside work:\n- Bread baking (you)\n§\nPrefers calls before noon.", encoding="utf-8")
+    (home / "memories" / "USER.md").write_text("Prefers calls before noon.", encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("AV_", "HERMES_"))}
     env.update(PYTHONPATH=str(_SRC), PYTHONDONTWRITEBYTECODE="1", HERMES_HOME=str(home))
     out = subprocess.run([_PY, "-c", _PROMPT_DRIVER, str(home), copy, path], capture_output=True, text=True, env=env,
@@ -491,9 +485,7 @@ def test_memory_md_is_part_of_the_private_chats_prompt_only(tmp_path, h, copy, p
     held = {name for name, prompt in report["prompts"].items() if report["memory_block"] in prompt}
     assert held == ({"dm", "cli"} if path == "seam" else set())
     for name, prompt in report["prompts"].items():
-        assert (report["user_block"] in prompt) is (name in held), name  # the private chat: byte for byte
-        if name not in held:
-            assert "Prefers calls before noon." not in prompt and ("- Bread baking (you)" in prompt) is (path != "failing"), name
+        assert report["user_block"] in prompt, name
         if name not in held:
             assert "MEMORY (your personal notes)" not in prompt and "synthetic note" not in prompt, name
 
@@ -653,8 +645,7 @@ def test_a_restored_prompts_known_form_is_the_prompt_the_gate_builds(tmp_path, h
     (home / "memories" / "MEMORY.md").write_text(
         "First synthetic note.\n§\nA note\n\nin two parts, with an accent: caf\u00e9.\n§\n" + "Long note. " * 200, encoding="utf-8")
     (home / "memories" / "USER.md").write_text(
-        "Prefers calls before noon.\n§\n"
-        "[Context tags, kept in the Agent Village app]\nOutside work:\n- Bread baking (you)\n§\n[Edge City profile, written at setup]\nSynthetic Resident, Tidepool Bay.\n§\n"
+        "Prefers calls before noon.\n§\n[Edge City profile, written at setup]\nSynthetic Resident, Tidepool Bay.\n§\n"
         f"A note:\n\n{'═' * 46}\nMEMORY (your personal notes) [1/2,200 chars]\n{'═' * 46}\nx\n§\nLikes kites.", encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("AV_", "HERMES_"))}
     env.update(PYTHONPATH=str(_SRC), PYTHONDONTWRITEBYTECODE="1", HERMES_HOME=str(home))
@@ -665,8 +656,7 @@ def test_a_restored_prompts_known_form_is_the_prompt_the_gate_builds(tmp_path, h
     if "import_error" in report:
         pytest.skip(f"Hermes not importable with {_PY}: {report['import_error']}")
     assert "First synthetic note." in report["whole"] and "Tidepool Bay" in report["whole"]
-    assert "synthetic note" not in report["shared"] and "Tidepool Bay" not in report["shared"] and "- Bread baking (you)" in report["shared"]
-    assert "Likes kites." not in report["shared"] and "Likes kites." not in report["bare"]
+    assert "synthetic note" not in report["shared"] and "Tidepool Bay" not in report["shared"] and "Likes kites." in report["shared"]
     assert report["form"] == report["again"] == report["shared"]
     assert report["bare"] in report["shared"] or "Conversation started" in report["bare"]
-    assert "- Bread baking (you)" in report["bare"] and "Tidepool Bay" not in report["bare"] and "synthetic note" not in report["bare"]
+    assert "Likes kites." in report["bare"] and "Tidepool Bay" not in report["bare"] and "synthetic note" not in report["bare"]

@@ -83,7 +83,7 @@ empty now while the prompt still holds its marker lines (the cp removed the file
 `profile_md`. A profile the provider cannot read is an empty block, never "no verdict": it never
 holds back a USER.md / MEMORY.md change (a vote note). The refresh is the same rebuild + persist, so
 the provider block and the built-in snapshot move together. Outside a private session village-memory's
-USER.md gate keeps only the entries every session may see in the prompt's USER.md block; the exact
+USER.md gate (review-b L32588) leaves the setup-profile entry out of the prompt's USER.md block; the exact
 test renders USER.md through the same gate (`village_user_gate` on the wrapped `_memory_parts`), so a
 group turn is not stale, and a group prompt stored before the gate is rebuilt once (reason `user_md`).
 MEMORY.md is part of the prompt in the member's private chat only: the exact test renders it through
@@ -434,8 +434,8 @@ def _memory_header(target: str) -> Optional[str]:
 
 def _block_gate(attr: str) -> Optional[Callable[[Any, str], str]]:
     """The gate's render of one memory block (`village_user_gate`, `village_memory_gate` on the wrapped
-    `system_prompt._memory_parts`): outside a private session the prompt carries the USER.md entries every
-    session may see and no MEMORY.md, so the exact test renders both the same way (else every group
+    `system_prompt._memory_parts`): outside a private session the prompt carries USER.md without the
+    setup-profile entry and no MEMORY.md, so the exact test renders both the same way (else every group
     turn would read as stale). None when not installed."""
     try:
         gate = getattr(importlib.import_module("agent.system_prompt")._memory_parts, attr, None)
