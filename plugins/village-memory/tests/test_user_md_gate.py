@@ -18,7 +18,8 @@ import pytest
 SEP = "═" * 46
 MARK = "[Edge City profile, written at setup]"
 SETUP = f"{MARK}\nSynthetic Resident, Tidepool Bay. Builds kelp sensors."
-NOTE = "Name: Mira Fen"  # an entry every session sees (names_only)
+#: An entry every session sees: a card the app keeps, shared by its person.
+NOTE = "[Context tags, kept in the Agent Village app]\nOutside work:\n- Bread baking (you)"
 DM_NOTE = "Prefers calls before noon."  # a note of the agent's own: the private chat's alone
 TAGS = "[Context tags, kept in the Agent Village app]\nHere to:\n- Meet people who repair things (setup)"
 

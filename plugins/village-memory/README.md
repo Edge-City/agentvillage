@@ -55,14 +55,14 @@ plugins/village-memory/
 - **The built-in USER.md** (review-b L32588, ov#558 S1/S2, the context seat on N3): Hermes core puts
   `memories/USER.md` into every session's prompt. What a person tells their agent in the private chat does not
   reach a group: the private chat gets the file byte for byte, and any other session (a group, a scheduled run, an
-  unknown chat type) gets an **allowlist** of entry kinds (`shared_entry`), each known by its own exact shape:
+  unknown chat type) gets an **allowlist** of two entry kinds (`shared_entry`), each known by its own exact shape
+  and added by a private session alone:
     - the app's tags entry, as its own line allowlist keeps it (below);
     - the control plane's `[Village vote, kept by the Agent Village app]` note, line for line, without its
-      `Your recommendation:` line (`vote_note_shared`);
-    - an entry made only of `Name:` and `What to call them:` lines with a plain name (`names_only`).
+      `Your recommendation:` line (`vote_note_shared`).
 
-  Every other entry is the agent's own note and stays in the private chat. So does any entry or tags item with the
-  **Private mark** in its words, whatever its kind (`private_marked`: the Agent Village app's explicit-mark rule,
+  Every other entry is the agent's own note, a name included, and stays in the private chat. So does any entry
+  or tags item with the **Private mark** in its words, whatever its kind (`private_marked`: the Agent Village app's explicit-mark rule,
   `src/lib/village/private-mark.ts`, row for row; "privately" or "a private dinner" is no mark). Two entries are
   Private by their own marks too (`PRIVATE_ENTRY_MARKS`, cp memory-entry.js CP_ENTRY_MARKS): the app's raw setup
   profile `[Edge City profile, written at setup]` and the control plane's
@@ -130,13 +130,15 @@ plugins/village-memory/
     a constant the session itself supplied, so the refusal answers nothing about the Private text; it
     stops a forged setup entry and a whole reproduced one (Hermes would answer "Entry already exists").
     The same refusal meets a USER.md add whose text has a line that opens (after Python's and
-    JavaScript's whitespace) with the app's tags mark or the setup mark (`opens_app_entry`, R2): Hermes
+    JavaScript's whitespace) with the app's tags mark, the setup mark or the vote note's mark (`opens_app_entry`,
+    R2): only a private session adds an entry of a kind the allowlist keeps. For the tags entry besides, Hermes
     would append it, and the Index readers take the LAST entry starting with the mark (as the app and the
     cp keep it), so the appended one would stand as the app's tags entry. A note naming the mark inside a line goes
     through. A text on either target that holds Hermes's block separator or a block title (`MEMORY (your
     personal notes)`, `USER PROFILE (who the user is)`) is refused with "That text carries a heading of the
-    memory blocks themselves. Write the note without it." Every other unmarked MEMORY.md
-    write goes through.
+    memory blocks themselves. Write the note without it." A call or a batch op with a text in both of its text
+    fields is refused with "That call carries two texts (content and new_text). Send the note once, in content."
+    Every other unmarked MEMORY.md write goes through.
     A USER.md note added there is read in the private chat's prompt, and in no other.
     `transform_tool_result`
     leaves Private entries out of every result (`current_entries`, `replaced_entry`, `removed_entry`,
@@ -151,41 +153,38 @@ plugins/village-memory/
     Hermes's own tool. "Private" needs positive evidence: a direct chat type or an explicit local surface
     from Hermes's session context, else Hermes's own session row for the session id; empty or unknown
     (`thread`, `forum`, `supergroup`, anything else) is not private, and cron never is.
-  - **Stored entries in the memory tool's answers:** outside a private session a result holds the entries
-    such a session wrote itself (below) and the call's own text, for USER.md also an entry the allowlist keeps
-    unchanged, and no other entry: a list leaves the others out, a single MEMORY.md entry reads "[left out: a
-    MEMORY.md entry; this is not a private chat with your human]" (USER.md: "a private USER.md entry"). An
-    answer that `old_text` fits more than one entry says so and names no entry (Hermes's `matches` is left
-    out). Adds, replaces and removes on MEMORY.md all work there.
+  - **Stored entries in the memory tool's answers:** outside a private session a USER.md result holds the entries
+    the allowlist keeps unchanged and no other, whoever wrote it and whatever the call carries. A MEMORY.md result
+    holds the entries such a session stored itself (below), and one that a replace or a remove named whole to find
+    it, and no other, `current_entries` in the order of their text and not of the file. A list leaves the others
+    out, a single entry reads "[left out: a MEMORY.md entry; this is not a private chat with your human]"
+    (USER.md: "a private USER.md entry"). An answer that `old_text` fits more than one entry says so and names no
+    entry (Hermes's `matches` is left out). Adds, replaces and removes on MEMORY.md all work there.
   - **Fingerprints:** an entry this process has seen marked (load_from_disk, the prompt gate) is still
     Private after its mark is gone, for the prompt gate and every memory-tool result (not the write
     check): each line of 24 characters or more, by sha256, in memory only. One set per process, on
     Hermes's `MemoryStore` class (`village_private_line_digests`), read by both copies of the gate
     (ov#563 N4-d).
-  - **Self-written entries** (review-b ov#565 S1-r3, S1-r4 (b)): when a session that is not private
-    writes a text (an allowed call's `content` or `new_text`, in the call or a batch op) to either store, the
-    write check records the digest of that WHOLE text,
-    stripped as Hermes stores an entry, with the store Hermes writes it to (`village_self_written_digests`,
-    on the same class, at most 65,536 for each store, oldest dropped, so MEMORY.md notes never take a USER.md
-    text's place). An entry that holds a fingerprint is left out unless its whole
-    stripped text is such a recorded text of the same store, or a text the call itself carries
-    (`content`, `new_text`, `old_text`); never line by line. Hermes's own text in a result (an error that
-    echoes `old_text`) is judged with the call's texts cut out. So a group's own note (USER.md or
-    MEMORY.md) reads back the same whether or not it holds a Private line (no guess-confirm oracle); an
-    identical DM-made copy is the same text, so it shows only what the group itself typed; and a DM-made
-    entry that holds a Private line beside other text stays out of every non-private session's results,
-    whatever a group writes. No prompt but the private chat's holds such a note, a group's own included. The USER.md prompt header outside a private session counts only
-    the entries it shows.
+  - **Self-written entries:** once Hermes answers that it stored a MEMORY.md text for a session that is not
+    private, the result filter records the digest of that WHOLE text, stripped as Hermes stores an entry
+    (`village_self_written_digests`, on the same class, at most 65,536, oldest dropped). Only the text Hermes
+    stores counts (`stored_texts`: `content`, or `new_text` when there is no `content`; of a batch its adds and
+    replaces alone), and none of a call that failed or waits for approval. A text Hermes found stored already is
+    recorded like a new one, so no later answer tells the two apart. A MEMORY.md entry is compared whole, never
+    line by line, so an entry of the private chat that holds such a text beside other words stays out, and an
+    identical one shows only what the group itself typed. Hermes's own text in a result (an error that echoes
+    `old_text`) is judged with the call's texts cut out. No prompt but the private chat's holds such a note, a
+    group's own included. The USER.md prompt header outside a private session counts only the entries it shows.
   - **Residuals:**
-    - Restart: the record is in memory only, so after a restart the texts a group wrote earlier, to either
-      store, are left out of its results, each alike.
+    - Restart: the record is in memory only, so after a restart the texts a group wrote earlier are left out of
+      its results, each alike.
     - MEMORY.md substring edits (N2-r4, round-1 S4, owned by data, since v2.1.23): a group's MEMORY.md
       replace or remove whose `old_text` is part of a DM-made MEMORY.md entry succeeds (and changes that
       entry) where a wrong guess finds no match. The entry itself stays out of the result.
     - Capacity: an add of a text already stored never fails for room, a new one can; so a group that
       first fills USER.md to the brim with its own notes can tell a deduped add from a new one. It
       needs USER.md filled with junk the human sees in a private chat.
-    - The record's bound: past 65,536 later writes to the same store a group's older text is left out again, as
+    - The record's bound: past 65,536 later writes a group's older text is left out again, as
       after a restart, whatever it says.
   - **Release canary:** `scripts/check-user-md-gate.py` (run with Hermes's interpreter and source against
     the box's HERMES_HOME) prints `user_md_gate provider=<seam|snapshot|none> av-events=<...>`; exit 0 only

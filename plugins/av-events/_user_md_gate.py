@@ -26,8 +26,8 @@ from typing import Any, List, Optional, Tuple
 # The member's private chat gets the file byte for byte. Any other session (a group, a scheduled run, an unknown
 # chat type) gets an ALLOWLIST of entry kinds (`shared_entry`), each known by its own exact shape:
 #   1. the app's tags entry, as its own line allowlist keeps it (`tags_entry_shared`, TAGS_MARK);
-#   2. the control plane's village vote note, without the agent's own recommendation (`vote_note_shared`);
-#   3. an entry made only of the person's name ("Name:", "What to call them:"; `names_only`).
+#   2. the control plane's village vote note, without the agent's own recommendation (`vote_note_shared`).
+# Only a private session may add an entry of either kind (APP_ENTRY_MARKS).
 # Every other entry is a note between the agent and its person and stays in the private chat, and so does any
 # entry or tags item with the Private mark in its words (`private_marked`), whatever its kind.
 # - Two entries are Private by their own marks (PRIVATE_ENTRY_MARKS): the app's raw setup profile and the control
@@ -79,30 +79,29 @@ from typing import Any, List, Optional, Tuple
 #   FINGERPRINT_MIN_CHARS) taken whenever this process sees it marked (`MemoryStore.load_from_disk`, the
 #   prompt gate), so text derived from one is still known after its mark has gone. One fingerprint set per
 #   process, on Hermes's `MemoryStore` class, read by both copies of this block (review-b ov#563 N4-d).
-# - Self-written entries (review-b ov#565 S1-r3, S1-r4 (b)): when a session that is not private writes a
-#   text (an allowed call's content or new_text, of the call or of each op) to either store, the write check
-#   records the digest of that WHOLE stripped text with the store Hermes writes it to
-#   (`remember_self_written`, one set per process on the same class, at most SELF_WRITTEN_MAX for each store).
-#   Every memory-tool result outside a private session (USER.md and MEMORY.md alike) redacts
-#   on marks and on fingerprints; an entry that holds a fingerprint escapes only when its whole stripped
-#   text (`stripped_entry`) is such a self-written text of the same store, or is a text the call itself
-#   carries (content, new_text, old_text). So a group's own note reads back the same whether or not it
-#   holds a Private line (no guess-confirm oracle), an identical DM-made copy shows only what the group
-#   itself typed, and a DM-made entry that holds a Private line beside other text stays hidden in every
-#   session that is not private. A result's error or message text (never an entry) is judged with the
-#   call's own texts cut out of it, since Hermes echoes them there. Residual: the set lives in memory, so
-#   after a restart every text such a session wrote earlier is left out of its results, each alike.
+# - Self-written entries: when Hermes says it stored a MEMORY.md text that a session that is not private wrote, the
+#   result filter records the digest of that WHOLE stripped text (`remember_self_written`, one set per process on the
+#   same class, at most SELF_WRITTEN_MAX). Only a text Hermes stores counts (`stored_texts`), never one that a call
+#   merely carries, one it refused or one that waits for approval; a text Hermes found stored already counts like a
+#   new one, so that no later answer tells the two apart. A MEMORY.md entry is in such a session's results only when
+#   its whole stripped text (`stripped_entry`) is recorded, or is the text a replace or remove named to find it
+#   (`located_texts`): so a DM-made entry that holds a line of it beside other text stays out. A result's error or
+#   message text (never an entry) is judged with the call's own texts cut out of it, since Hermes echoes them there.
+#   Residual: the set lives in memory, so after a restart every text such a session wrote earlier is left out of
+#   its results, each alike.
+# - A USER.md result outside a private session holds the entries the allowlist keeps unchanged and no other,
+#   whoever wrote it and whatever the call carries, so it tells nothing about any other entry. No written text comes
+#   twice in one call there (`two_texts`, MEMORY_TWO_TEXTS_REFUSAL).
 # - Adds answer alike (review-b ov#565 S1-r4 (a)): outside a private session an add (or a batch of adds)
 #   gets the same reply whether or not Hermes found the text already stored: "Entry already exists (no
 #   duplicate added)." reads "Entry added.", and the size figures (`usage`, `entry_count`, and the
 #   current char count in an error) are left out of EVERY memory-tool result there (`uniform_result`), so
 #   no later result shows whether an earlier add was deduped; the USER.md prompt header outside a private
 #   session counts only the entries it shows.
-# - The memory tool follows the prompt's session rule: outside a private session a result holds the entries such
-#   a session wrote itself and the call's own text; of USER.md also an entry the allowlist keeps unchanged; and no
-#   other entry (`redact_memory_result`, LEFT_OUT, MEMORY_LEFT_OUT). So the write check records every text it lets
-#   through there. An answer that `old_text` fits more than one entry says so and names no entry: Hermes's `matches`
-#   is left out (`uniform_result`), its own sentence stays. MEMORY.md adds, replaces and removes work there.
+# - The memory tool follows the prompt's session rule (`redact_memory_result`, LEFT_OUT, MEMORY_LEFT_OUT; the
+#   two points above). MEMORY.md entries are listed in the order of their text, not of the file. An answer that
+#   `old_text` fits more than one entry says so and names no entry: Hermes's `matches` is left out
+#   (`uniform_result`), its own sentence stays. MEMORY.md adds, replaces and removes work there.
 # - Outside a private session no written text holds Hermes's block separator or a block title
 #   (MEMORY_BLOCK_HEADINGS), on either target: they open the prompt's memory blocks and nothing else.
 # Standard library only; logs carry codes, never text.
@@ -144,6 +143,8 @@ MEMORY_MARK_REFUSAL = "That text carries a private-entry mark; only your private
 #: private session holds one, and the refusal of a write that does (public constants the session itself supplied).
 MEMORY_BLOCK_HEADINGS = (USER_BLOCK_SEPARATOR, MEMORY_BLOCK_TITLE, USER_BLOCK_TITLE)
 MEMORY_HEADING_REFUSAL = "That text carries a heading of the memory blocks themselves. Write the note without it."
+#: The refusal outside a private session of a call, or an op, with a text in each of its two text fields.
+MEMORY_TWO_TEXTS_REFUSAL = "That call carries two texts (content and new_text). Send the note once, in content."
 #: Set on the wrapped `MemoryStore.load_from_disk` (fingerprints taken at load).
 LOAD_GATE_ATTR = "village_user_load_gate"
 FINGERPRINT_MIN_CHARS = 24
@@ -153,8 +154,7 @@ DIGESTS_ATTR = "village_private_line_digests"
 #: This copy's own set, only while Hermes's store is not loaded (outside Hermes: the tests).
 _PRIVATE_LINE_DIGESTS: set = set()
 #: Set on the same class: the digests of the whole stripped texts that a session that is not private wrote
-#: itself (review-b ov#565 S1-r3, S1-r4 (b)), of either store. Insertion-ordered (a dict), the oldest of a store
-#: dropped past SELF_WRITTEN_MAX for that store.
+#: to MEMORY.md itself. Insertion-ordered (a dict), the oldest dropped past SELF_WRITTEN_MAX.
 SELF_WRITTEN_ATTR = "village_self_written_digests"
 SELF_WRITTEN_MAX = 65536
 #: This copy's own self-written digests, only while Hermes's store is not loaded (outside Hermes: the tests).
@@ -244,11 +244,6 @@ VOTE_NOTE_OWN = "Your recommendation: "
 VOTE_NOTE_FIELDS = ("Question: ", "Options: ", VOTE_NOTE_OWN, "Voting closes: ", "Link: ")
 VOTE_NOTE_LINK = re.compile(r"Link: https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/referenda/[A-Za-z0-9_-]+")
 VOTE_NOTE_MAX_CHARS = 600
-#: A line that gives the person's name, as the workspace USER.md template words it (bullet and bold optional).
-NAME_LINE = re.compile(r"(?:[-*] )?(?:(?:Name|What to call them):|\*\*(?:Name|What to call them)(?::\*\*|\*\*:)) "
-                       r"(?P<name>\S.*)")
-NAME_MAX_CHARS, NAME_MAX_WORDS = 60, 4
-NAME_MAX_CHARS_UNCASED = 24  # a script with no capitals, and often no spaces
 
 #: THE PRIVATE MARK in a text's words (`private_marked`): the rule of the Agent Village app,
 #: src/lib/village/private-mark.ts explicitPrivateMark (and its PRIVATE_LEAD, PRIVATE_TAIL, LINE_BREAK), at app commit
@@ -501,10 +496,44 @@ def call_own_texts(args: Any) -> tuple:
     return tuple(sorted((text for text in texts if text), key=len, reverse=True))
 
 
-def call_entry_digests(args: Any) -> frozenset:
-    """The whole-text digests of the texts a call carries: an entry equal to one of them is the call's own
-    (review-b ov#565 S1-r4 (b): whole entry, never a line of one)."""
-    return frozenset(_entry_digest(text) for text in call_own_texts(args))
+def _runs(args: Any) -> List[dict]:
+    """What Hermes runs of a call (tools/memory_tool.py `memory_tool`): the dict ops of a non-empty `operations`, and
+    then nothing of the call's own fields, else the call itself."""
+    if not isinstance(args, dict):
+        return []
+    ops = args.get("operations")
+    if ops:
+        return [op for op in ops if isinstance(op, dict)] if isinstance(ops, list) else []
+    return [args]
+
+
+def stored_texts(args: Any) -> List[str]:
+    """The texts Hermes stores when the call succeeds: an add's or a replace's, from `content`, or from `new_text`
+    when there is no `content` (an op: when it is empty). Any other text of a call is stored nowhere."""
+    batch = isinstance(args, dict) and bool(args.get("operations"))
+    out = []
+    for run in _runs(args):
+        if run.get("action") not in ("add", "replace"):
+            continue
+        content = run.get("content")
+        text = run.get("new_text") if content is None or (batch and not content) else content
+        if isinstance(text, str) and stripped_entry(text):
+            out.append(text)
+    return out
+
+
+def located_texts(args: Any) -> frozenset:
+    """The whole-text digests of what a replace or remove names to find its entry (`old_text`): an entry equal to
+    one is known to the call already (whole entry, never a line of one)."""
+    return frozenset(_entry_digest(run["old_text"]) for run in _runs(args)
+                     if run.get("action") in ("replace", "remove") and isinstance(run.get("old_text"), str))
+
+
+def two_texts(args: Any) -> bool:
+    """A call, or an op of it, with a text in each of its two text fields (WRITTEN_FIELDS): Hermes stores one."""
+    calls = ([args] if isinstance(args, dict) else []) + _runs(args)
+    return any(all(isinstance(call.get(name), str) and stripped_entry(call[name]) for name in WRITTEN_FIELDS)
+               for call in calls)
 
 
 def written_store(args: Any) -> str:
@@ -515,24 +544,28 @@ def written_store(args: Any) -> str:
     return "memory" if target in (None, "memory") else "user"
 
 
-def remember_self_written(args: Any) -> None:
-    """Record the whole stripped texts an allowed write outside a private session puts in a store (content,
-    new_text, of the call and of each op), whichever the store: its results there hold these entries. Oldest of the
-    store dropped past SELF_WRITTEN_MAX, so one store's notes never take the other's places."""
-    store = written_store(args)
-    texts = _call_texts(args, WRITTEN_FIELDS)
-    digests = [f"{store}:{_entry_digest(text)}" for text in texts if stripped_entry(text)]
+def remember_self_written(args: Any, result: Any) -> None:
+    """Record the texts (`stored_texts`) of a MEMORY.md write outside a private session once Hermes answers that it
+    stored them: `success`, and not `staged` for approval. A text found stored already is answered with `success`
+    too, and is recorded like a new one. Oldest dropped past SELF_WRITTEN_MAX."""
+    if written_store(args) != "memory" or not isinstance(result, str):
+        return
+    digests = [f"memory:{_entry_digest(text)}" for text in stored_texts(args)]
     if not digests:
+        return
+    try:
+        answer = json.loads(result)
+    except ValueError:
+        return
+    if not isinstance(answer, dict) or answer.get("success") is not True or answer.get("staged"):
         return
     written = _self_written_digests()
     with _GATE_LATCH_LOCK:
         for digest in digests:
             written.pop(digest, None)
             written[digest] = None
-        if len(written) > SELF_WRITTEN_MAX:
-            held = [digest for digest in written if digest.startswith(f"{store}:")]
-            for digest in held[:max(0, len(held) - SELF_WRITTEN_MAX)]:
-                del written[digest]
+        for digest in list(written)[:max(0, len(written) - SELF_WRITTEN_MAX)]:
+            del written[digest]
 
 
 def _user_header_for(title_line: str, kept: List[str]) -> str:
@@ -753,27 +786,9 @@ def vote_note_shared(entry: str) -> str:
     return "\n".join(line for line in lines if not line.startswith(VOTE_NOTE_OWN))
 
 
-def _plain_name(text: str) -> bool:
-    """One to NAME_MAX_WORDS words of letters, each opening with a letter that is not lower case; an apostrophe, a
-    hyphen or a full stop may stand inside or after them. Nothing else a line could say about a person fits."""
-    words = text.split(" ")
-    limit = NAME_MAX_CHARS if text.upper() != text.lower() else NAME_MAX_CHARS_UNCASED
-    return (len(text) <= limit and len(words) <= NAME_MAX_WORDS
-            and all(word[:1].isalpha() and not word[0].islower()
-                    and all(c.isalpha() or c in "'\u2019.-" or unicodedata.category(c) in ("Mn", "Mc") for c in word)
-                    for word in words))
-
-
-def names_only(entry: str) -> bool:
-    """An entry made only of lines that give the person's name (NAME_LINE, `_plain_name`)."""
-    found = [NAME_LINE.fullmatch(line) for line in entry.split("\n")]
-    return all(match is not None and _plain_name(match.group("name")) and not private_marked(match.group("name"))
-               for match in found)
-
-
 def shared_entry(entry: str) -> str:
     """A USER.md entry as a session that is not private sees it, "" when it sees none of it: an ALLOWLIST of entry
-    kinds (the header's three), each matched on its exact shape. The entry's own text alone decides, never the
+    kinds (the header's two), each matched on its exact shape. The entry's own text alone decides, never the
     fingerprint set (what other sessions saw marked)."""
     text = stripped_entry(entry)
     if holds_private_mark(text):
@@ -782,9 +797,7 @@ def shared_entry(entry: str) -> str:
         return tags_entry_shared(entry)
     if holds_private_words(text):
         return ""
-    if text.startswith(VOTE_NOTE_MARK):
-        return vote_note_shared(text)
-    return text if names_only(text) else ""
+    return vote_note_shared(text)
 
 
 def shared_user_block(block: Any) -> Any:
@@ -1073,30 +1086,36 @@ def redact_memory_result(result: Any, exempt: Any = frozenset(), cut: Any = (), 
     with `cut` (the call's own texts) taken out (review-b ov#565 S1-r3, S1-r4 (b)). `store`: the store the
     result's entries come from. A stored entry holding the tags mark that its allowlist would change is
     left out too (`tags_entry_withheld`), and a result that is not JSON holding that mark is replaced whole.
-    No stored entry stays but one that is in `exempt` or self-written to `store`, and, unless `own_only`
-    (MEMORY.md, or a call whose arguments cannot be read), one that `shared_entry` keeps unchanged."""
+    Of USER.md no stored entry stays but one that `shared_entry` keeps unchanged (with `own_only`, a call whose
+    arguments cannot be read: none); of MEMORY.md none but one that is self-written or in `exempt`, and
+    `current_entries` is sorted, so where an entry stands in the file shows nowhere."""
     if not isinstance(result, str):
         return None
 
     def holds(text: Any, entry: bool = True) -> bool:
         return holds_private_entry(text, exempt, () if entry else cut, store)
 
-    def own(text: Any) -> bool:
-        if not isinstance(text, str):
-            return True  # a container: judged string by string
+    def own(text: str) -> bool:
         whole = _entry_digest(text)
         return whole in exempt or f"{store}:{whole}" in _self_written_digests()
 
     def withheld(text: Any, entry: bool) -> bool:
-        return holds(text, entry) or (entry and (tags_entry_withheld(text) or (
-            not own(text) and (own_only or shared_entry(text) != stripped_entry(text)))))
+        if not isinstance(text, str):
+            return False  # a container: judged string by string
+        if not entry or holds(text, entry):
+            return holds(text, entry)
+        if store == "user":
+            return own_only or shared_entry(text) != stripped_entry(text)
+        return tags_entry_withheld(text) or not own(text)
 
     try:
         payload = json.loads(result)
     except Exception:  # noqa: BLE001
         return (json.dumps({"success": False, "error": LEFT_OUT}, ensure_ascii=False)
                 if holds(result) or holds_tags_entry(result) else None)
-    redacted = _left_out(payload, withheld, mask=MEMORY_LEFT_OUT if own_only and store == "memory" else LEFT_OUT)
+    redacted = _left_out(payload, withheld, mask=MEMORY_LEFT_OUT if store == "memory" else LEFT_OUT)
+    if store == "memory" and isinstance(redacted, dict) and isinstance(redacted.get("current_entries"), list):
+        redacted["current_entries"] = sorted(redacted["current_entries"], key=str)
     if redacted == payload:
         return None if not holds(result) else json.dumps({"success": False, "error": LEFT_OUT}, ensure_ascii=False)
     out = json.dumps(redacted, ensure_ascii=False)
@@ -1106,23 +1125,22 @@ def redact_memory_result(result: Any, exempt: Any = frozenset(), cut: Any = (), 
 def transform_memory_result(tool_name: Any = None, result: Any = None, session_id: Any = "", args: Any = None,
                             **_kwargs: Any) -> Optional[str]:
     """Hermes's `transform_tool_result` (model_tools.py:848-865, which hands it the call's `args`): outside a
-    private session, the memory tool's result never carries a Private USER.md entry. Every result, USER.md
-    or MEMORY.md, is judged on marks and fingerprints, a fingerprint not counting for a line a non-private
-    session wrote itself or the call itself carries; so a group's own note reads back the same whether or
-    not it equals a Private line, and a Private line a DM copied into MEMORY.md stays hidden (review-b
-    ov#565 S1-r3). A result holds the entries a non-private session wrote itself and the call's own text, of
-    USER.md also an entry every session may see (`shared_entry`), and no other entry; one of a call whose `args`
-    cannot be read holds its own alone. None leaves the result as it is."""
+    private session, the memory tool's result holds no USER.md entry but one every session may see
+    (`shared_entry`), and no MEMORY.md entry but one such a session stored itself or the call named whole to find it;
+    the result of a call whose `args` cannot be read holds no entry. Hermes's own text in it is judged on marks and
+    fingerprints, the call's own texts cut out. What the call stored is recorded after that, so an answer never rests
+    on its own call. None leaves the result as it is."""
     try:
         if tool_name != "memory" or session_is_private_now(session_id):
             return None
         store = written_store(args)
-        out = redact_memory_result(result, call_entry_digests(args), call_own_texts(args), store,
-                                   own_only=store == "memory" or not isinstance(args, dict))
+        out = redact_memory_result(result, located_texts(args) if store == "memory" else frozenset(),
+                                   call_own_texts(args), store, own_only=not isinstance(args, dict))
         if out is not None:
             _gate_log_once("user_gate:memory_result", "USER.md gate: entries left out of a memory result")
         uniform = uniform_result(result if out is None else out)
         out = out if uniform is None else uniform
+        remember_self_written(args, result)
         return out
     except Exception:  # noqa: BLE001 - fail closed
         return json.dumps({"success": False, "error": LEFT_OUT}, ensure_ascii=False)
@@ -1159,10 +1177,10 @@ def uniform_result(result: Any) -> Optional[str]:
     return None if uniform == payload else json.dumps(uniform, ensure_ascii=False)
 
 
-#: The marks an app entry of USER.md opens with (R2, ov#604 item 6): the app's tags entry and the control
-#: plane's setup profile. Outside a private session no add to USER.md may write a text with a line that
-#: opens with one (`opens_app_entry`); the setup mark is refused anywhere in a written text already.
-APP_ENTRY_MARKS = (TAGS_MARK, SETUP_PROFILE_MARK)
+#: The marks an app entry of USER.md opens with (R2, ov#604 item 6): the app's tags entry, the control plane's
+#: setup profile and its village vote note. Outside a private session no add to USER.md may write a text with a line
+#: that opens with one (`opens_app_entry`); the setup mark is refused anywhere in a written text already.
+APP_ENTRY_MARKS = (TAGS_MARK, SETUP_PROFILE_MARK, VOTE_NOTE_MARK)
 #: What leads an entry and is trimmed off before the readers look for its mark: Python's whitespace
 #: (memory_signal_gate.py, this block) and JavaScript's (context-tags.ts trims U+FEFF too), together.
 _ENTRY_LEAD = re.compile("^[\\s\ufeff]+")
@@ -1200,11 +1218,10 @@ def memory_write_directive(tool_name: Any = None, args: Any = None, session_id: 
     (review-b ov#563 S1-d, ov#565 N1-r3): the answer never tells a group whether a guess is in the setup
     text (no membership oracle). MEMORY_WRITE_REFUSAL for a USER.md change (N3-d), MEMORY_MARK_REFUSAL for
     a marked write, and for a USER.md add whose text has a line opening with an app entry mark
-    (`opens_app_entry`, R2: no session that is not private forges the app's tags entry);
+    (`opens_app_entry`, R2: no session that is not private forges an app entry);
     MEMORY_HEADING_REFUSAL for a text on either target that holds a heading of Hermes's memory blocks
-    (MEMORY_BLOCK_HEADINGS). An allowed call's
-    whole texts are recorded as self-written (`remember_self_written`, S1-r3, S1-r4 (b)); if that fails,
-    the call is refused (fail closed). A DM is never refused."""
+    (MEMORY_BLOCK_HEADINGS); MEMORY_TWO_TEXTS_REFUSAL for a call or an op with a text in both of its text fields
+    (`two_texts`). Any failure refuses the call (fail closed). A DM is never refused."""
     block = {"action": "block", "message": MEMORY_WRITE_REFUSAL}
     try:
         if tool_name != "memory" or session_is_private_now(session_id):
@@ -1222,7 +1239,8 @@ def memory_write_directive(tool_name: Any = None, args: Any = None, session_id: 
             return {"action": "block", "message": MEMORY_HEADING_REFUSAL}
         if memory_call_target(args) == "user" and any(opens_app_entry(text) for text in _call_texts(args, WRITTEN_FIELDS)):
             return {"action": "block", "message": MEMORY_MARK_REFUSAL}
-        remember_self_written(args)
+        if two_texts(args):
+            return {"action": "block", "message": MEMORY_TWO_TEXTS_REFUSAL}
         return None
     except Exception:  # noqa: BLE001 - fail closed
         return block

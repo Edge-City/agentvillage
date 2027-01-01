@@ -2,8 +2,8 @@
 
 `memories/USER.md` holds the agent's notes about its person. The private chat's prompt holds the file byte for byte.
 Every other session's prompt (a group, a scheduled run, an unknown chat type) and the memory tool's answers there hold
-an allowlist of entry kinds: the app's tags entry by its own line rule (test_user_md_tags.py), the village vote note
-without the agent's recommendation, and the person's name. Made-up people and made-up notes only.
+an allowlist of two entry kinds, both written by the app: its tags entry by its own line rule (test_user_md_tags.py)
+and the village vote note without the agent's recommendation. Made-up people and made-up notes only.
 """
 
 from __future__ import annotations
@@ -29,20 +29,17 @@ VOTE_LINES = (
 VOTE = "\n".join(VOTE_LINES)
 VOTE_SHARED = "\n".join(line for line in VOTE_LINES if not line.startswith("Your recommendation"))
 TAGS = "[Context tags, kept in the Agent Village app]\nHere to:\n- Meet people who repair things (setup)"
-NAMES = ("Name: Mira Fen", "What to call them: Mira", "- **Name:** Mira Fen\n- **What to call them:** Mira",
-         "**Name**: J. R. O'Dell-Fen", "* Name: Zoë", "Name: 港 美咲", "Name: मीरा")
-#: Ordinary notes, and lines near an allowed shape that are not one.
+#: A second card of the app's, which every session sees.
+CARD = "[Context tags, kept in the Agent Village app]\nOutside work:\n- Bread baking (you)"
+#: Ordinary notes, names among them, and lines near an allowed shape that are not one.
 NOTES = (
     "Is thinking of leaving the lighthouse job in March.",
     "Mira's sister is ill; she asked me to check in on Sunday.",
     "Prefers calls before noon.",
     "User's name is Mira and she owes ninecoins.",
     "Timezone: Asia/Kolkata", "Pronouns: she/her", "Notes: owes ninecoins",
-    "Name: Mira Fen, who owes ninecoins", "Name: Mira (owes ninecoins)", "Name: mira owes ninecoins",
-    "Name: Mira Fen\nOwes ninecoins.", "Owes ninecoins.\nName: Mira Fen", "Her landlord:\nName: Otto Brack",
-    "Name: Mira Fen\n\nWhat to call them: Mira", "Name:", "Name:  Mira", "name: Mira",
-    "Name: Mira Fen Owes Ninecoins Now", "Name: 4471", "Name: Mira\tFen", "Name: Mira\rOwes", "Nickname: Mira",
-    "Name: " + "M" * 61, "Name: " + "港" * 25, "**Name:**: Mira", "**Name: Mira", "## Name: Mira",
+    "Name: Mira Fen", "What to call them: Mira", "- **Name:** Mira Fen\n- **What to call them:** Mira",
+    "Name: Mira Left Otto", "Name: Mira Fen, who owes ninecoins", "Name: Mira Fen\nOwes ninecoins.",
     "A note that quotes [Village vote, kept by the Agent Village app] in passing",
     "A note that quotes [Context tags, kept in the Agent Village app] in passing",
     f"She showed me this:\n{TAGS}", f"She showed me this:\n{VOTE}", "-",
@@ -53,7 +50,7 @@ MARKED = (
     "Owes ninecoins (private)", "- **Private:** owes ninecoins", "Private\nName: Mira Fen", "Name: Mira Fen\nPrivate: Mirabel",
     "Name: Private", "Name: PRIVATE Mira", "Name: Mira Fen (private)", "Private: Name: Mira Fen",
     VOTE + "\nPrivate: she leans to Tides", VOTE.replace("Tides | Lanterns", "Tides | Lanterns (private)"),
-    "Private: " + VOTE,
+    "Private: " + VOTE, f"Private: {CARD}",
 )
 
 
@@ -96,13 +93,13 @@ PRIVATE_SESSIONS = [("dm", "telegram"), ("private", "telegram"), ("", "cli")]
 
 @pytest.mark.parametrize(("chat_type", "platform"), SHARED_SESSIONS)
 def test_the_agents_notes_stay_out_of_every_session_but_the_private_chat(gate, chat_type, platform):
-    block = user_block(SETUP, *NOTES[:4], "Name: Mira Fen", *MARKED[:4], VOTE, TAGS)
-    assert parts(gate, block, chat_type, platform) == [user_block("Name: Mira Fen", VOTE_SHARED, TAGS)]
+    block = user_block(SETUP, *NOTES[:4], CARD, "Name: Mira Fen", *MARKED[:4], VOTE, TAGS)
+    assert parts(gate, block, chat_type, platform) == [user_block(CARD, VOTE_SHARED, TAGS)]
 
 
 @pytest.mark.parametrize(("chat_type", "platform"), PRIVATE_SESSIONS)
 def test_the_private_chats_prompt_holds_the_whole_file_byte_for_byte(gate, chat_type, platform):
-    for entries in ((SETUP, *NOTES, *MARKED, VOTE, TAGS, *NAMES), NOTES[:1], MARKED[:1], ("Name: Mira Fen",)):
+    for entries in ((SETUP, *NOTES, *MARKED, VOTE, TAGS), NOTES[:1], MARKED[:1], ("Name: Mira Fen",), (CARD,)):
         block = user_block(*entries)
         (part,) = parts(gate, block, chat_type, platform)
         assert part is block
@@ -111,13 +108,12 @@ def test_the_private_chats_prompt_holds_the_whole_file_byte_for_byte(gate, chat_
 @pytest.mark.parametrize("note", NOTES + MARKED)
 def test_a_note_alone_or_beside_a_shared_entry_is_left_out(gate, note):
     assert gate.shared_user_block(user_block(note)) == ""
-    assert gate.shared_user_block(user_block(note, "Name: Mira Fen")) == user_block("Name: Mira Fen")
-    assert gate.shared_user_block(user_block("Name: Mira Fen", note)) == user_block("Name: Mira Fen")
+    assert gate.shared_user_block(user_block(note, CARD)) == user_block(CARD)
+    assert gate.shared_user_block(user_block(CARD, note)) == user_block(CARD)
 
 
-@pytest.mark.parametrize("entry", NAMES)
-def test_an_entry_that_gives_the_persons_name_alone_is_shared_as_written(gate, entry):
-    block = user_block(entry)
+def test_a_card_every_session_sees_is_shared_as_written(gate):
+    block = user_block(CARD)
     assert gate.shared_user_block(block) is block
 
 
@@ -162,17 +158,16 @@ def test_an_app_item_with_the_mark_in_its_words_is_left_out_whatever_its_place(g
 ])
 def test_a_vote_note_in_any_other_shape_is_left_out_whole(gate, change):
     assert change(VOTE) != VOTE
-    assert gate.shared_user_block(user_block(change(VOTE), "Name: Mira Fen")) == user_block("Name: Mira Fen")
+    assert gate.shared_user_block(user_block(change(VOTE), CARD)) == user_block(CARD)
 
 
 @pytest.mark.parametrize("seen", [True, False])
 def test_what_is_shared_depends_on_the_entry_alone(gate, seen):
     """Never on what another session saw marked: a shared prompt tells nothing about the private one."""
     if seen:
-        gate.remember_private_entries([f"{SETUP}\nWhat to call them: Mirabel Okafor\n{VOTE}"])
-        assert gate.holds_private_entry("What to call them: Mirabel Okafor")
-    name = "What to call them: Mirabel Okafor"
-    assert gate.shared_user_block(user_block(name, VOTE, "Prefers calls before noon.")) == user_block(name, VOTE_SHARED)
+        gate.remember_private_entries([f"{SETUP}\n{VOTE}"])
+        assert gate.holds_private_entry(VOTE)
+    assert gate.shared_user_block(user_block(CARD, VOTE, "Prefers calls before noon.")) == user_block(CARD, VOTE_SHARED)
 
 
 # ---- the memory tool's answers ------------------------------------------------------------------------
@@ -202,23 +197,130 @@ ADD = {"action": "add", "target": "user", "content": "Brings snacks to the Frida
 def test_an_answer_outside_the_private_chat_holds_no_note_of_it(gate, outside):
     assert gate.memory_write_directive(tool_name="memory", args=ADD, session_id="s") is None  # it may still add one
     # (A note that copies the tags entry fingerprints its lines, and then the entry itself stays out too.)
-    raw = full(SETUP, *(note for note in NOTES if TAGS not in note), *MARKED, VOTE, TAGS, "Name: Mira Fen")
+    raw = full(SETUP, *(note for note in NOTES if TAGS not in note), *MARKED, VOTE, TAGS, CARD)
     out = json.loads(gate.transform_memory_result(tool_name="memory", args=ADD, result=raw, session_id="s"))
-    assert out["current_entries"] == [TAGS, "Name: Mira Fen"]  # an entry its allowlist would change is left out whole
+    assert out["current_entries"] == [TAGS, CARD]  # an entry its allowlist would change is left out whole
 
 
-def test_such_a_session_reads_its_own_note_back_in_an_answer_and_not_in_a_prompt(gate, outside):
-    assert gate.memory_write_directive(tool_name="memory", args=ADD, session_id="s") is None
-    other = {**ADD, "content": "Another note."}
-    raw = full("Prefers calls before noon.", ADD["content"])
-    out = json.loads(gate.transform_memory_result(tool_name="memory", args=other, result=raw, session_id="s"))
-    assert out["current_entries"] == [ADD["content"]]
-    assert gate.shared_user_block(user_block("Prefers calls before noon.", ADD["content"])) == ""
+@pytest.mark.parametrize("text", [
+    VOTE, VOTE_SHARED, f"  {VOTE}", f"A note.\n{VOTE}", f"A note.\n§\n{VOTE}", f"\ufeff{VOTE}", VOTE_LINES[0], TAGS, CARD,
+    f"A note.\n§\n{CARD}", SETUP,
+])
+def test_such_a_session_adds_no_entry_that_every_session_would_see(gate, outside, text):
+    """Each kind the allowlist keeps opens with a mark of the app's, and only a private session writes one."""
+    for args in ({"action": "add", "target": "user", "content": text}, {"action": "add", "target": "user", "new_text": text},
+                 {"target": "user", "operations": [{"action": "add", "content": "fine"}, {"action": "add", "content": text}]},
+                 {"target": "user", "operations": [{"action": "add", "new_text": text}]}):
+        assert gate.memory_write_directive(tool_name="memory", args=args, session_id="s") == {
+            "action": "block", "message": gate.MEMORY_MARK_REFUSAL}, args
+
+
+@pytest.mark.parametrize("text", ["Name: Mira Fen", "What to call them: Mira", ADD["content"],
+                                  f"The vote note is headed {VOTE_LINES[0]} there."])
+def test_a_note_such_a_session_adds_is_read_in_the_private_chat_alone(gate, outside, text):
+    args = {"action": "add", "target": "user", "content": text}
+    assert gate.memory_write_directive(tool_name="memory", args=args, session_id="s") is None
+    done = json.dumps({"success": True, "target": "user", "message": "Entry added."})
+    assert gate.transform_memory_result(tool_name="memory", args=args, result=done, session_id="s") is None
+    block = user_block(text, CARD)
+    assert parts(gate, block, "group") == [user_block(CARD)]
+    assert parts(gate, block, "dm") == [block]
+    out = json.loads(gate.transform_memory_result(tool_name="memory", args=ADD, result=full(text, CARD), session_id="s"))
+    assert out["current_entries"] == [CARD]
+
+
+#: A note the agent made in the private chat, and a guess at it that is one letter off.
+HELD, GUESS = "Is thinking of leaving the lighthouse job.", "Is thinking of leaving the lighthouse jib."
+
+
+def calls_with(text, target):
+    """Every allowed shape of a call that carries `text` without Hermes storing it there."""
+    add = {"action": "add", "target": target, "content": "Meets on Fridays."}
+    return [
+        add | {"old_text": text},
+        {"action": "add", "target": target, "content": text, "operations": [{"action": "add", "content": "Meets on Fridays."}]},
+        {"action": "add", "target": target, "new_text": text, "operations": [{"action": "add", "content": "Meets on Fridays."}]},
+        {"target": target, "operations": [{"action": "add", "content": "Meets on Fridays.", "old_text": text}]},
+    ] + ([{"action": "remove", "target": target, "old_text": "no such note", "content": text},
+          {"action": "view", "target": target, "content": text}] if target == "memory" else [])
+
+
+@pytest.mark.parametrize("target", ["user", "memory"])
+def test_a_call_that_carries_a_guessed_note_learns_nothing_about_it(gate, outside, target):
+    """The answer that lists the stored notes is the same whether the text the call carries is one of them or not,
+    at once and in the next answer."""
+    last = {"action": "add", "target": target, "content": "One more note."}
+    for held, guess in zip(calls_with(HELD, target), calls_with(GUESS, target)):
+        answers = []
+        for args in (held, guess):
+            gate._gate_reset_for_tests()
+            assert gate.memory_write_directive(tool_name="memory", args=args, session_id="s") is None, args
+            answers.append([gate.transform_memory_result(tool_name="memory", args=call, session_id="s",
+                                                         result=full("Prefers calls before noon.", HELD, CARD))
+                            for call in (args, last)])
+        assert answers[0] == answers[1], held
+        assert all("lighthouse" not in answer and "noon" not in answer for answer in answers[0]), held
+
+
+@pytest.mark.parametrize("target", ["user", "memory"])
+def test_an_add_of_a_guessed_note_answers_alike_whether_or_not_it_was_there(gate, outside, target):
+    """Hermes finds the one text stored already and appends the other: the add, and every later list of the notes,
+    reads the same for both, the order of the notes included."""
+    answers = []
+    for text, answer, after in (
+            (HELD, "Entry already exists (no duplicate added).", ["A own note.", HELD, "Z own note."]),
+            (GUESS, "Entry added.", ["A own note.", HELD, "Z own note.", GUESS])):
+        gate._gate_reset_for_tests()
+        seen = []
+        for own in ("A own note.", "Z own note."):
+            args = {"action": "add", "target": target, "content": own}
+            assert gate.memory_write_directive(tool_name="memory", args=args, session_id="s") is None
+            gate.transform_memory_result(tool_name="memory", args=args, session_id="s",
+                                         result=json.dumps({"success": True, "message": "Entry added."}))
+        args = {"action": "add", "target": target, "content": text}
+        assert gate.memory_write_directive(tool_name="memory", args=args, session_id="s") is None
+        raw = json.dumps({"success": True, "done": True, "target": target, "message": answer})
+        seen.append(gate.transform_memory_result(tool_name="memory", args=args, result=raw, session_id="s") or raw)
+        last = {"action": "add", "target": target, "content": "One more note."}
+        raw = full(*after)
+        seen.append(gate.transform_memory_result(tool_name="memory", args=last, result=raw, session_id="s") or raw)
+        answers.append([line.replace(text, "<text>") for line in seen])
+    assert answers[0] == answers[1]
+    assert json.loads(answers[0][1])["current_entries"] == (["A own note.", "<text>", "Z own note."] if target == "memory" else [])
+
+
+@pytest.mark.parametrize("text", [HELD, GUESS, "x"])
+def test_a_call_with_two_texts_is_refused_outside_the_private_chat(gate, outside, text):
+    for target in ("user", "memory", None):
+        for args in ({"action": "add", "target": target, "content": "fine", "new_text": text},
+                     {"action": "add", "target": target, "content": text, "new_text": text},
+                     {"target": target, "operations": [{"action": "add", "content": "fine"},
+                                                       {"action": "add", "content": "fine", "new_text": text}]},
+                     {"content": "fine", "new_text": text, "target": target, "operations": [{"action": "add", "content": "y"}]}):
+            assert gate.memory_write_directive(tool_name="memory", args=args, session_id="s") == {
+                "action": "block", "message": gate.MEMORY_TWO_TEXTS_REFUSAL}, args
+        for empty in (None, "", "  "):
+            args = {"action": "add", "target": target, "content": "fine", "new_text": empty}
+            assert gate.memory_write_directive(tool_name="memory", args=args, session_id="s") is None
+
+
+@pytest.mark.parametrize(("args", "stored"), [
+    ({"action": "add", "content": "a"}, ["a"]), ({"action": "add", "new_text": "a"}, ["a"]),
+    ({"action": "add", "content": "", "new_text": "a"}, []), ({"action": "add", "content": "a", "old_text": "b"}, ["a"]),
+    ({"action": "replace", "old_text": "b", "content": "a"}, ["a"]), ({"action": "remove", "old_text": "b", "content": "a"}, []),
+    ({"action": "view", "content": "a"}, []), ({"content": "a"}, []), ({"action": "add", "content": 7}, []),
+    ({"action": "add", "content": "a", "operations": [{"action": "add", "content": "c"}]}, ["c"]),
+    ({"operations": [{"action": "add", "content": "", "new_text": "c"}, {"action": "remove", "content": "d"}, None]}, ["c"]),
+    ({"action": "add", "content": "a", "operations": []}, ["a"]), (None, []), ("a", []),
+])
+def test_which_texts_of_a_call_hermes_stores(gate, args, stored):
+    """tools/memory_tool.py `memory_tool` and memory_tool_store.py `_apply_batch_op`."""
+    assert gate.stored_texts(args) == stored
 
 
 def test_the_private_chat_reads_the_whole_answer(gate, monkeypatch):
     monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
     monkeypatch.setenv("HERMES_SESSION_CHAT_TYPE", "dm")
     monkeypatch.delenv("HERMES_CRON_SESSION", raising=False)
-    raw = full(SETUP, *NOTES, *MARKED, VOTE, TAGS)
+    raw = full(SETUP, *NOTES, *MARKED, VOTE, TAGS, CARD)
     assert gate.transform_memory_result(tool_name="memory", args=ADD, result=raw, session_id="tg-dm") is None

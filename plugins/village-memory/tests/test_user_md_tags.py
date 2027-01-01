@@ -31,7 +31,8 @@ import pytest
 SEP = "═" * 46
 MARK = "[Context tags, kept in the Agent Village app]"
 SETUP = "[Edge City profile, written at setup]\nSynthetic Resident, Tidepool Bay. Builds kelp sensors for the harbour."
-NOTE = "Name: Mira Fen"  # an entry every session sees (names_only)
+#: An entry every session sees: a card the app keeps, shared by its person.
+NOTE = "[Context tags, kept in the Agent Village app]\nOutside work:\n- Bread baking (you)"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 GOLDEN = json.loads((FIXTURES / "tags-entries.golden.json").read_text(encoding="utf-8"))
 
@@ -757,6 +758,8 @@ def test_a_group_note_quoting_a_dropped_line_reads_back_as_written(g, group_sess
     g.shared_user_block(user_block(NOTE, PRIVATE_TAGS))
     args = {"action": "add", "target": "memory", "content": f"Group note\n{DROPPED}"}
     assert g.memory_write_directive(tool_name="memory", args=args, session_id="tg-group") is None
+    g.transform_memory_result(tool_name="memory", result=_memory_result(success=True, message="Entry added."),
+                              session_id="tg-group", args=args)
     raw = _memory_result(success=True, current_entries=[f"Group note\n{DROPPED}"])
     out = g.transform_memory_result(tool_name="memory", result=raw, session_id="tg-group",
                                     args={"action": "add", "target": "memory", "content": "other"})

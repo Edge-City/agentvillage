@@ -11,7 +11,8 @@ import types
 import pytest
 
 SETUP = "[Edge City profile, written at setup]\nSynthetic Resident, Tidepool Bay. Builds kelp sensors."
-NOTE = "Name: Mira Fen"  # an entry every session sees
+#: An entry every session sees: a card the app keeps, shared by its person.
+NOTE = "[Context tags, kept in the Agent Village app]\nOutside work:\n- Bread baking (you)"
 DM_NOTE = "Prefers calls before noon."  # a note of the agent's own
 SEP = "═" * 46
 
