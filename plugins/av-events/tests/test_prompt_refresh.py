@@ -1715,7 +1715,8 @@ def test_the_rule_never_ends_a_turn_with_an_error(hermes, monkeypatch, broken):
 
 
 @pytest.mark.parametrize("switch", ["0", "1"])
-def test_a_new_process_checks_a_group_prompt_once_and_writes_nothing_when_it_is_current(hermes, caplog, monkeypatch, switch):
+def test_a_new_process_checks_a_group_prompt_once_and_writes_nothing_when_it_is_current(hermes, shared_user, caplog,
+                                                                                          monkeypatch, switch):
     """The bytes of a current prompt stay what they were: one build, no row write, no log line."""
     first = run_turn(hermes.loop, gated_agent(hermes, "tg-group-current", "group"), "hello", [])["system"]
     pr(hermes.plugin).reset()
