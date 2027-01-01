@@ -20,6 +20,7 @@ import io
 import json
 import logging
 import os
+import random
 import socket
 import stat
 import sys
@@ -1868,6 +1869,66 @@ def test_a_capture_with_a_blank_reason_publishes_as_one_without(tctx, serve, ind
     out = call(tctx, {"text": TEXT, "source": "message", "reason": reason, **extra})
     assert out["published"] is True and "local_reason" not in out
     assert {p["flags"]["--class"] for p in serve.proposals()} == {STATED_CLASS}
+
+
+LOCAL_WORDS = "a quiet place to practise the harp"
+
+
+def _walk(tctx, serve, mods, rng, steps: int) -> list[str]:
+    """`steps` calls in a drawn order: the words of LOCAL_WORDS always with a reason to stay local, others without."""
+    ids: list[str] = []
+    order: list[str] = []
+
+    def capture(**args: Any) -> None:
+        out = call(tctx, args, session=rng.choice([SESSION, SESSION, "cron_job_1"]), tool_call_id=f"c{len(order)}")
+        if out["success"]:
+            ids.append(out["intention_id"])
+
+    def reasoned() -> dict:
+        given = rng.choice([{}, {"publish": None}, {"publish": True}, {"publish": False}])
+        return {"text": f"Looking for {LOCAL_WORDS}, {len(order)}", "reason": rng.choice(["personal", "participant_asked"]), **given}
+
+    def act(action: str, **args: Any) -> None:
+        if ids:
+            call(tctx, {"action": action, "intention_id": rng.choice(ids), **args}, tool_call_id=f"a{len(order)}")
+
+    def answered() -> None:
+        for task in serve.tasks.values():
+            if task["state"] == "requested" and rng.random() < 0.7:
+                task["state"] = "granted"
+        poll(mods)
+
+    moves: dict[str, Callable[[], None]] = {
+        "local": lambda: capture(source=rng.choice(["message", "note", "ambient"]), **reasoned()),
+        "open": lambda: capture(source="message", text=f"{STATED}, {len(order)}"),
+        "held": lambda: capture(source="ambient", text=f"{TEXT}, {len(order)}"),
+        "reword": lambda: act("update", **reasoned()),
+        "confirm": lambda: act("confirm"),
+        "withdraw": lambda: act("withdraw"),
+        "answered": answered,
+    }
+    while len(order) < steps:
+        move = rng.choice(list(moves))
+        moves[move]()
+        order.append(move)
+    answered()
+    return order
+
+
+@pytest.mark.parametrize("approval", ["1", "0"])
+@pytest.mark.parametrize("seed", range(6))
+def test_words_with_a_local_reason_never_leave_in_any_order_of_calls(tctx, serve, index, mods, monkeypatch, approval, seed):
+    """Beside other captures, updates, confirmations, withdrawals and the resident's answers, with and without approval."""
+    monkeypatch.setenv("AV_APPROVAL_ENABLED", approval)
+    assert mods.ri._approval_on() is (approval == "1")
+    monkeypatch.setattr(mods.ri, "reserve_publish", lambda: None)  # no hourly limit: every open capture is sent
+    serve.autonomy[INFERRED] = "manual" if seed % 2 else "autonomous"
+    assert call(tctx, {"text": STATED, "source": "message"})["published"] is True
+    order = _walk(tctx, serve, mods, random.Random(seed), 40)
+    sent = [json.dumps(r["body"], ensure_ascii=False) for r in index.requests]
+    sent += [json.dumps(c, ensure_ascii=False, default=str) for c in serve.calls]
+    assert any(STATED in text for text in sent), order
+    assert [text for text in sent if "harp" in text] == [], order
 
 
 # --------------------------------------------------------------------------
