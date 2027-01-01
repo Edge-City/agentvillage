@@ -11,6 +11,8 @@ import types
 import pytest
 
 SETUP = "[Edge City profile, written at setup]\nSynthetic Resident, Tidepool Bay. Builds kelp sensors."
+NOTE = "Name: Mira Fen"  # an entry every session sees
+DM_NOTE = "Prefers calls before noon."  # a note of the agent's own
 SEP = "═" * 46
 
 
@@ -22,7 +24,7 @@ def user_block(*entries):
 @pytest.fixture()
 def hermes_seams(monkeypatch, tmp_path):
     path = tmp_path / "USER.md"
-    path.write_text(f"{SETUP}\n§\nPrefers calls before noon.", encoding="utf-8")
+    path.write_text(f"{SETUP}\n§\n{NOTE}\n§\n{DM_NOTE}", encoding="utf-8")
 
     class MemoryStore:
         @staticmethod
@@ -33,7 +35,7 @@ def hermes_seams(monkeypatch, tmp_path):
             self.user_entries = path.read_text(encoding="utf-8").split("\n§\n")
 
     system_prompt = types.ModuleType("agent.system_prompt")
-    system_prompt._memory_parts = lambda agent: [user_block(SETUP, "Prefers calls before noon.")]
+    system_prompt._memory_parts = lambda agent: [user_block(SETUP, NOTE, DM_NOTE)]
     store = types.ModuleType("tools.memory_tool_store")
     store.MemoryStore = MemoryStore
     for name, value in (("agent", types.ModuleType("agent")), ("agent.system_prompt", system_prompt),
@@ -49,15 +51,15 @@ def test_register_installs_the_gate_without_the_provider(plugin, ctx, hermes_sea
     gate = sys.modules[f"{plugin.__name__}._user_md_gate"]
     assert callable(getattr(hermes_seams._memory_parts, gate.USER_GATE_ATTR, None))
     group_agent = types.SimpleNamespace(_memory_manager=None, platform="telegram", _chat_type="group")
-    assert hermes_seams._memory_parts(group_agent) == [user_block("Prefers calls before noon.")]
+    assert hermes_seams._memory_parts(group_agent) == [user_block(NOTE)]
     dm_agent = types.SimpleNamespace(_memory_manager=None, platform="telegram", _chat_type="dm")
-    assert hermes_seams._memory_parts(dm_agent) == [user_block(SETUP, "Prefers calls before noon.")]
+    assert hermes_seams._memory_parts(dm_agent) == [user_block(SETUP, NOTE, DM_NOTE)]
 
 
 def test_register_wires_the_memory_result_filter(plugin, ctx, hermes_seams):
     plugin.register(ctx)
-    raw = json.dumps({"success": False, "current_entries": [SETUP, "Prefers calls before noon."]})
-    for args, kept in (({"target": "user"}, ["Prefers calls before noon."]), ({"target": "memory"}, []), ({}, [])):
+    raw = json.dumps({"success": False, "current_entries": [SETUP, NOTE, DM_NOTE]})
+    for args, kept in (({"target": "user"}, [NOTE]), ({"target": "memory"}, []), ({}, [])):
         (out,) = ctx.fire("transform_tool_result", tool_name="memory", args=args, result=raw, session_id="tg-group")
         assert "kelp" not in out and json.loads(out)["current_entries"] == kept
     assert ctx.fire("transform_tool_result", tool_name="terminal", args={}, result=raw, session_id="tg-group") == []

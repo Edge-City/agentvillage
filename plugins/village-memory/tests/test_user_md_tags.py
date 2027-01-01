@@ -31,7 +31,7 @@ import pytest
 SEP = "═" * 46
 MARK = "[Context tags, kept in the Agent Village app]"
 SETUP = "[Edge City profile, written at setup]\nSynthetic Resident, Tidepool Bay. Builds kelp sensors for the harbour."
-NOTE = "Prefers calls before noon."
+NOTE = "Name: Mira Fen"  # an entry every session sees (names_only)
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 GOLDEN = json.loads((FIXTURES / "tags-entries.golden.json").read_text(encoding="utf-8"))
 
