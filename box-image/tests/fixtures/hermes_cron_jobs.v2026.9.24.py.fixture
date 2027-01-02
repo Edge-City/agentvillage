@@ -1,0 +1,223 @@
+# Excerpt of hermes-agent v2026.9.24 (commit f97608f178d1ffeca59860195ab7da295f7c8e5f), cron/jobs.py (MIT, NousResearch), under a head
+# of its own: the late reminder patch's anchors for box-image/tests/test_late_reminder_patch.py. The build checks the base's whole file.
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Set
+
+logger = logging.getLogger(__name__)
+FIRE_CLAIM_TTL_SECONDS = 300
+
+
+ONESHOT_GRACE_SECONDS = 120
+
+
+def _ensure_aware(dt: datetime) -> datetime:
+    """Aware datetime in the configured Hermes timezone. Legacy naive values are read as
+    *system-local* wall time (what created them) then converted, preserving ordering across
+    timezone changes and avoiding false not-due results."""
+    target_tz = _hermes_now().tzinfo
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=datetime.now().astimezone().tzinfo).astimezone(target_tz)
+    return dt.astimezone(target_tz)
+
+
+def _elapsed_seconds(later: datetime, earlier: datetime) -> float:
+    """Return elapsed seconds between aware instants, independent of wall time."""
+    return (later.astimezone(timezone.utc) - earlier.astimezone(timezone.utc)).total_seconds()
+
+
+def _parse_aware(value: Any) -> Optional[datetime]:
+    """``_ensure_aware(datetime.fromisoformat(value))``, or None when *value* is not a parseable ISO
+    string."""
+    try:
+        return _ensure_aware(datetime.fromisoformat(value))
+    except Exception:
+        return None
+
+
+def _claim_is_live(claim: Any, now: datetime, ttl_seconds: float) -> bool:
+    """True for a well-formed claim aged within ``[0, ttl)`` whose owner is not provably dead:
+    future-dated (clock/TZ skew) or malformed claims count as stale so they can never wedge a
+    job, and a same-host owner pid that has exited releases the claim immediately instead of
+    after the TTL (a killed ``hermes cron run`` otherwise blocks the next manual run for the
+    full window with "already being fired")."""
+    if not isinstance(claim, dict) or not claim.get("at"):
+        return False
+    claimed_at = _parse_aware(claim["at"])
+    if claimed_at is None or not (0 <= _elapsed_seconds(now, claimed_at) < ttl_seconds):
+        return False
+    return not _claim_owner_is_dead(claim)
+
+
+def _write_missed_oneshot_diagnostic(job: Dict[str, Any], next_run: str) -> None:
+    """Trace for a never-ran one-shot retired outside the grace window (else it would just vanish).
+    """
+    _write_oneshot_diagnostic(
+        job,
+        "# Cron job removed before firing (run time outside grace window)\n\n"
+        f"- job id: {job.get('id')}\n"
+        f"- name: {job.get('name')}\n"
+        f"- scheduled run time: {next_run}\n"
+        f"- grace window: {ONESHOT_GRACE_SECONDS}s\n"
+        f"- removed at: {_hermes_now().isoformat()}\n\n"
+        "This one-shot's run time is more than the grace window in the "
+        "past (scheduler down past the window, host asleep, or jobs.json "
+        "edited), which is outside the 'will never fire' contract "
+        "enforced at create/update/resume time. The job was removed "
+        "without running; recreate it (or use the Run button) to "
+        "schedule it again.\n",
+        "missed-oneshot")
+
+
+@dataclass
+class _DueScan:
+    """Mutable state threaded through one due scan: the raw store records plus what to persist."""
+
+    raw_jobs: List[Dict[str, Any]]
+    now: datetime
+    needs_save: bool = False
+    removed: Set[str] = field(default_factory=set)
+
+    def find(self, job_id: Any) -> Optional[Dict[str, Any]]:
+        return next((rj for rj in self.raw_jobs if rj["id"] == job_id), None)
+
+    def persist(self, job_id: Any, **fields: Any) -> None:
+        """Write *fields* onto the raw record for *job_id* and flag a save (no-op if missing)."""
+        rj = self.find(job_id)
+        if rj is not None:
+            rj.update(fields)
+            self.needs_save = True
+
+    def retire(self, job_id: Any) -> None:
+        """Drop the raw record for *job_id* as an intentional removal."""
+        rj = self.find(job_id)
+        if rj is not None:
+            self.raw_jobs.remove(rj)
+            self.removed.add(str(job_id))
+            self.needs_save = True
+
+
+@dataclass
+class _DueJob:
+    """One candidate under evaluation: its record, schedule and the stored next_run in raw/aware
+    form."""
+
+    job: Dict[str, Any]
+    scan: _DueScan
+    next_run: str  # stored ISO string, compared string-exact against manual_run_at
+    raw_next_run_dt: datetime  # as stored (may carry a pre-migration offset)
+    next_run_dt: datetime  # normalized to the configured tz
+
+    @property
+    def schedule(self) -> Dict[str, Any]:
+        return self.job.get("schedule", {})
+
+    @property
+    def kind(self) -> Optional[str]:
+        return self.schedule.get("kind")
+
+    @property
+    def label(self) -> Any:
+        return self.job.get("name", self.job.get("id", "?"))
+
+    def recompute_next(self) -> Optional[str]:
+        return compute_next_run(self.schedule, self.scan.now.isoformat())
+
+
+def _retire_expired_oneshot(d: _DueJob) -> bool:
+    """One-shot grace gate; True when the job must not fire this tick.
+
+    A one-shot beyond the grace window must never fire (create/update/resume reject such schedules
+    and recovery never revives them; only the due scan used to dispatch them hours late). With no
+    claim stamped, retire it with a diagnostic (never silently delete). A claim may mean a run is
+    still in flight elsewhere — skip but keep the record so its mark_job_run can land."""
+    if _elapsed_seconds(d.scan.now, d.next_run_dt) <= ONESHOT_GRACE_SECONDS:
+        return False
+    if not (d.job.get("run_claim") or d.job.get("fire_claim")):
+        _write_missed_oneshot_diagnostic(d.job, d.next_run)
+        d.scan.retire(d.job["id"])
+    return True
+
+
+def _evaluate_due_job(job: Dict[str, Any], scan: _DueScan, run_claim_ttl: float) -> bool:
+    """Decide whether one enabled, non-terminal job fires this tick, persisting any repairs.
+    Ordering matters: recover missing next_run_at, repair timezone shifts, re-arm stale-error
+    recurring jobs; then once due: re-anchor stale cron instants, fast-forward missed recurring
+    runs, retire/guard one-shots, and finally stamp the run claim / dispatch record."""
+    now = scan.now
+    # Cross-process guard: another process's live one-shot run_claim (younger than TTL) — do NOT
+    # re-dispatch. Malformed/future-dated claims (clock/TZ skew) count as stale, never eternally
+    # fresh.
+    if (
+        job.get("schedule", {}).get("kind") == "once"
+        and _claim_is_live(job.get("run_claim"), now, run_claim_ttl)
+    ):
+        return False
+
+    next_run = _restore_unclaimed_slot(job, scan) or job.get("next_run_at") or _recover_missing_next_run(job, scan)
+    if not next_run:
+        return False
+    raw_next_run_dt = datetime.fromisoformat(next_run)
+    d = _DueJob(job, scan, next_run, raw_next_run_dt, _ensure_aware(raw_next_run_dt))
+    kind = d.kind
+    recurring = kind in {"cron", "interval"}
+    # Intentionally string-exact on raw stored values: trigger_job stamps the SAME isoformat string
+    # into both fields, and any rewrite of next_run_at (edit, re-anchor, fire-claim advance) must
+    # invalidate the marker. Do not "fix" this with _ensure_aware normalization.
+    manual_run = job.get("manual_run_at") == next_run
+    from cron.occurrences import completed_occurrence, scheduled_instant
+
+    if not manual_run and completed_occurrence(job, next_run):
+        new_next = d.recompute_next() if recurring else None
+        if new_next:
+            scan.persist(job["id"], next_run_at=new_next)
+        return False
+    if kind == "cron" and not manual_run and _repair_timezone_shifted_cron(d):
+        return False
+    d.next_run_dt = _rearm_stale_error_recurring(d)
+    if _instant_after(d.next_run_dt, now):
+        return False
+
+    # Only the dispatch snapshot carries this field; never infer it from a later stamp.
+    job["_scheduled_instant"] = None if manual_run else scheduled_instant(job.get("next_run_at"))
+
+    if not manual_run and kind == "cron" and _reanchor_stale_cron(d):
+        return False
+    grace = _compute_grace_seconds(d.schedule)
+    if not manual_run and recurring and _fast_forward_missed_recurring(d, grace):
+        return False
+    if kind == "once":
+        if _retire_expired_oneshot(d) or _oneshot_dispatch_limit_reached(job, scan):
+            return False
+        # Durably claim the one-shot for the DURATION of its run: a second scheduler process on the
+        # same HERMES_HOME must not re-dispatch it while in flight, and advancing next_run_at by a
+        # fixed window is not enough for a run that outlives a tick. The other process sees the
+        # fresh claim and skips; mark_job_run() clears it. The TTL only covers a tick that DIES.
+        claim = {"at": now.isoformat(), "by": _machine_id()}
+        job["run_claim"] = claim
+        scan.persist(job["id"], run_claim=claim)
+
+    # Missed-run visibility: persist scheduled-vs-actual timing so separate CLI processes can show a
+    # late catch-up. Recurring only — expired one-shots were retired above; manual triggers aren't
+    # late.
+    if not manual_run and recurring:
+        lateness = max(0.0, _elapsed_seconds(now, d.next_run_dt))
+        # See #99879.
+        dispatch_stamp = {
+            "scheduled_at": next_run,
+            "dispatched_at": now.isoformat(),
+            "lateness_seconds": round(lateness, 1),
+            "kind": _classify_dispatch_lateness(lateness, grace),
+        }
+        job["last_dispatch"] = dispatch_stamp
+        # The tick advances next_run_at past this occurrence before any fire claim exists; the
+        # stamp survives a process death in that window so the slot is restored, not lost.
+        from cron.occurrences import pending_slot_stamp
+
+        scan.persist(
+            job["id"], last_dispatch=dispatch_stamp,
+            pending_slot=pending_slot_stamp(next_run, now))
+    return True

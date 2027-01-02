@@ -68,6 +68,7 @@ ORDER = [
     ("Telegram patch", "/opt/av-box/patch_telegram_conflict.py"),
     ("shell_hooks patch", "/opt/av-box/build/hermes-shell-hooks-fail-closed.py"),
     ("relay freeze patch", "/opt/av-box/build/patch_relay_freeze.py"),
+    ("late reminder patch", "/opt/av-box/build/patch_late_reminder.py"),
     ("bytecode", "-m compileall"),
     ("build packages", "apt-get install"),
     ("bun", "bun-linux-x64.zip"),
@@ -159,7 +160,7 @@ def test_the_shell_hooks_patch_is_judged_by_its_own_success_line():
 
 def test_the_bytecode_step_is_strict_on_hermes_own_packages_and_the_patched_files():
     _, args = the_run("-m compileall")
-    strict = '$py -I -m compileall -q -j 0 "$root/agent" "$root/gateway" "$root/hermes_cli" "$root/agent/shell_hooks.py" "$root/hermes_constants.py" "$adapter"'
+    strict = '$py -I -m compileall -q -j 0 "$root/agent" "$root/cron" "$root/gateway" "$root/hermes_cli" "$root/agent/shell_hooks.py" "$root/hermes_constants.py" "$adapter"'
     assert strict + " || { echo hermes_bytecode=compile-failed; exit 1; }" in args
 
 

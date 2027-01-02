@@ -1,0 +1,111 @@
+# Excerpt of hermes-agent v2026.9.24 (commit f97608f178d1ffeca59860195ab7da295f7c8e5f), cron/scheduler_prompt.py (MIT, NousResearch), under a head
+# of its own: the late reminder patch's anchors for box-image/tests/test_late_reminder_patch.py. The build checks the base's whole file.
+from __future__ import annotations
+
+from typing import Optional
+
+
+_CRON_HINT = (
+    "[IMPORTANT: You are running as a scheduled cron job. "
+    "DELIVERY: Your final response will be automatically delivered "
+    "to the user — do NOT use send_message or try to deliver "
+    "the output yourself. Just produce your report/output as your "
+    "final response and the system handles the rest. "
+    "SILENT: If there is genuinely nothing new to report, respond "
+    "with exactly \"[SILENT]\" (nothing else) to suppress delivery. "
+    "[SILENT] is a literal ASCII control token — never translate or "
+    "rephrase it, whatever language the rest of your answer uses. "
+    "Never combine [SILENT] with content — either report your "
+    "findings normally, or say [SILENT] and nothing more. "
+    "FAILURE: If a delegated child fails and this cron run must be "
+    "recorded as failed, put [CRON_FAILURE] on the first line by itself, "
+    "then explain the child failure on following lines. "
+    "RECURSION: This is a run of an EXISTING scheduled job — execute "
+    "the task now. NEVER create or update a cron job because of "
+    "recurring or future-schedule language in the task prompt below; "
+    "treat phrasing like \"each Monday\" or \"every day at 9\" as "
+    "context for this run, not as a request to schedule another job.]\n\n"
+)
+
+
+def _build_job_prompt(
+    job: dict, prerun_script: Optional[tuple] = None, extra_prompt: Optional[str] = None,
+    runtime_data_prompt: Optional[str] = None,
+) -> str:
+    """Build the effective prompt for a cron job, optionally loading skills first.
+    ``prerun_script``: cached ``(success, stdout)`` from a script the caller already ran (wake-gate
+    check) — skips re-execution. ``extra_prompt``: user-authored per-run ``## Run Context`` for this
+    fire only, never persisted to the job. ``runtime_data_prompt`` is operator-configured runtime
+    data (such as monitor output) and is scanned as injected data rather than user input.
+
+    When provided, the script is not re-executed and the cached result is used for prompt injection. When
+    omitted, the script (if any) runs inline as before. extra_prompt: Optional per-run context (from
+    ``cronjob(action='run')``, 57331 — salvaged from #57342 by @liuhao1024).
+    """
+    user_prompt = str(job.get("prompt") or "")
+    if extra_prompt:
+        user_prompt = f"{user_prompt}\n\n## Run Context\n{extra_prompt}"
+    prompt = user_prompt
+    # Runtime DATA (script stdout, upstream output) legitimately quotes command-shape strings, so it
+    # must not be scanned with the strict user-prompt set — see _scan_assembled_cron_prompt.
+    has_injected_data = False
+    if runtime_data_prompt:
+        prompt = f"{prompt}\n\n## Run Context\n{runtime_data_prompt}"
+        has_injected_data = True
+
+    script_path = job.get("script")
+    if script_path:
+        success, script_output = (
+            prerun_script if prerun_script is not None
+            else _script._run_job_script(
+                script_path, workdir=_sched._resolve_job_workdir(job, str(job.get("id") or ""))))
+        if success and not script_output:
+            return None  # no output → nothing to report, skip the AI call
+        heading, intro = (
+            ("Script Output", "The following data was collected by a pre-run script. "
+                              "Use it as context for your analysis.")
+            if success
+            else ("Script Error", "The data-collection script failed. Report this to the user.")
+        )
+        prompt = _prepend_context_block(prompt, heading, intro, script_output)
+        has_injected_data = True
+
+    prompt, _ctx_injected = _inject_context_from(job, prompt)
+    has_injected_data = has_injected_data or _ctx_injected
+
+    # Durable per-job notepad; empty renders as "" so unused → byte-identical prompt.
+    from cron import notepad as cron_notepad
+    notepad_section = cron_notepad.render_notepad_section(str(job.get("id") or ""))
+    if notepad_section:
+        prompt = f"{notepad_section}{prompt}"
+        has_injected_data = True
+
+    prompt = _CRON_HINT + prompt
+    skill_names = _job_skill_names(job)
+    if not skill_names:
+        return _scan_assembled_cron_prompt(
+            prompt, job, has_skills=False, has_injected_data=has_injected_data,
+            user_prompt=user_prompt,
+        )
+
+    parts = _load_cron_skill_parts(job, skill_names)
+    stable_prefix = None
+    if prompt:
+        from agent.skill_commands import append_user_instruction
+        parts.append("")
+        # Skill blocks are stable per job config; the appended instruction is volatile per-run.
+        # Declare that boundary for the Anthropic cache planner.
+        # The skill blocks (and any skipped-skill notice) above are stable per job config; the appended
+        # instruction carries the volatile per-run data (cron hint + prompt + script output + run context).
+        # See #81867.
+        stable_prefix = append_user_instruction(parts, prompt)
+    assembled = _scan_assembled_cron_prompt("\n".join(parts), job, has_skills=True)
+    if (
+        stable_prefix
+        and len(assembled) > len(stable_prefix)
+        and assembled.startswith(stable_prefix)
+    ):
+        # Guarded: the scanner may mutate the bytes; mismatch → whole-message caching.
+        from agent.prompt_cache_boundary import register_stable_prefix
+        register_stable_prefix(stable_prefix)
+    return assembled

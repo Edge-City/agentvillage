@@ -1,0 +1,74 @@
+# Excerpt of hermes-agent v2026.9.24 (commit f97608f178d1ffeca59860195ab7da295f7c8e5f), cron/scheduler.py (MIT, NousResearch), under a head
+# of its own: the late reminder patch's anchors for box-image/tests/test_late_reminder_patch.py. The build checks the base's whole file.
+from __future__ import annotations
+
+import logging
+from typing import Optional
+
+logger = logging.getLogger(__name__)
+SILENT_MARKER = "[SILENT]"
+
+
+def _job_doc_header(job_name: str, job_id: str, now_iso: str, mode: str) -> str:
+    """Common markdown header for the short-circuit run docs (no_agent / monitor)."""
+    return (
+        f"# Cron Job: {job_name}\n\n"
+        f"**Job ID:** {job_id}\n"
+        f"**Run Time:** {now_iso}\n"
+        f"**Mode:** {mode}\n"
+    )
+
+
+def _run_no_agent_job(
+    job: dict, job_id: str, job_name: str, cancel_event,
+) -> tuple[bool, str, str, Optional[str]]:
+    """no_agent short-circuit — the script IS the job (no AIAgent, no tokens). stdout → delivered
+    verbatim; empty stdout or wakeAgent=false → silent success; non-zero exit/timeout → error alert.
+    """
+    # Load .env first so auto-delivery can resolve *_HOME_CHANNEL: the agent path's per-run dotenv
+    # reload never runs for no_agent jobs. Does not override existing values.
+    try:
+        from hermes_cli.env_loader import load_hermes_dotenv
+
+        load_hermes_dotenv(hermes_home=_get_hermes_home())
+    except Exception:
+        logger.debug("Job '%s': no_agent .env reload failed", job_id, exc_info=True)
+
+    script_path = job.get("script")
+    # Legacy/hand-edited no_agent job without a script: pause it, or it re-fires every tick.
+    if not str(script_path or "").strip():
+        from cron.jobs import NO_AGENT_WITHOUT_SCRIPT_ERROR
+
+        return _block_and_pause_job(job_id, job_name, NO_AGENT_WITHOUT_SCRIPT_ERROR)
+
+    # Pass workdir as subprocess cwd; never os.chdir() (leaks into concurrent gateway sessions).
+    _job_workdir = _resolve_job_workdir(job, job_id)
+    try:
+        ok, output = _run_job_script_with_claim_heartbeat(
+            job, script_path, workdir=_job_workdir, cancel_event=cancel_event)
+    except Exception as exc:
+        logger.exception("Job '%s': script execution raised unexpectedly", job_id)
+        ok, output = False, f"Script execution failed: {exc}"
+
+    now_iso = _hermes_now().strftime("%Y-%m-%d %H:%M:%S")
+    header = _job_doc_header(job_name, job_id, now_iso, "no_agent (script)")
+
+    if not ok:
+        # Deliver the error: a silently broken watchdog is the worst-case outcome.
+        alert = (
+            f"⚠ Cron watchdog '{job_name}' script failed\n\n"
+            f"{output}\n\n"
+            f"Time: {now_iso}"
+        )
+        return False, f"{header}**Status:** script failed\n\n{output}\n", alert, output
+
+    # wakeAgent=false is a silent signal, same as empty stdout.
+    if not _parse_wake_gate(output):
+        logger.info("Job '%s' (no_agent): wakeAgent=false gate — silent run", job_id)
+        return True, f"{header}**Status:** silent (wakeAgent=false)\n", SILENT_MARKER, None
+
+    if not output.strip():
+        logger.info("Job '%s' (no_agent): empty stdout — silent run", job_id)
+        return True, f"{header}**Status:** silent (empty output)\n", SILENT_MARKER, None
+
+    return True, f"{header}\n---\n\n{output}\n", output, None

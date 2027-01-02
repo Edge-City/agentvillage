@@ -14,7 +14,8 @@
  *   bun install/sleep.ts wake --pack-set <set> --pack none
  *                                           the same, when the community has no pack: the set is switched off
  *   bun install/sleep.ts wake               no pack: jobs found running paused; under sleep mode no knowledge sync at all
- *   bun install/sleep.ts quiesce            before suspend or stop: busy while a job runs, else the last backup and events, bounded
+ *   bun install/sleep.ts quiesce            before suspend or stop: busy while a job runs, else the last backup and events, bounded;
+ *                                           when the box may sleep, `next_due`: when its next reminder is due
  *   bun install/sleep.ts hold --for <s>     under sleep mode, the keep-awake lease: hold the box awake s seconds (1 to 3600)
  *                                           past now plus Hermes's idle timeout; settles a stale draining (up to 20 s); exit 4 state-unreadable
  *
@@ -55,9 +56,10 @@ import {
   pendingAlertSwitch,
   storedJobEnabled,
 } from "./install_index";
-import { hermesZone } from "./jobs";
+import { PREVIEW_JOB_NAME, hermesZone } from "./jobs";
 import { postVillageRunnableGatesVerified } from "./post_village_audit";
 import { CRON_NAME_PREFIX, hermesHome } from "./paths";
+import { readJobRegistry } from "./zzz_job_registry";
 import { zzzJobKey, zzzSleepOptIn } from "./zzz_sleep_gate";
 import { HERMES_TIMEOUT_MS, HermesTimeout, hermesRunner } from "../skills/index-network/scripts/hermes-cli";
 import { communityTimeZone } from "../skills/index-network/scripts/community";
@@ -1158,6 +1160,57 @@ export function jobsBusy(home: string, nowMs: number, commands: () => string[][]
   return null;
 }
 
+/** How far past its time a job's next run may be and still count for `next_due`: Hermes runs it at its next tick (cron/jobs.py ONESHOT_GRACE_SECONDS). */
+export const NEXT_DUE_PAST_MS = 120_000;
+
+/** A stored instant as Hermes writes one (`datetime.isoformat()`); with no zone it is the box's local time, to Hermes and to Date.parse alike. */
+const STORED_INSTANT_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/;
+
+/**
+ * Whether the installer made the job: one of its own names (the default jobs, the template jobs, the preview, the two
+ * ZZZ jobs), or an id it recorded (av-events/installed_jobs.json), whatever the job is called now. The control plane
+ * has its own timetable for the first; an opted-in ZZZ job runs only while the box is awake anyway.
+ */
+function installerMade(row: Record<string, unknown>, recorded: ReadonlySet<string>): boolean {
+  if (typeof row.id === "string" && recorded.has(row.id)) return true;
+  const name = row.name;
+  if (typeof name !== "string") return false;
+  return name.startsWith(TEMPLATE_JOB_PREFIX) || name === PREVIEW_JOB_NAME || zzzJobKey(name) !== null || DIGEST_CRON_SPECS.some((spec) => spec.name === name);
+}
+
+/**
+ * When the box must be awake again for its member: the earliest next run, in whole unix seconds, among the jobs in
+ * `cron/jobs.json` that the installer did not make and that Hermes will still run (switched on, not paused, not
+ * finished, a readable next run at most NEXT_DUE_PAST_MS past); null when there is none; undefined when the file
+ * cannot be read or judged. Only the time: a job's name, id and text never leave the box. Reads only.
+ */
+export function nextDue(home: string, nowMs: number): number | null | undefined {
+  try {
+    const rows = storeRows(home);
+    if (rows === null) return undefined;
+    let recorded: ReadonlySet<string> = new Set();
+    try {
+      recorded = new Set(readJobRegistry(home).ids);
+    } catch {
+      // an unreadable record: the names still tell
+    }
+    let earliest: number | null = null;
+    for (const row of rows) {
+      if (!storedJobEnabled(row) || installerMade(row, recorded)) continue;
+      // Finished, as Hermes reads it (is_terminal_job, _is_recoverable_error_job): a repeating job in `error` still has runs.
+      const kind = (row.schedule as { kind?: unknown } | null | undefined)?.kind;
+      if (row.state === "completed" || (row.state === "error" && kind !== "cron" && kind !== "interval")) continue;
+      const next = row.next_run_at;
+      const at = typeof next === "string" && STORED_INSTANT_RE.test(next) ? Date.parse(next) : Number.NaN;
+      if (!Number.isFinite(at) || at < nowMs - NEXT_DUE_PAST_MS) continue;
+      if (earliest === null || at < earliest) earliest = at;
+    }
+    return earliest === null ? null : Math.floor(earliest / 1000);
+  } catch {
+    return undefined;
+  }
+}
+
 /** The busy answer: exit 4, `busy: true`, `reason` naming what runs. Nothing was flushed unless `flush` says so. */
 const quiesceBusy = (busy: Record<string, unknown>, extra: Record<string, unknown> = {}): Result =>
   ({ code: EXIT.busy, out: { ...extra, ok: false, busy: true, error: "busy", quiesce: "busy", ...busy } });
@@ -1172,6 +1225,9 @@ const quiesceBusy = (busy: Record<string, unknown>, extra: Record<string, unknow
  *
  *   0 `{"ok":true,"busy":false}`  nothing running. `flush` is `done` (sent, or nothing to send) or `partial`
  *                                 (the flush ran out of time; what was not sent waits on disk, as before).
+ *                                 `next_due` is when the box must be awake again (nextDue): unix seconds, or null for no
+ *                                 such job; absent when that cannot be told. Read last, right after the second check, so
+ *                                 a reminder made, moved or removed during the flush counts. Only this answer has it.
  *   4 `{"ok":false,"busy":true,"reason":<word>}`  work runs (jobsBusy's words), or under sleep mode a fireable job
  *                                 could not be paused (`left_running`, with the sweep's counts), or a check
  *                                 failed (`check_failed`). Do not suspend.
@@ -1214,7 +1270,8 @@ export function quiesceCommand(
   const flush = word === "done" ? "done" : word === "timeout" ? "partial" : "failed";
   if (after) return quiesceBusy(after, { ...flushed, flush });
   if (flush === "failed") return { code: EXIT.failed, out: { ...flushed, ok: false, busy: false, error: "flush-failed", flush, quiesce: "error" } };
-  return ok({ ...flushed, busy: false, flush, quiesce: flush === "done" ? "done" : "partial" });
+  const due = nextDue(home, clock());
+  return ok({ ...flushed, busy: false, flush, quiesce: flush === "done" ? "done" : "partial", ...(due === undefined ? {} : { next_due: due }) });
 }
 
 /**

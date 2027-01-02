@@ -203,11 +203,20 @@ RUN set -eu; \
     root="$(/opt/hermes/.venv/bin/python -I -c 'import os, hermes_cli; print(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))))')"; \
     /usr/bin/python3 -I /opt/av-box/build/patch_relay_freeze.py "$root/gateway/relay/ws_transport.py"
 
+# The late reminder patch (box-image/patch_late_reminder.py says why): a one-time job whose time passed while the box was
+# asleep runs at the scheduler's next look, up to 12 hours late and once, and its message says when it was due. Upstream
+# throws it away 120 s after its time. Three files of the cron package, found as the steps above find the checkout. The
+# build passes on `late_reminder_patch=applied` alone.
+COPY --chown=root:root --chmod=0644 box-image/patch_late_reminder.py /opt/av-box/build/patch_late_reminder.py
+RUN set -eu; \
+    root="$(/opt/hermes/.venv/bin/python -I -c 'import os, hermes_cli; print(os.path.dirname(os.path.dirname(os.path.realpath(hermes_cli.__file__))))')"; \
+    /usr/bin/python3 -I /opt/av-box/build/patch_late_reminder.py "$root"
+
 # Bytecode, after the patches, as root: /opt/hermes is root's, so hermes could never write __pycache__ there, and
 # uv installs no bytecode (on Railway a cold first start compiled ~2,000 modules and took over two minutes). Two
 # passes. The first is the control plane's, as lenient as its checkpoint build: the whole checkout and Hermes's
 # venv, node_modules skipped, a file that does not compile (test fixtures, code for another Python) only noted. The
-# second is strict: Hermes's own packages (agent, gateway, hermes_cli) and the patched files must compile, or the
+# second is strict: Hermes's own packages (agent, cron, gateway, hermes_cli) and the patched files must compile, or the
 # build fails.
 RUN set -eu; \
     py=/opt/hermes/.venv/bin/python; \
@@ -216,8 +225,8 @@ RUN set -eu; \
     prefix="$($py -I -c 'import sys; print(sys.prefix)')"; \
     $py -I -m compileall -q -j 0 -x '/node_modules/' "$root" "$prefix" >/dev/null 2>&1 \
       || echo "hermes_bytecode: some files outside Hermes's own packages do not compile (as on Railway)" >&2; \
-    for pkg in agent gateway hermes_cli; do [ -d "$root/$pkg" ] || { echo "hermes_bytecode=no-package $pkg"; exit 1; }; done; \
-    $py -I -m compileall -q -j 0 "$root/agent" "$root/gateway" "$root/hermes_cli" "$root/agent/shell_hooks.py" "$root/hermes_constants.py" "$adapter" \
+    for pkg in agent cron gateway hermes_cli; do [ -d "$root/$pkg" ] || { echo "hermes_bytecode=no-package $pkg"; exit 1; }; done; \
+    $py -I -m compileall -q -j 0 "$root/agent" "$root/cron" "$root/gateway" "$root/hermes_cli" "$root/agent/shell_hooks.py" "$root/hermes_constants.py" "$adapter" \
       || { echo hermes_bytecode=compile-failed; exit 1; }; \
     echo hermes_bytecode=compiled
 
