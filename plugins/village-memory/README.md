@@ -64,17 +64,20 @@ plugins/village-memory/
     block left with nothing is dropped; a block holding a mark in a shape it does not know is dropped
     whole). A private session gets it byte for byte. The provider decides only once `initialize` bound the
     session (`session_known()`); an agent with no initialised provider is judged on Hermes's own init facts.
-  - **MEMORY.md** is part of the prompt in the member's private chat only, as `workspace/AGENTS.md` says. The
-    same seam: the private chat's prompt holds the block byte for byte; the prompt of any other session (a
-    group, a scheduled run, an unknown chat type), and of a session the gate has no verdict on, holds no
-    MEMORY.md block.
+  - **MEMORY.md**, the agent's own notes, is part of the prompt in every session: the private chat, a group, a
+    scheduled run. The private chat's prompt holds the block byte for byte. Any other session's leaves out an
+    entry that holds something marked Private, and no other (`withheld_note`): a Private mark, a line of an entry
+    this process has seen marked (fingerprints, below), an app tags entry its allowlist would change, or a line
+    still tagged Private as the resident's own pages tag it (`PRIVATE_LINE_TAG`: "(you, private)", "(you;
+    Private)", "Summary (Private):", any case and length). The header's figure counts the entries shown; a block
+    left with nothing is dropped. With no verdict on the session a block that holds such an entry is left out
+    whole. What the agent wrote in its own words is its own note, and is in every session's prompt.
   - **A restored prompt** (one Hermes takes from the session store) follows both rules: outside a private session
     av-events has it built through this gate once in each process, whatever `AV_PROMPT_REFRESH` says, and every
-    turn's prompt has no MEMORY.md block and has USER.md as the gate renders it there.
+    turn's prompt has both blocks as the gate renders them there.
   - **Fail closed:** a Hermes without that seam gets the store gate instead: `MemoryStore.format_for_system_prompt`
-    leaves the Private entries out of the USER.md block for EVERY session (the DM still has the setup text
-    under `_profile.md` "## Setup profile"). The store cannot tell the session, so MEMORY.md is part of no
-    prompt there. One WARNING.
+    leaves the Private entries out of both blocks for EVERY session, since the store cannot tell the session
+    (the DM still has the setup text under `_profile.md` "## Setup profile"). One WARNING.
   - **The app's tags entry** (lead L32765 R1, `[Context tags, kept in the Agent Village app]`): outside a
     private session it is rebuilt from an ALLOWLIST of line shapes (`tags_entry_shared`), the opposite of
     closed ov#560's denylist. Lines are split as the Index readers split them (`\r\n`, `\r` folded) and
@@ -136,40 +139,39 @@ plugins/village-memory/
     "Entry added.", and `usage`, `entry_count` and the current char count in Hermes's text are left out
     of every result, so no later result shows by the store's size whether an add was deduped (dropped,
     not set to a constant: no figure is better than a wrong one; only Hermes's ACP display shows them,
-    and only when present). A call whose target is unknown counts as USER.md; the result of a call whose
-    arguments cannot be read is held to the MEMORY.md rule too. A DM keeps
+    and only when present). A call whose target is unknown counts as USER.md. A DM keeps
     Hermes's own tool. "Private" needs positive evidence: a direct chat type or an explicit local surface
     from Hermes's session context, else Hermes's own session row for the session id; empty or unknown
     (`thread`, `forum`, `supergroup`, anything else) is not private, and cron never is.
-  - **MEMORY.md in the memory tool's answers:** outside a private session a MEMORY.md result holds the entries
-    such a session wrote itself (below) and the call's own text, and no other entry: a list leaves the others
-    out, a single entry reads "[left out: a MEMORY.md entry; this is not a private chat with your human]". An
-    answer that `old_text` fits more than one entry says so and names no entry (Hermes's `matches` is left
-    out). Adds, replaces and removes on MEMORY.md all work there.
+  - **MEMORY.md in the memory tool's answers:** the tool answers from MEMORY.md in every session, by the
+    prompt's rule: outside a private session a result leaves out the entries `withheld_note` names and holds
+    every other one. An answer that `old_text` fits more than one entry says so and names no entry (Hermes cuts
+    each of its `matches` to 80 characters, where a marked line cannot be told, so the field is left out; the
+    entries are in the prompt). Adds, replaces and removes on MEMORY.md all work there.
   - **Fingerprints:** an entry this process has seen marked (load_from_disk, the prompt gate) is still
     Private after its mark is gone, for the prompt gate and every memory-tool result (not the write
     check): each line of 24 characters or more, by sha256, in memory only. One set per process, on
     Hermes's `MemoryStore` class (`village_private_line_digests`), read by both copies of the gate
     (ov#563 N4-d).
   - **Self-written entries** (review-b ov#565 S1-r3, S1-r4 (b)): when a session that is not private
-    writes a text (an allowed call's `content` or `new_text`, in the call or a batch op) to MEMORY.md, or one
-    that holds a fingerprinted line to USER.md, the write check records the digest of that WHOLE text,
-    stripped as Hermes stores an entry, with the store Hermes writes it to (`village_self_written_digests`,
-    on the same class, at most 65,536 for each store, oldest dropped, so MEMORY.md notes never take a USER.md
-    text's place). An entry that holds a fingerprint is left out unless its whole
+    writes a text (an allowed call's `content` or `new_text`, in the call or a batch op) that holds a
+    fingerprinted line or one tagged Private, the write check records the digest of that WHOLE text,
+    stripped as Hermes stores an entry, with the store Hermes writes it to
+    (`village_self_written_digests`, on the same class, at most 65,536, oldest dropped; only texts holding
+    a Private line are recorded, so a chatty group's other notes never take a place). An entry that holds
+    a fingerprint is left out unless its whole
     stripped text is such a recorded text of the same store, or a text the call itself carries
     (`content`, `new_text`, `old_text`); never line by line. Hermes's own text in a result (an error that
     echoes `old_text`) is judged with the call's texts cut out. So a group's own note (USER.md or
     MEMORY.md) reads back the same whether or not it holds a Private line (no guess-confirm oracle); an
     identical DM-made copy is the same text, so it shows only what the group itself typed; and a DM-made
     entry that holds a Private line beside other text stays out of every non-private session's results
-    and prompt, whatever a group writes. The USER.md prompt header outside a private session counts only
-    the entries it shows.
+    and prompt, whatever a group writes. The prompt headers of both blocks outside a private session count
+    only the entries they show.
   - **Residuals:**
     - Restart (review-b ov#565 N1-r4): the record is in memory only, so after a restart a text a group
-      wrote to USER.md earlier that holds a Private line is hidden again, from its results and its next prompt
-      (one bit per restart, and only for a text that group already wrote). The MEMORY.md texts it wrote are
-      hidden from its results again too, each alike.
+      wrote earlier that holds a Private line is hidden again, from its results and its next prompt (one
+      bit per restart, and only for a text that group already wrote).
     - MEMORY.md substring edits (N2-r4, round-1 S4, owned by data, since v2.1.23): a group's MEMORY.md
       replace or remove whose `old_text` is part of a DM-made MEMORY.md entry succeeds (and changes that
       entry) where a wrong guess finds no match. The entry itself stays out of the result.

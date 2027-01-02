@@ -37,7 +37,7 @@ plugins/av-events/
   _approvals_reminder.py  one Connect-approvals reminder per Telegram DM session while the welcome's button is unstarted (DATA-444)
   _clock.py        the Now line on every turn, cron runs and subagents included: `Now: <Wkd YYYY-MM-DD HH:MM> IST (<h:mm AM/PM>)` (CLOCK-1)
   _prompt_refresh.py  a long session's system prompt follows USER.md / MEMORY.md / AGENTS.md / skills: wraps Hermes's build_turn_context (F1)
-  _user_md_gate.py  the USER.md gate (the same block as village-memory): Private entries out of non-private prompts, memory results and writes; MEMORY.md in the private chat's prompt only
+  _user_md_gate.py  the USER.md gate (the same block as village-memory): Private entries out of non-private prompts, memory results and writes; every other MEMORY.md note in every session's prompt
   _index_network.py  AV_INDEX_NETWORK_ID: the Index network of this box's new intents; pre_tool_call refuses an Index call that creates or shares an intent in another, joins one or starts one
   _setting_guard.py  pre_tool_call refuses agent tool calls that would change av-events/post-village-policy.json, run its operator command's set, edit the code that enforces it, or switch on a job it keeps off (A79; no switch)
   _miniapp_epoch.py   an open chat picks up a mini-app install or removal at its next turn: the installed-apps stamp and check (MINIAPP-PICKUP)
@@ -2541,14 +2541,14 @@ since the last check for this session: nothing else happens. Changed, or the ses
 restore slot (`agent/turn_context.py:1085`) the current blocks are rendered from disk the way Hermes
 renders them (a throwaway `MemoryStore` with the agent's limits; with `all`, also
 `_context_files_part` and `_skills_prompt`) and compared with the session's prompt. A block missing from it, or an emptied
-memory block still in it, is stale. MEMORY.md is part of the prompt in the member's private chat only (the USER.md
-gate renders both blocks for the session), so in any other session the current prompt has no MEMORY.md block.
+memory block still in it, is stale. The USER.md gate renders both blocks for the session: MEMORY.md is part of
+the prompt in every session, and outside the member's private chat neither block holds an entry marked Private.
 
 **The session rule.** Outside the member's private chat every prompt a turn uses was built through the USER.md gate, a
 restored one included, whatever `AV_PROMPT_REFRESH`, `AV_MINIAPP_REFRESH` or `AV_HOOKS_DISABLED` says. A prompt with a
 memory block title in it that this process did not see built that way is rebuilt once from Hermes's own parts and
-persisted (reason `memory_md`, `user_md`; no row write and no log line when the bytes are the same, so a cached prefix
-stays). While a rebuild cannot run (a file it reads is unreadable) or raises, the turn uses the stored prompt with its
+persisted (reason `user_md`, or `memory_md` for a prompt with no USER.md block; no row write and no log line when
+the bytes are the same, so a cached prefix stays). While a rebuild cannot run (a file it reads is unreadable) or raises, the turn uses the stored prompt with its
 memory blocks as the gate renders them, each taken by the store's own rendering or its printed length; when neither
 fits, that turn alone uses the prompt up to its first block, then the memory parts and the date line rendered now. The
 rebuild is tried again at every turn until one lands. The rule never ends a turn with an error.

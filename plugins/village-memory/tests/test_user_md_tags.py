@@ -664,7 +664,7 @@ def test_the_snapshot_gate_applies_the_allowlist_for_every_session_and_fails_clo
 
     gated = vm.gate_snapshot(MemoryStore.format_for_system_prompt)
     assert gated(MemoryStore(), "user") == user_block(NOTE, tags("Here to:", "- Seed library (you, public)", note=True))
-    assert gated(MemoryStore(), "memory") is None  # the store cannot tell the session
+    assert gated(MemoryStore(), "memory") == "MEMORY"
     monkeypatch.setattr(vm, "tags_entry_shared", lambda entry: (_ for _ in ()).throw(RuntimeError("boom")))
     assert gated(MemoryStore(), "user") is None
 
@@ -716,7 +716,7 @@ def test_a_memory_md_result_quoting_a_dropped_line_is_left_out_in_a_group(g, gro
     raw = _memory_result(success=False, error="x", current_entries=[f"A DM note:\n{DROPPED}", "Other note"])
     out = json.loads(g.transform_memory_result(tool_name="memory", result=raw, session_id="tg-group",
                                                args={"action": "add", "target": "memory", "content": "y"}))
-    assert out["current_entries"] == []  # nor any MEMORY.md entry this group did not write
+    assert out["current_entries"] == ["Other note"]
 
 
 def test_the_load_gate_fingerprints_the_dropped_lines(g):

@@ -1360,7 +1360,7 @@ def test_a_group_prompt_stored_before_the_gate_is_refreshed_once(hermes, caplog)
         got = run_turn(hermes.loop, agent, "hi", HISTORY)["system"]
         again = run_turn(hermes.loop, agent, "hi again", HISTORY)["system"]
     assert "kelp sensors" not in got and "Name: Test Resident" in got and again == got
-    assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["user_md,memory_md"]
+    assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["user_md"]
 
 
 @pytest.mark.parametrize("order", ["setup-last", "setup-middle", "setup-first"])
@@ -1382,7 +1382,7 @@ def test_a_stored_group_prompt_whose_gated_block_is_a_substring_is_still_refresh
         got = run_turn(hermes.loop, agent, "hi", HISTORY)["system"]
         again = run_turn(hermes.loop, agent, "hi again", HISTORY)["system"]
     assert "kelp sensors" not in got and "Likes kites" in got and again == got
-    assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["user_md,memory_md"]
+    assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["user_md"]
 
 
 def test_a_failing_gate_reads_as_stale_and_the_rebuild_fails_closed(hermes, caplog, monkeypatch):
@@ -1437,37 +1437,60 @@ def test_a_group_whose_user_md_is_only_the_setup_profile_has_no_user_block_and_i
     assert not refresh_lines(caplog)
 
 
-# ---- MEMORY.md is part of the prompt in the member's private chat only ---------------------------------
+# ---- MEMORY.md is part of the prompt in every session --------------------------------------------------
 
 MEMORY_TITLE = "MEMORY (your personal notes)"
 
 
-def test_a_group_prompt_has_no_memory_md_block_and_is_stable(hermes, caplog):
-    """F1's exact test renders MEMORY.md through the same gate: a group turn is current without the block, and
-    a change of MEMORY.md is no reason to rebuild a group's prompt."""
+def test_a_group_prompt_holds_memory_md_is_stable_and_follows_its_changes(hermes, caplog):
+    """F1's exact test renders MEMORY.md through the same gate: a group turn is current with the block, and a
+    change of MEMORY.md reaches a group's prompt at its next turn."""
     agent = gated_agent(hermes, "tg-group-memory", "group")
     first = run_turn(hermes.loop, agent, "hello", [])["system"]
-    assert MEMORY_TITLE not in first and "Prefers short replies" not in first and "Name: Test Resident" in first
+    assert MEMORY_TITLE in first and "Prefers short replies" in first and "Name: Test Resident" in first
     with caplog.at_level(logging.INFO, logger="av-events"):
         for turn_agent in (agent, gated_agent(hermes, "tg-group-memory", "group")):
             assert run_turn(hermes.loop, turn_agent, "hi", HISTORY)["system"] == first
+        assert not refresh_lines(caplog) and hermes.db.writes == 1
         write("memories/MEMORY.md", "Prefers long replies")
-        assert run_turn(hermes.loop, agent, "and now?", HISTORY)["system"] == first
-    assert not refresh_lines(caplog) and hermes.db.writes == 1
+        got = run_turn(hermes.loop, agent, "and now?", HISTORY)["system"]
+    assert "Prefers long replies" in got and "Prefers short replies" not in got
+    assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["memory_md"]
+
+
+def test_a_group_prompt_leaves_out_a_private_line_copied_into_memory_md_and_is_stable(hermes, caplog):
+    """The copy stays out, the agent's other notes are there, and the group's turn is current that way; a stored
+    prompt that still holds the copy is rebuilt once."""
+    write("memories/USER.md", f"{SETUP_ENTRY}\n§\nName: Test Resident")
+    copied = SETUP_ENTRY.split("\n")[1]
+    write("memories/MEMORY.md", f"Prefers short replies\n§\nAbout them:\n{copied}\n§\nSober (you, private)\n§\nLikes tea")
+    old = FakeAgent(hermes.db, "tg-group-copied")
+    old._memory_manager = FakeMemoryManager()
+    stored = run_turn(hermes.loop, old, "hello", [])["system"]
+    assert stored.count(copied) == 2 and "Sober" in stored
+    pr(hermes.plugin).reset()
+    agent = gated_agent(hermes, "tg-group-copied", "group")
+    with caplog.at_level(logging.INFO, logger="av-events"):
+        got = run_turn(hermes.loop, agent, "hi", HISTORY)["system"]
+        assert copied not in got and "Sober" not in got and "Prefers short replies\n§\nLikes tea" in got
+        for turn_agent in (agent, gated_agent(hermes, "tg-group-copied", "group")):
+            assert run_turn(hermes.loop, turn_agent, "hi", HISTORY)["system"] == got
+    assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["user_md,memory_md"]
 
 
 def test_a_stored_group_prompt_is_brought_to_the_same_shape_once(hermes, caplog):
     write("memories/USER.md", "Name: Test Resident")
+    write("memories/MEMORY.md", "")
     old = FakeAgent(hermes.db, "tg-group-memory-2")
     old._memory_manager = FakeMemoryManager()
-    old._chat_type = "dm"  # a stored prompt with both blocks
-    assert MEMORY_TITLE in run_turn(hermes.loop, old, "hello", [])["system"]
+    assert MEMORY_TITLE not in run_turn(hermes.loop, old, "hello", [])["system"]  # a stored prompt with USER.md alone
+    write("memories/MEMORY.md", "Prefers short replies")
     agent = gated_agent(hermes, "tg-group-memory-2", "group")
     pr(hermes.plugin).reset()  # a new process
     with caplog.at_level(logging.INFO, logger="av-events"):
         got = run_turn(hermes.loop, agent, "hi", HISTORY)["system"]
         again = run_turn(hermes.loop, agent, "hi again", HISTORY)["system"]
-    assert MEMORY_TITLE not in got and "Name: Test Resident" in got and again == got
+    assert MEMORY_TITLE in got and "Name: Test Resident" in got and again == got
     assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["memory_md"]
 
 
@@ -1507,23 +1530,24 @@ def stored_whole(h, session_id):
 
 @pytest.mark.parametrize("miniapps", ["1", "0"])
 @pytest.mark.parametrize("switch", ["0", None])
-def test_a_restored_group_prompt_has_no_memory_md_block_whatever_the_switch(hermes, caplog, monkeypatch, switch, miniapps):
-    """`AV_PROMPT_REFRESH` off or unset: a group's prompt restored from the session store is rebuilt once,
-    persisted, and every later turn (the cached agent, a fresh one) uses those bytes."""
-    stored_whole(hermes, "tg-group-off")
+def test_a_restored_group_prompt_gets_memory_md_whatever_the_switch(hermes, caplog, monkeypatch, switch, miniapps):
+    """`AV_PROMPT_REFRESH` off or unset: a group's prompt restored from the session store without the block is
+    rebuilt once, persisted, and every later turn (the cached agent, a fresh one) uses those bytes."""
+    stored = stored_whole(hermes, "tg-group-off")
+    hermes.db.rows["tg-group-off"]["system_prompt"] = without_memory(stored)
     monkeypatch.setenv("AV_PROMPT_REFRESH", switch) if switch else monkeypatch.delenv("AV_PROMPT_REFRESH")
     monkeypatch.setenv("AV_MINIAPP_REFRESH", miniapps)
     assert not pr(hermes.plugin).enabled(None)
     agent, writes = gated_agent(hermes, "tg-group-off", "group"), hermes.db.writes
     with caplog.at_level(logging.INFO, logger="av-events"):
         got = run_turn(hermes.loop, agent, "hi", HISTORY)["system"]
-        assert MEMORY_TITLE not in got and "Prefers short replies" not in got and "Name: Test Resident" in got
+        assert MEMORY_TITLE in got and "Prefers short replies" in got and "Name: Test Resident" in got
         assert hermes.db.rows["tg-group-off"]["system_prompt"] == got
         for again in (agent, gated_agent(hermes, "tg-group-off", "group")):
             assert run_turn(hermes.loop, again, "hi again", HISTORY)["system"] == got
         write("memories/USER.md", "Name: Someone Else")  # the switch is off: no other reason rebuilds
         assert run_turn(hermes.loop, agent, "and now?", HISTORY)["system"] == got
-    assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["memory_md"]
+    assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["user_md"]
     assert hermes.db.writes == writes + 1
 
 
@@ -1538,12 +1562,13 @@ def test_a_restored_private_prompt_is_replayed_as_it_is_with_the_switch_off(herm
 
 @pytest.mark.parametrize("switch", ["0", "1"])
 def test_an_unreadable_file_does_not_hold_the_session_rule_back(hermes, monkeypatch, switch):
-    """The rule on MEMORY.md does not wait for a file that cannot be read."""
-    stored_whole(hermes, "tg-group-bytes")
+    """The rule does not wait for a file that cannot be read: the stored notes stay, a marked one goes."""
+    write("memories/MEMORY.md", "Prefers short replies\n§\nSober (you, private)")
+    assert "Sober" in stored_whole(hermes, "tg-group-bytes")
     monkeypatch.setenv("AV_PROMPT_REFRESH", switch)
     (_home() / "memories" / "MEMORY.md").write_bytes(b"\xff\xfe")
     got = run_turn(hermes.loop, gated_agent(hermes, "tg-group-bytes", "group"), "hi", HISTORY)["system"]
-    assert MEMORY_TITLE not in got and "Name: Test Resident" in got
+    assert "Prefers short replies" in got and "Sober" not in got and "Name: Test Resident" in got
 
 
 def test_a_verified_session_is_still_held_to_the_rule(hermes, monkeypatch):
@@ -1552,10 +1577,9 @@ def test_a_verified_session_is_still_held_to_the_rule(hermes, monkeypatch):
     agent = gated_agent(hermes, "tg-group-seen", "group")
     clean = run_turn(hermes.loop, agent, "hello", [])["system"]
     assert run_turn(hermes.loop, agent, "hi", HISTORY)["system"] == clean
-    store = FakeAgent(hermes.db)._memory_store
-    memory, user = store.format_for_system_prompt("memory"), store.format_for_system_prompt("user")
-    whole = clean.replace(user, f"{memory}\n\n{user}")
-    assert whole != clean
+    user = FakeAgent(hermes.db)._memory_store.format_for_system_prompt("user")
+    whole = clean.replace(user, f"{user}\n§\n{SETUP_ENTRY}")
+    assert whole != clean and MEMORY_TITLE in clean
     for name in ("cached", "restored"):
         hermes.db.rows["tg-group-seen"]["system_prompt"] = whole
         if name == "cached":
@@ -1575,10 +1599,19 @@ def without_memory(prompt):
     return prompt.replace(f"{block}\n\n", "")
 
 
-def test_a_rebuild_that_raises_leaves_the_turn_a_prompt_with_no_memory_md_block(hermes, caplog, monkeypatch):
-    """The restored prompt without the block, everything else byte for byte, in the row too; the full rebuild is tried
-    at every turn until one lands."""
-    expected = without_memory(stored_whole(hermes, "tg-group-raises"))
+def marked_note(h, session_id):
+    """(a stored prompt whose MEMORY.md block holds a marked note last, the same prompt without that note)."""
+    write("memories/MEMORY.md", "Prefers short replies\n§\nSober (you, private)")
+    stored = stored_whole(h, session_id)
+    shown = stored.replace("\n§\nSober (you, private)", "").replace("[44/2200 chars]", "[21/2200 chars]")
+    assert "Sober" not in shown and len(shown) == len(stored) - 23
+    return stored, shown
+
+
+def test_a_rebuild_that_raises_leaves_the_turn_the_stored_memory_md_block(hermes, caplog, monkeypatch):
+    """The restored prompt less the marked note, everything else byte for byte, in the row too; the full rebuild is
+    tried at every turn until one lands."""
+    _stored, expected = marked_note(hermes, "tg-group-raises")
     monkeypatch.setenv("AV_PROMPT_REFRESH", "0")
     agent, turns = gated_agent(hermes, "tg-group-raises", "group"), pr(hermes.plugin).RETRY_TURNS + 2
     HERMES.update(build_raises=True, build_attempts=0)
@@ -1593,12 +1626,12 @@ def test_a_rebuild_that_raises_leaves_the_turn_a_prompt_with_no_memory_md_block(
     HERMES.update(build_raises=False, build_attempts=0)
     for _ in range(3):
         got = run_turn(hermes.loop, agent, "hi", HISTORY)["system"]
-        assert MEMORY_TITLE not in got and "Name: Test Resident" in got
+        assert got == expected and MEMORY_TITLE in got and "Name: Test Resident" in got
     assert HERMES["build_attempts"] == 1
 
 
-def test_an_interrupted_rebuild_leaves_no_memory_md_block(hermes, monkeypatch):
-    expected = without_memory(stored_whole(hermes, "tg-group-int"))
+def test_an_interrupted_rebuild_leaves_the_stored_memory_md_block(hermes, monkeypatch):
+    _stored, expected = marked_note(hermes, "tg-group-int")
     monkeypatch.setenv("AV_PROMPT_REFRESH", "0")
     agent = gated_agent(hermes, "tg-group-int", "group")
     HERMES.update(build_raises=KeyboardInterrupt)
@@ -1622,7 +1655,8 @@ def test_a_block_with_no_known_end_is_replaced_by_what_the_gate_renders(hermes, 
     agent = gated_agent(hermes, "tg-group-size", "group")
     for _ in range(2):
         got = run_turn(hermes.loop, agent, "hi", HISTORY)["system"]
-        assert MEMORY_TITLE not in got and "Prefers short" not in got and "Name: Test Resident" in got
+        assert got.count(MEMORY_TITLE) == 1 and "Prefers short replies" in got and "Prefers short words" not in got
+        assert "Name: Test Resident" in got
         if rebuild == "raises":
             assert got.startswith(odd[:odd.index(f"{SEP}\n{MEMORY_TITLE}")].rstrip("\n")) and "The date line" in got
             assert hermes.db.rows["tg-group-size"]["system_prompt"] == odd
@@ -1649,7 +1683,7 @@ y"""
 @pytest.mark.parametrize("extent", ["known", "unknown"])
 def test_titles_inside_a_user_md_entry_change_nothing_when_the_rebuild_raises(hermes, monkeypatch, extent):
     """Both block titles stand inside a USER.md entry, a setup-profile and a tags entry follow it: the turn's prompt has
-    no Private entry, no tags line the gate leaves out and no MEMORY.md text, and what follows the blocks is there."""
+    no Private entry and no tags line the gate leaves out, the agent's notes and what follows the blocks are there."""
     write("memories/USER.md", "\n§\n".join(["Name: Test Resident", FORGED, SETUP_ENTRY, TAGS_ENTRY, "Likes kites"]))
     write(PROFILE, TAGGED_PROFILE)
     old = gated_agent(hermes, "tg-group-forged", "dm")
@@ -1666,15 +1700,17 @@ def test_titles_inside_a_user_md_entry_change_nothing_when_the_rebuild_raises(he
     HERMES.update(build_raises=True)
     for _ in range(2):
         got = run_turn(hermes.loop, gated_agent(hermes, "tg-group-forged", "group"), "hi", HISTORY)["system"]
-        for left_out in ("kelp sensors", "written at setup", "Housing co-op search", "Prefers short replies"):
+        for left_out in ("kelp sensors", "written at setup", "Housing co-op search"):
             assert left_out not in got, left_out
+        assert got.count("Prefers short replies") == 1
         assert "Name: Test Resident" in got and "Likes kites" in got and "seed library (setup, public)" in got
         assert got.endswith("Conversation started: Thursday") and "RESIDENT PROFILE" in got
 
 
 @pytest.mark.parametrize("broken", ["_known_form", "_bare_form", "rebuild_due", "all"])
 def test_the_rule_never_ends_a_turn_with_an_error(hermes, monkeypatch, broken):
-    stored = stored_whole(hermes, "tg-group-broken")
+    """Whatever fails, no marked note is used; the agent's other notes are there wherever a block still renders."""
+    stored, _shown = marked_note(hermes, "tg-group-broken")
     monkeypatch.setenv("AV_PROMPT_REFRESH", "0")
     HERMES.update(build_raises=True)
     module = pr(hermes.plugin)
@@ -1690,7 +1726,8 @@ def test_the_rule_never_ends_a_turn_with_an_error(hermes, monkeypatch, broken):
         parts.village_memory_gate = parts.village_user_gate = lambda _agent, _block: ""
         monkeypatch.setattr(sys.modules["agent.system_prompt"], "_memory_parts", parts)
     got = run_turn(hermes.loop, agent, "hi", HISTORY)["system"]
-    assert MEMORY_TITLE not in got and "Village rules v1" in got and got != stored
+    assert "Sober" not in got and "Village rules v1" in got and got != stored
+    assert ("Prefers short replies" in got) is (broken in ("_known_form", "rebuild_due"))
 
 
 @pytest.mark.parametrize("switch", ["0", "1"])
@@ -1710,8 +1747,9 @@ def test_a_new_process_checks_a_group_prompt_once_and_writes_nothing_when_it_is_
 
 @pytest.mark.parametrize("history", [HISTORY, []])
 def test_a_build_the_gate_does_not_reach_is_held_to_the_rule_before_it_is_used(hermes, caplog, monkeypatch, history):
-    """A restored or a first prompt is used, and stands in the row, without the block; no rebuild is tried that the
-    gate would not reach."""
+    """A restored or a first prompt is used, and stands in the row, without the marked note; no rebuild is tried that
+    the gate would not reach."""
+    write("memories/MEMORY.md", "Prefers short replies\n§\nSober (you, private)")
     stored_whole(hermes, "tg-group-no-gate")
     monkeypatch.setenv("AV_PROMPT_REFRESH", "0")
     monkeypatch.setattr(sys.modules["agent.system_prompt"], "_memory_parts", _memory_parts)
@@ -1720,19 +1758,20 @@ def test_a_build_the_gate_does_not_reach_is_held_to_the_rule_before_it_is_used(h
     with caplog.at_level(logging.INFO, logger="av-events"):
         for turn in range(4):
             got = run_turn(hermes.loop, agent, "hi", history if turn == 0 else HISTORY)["system"]
-            assert MEMORY_TITLE not in got and "Prefers short replies" not in got and "Name: Test Resident" in got
+            assert "Prefers short replies" in got and "Sober" not in got and "Name: Test Resident" in got
             assert hermes.db.rows["tg-group-no-gate"]["system_prompt"] == got
     assert len(refresh_lines(caplog)) <= 1
 
 
 def test_the_block_is_found_wherever_the_user_md_title_stands(hermes, monkeypatch):
     """A USER.md title earlier in the prompt (here in AGENTS.md) changes nothing."""
+    write("memories/MEMORY.md", "Prefers short replies\n§\nSober (you, private)")
     write("AGENTS.md", f"Village rules v1\n\n{SEP}\n{HEADERS['user']} [as Hermes titles it]\n{SEP}")
     stored = stored_whole(hermes, "tg-group-order")
     assert stored.index(HEADERS["user"]) < stored.index(MEMORY_TITLE)
     monkeypatch.setenv("AV_PROMPT_REFRESH", "0")
     got = run_turn(hermes.loop, gated_agent(hermes, "tg-group-order", "group"), "hi", HISTORY)["system"]
-    assert MEMORY_TITLE not in got and "Village rules v1" in got and "Name: Test Resident" in got
+    assert "Prefers short replies" in got and "Sober" not in got and "Village rules v1" in got and "Name: Test Resident" in got
 
 
 def test_a_title_inside_a_user_md_note_is_text_like_any_other(hermes, caplog, monkeypatch):
@@ -1740,7 +1779,7 @@ def test_a_title_inside_a_user_md_note_is_text_like_any_other(hermes, caplog, mo
     monkeypatch.setenv("AV_PROMPT_REFRESH", "0")
     agent = gated_agent(hermes, "tg-group-quote", "group")
     first = run_turn(hermes.loop, agent, "hello", [])["system"]
-    assert FORGED in first and "Prefers short replies" not in first
+    assert FORGED in first and "Prefers short replies" in first
     with caplog.at_level(logging.INFO, logger="av-events"):
         for turn_agent in (agent, agent, gated_agent(hermes, "tg-group-quote", "group")):
             assert run_turn(hermes.loop, turn_agent, "hi", HISTORY)["system"] == first
@@ -1748,10 +1787,10 @@ def test_a_title_inside_a_user_md_note_is_text_like_any_other(hermes, caplog, mo
 
 
 def test_a_failing_pre_filter_does_not_hold_the_rule_back(hermes, monkeypatch):
-    stored_whole(hermes, "tg-group-plan")
+    marked_note(hermes, "tg-group-plan")
     monkeypatch.setattr(pr(hermes.plugin), "file_digests", lambda _agent: (_ for _ in ()).throw(RuntimeError("disk")))
     got = run_turn(hermes.loop, gated_agent(hermes, "tg-group-plan", "group"), "hi", HISTORY)["system"]
-    assert MEMORY_TITLE not in got and "Name: Test Resident" in got
+    assert MEMORY_TITLE in got and "Sober" not in got and "Name: Test Resident" in got
 
 
 # ---- lead L32765 R1: the tags entry outside a private session is an allowlist --------------------------
@@ -1788,7 +1827,7 @@ def test_a_group_prompt_still_holding_a_dropped_tags_line_is_refreshed_once(herm
         again = run_turn(hermes.loop, agent, "hi again", HISTORY)["system"]
     assert "Housing co-op search" not in got and "seed library (setup, public)" in got and again == got
     assert "Likes kites" in got
-    assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["user_md,memory_md"]
+    assert [REFRESH_LINE.match(line).group(1) for line in refresh_lines(caplog)] == ["user_md"]
 
 
 def test_a_group_session_with_the_allowlisted_tags_entry_is_not_stale_every_turn(hermes, caplog):
