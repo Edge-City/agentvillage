@@ -999,7 +999,6 @@ MARKED_NOTES = {
     "tagged, short": TAGGED,
     "tagged, no bullet": "Sober (you, private)",
     "tagged, a guess": "Asked about it: Sober (chat, guess, private).",
-    "tagged, an audience id": "- Sober (setup, agentvillage/private)",
     "tagged, a profile line": "Notes\n- Sober (you, intros chat 0123456789ab; Private)  \nmore",
     "tagged, bare": "Sober (PRIVATE)",
     "tagged, a summary": "Summary (Private): a quiet year",

@@ -719,6 +719,17 @@ def test_a_memory_md_result_quoting_a_dropped_line_is_left_out_in_a_group(g, gro
     assert out["current_entries"] == ["Other note"]
 
 
+@pytest.mark.parametrize("line", ["- Sober (setup, agentvillage/private)", "Sober (you; AgentVillage/Private)."])
+def test_a_memory_md_note_with_a_line_tagged_private_by_its_audience_id_is_left_out_in_a_group(g, group_session, line):
+    raw = _memory_result(success=False, error="x", current_entries=[f"A DM note:\n{line}", "Other note"])
+    out = json.loads(g.transform_memory_result(tool_name="memory", result=raw, session_id="tg-group",
+                                               args={"action": "add", "target": "memory", "content": "y"}))
+    assert out["current_entries"] == ["Other note"]
+    title = f"{'═' * 46}\nMEMORY (your personal notes)"
+    block = f"{title} [1% — 30/2,200 chars]\n{'═' * 46}\nOther note\n§\n{line}"
+    assert g.shared_memory_block(block) == f"{title} [0% — 10/2,200 chars]\n{'═' * 46}\nOther note"
+
+
 def test_the_load_gate_fingerprints_the_dropped_lines(g):
     class MemoryStore:
         user_entries = [NOTE, PRIVATE_TAGS]
