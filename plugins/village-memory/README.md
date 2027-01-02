@@ -69,7 +69,7 @@ plugins/village-memory/
     entry that holds something marked Private, and no other (`withheld_note`): a Private mark, a line of an entry
     this process has seen marked (fingerprints, below), an app tags entry its allowlist would change, or a line
     still tagged Private as the resident's own pages tag it (`PRIVATE_LINE_TAG`: "(you, private)", "(you;
-    Private)", "Summary (Private):", any case and length). The header's figure counts the entries shown; a block
+    Private)", "Summary (Private):", any case and length, the punctuation in full width too). The header's figure counts the entries shown; a block
     left with nothing is dropped. With no verdict on the session a block that holds such an entry is left out
     whole. What the agent wrote in its own words is its own note, and is in every session's prompt.
   - **A restored prompt** (one Hermes takes from the session store) follows both rules: outside a private session

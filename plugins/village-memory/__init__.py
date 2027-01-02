@@ -1006,9 +1006,14 @@ TAGS_CARDS_POINTER = re.compile(r"(?:1 more card|(?:[2-9]|[1-9][0-9]{1,5}) more 
                                 r"knowledge/agentvillage/_cards\.md")
 #: A line tagged Private as the resident's own pages print it: an item whose last parenthesis ends in the word (the tags
 #: entry's "(you, private)", `_profile.md`'s "(you; Private)"), a "Summary (Private):" line, the note under a Private
-#: section's heading. A note that copied such a line with its tag carries it still.
-PRIVATE_LINE_TAG = re.compile(r"\((?:[^()\n]{0,80}[,;][ \t]{0,4})?(?:agentvillage/)?private\)[ \t\r.]*$"
-                              r"|^[ \t]*(?:- )?Summary \(private\):|\(private: for your human and you only", re.I | re.M)
+#: section's heading. A note that copied such a line with its tag carries it still, its punctuation in full width too:
+#: brackets \uff08 \uff09, comma \uff0c \u3001, semicolon \uff1b, colon \uff1a, stop \uff0e \u3002, space \u3000.
+PRIVATE_LINE_TAG = re.compile(
+    r"(?:\((?:[^()\n]{0,80}[,;\uff0c\uff1b\u3001][ \t\u3000]{0,4})?"
+    r"|\uff08(?:[^\uff08\uff09\n]{0,80}[,;\uff0c\uff1b\u3001][ \t\u3000]{0,4})?)"
+    r"(?:agentvillage/)?private[)\uff09][ \t\r\u3000.\uff0e\u3002]*$"
+    r"|^[ \t\u3000]*(?:- )?Summary ?[(\uff08]private[)\uff09][:\uff1a]"
+    r"|[(\uff08]private[:\uff1a] ?for your human and you only", re.I | re.M)
 TAGS_STATED_MARKERS = frozenset({"setup", "you", "telegram"})
 _TAGS_PRINTABLE = re.compile(r"[\x20-\x7e]*")
 #: Line breaks other than `\n` that some reader may split on (str.splitlines' set, less `\n` and `\r`).

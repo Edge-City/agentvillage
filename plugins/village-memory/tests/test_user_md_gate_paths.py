@@ -1002,12 +1002,25 @@ MARKED_NOTES = {
     "tagged, a profile line": "Notes\n- Sober (you, intros chat 0123456789ab; Private)  \nmore",
     "tagged, bare": "Sober (PRIVATE)",
     "tagged, a summary": "Summary (Private): a quiet year",
+    "full width": "- 禁酒中（you, private）",
+    "full width, a profile line": "メモ\n- 禁酒中（you； Private）。\n続き",
+    "full width, comma": "禁酒中（chat，guess，private）",
+    "full width, no space": "禁酒中（you、private）　",
+    "full width, semicolon": "禁酒中（you；Private）．",
+    "full width, bare": "禁酒中（PRIVATE）",
+    "full width inside plain brackets": "禁酒中 (you；private)",
+    "mixed brackets": "禁酒中（you, private)",
+    "full width, a summary": "Summary（Private）：静かな一年",
+    "full width, a summary's colon alone": "- Summary (Private)：静かな一年",
+    "full width, a private section": "（Private：for your human and you only; never shared）\n静かな一年",
+    "a full-width bracket inside the tag": "Sober (you（x）, private)",
     "a private section": "## Setup profile\n(Private: for your human and you only; never shared)\nA quiet year",
 }
 #: The agent's own notes that only read like one.
 PLAIN_NOTES = ("Likes private dinners.", "Booked a room (private, floor 2) for Friday", "Told me (privately) to slow down",
                "Private chats are where they relax.", "Kind person (you, village)", "Works on (private) keys daily",
-               "Prefers long replies")
+               "Prefers long replies", "静かな部屋（private，2階）を予約", "親切な人（you，village）",
+               "夜は一人（privately）", "Summary（village）：静かな一年、private な話は少ない")
 
 
 @pytest.mark.parametrize("chat_type", ["group", "forum", "", "dm"])
@@ -1071,7 +1084,9 @@ def test_a_note_that_names_the_tags_mark_costs_no_other_note(gate_copy):
 def test_the_private_tag_is_read_in_linear_time(gate_copy):
     import time
     for text in ("(" * 200_000, "(,    " * 40_000, "(a, " + " " * 200_000, "(private)" + " ." * 100_000 + "x",
-                 "\n" * 200_000, " \t" * 100_000 + "Summary", "(x, private) " * 20_000 + "x"):
+                 "\n" * 200_000, " \t" * 100_000 + "Summary", "(x, private) " * 20_000 + "x",
+                 "（" * 200_000, "（，" * 100_000, "（a，" + "　" * 200_000, "（private）" + "　。" * 100_000 + "x",
+                 "(" + "（，　" * 66_000, "（you，private）" * 20_000 + "x", "　" * 200_000 + "Summary", "，；、" * 66_000):
         started = time.monotonic()
         assert not gate_copy.holds_private_tag(text)
         assert time.monotonic() - started < 2
