@@ -306,8 +306,7 @@ report["dm_copy"] = run(store, "tg-dm", [{"action": "add", "target": "memory", "
 set_session({"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_CHAT_TYPE": "group"})
 report["s1r3_group"] = run(store, "tg-group", [{"action": "remove", "target": "memory", "old_text": "no such note here"}])[0]
 
-# The restart residual: a group's own right guess reads back until the set is gone, then it is hidden (on
-# MEMORY.md a wrong one too).
+# The restart residual: a group's own right guess reads back until the set is gone, then it is hidden.
 residual = {}
 for name, guess in (("right", spec["right"]), ("wrong", spec["wrong"])):
     gate._self_written_digests().clear()
@@ -396,8 +395,8 @@ def test_real_hermes_oracle_matrix_and_the_self_written_exemption(tmp_path, h):
             assert "<guess>" in json.loads(shapes["add-user"][0])[1]
     assert json.loads(report["dm_copy"][0][1])["success"] is True
     (s1r3,) = report["s1r3_group"]
-    assert s1r3[0] == "ran" and json.loads(s1r3[1])["current_entries"] == []
-    assert report["residual"] == {"right": [True, True, False, False], "wrong": [True, True, False, True]}
+    assert s1r3[0] == "ran" and json.loads(s1r3[1])["current_entries"] == ["Likes kites."]
+    assert report["residual"] == {"right": [True, True, False, False], "wrong": [True, True, True, True]}
 
 
 _PROMPT_DRIVER = r'''
@@ -456,11 +455,10 @@ print(json.dumps(report))
                     reason="no Hermes source tree + interpreter (AV_HERMES_SRC / AV_HERMES_PYTHON)")
 @pytest.mark.parametrize("copy", ["village-memory", "av-events"])
 @pytest.mark.parametrize("path", ["seam", "failing", "snapshot"])
-def test_memory_md_is_part_of_the_private_chats_prompt_only(tmp_path, h, copy, path):
-    """workspace/AGENTS.md says MEMORY.md is for the main session only. Hermes's own agent, store and prompt
-    build, for each copy of the gate: the private chat's prompt holds the MEMORY.md block byte for byte, every
-    other session's holds none. Where the gate has no verdict, or cannot tell the session (a Hermes without the
-    `_memory_parts` seam), no prompt holds it. USER.md stays in all of them."""
+def test_memory_md_is_part_of_every_sessions_prompt(tmp_path, h, copy, path):
+    """Hermes's own agent, store and prompt build, for each copy of the gate: the private chat's prompt, a group's
+    and a scheduled run's all hold the MEMORY.md block byte for byte, and USER.md's. So do they where the gate has no
+    verdict, or cannot tell the session (a Hermes without the `_memory_parts` seam)."""
     home = tmp_path / ".hermes"
     shutil.copytree(h.PLUGIN_DIR, home / "plugins" / "village-memory", ignore=shutil.ignore_patterns("tests", "__pycache__"))
     (home / "plugins" / "av-events").mkdir(parents=True)
@@ -482,12 +480,9 @@ def test_memory_md_is_part_of_the_private_chats_prompt_only(tmp_path, h, copy, p
         pytest.skip(f"Hermes not importable with {_PY}: {report['import_error']}")
     assert report["state"] == ("snapshot" if path == "snapshot" else "seam")
     assert "First synthetic note." in report["memory_block"]
-    held = {name for name, prompt in report["prompts"].items() if report["memory_block"] in prompt}
-    assert held == ({"dm", "cli"} if path == "seam" else set())
+    assert set(report["prompts"]) == {"dm", "cli", "group", "forum", "cron"}
     for name, prompt in report["prompts"].items():
-        assert report["user_block"] in prompt, name
-        if name not in held:
-            assert "MEMORY (your personal notes)" not in prompt and "synthetic note" not in prompt, name
+        assert report["memory_block"] in prompt and report["user_block"] in prompt, name
 
 
 _MATCH_DRIVER = r'''
@@ -537,7 +532,6 @@ for chat_type in ("group", "dm"):
     report[f"{chat_type}-answers"] = answers
     report[f"{chat_type}-stored"] = store.memory_entries
     (home / "memories" / "MEMORY.md").write_text("\n§\n".join(json.loads(sys.argv[3])), encoding="utf-8")
-report["mask"] = gate.MEMORY_LEFT_OUT if hasattr(gate, "MEMORY_LEFT_OUT") else None
 print(json.dumps(report))
 '''
 
@@ -545,10 +539,10 @@ print(json.dumps(report))
 @pytest.mark.skipif(not ((_SRC / "plugins" / "memory" / "__init__.py").is_file() and _PY),
                     reason="no Hermes source tree + interpreter (AV_HERMES_SRC / AV_HERMES_PYTHON)")
 @pytest.mark.parametrize("copy", ["village-memory", "av-events"])
-def test_the_memory_tool_answers_with_only_what_was_written_outside_a_private_chat(tmp_path, h, copy):
-    """Hermes's own memory tool and store, for each copy of the gate. Outside a private chat a MEMORY.md answer
-    holds the entries such a session wrote itself and no other, and one about an `old_text` that fits more than
-    one entry says so and names none. The writes land; a private chat gets Hermes's own answers."""
+def test_the_memory_tool_answers_from_memory_md_in_every_session(tmp_path, h, copy):
+    """Hermes's own memory tool and store, for each copy of the gate. In a group, as in the private chat, a
+    MEMORY.md answer holds the agent's own notes; one about an `old_text` that fits more than one entry says so
+    and, in a group, names none. The writes land; a private chat gets Hermes's own answers."""
     home = tmp_path / ".hermes"
     shutil.copytree(h.PLUGIN_DIR, home / "plugins" / "village-memory", ignore=shutil.ignore_patterns("tests", "__pycache__"))
     (home / "plugins" / "av-events").mkdir(parents=True)
@@ -574,10 +568,8 @@ def test_the_memory_tool_answers_with_only_what_was_written_outside_a_private_ch
     assert report["group-stored"] == report["dm-stored"] == ["Likes kites."]
     keys = ("current_entries", "replaced_entry", "removed_entry", "removed_entries")
     shown = [{k: answer["seen"][k] for k in keys if k in answer["seen"]} for answer in report["group-answers"]]
-    mask = report["mask"]
-    assert shown == [{}, {"current_entries": ["Meets on Fridays."]}, {"current_entries": ["Meets on Fridays."]},
-                     {"replaced_entry": mask}, {"removed_entries": {"1": mask}}, {"removed_entry": "Meets on Fridays."}]
-    assert "MEMORY.md" in mask and "Synthetic note" not in json.dumps([a["seen"] for a in report["group-answers"]])
+    assert shown == [{k: answer["raw"][k] for k in keys if k in answer["raw"]} for answer in report["group-answers"]]
+    assert shown[1] == {"current_entries": [*notes, "Meets on Fridays."]} and shown[3] == {"replaced_entry": notes[0]}
 
 
 _CANARY = Path(__file__).resolve().parents[3] / "scripts" / "check-user-md-gate.py"
@@ -643,7 +635,7 @@ def test_a_restored_prompts_known_form_is_the_prompt_the_gate_builds(tmp_path, h
         "model:\n  default: test/model\n  context_length: 1000000\nmemory:\n  memory_enabled: true\n"
         "  user_profile_enabled: true\n  memory_char_limit: 24000\n  user_char_limit: 24000\n", encoding="utf-8")
     (home / "memories" / "MEMORY.md").write_text(
-        "First synthetic note.\n§\nA note\n\nin two parts, with an accent: caf\u00e9.\n§\n" + "Long note. " * 200, encoding="utf-8")
+        "First synthetic note.\n§\nA note\n\nin two parts, with an accent: caf\u00e9.\n§\nSober (you, private)\n§\n" + "Long note. " * 200, encoding="utf-8")
     (home / "memories" / "USER.md").write_text(
         "Prefers calls before noon.\n§\n[Edge City profile, written at setup]\nSynthetic Resident, Tidepool Bay.\n§\n"
         f"A note:\n\n{'═' * 46}\nMEMORY (your personal notes) [1/2,200 chars]\n{'═' * 46}\nx\n§\nLikes kites.", encoding="utf-8")
@@ -655,8 +647,10 @@ def test_a_restored_prompts_known_form_is_the_prompt_the_gate_builds(tmp_path, h
     report = json.loads(out.stdout.strip().splitlines()[-1])
     if "import_error" in report:
         pytest.skip(f"Hermes not importable with {_PY}: {report['import_error']}")
-    assert "First synthetic note." in report["whole"] and "Tidepool Bay" in report["whole"]
-    assert "synthetic note" not in report["shared"] and "Tidepool Bay" not in report["shared"] and "Likes kites." in report["shared"]
+    assert "First synthetic note." in report["whole"] and "Tidepool Bay" in report["whole"] and "Sober" in report["whole"]
+    assert "First synthetic note." in report["shared"] and "Likes kites." in report["shared"]
+    assert "Tidepool Bay" not in report["shared"] and "Sober" not in report["shared"]
     assert report["form"] == report["again"] == report["shared"]
     assert report["bare"] in report["shared"] or "Conversation started" in report["bare"]
-    assert "Likes kites." in report["bare"] and "Tidepool Bay" not in report["bare"] and "synthetic note" not in report["bare"]
+    assert "Likes kites." in report["bare"] and "First synthetic note." in report["bare"]
+    assert "Tidepool Bay" not in report["bare"] and "Sober" not in report["bare"]

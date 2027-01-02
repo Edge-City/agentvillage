@@ -32,10 +32,12 @@ from typing import Any, List, Optional, Tuple
 # - Fail closed (review-b #558 S1): a Hermes without that seam gets the snapshot gate instead: the store's
 #   USER.md block leaves those entries out for EVERY session (a private DM still has the setup text under
 #   `_profile.md` "## Setup profile").
-# - MEMORY.md is part of the prompt in the member's private chat only, as workspace/AGENTS.md says. The same
-#   seam: a session that is not private gets no MEMORY.md block (`memory_block_for`), and none is kept when
-#   the gate has no verdict on the session; the private chat gets it byte for byte. The snapshot gate cannot
-#   tell the session, so there the block is part of no prompt.
+# - MEMORY.md, the agent's own notes, is part of the prompt in every session: a group and a scheduled run get
+#   the same block as the private chat. Only an entry that holds something marked Private stays out of a session
+#   that is not private (`shared_memory_block`, `withheld_note`): a Private mark, a line of an entry this process
+#   has seen marked, an app tags entry its allowlist would change, or a line still tagged Private as the
+#   resident's own pages tag it (PRIVATE_LINE_TAG). The private chat gets the block byte for byte. The snapshot
+#   gate cannot tell the session, so it leaves those entries out for every one.
 # - The app's tags entry (lead L32765 R1, TAGS_MARK): outside a private session it is rebuilt from an
 #   ALLOWLIST of line shapes (`tags_entry_shared`), never filtered by a list of what to drop (closed ov#560
 #   went that way). Its structure lines stay (Shape S); a marked entry keeps only the items whose mark names
@@ -72,10 +74,10 @@ from typing import Any, List, Optional, Tuple
 #   prompt gate), so text derived from one is still known after its mark has gone. One fingerprint set per
 #   process, on Hermes's `MemoryStore` class, read by both copies of this block (review-b ov#563 N4-d).
 # - Self-written entries (review-b ov#565 S1-r3, S1-r4 (b)): when a session that is not private writes a
-#   text (an allowed call's content or new_text, of the call or of each op) to MEMORY.md, or one that holds a
-#   fingerprinted line to USER.md, the write check records the digest of that WHOLE stripped text with the
+#   text (an allowed call's content or new_text, of the call or of each op) that holds a fingerprinted
+#   line or one tagged Private, the write check records the digest of that WHOLE stripped text with the
 #   store Hermes writes it to (`remember_self_written`, one set per process on the same class, at most
-#   SELF_WRITTEN_MAX for each store). The
+#   SELF_WRITTEN_MAX). The
 #   prompt gate and every memory-tool result outside a private session (USER.md and MEMORY.md alike) redact
 #   on marks and on fingerprints; an entry that holds a fingerprint escapes only when its whole stripped
 #   text (`stripped_entry`) is such a self-written text of the same store, or is a text the call itself
@@ -84,19 +86,19 @@ from typing import Any, List, Optional, Tuple
 #   itself typed, and a DM-made entry that holds a Private line beside other text stays hidden in every
 #   session that is not private. A result's error or message text (never an entry) is judged with the
 #   call's own texts cut out of it, since Hermes echoes them there. Residual: the set lives in memory, so
-#   after a restart a USER.md text a group wrote earlier that holds a Private line is hidden again (one bit
-#   per restart, only for a text that group already wrote), and so is every MEMORY.md text it wrote.
+#   after a restart a text a group wrote earlier that holds a Private line is hidden again (one bit per
+#   restart, only for a text that group already wrote).
 # - Adds answer alike (review-b ov#565 S1-r4 (a)): outside a private session an add (or a batch of adds)
 #   gets the same reply whether or not Hermes found the text already stored: "Entry already exists (no
 #   duplicate added)." reads "Entry added.", and the size figures (`usage`, `entry_count`, and the
 #   current char count in an error) are left out of EVERY memory-tool result there (`uniform_result`), so
-#   no later result shows whether an earlier add was deduped; the USER.md prompt header outside a private
-#   session counts only the entries it shows.
-# - The memory tool follows the prompt's session rule for MEMORY.md: outside a private session a result holds
-#   the MEMORY.md entries such a session wrote itself and the call's own text, and no other entry
-#   (`redact_memory_result`, MEMORY_LEFT_OUT); so the write check records every MEMORY.md text it lets through
-#   there. An answer that `old_text` fits more than one entry says so and names no entry: Hermes's `matches`
-#   is left out (`uniform_result`), its own sentence stays. MEMORY.md adds, replaces and removes work there.
+#   no later result shows whether an earlier add was deduped; the prompt headers of both blocks outside a
+#   private session count only the entries they show.
+# - The memory tool answers from MEMORY.md in every session, by the prompt's rule: outside a private session a
+#   result leaves out the entries `withheld_note` names and no other. An answer that `old_text` fits more than one
+#   entry says so and names no entry: Hermes cuts each of its `matches` to 80 characters, and a cut line cannot be
+#   told from a marked one, so the field is left out (`uniform_result`) and Hermes's own sentence stays. MEMORY.md
+#   adds, replaces and removes work there.
 # - Outside a private session no written text holds Hermes's block separator or a block title
 #   (MEMORY_BLOCK_HEADINGS), on either target: they open the prompt's memory blocks and nothing else.
 # Standard library only; logs carry codes, never text.
@@ -116,7 +118,7 @@ MEMORY_BLOCK_TITLE = "MEMORY (your personal notes)"
 #: Set on the wrapped `agent.system_prompt._memory_parts`: `gate(agent, user_block) -> block`, so F1
 #: (av-events/_prompt_refresh.py) renders the USER.md block exactly as the prompt carries it.
 USER_GATE_ATTR = "village_user_gate"
-#: Set beside it: the same for the MEMORY.md block, `gate(agent, memory_block) -> block` ("" for none).
+#: Set beside it: the same for the MEMORY.md block, `gate(agent, memory_block) -> block`.
 MEMORY_GATE_ATTR = "village_memory_gate"
 #: Set on the fail-closed `MemoryStore.format_for_system_prompt` (no `_memory_parts` seam).
 SNAPSHOT_GATE_ATTR = "village_user_snapshot_gate"
@@ -125,8 +127,6 @@ GATE_DIRECT_CHAT_TYPES = frozenset({"dm", "private", "direct", "c2c"})
 GATE_LOCAL_SURFACES = frozenset({"cli", "tui", "desktop", "local"})
 #: What a memory-tool result holds in place of a Private entry outside a private session.
 LEFT_OUT = "[left out: a private USER.md entry; this is not a private chat with your human]"
-#: The same in place of a MEMORY.md entry that no session outside a private chat wrote.
-MEMORY_LEFT_OUT = "[left out: a MEMORY.md entry; this is not a private chat with your human]"
 #: The memory tool's one refusal outside a private session: a USER.md change or removal (never echoes an
 #: entry; true for a replace, a remove and a batch holding one, review-b ov#563 N3-d, ov#565 N1-r3).
 MEMORY_WRITE_REFUSAL = ("Your human's profile notes (USER.md) can only be changed or removed in your private chat "
@@ -146,11 +146,10 @@ FINGERPRINT_MIN_CHARS = 24
 DIGESTS_ATTR = "village_private_line_digests"
 #: This copy's own set, only while Hermes's store is not loaded (outside Hermes: the tests).
 _PRIVATE_LINE_DIGESTS: set = set()
-#: Set on the same class: the digests of the whole stripped texts that a session that is not private wrote
-#: itself (review-b ov#565 S1-r3, S1-r4 (b)): each MEMORY.md text, and a USER.md text holding a fingerprinted
-#: line. Insertion-ordered (a dict), the oldest of a store dropped past SELF_WRITTEN_MAX for that store, so
-#: pushing a USER.md text out takes that many distinct writes holding a right guess (dozens of tool calls of
-#: thousands of ops).
+#: Set on the same class: the digests of the whole stripped texts holding a fingerprinted or tagged line that a
+#: session that is not private wrote itself, insertion-ordered (a dict),
+#: the oldest dropped past SELF_WRITTEN_MAX. Only a text holding a Private line is recorded, so pushing one
+#: out takes that many distinct writes holding a right guess (dozens of tool calls of thousands of ops).
 SELF_WRITTEN_ATTR = "village_self_written_digests"
 SELF_WRITTEN_MAX = 65536
 #: This copy's own self-written digests, only while Hermes's store is not loaded (outside Hermes: the tests).
@@ -172,7 +171,7 @@ SIZE_FIELDS = ("usage", "entry_count")
 MATCHES_FIELD = "matches"
 #: A char count beside its limit in Hermes's text ("Memory at 2,190/2,200 chars"): the count is left out.
 CHAR_COUNT_FIGURE = re.compile(r"\b\d[\d,]*/(\d[\d,]*) chars\b")
-#: The usage figure ending the USER.md block's title line (tools/memory_tool_store.py `_render_block`).
+#: The usage figure ending a memory block's title line (tools/memory_tool_store.py `_render_block`).
 USAGE_FIGURE = re.compile(r" \[(?:(\d+)% — )?(\d[\d,]*)/(\d[\d,]*) chars\]$")
 #: The app's tags entry (lead L32765 R1): its mark (app person-model/render.ts TAGS_MARK, Index context-tags.ts
 #: CONTEXT_TAGS_MARK) and the structure lines its writers print, byte for byte (render.ts ENTRY_HEADER,
@@ -223,6 +222,16 @@ TAGS_GIFT_CARD = "Can offer"
 #: The control plane's pointer to the cards its entry had no room for, whole (context-claims-render.js cardsPointer).
 TAGS_CARDS_POINTER = re.compile(r"(?:1 more card|(?:[2-9]|[1-9][0-9]{1,5}) more cards), whole, in "
                                 r"knowledge/agentvillage/_cards\.md")
+#: A line tagged Private as the resident's own pages print it: an item whose last parenthesis ends in the word (the tags
+#: entry's "(you, private)", `_profile.md`'s "(you; Private)"), a "Summary (Private):" line, the note under a Private
+#: section's heading. A note that copied such a line with its tag carries it still, its punctuation in full width too:
+#: brackets \uff08 \uff09, comma \uff0c \u3001, semicolon \uff1b, colon \uff1a, stop \uff0e \u3002, space \u3000.
+PRIVATE_LINE_TAG = re.compile(
+    r"(?:\((?:[^()\n]{0,80}[,;\uff0c\uff1b\u3001][ \t\u3000]{0,4})?"
+    r"|\uff08(?:[^\uff08\uff09\n]{0,80}[,;\uff0c\uff1b\u3001][ \t\u3000]{0,4})?)"
+    r"(?:agentvillage/)?private[)\uff09][ \t\r\u3000.\uff0e\u3002]*$"
+    r"|^[ \t\u3000]*(?:- )?Summary ?[(\uff08]private[)\uff09][:\uff1a]"
+    r"|[(\uff08]private[:\uff1a] ?for your human and you only", re.I | re.M)
 TAGS_STATED_MARKERS = frozenset({"setup", "you", "telegram"})
 _TAGS_PRINTABLE = re.compile(r"[\x20-\x7e]*")
 #: Line breaks other than `\n` that some reader may split on (str.splitlines' set, less `\n` and `\r`).
@@ -421,8 +430,13 @@ def holds_private_entry(text: Any, exempt: Any = frozenset(), cut: Any = (), sto
         text = text.replace(own, "")
     if not _holds_fingerprint(text, digests):
         return False
+    return not _own_text(text, exempt, store)
+
+
+def _own_text(text: str, exempt: Any, store: str) -> bool:
+    """The whole stripped `text` is one a session that is not private wrote itself to `store`, or is in `exempt`."""
     whole = _entry_digest(text)
-    return f"{store}:{whole}" not in _self_written_digests() and whole not in exempt
+    return f"{store}:{whole}" in _self_written_digests() or whole in exempt
 
 
 def _call_texts(args: Any, fields: Any) -> List[str]:
@@ -457,14 +471,12 @@ def written_store(args: Any) -> str:
 
 def remember_self_written(args: Any) -> None:
     """Record the whole stripped texts an allowed write outside a private session puts in a store (content,
-    new_text, of the call and of each op): each one for MEMORY.md, whose results hold only these there, and
-    for USER.md those that hold a fingerprinted line, since only those can be redacted. Oldest of the store
-    dropped past SELF_WRITTEN_MAX, so one store's notes never take the other's places."""
+    new_text, of the call and of each op) that hold a fingerprinted line or one tagged Private: only those can
+    ever be redacted, so a chatty group's other notes never take a place. Oldest dropped past SELF_WRITTEN_MAX."""
+    private = _private_line_digests()
+    texts = [text for text in _call_texts(args, WRITTEN_FIELDS)
+             if _holds_fingerprint(text, private) or holds_private_tag(text)]
     store = written_store(args)
-    texts = _call_texts(args, WRITTEN_FIELDS)
-    if store == "user":
-        private = _private_line_digests()
-        texts = [text for text in texts if _holds_fingerprint(text, private)]
     digests = [f"{store}:{_entry_digest(text)}" for text in texts if stripped_entry(text)]
     if not digests:
         return
@@ -473,19 +485,17 @@ def remember_self_written(args: Any) -> None:
         for digest in digests:
             written.pop(digest, None)
             written[digest] = None
-        if len(written) > SELF_WRITTEN_MAX:
-            held = [digest for digest in written if digest.startswith(f"{store}:")]
-            for digest in held[:max(0, len(held) - SELF_WRITTEN_MAX)]:
-                del written[digest]
+        while len(written) > SELF_WRITTEN_MAX:
+            del written[next(iter(written))]
 
 
-def _user_header_for(title_line: str, kept: List[str]) -> str:
+def _header_for(title_line: str, kept: List[str], title: str) -> str:
     """The block's title line with its usage figure counting only `kept` (Hermes's `_render_block`:
     "[P% — N/L chars]"), so the figure never tells a session the size of what it does not see (review-b
     ov#565 S1-r4: a deduped add would show there). The title alone when there is no figure in that form."""
     figure = USAGE_FIGURE.search(title_line)
-    if figure is None or figure.start() < len(USER_BLOCK_TITLE):
-        return USER_BLOCK_TITLE
+    if figure is None or figure.start() < len(title):
+        return title
     percent, count, limit_text = figure.groups()
     limit = int(limit_text.replace(",", ""))
     current = len(ENTRY_DELIMITER.join(kept))
@@ -680,6 +690,22 @@ def tags_entry_withheld(text: Any) -> bool:
     return holds_tags_entry(text) and tags_entry_shared(text) != stripped_entry(text)
 
 
+def _block_lines(block: str, title: str) -> Optional[List[str]]:
+    """Hermes's separator, title line, separator and entries text of a memory block, or None for another shape."""
+    lines = block.split("\n", 3)
+    if (len(lines) < 4 or lines[0] != USER_BLOCK_SEPARATOR or lines[2] != USER_BLOCK_SEPARATOR
+            or not lines[1].startswith(title)):
+        return None
+    return lines
+
+
+def _block_of(lines: List[str], kept: List[str], title: str) -> str:
+    """The block holding the entries `kept` alone; "" when none of them says anything."""
+    if not [entry for entry in kept if entry.strip()]:
+        return ""
+    return "\n".join([lines[0], _header_for(lines[1], kept, title), lines[2]]) + "\n" + ENTRY_DELIMITER.join(kept)
+
+
 def shared_user_block(block: Any) -> Any:
     """Hermes's USER.md block without the Private entries (PRIVATE_ENTRY_MARKS) and with the app's tags entry
     as its allowlist keeps it (`tags_entry_shared`), the header kept with its usage figure counting the
@@ -687,9 +713,8 @@ def shared_user_block(block: Any) -> Any:
     in a shape this does not know is dropped whole."""
     if not holds_private_entry(block) and not holds_tags_entry(block):
         return block
-    lines = block.split("\n", 3)
-    if (len(lines) < 4 or lines[0] != USER_BLOCK_SEPARATOR or lines[2] != USER_BLOCK_SEPARATOR
-            or not lines[1].startswith(USER_BLOCK_TITLE)):
+    lines = _block_lines(block, USER_BLOCK_TITLE)
+    if lines is None:
         return ""
     entries = lines[3].split(ENTRY_DELIMITER)
     remember_private_entries(entries)
@@ -706,9 +731,37 @@ def shared_user_block(block: Any) -> Any:
             kept.append(entry)
     if kept == entries and not holds_private_entry(block):
         return block
-    if not [entry for entry in kept if entry.strip()]:
+    return _block_of(lines, kept, USER_BLOCK_TITLE)
+
+
+def holds_private_tag(text: Any) -> bool:
+    """A line of `text` is tagged Private as the resident's own pages tag it (PRIVATE_LINE_TAG): a note that copied
+    the line with its tag, known by the text alone, so also when it is short and after a restart."""
+    return isinstance(text, str) and PRIVATE_LINE_TAG.search(text) is not None
+
+
+def withheld_note(entry: Any, exempt: Any = frozenset()) -> bool:
+    """A MEMORY.md entry a session that is not private does not get: it holds something marked Private (a Private
+    mark or a line of an entry seen marked, `holds_private_entry`; an app tags entry its allowlist would change; a
+    line tagged Private, unless such a session wrote the whole text itself). Every other note of the agent's is
+    shown in every session."""
+    return (holds_private_entry(entry, exempt, store="memory") or tags_entry_withheld(entry)
+            or (holds_private_tag(entry) and not _own_text(entry, exempt, "memory")))
+
+
+def shared_memory_block(block: Any) -> Any:
+    """Hermes's MEMORY.md block for a session that is not private: the block itself when no entry is marked
+    (`withheld_note`), else without those entries, the header's usage figure counting the entries kept. "" when
+    nothing else is left. Fail closed: a block that holds such a text in a shape this does not know is dropped
+    whole."""
+    if not (holds_private_entry(block, store="memory") or holds_tags_entry(block) or holds_private_tag(block)):
+        return block
+    lines = _block_lines(block, MEMORY_BLOCK_TITLE)
+    if lines is None:
         return ""
-    return "\n".join([lines[0], _user_header_for(lines[1], kept), lines[2]]) + "\n" + ENTRY_DELIMITER.join(kept)
+    entries = lines[3].split(ENTRY_DELIMITER)
+    kept = [entry for entry in entries if not withheld_note(entry)]
+    return block if kept == entries else _block_of(lines, kept, MEMORY_BLOCK_TITLE)
 
 
 def _village_provider(agent: Any) -> Any:
@@ -740,9 +793,9 @@ def user_block_for(agent: Any, block: Any) -> Any:
 
 
 def memory_block_for(agent: Any, block: Any) -> Any:
-    """The MEMORY.md block as this agent's prompt carries it: whole in the member's private chat, "" in any
-    other session (F1 renders through this too)."""
-    return block if agent_is_private(agent) else ""
+    """The MEMORY.md block as this agent's prompt carries it: whole in the member's private chat, without the
+    entries marked Private in any other session (F1 renders through this too)."""
+    return block if agent_is_private(agent) else shared_memory_block(block)
 
 
 def _is_store_part(agent: Any, part: Any, target: str, title: str) -> bool:
@@ -768,22 +821,23 @@ def _is_memory_part(agent: Any, part: Any) -> bool:
 
 
 def gate_memory_parts(original: Any) -> Any:
-    """`_memory_parts` with the USER.md block passed through `user_block_for`, and the MEMORY.md block in the
-    member's private chat only (`memory_block_for`)."""
+    """`_memory_parts` with the USER.md block passed through `user_block_for` and the MEMORY.md block through
+    `memory_block_for`."""
 
     def _memory_parts(agent: Any) -> List[str]:
         parts = original(agent)
         try:
             if agent_is_private(agent):
                 return parts
-            gated = [shared_user_block(p) if _is_user_part(agent, p) else p
-                     for p in parts if not _is_memory_part(agent, p)]
+            # USER.md first: reading it is what makes its marked lines known, and MEMORY.md is judged on them.
+            gated = [shared_user_block(p) if _is_user_part(agent, p) else p for p in parts]
+            gated = [shared_memory_block(p) if _is_memory_part(agent, p) else p for p in gated]
             return [p for p in gated if p]
-        except Exception as exc:  # noqa: BLE001 - never cost a prompt build; fail closed on the entries and MEMORY.md
+        except Exception as exc:  # noqa: BLE001 - never cost a prompt build; fail closed on the entries
             _gate_log_once(f"user_gate:error_{type(exc).__name__}",
-                           "USER.md gate failed (%s); private entries and MEMORY.md left out", type(exc).__name__)
-            return [p for p in parts if not _is_memory_part(agent, p) and not holds_private_entry(p)
-                    and not holds_tags_entry(p)]
+                           "USER.md gate failed (%s); private entries left out", type(exc).__name__)
+            return [p for p in parts if not holds_private_entry(p) and not holds_tags_entry(p)
+                    and not (_is_memory_part(agent, p) and holds_private_tag(p))]
 
     _memory_parts.__wrapped__ = original  # type: ignore[attr-defined]
     setattr(_memory_parts, USER_GATE_ATTR, user_block_for)
@@ -792,20 +846,18 @@ def gate_memory_parts(original: Any) -> Any:
 
 
 def gate_snapshot(original: Any) -> Any:
-    """`MemoryStore.format_for_system_prompt` with the Private entries left out of the USER.md block and no
-    MEMORY.md block, for every session: the fail-closed path when Hermes has no `_memory_parts` seam (the
-    store cannot tell the session, and MEMORY.md is for the member's private chat only)."""
+    """`MemoryStore.format_for_system_prompt` with the Private entries left out of both blocks, for every
+    session: the fail-closed path when Hermes has no `_memory_parts` seam (the store cannot tell the session)."""
 
     def format_for_system_prompt(self: Any, target: str) -> Any:
-        if target == "memory":
-            return None
         block = original(self, target)
-        if target != "user":
+        if target not in ("user", "memory"):
             return block
         try:
-            return shared_user_block(block) or None
+            return (shared_user_block(block) if target == "user" else shared_memory_block(block)) or None
         except Exception:  # noqa: BLE001 - fail closed
-            return None if holds_private_entry(block) or holds_tags_entry(block) else block
+            return None if (holds_private_entry(block) or holds_tags_entry(block)
+                            or (target == "memory" and holds_private_tag(block))) else block
 
     format_for_system_prompt.__wrapped__ = original  # type: ignore[attr-defined]
     setattr(format_for_system_prompt, SNAPSHOT_GATE_ATTR, True)
@@ -869,8 +921,7 @@ def install_user_md_gate() -> bool:
             return False
         if not getattr(render, SNAPSHOT_GATE_ATTR, False):
             store.format_for_system_prompt = gate_snapshot(render)
-        _gate_log_once("user_gate:snapshot",
-                       "USER.md gate: no _memory_parts; private entries and MEMORY.md left out for every session")
+        _gate_log_once("user_gate:snapshot", "USER.md gate: no _memory_parts; private entries left out for every session")
         return True
 
 
@@ -955,22 +1006,21 @@ def memory_call_target(args: Any) -> str:
     return "memory" if args.get("target") in (None, "memory") else "user"
 
 
-def _left_out(value: Any, holds: Any = None, entry: bool = False, mask: str = LEFT_OUT) -> Any:
+def _left_out(value: Any, holds: Any = None, entry: bool = False) -> Any:
     """`value` with every string `holds(text, entry)` flags (default `holds_private_entry`) left out: a
-    list drops it, a dict keeps the key with `mask` in its place. `entry`: the value sits under one of
+    list drops it, a dict keeps the key with LEFT_OUT in its place. `entry`: the value sits under one of
     ENTRY_RESULT_KEYS (a stored entry), else it is Hermes's own text."""
     holds = holds or (lambda text, _entry: holds_private_entry(text))
     if isinstance(value, str):
-        return mask if holds(value, entry) else value
+        return LEFT_OUT if holds(value, entry) else value
     if isinstance(value, list):
-        return [_left_out(v, holds, entry, mask) for v in value if not holds(v, entry)]
+        return [_left_out(v, holds, entry) for v in value if not holds(v, entry)]
     if isinstance(value, dict):
-        return {k: _left_out(v, holds, entry or k in ENTRY_RESULT_KEYS, mask) for k, v in value.items()}
+        return {k: _left_out(v, holds, entry or k in ENTRY_RESULT_KEYS) for k, v in value.items()}
     return value
 
 
-def redact_memory_result(result: Any, exempt: Any = frozenset(), cut: Any = (), store: str = "user",
-                         own_only: bool = False) -> Optional[str]:
+def redact_memory_result(result: Any, exempt: Any = frozenset(), cut: Any = (), store: str = "user") -> Optional[str]:
     """A memory-tool result without its Private entries (judged value by value, so a fingerprint inside a
     JSON string counts), or None when it holds none. A result that is not JSON but holds a mark or a
     fingerprint is replaced whole (fail closed). An entry whose whole stripped text is in `exempt` (the
@@ -978,29 +1028,24 @@ def redact_memory_result(result: Any, exempt: Any = frozenset(), cut: Any = (), 
     with `cut` (the call's own texts) taken out (review-b ov#565 S1-r3, S1-r4 (b)). `store`: the store the
     result's entries come from. A stored entry holding the tags mark that its allowlist would change is
     left out too (`tags_entry_withheld`), and a result that is not JSON holding that mark is replaced whole.
-    `own_only` (MEMORY.md, or a call whose arguments cannot be read): no stored entry stays but one that is in
-    `exempt` or self-written to `store`."""
+    A MEMORY.md entry is judged as the prompt judges it (`withheld_note`)."""
     if not isinstance(result, str):
         return None
 
     def holds(text: Any, entry: bool = True) -> bool:
         return holds_private_entry(text, exempt, () if entry else cut, store)
 
-    def own(text: Any) -> bool:
-        if not isinstance(text, str):
-            return True  # a container: judged string by string
-        whole = _entry_digest(text)
-        return whole in exempt or f"{store}:{whole}" in _self_written_digests()
-
     def withheld(text: Any, entry: bool) -> bool:
-        return holds(text, entry) or (entry and (tags_entry_withheld(text) or (own_only and not own(text))))
+        if entry and store == "memory":
+            return withheld_note(text, exempt)
+        return holds(text, entry) or (entry and tags_entry_withheld(text))
 
     try:
         payload = json.loads(result)
     except Exception:  # noqa: BLE001
         return (json.dumps({"success": False, "error": LEFT_OUT}, ensure_ascii=False)
                 if holds(result) or holds_tags_entry(result) else None)
-    redacted = _left_out(payload, withheld, mask=MEMORY_LEFT_OUT if own_only and store == "memory" else LEFT_OUT)
+    redacted = _left_out(payload, withheld)
     if redacted == payload:
         return None if not holds(result) else json.dumps({"success": False, "error": LEFT_OUT}, ensure_ascii=False)
     out = json.dumps(redacted, ensure_ascii=False)
@@ -1014,17 +1059,14 @@ def transform_memory_result(tool_name: Any = None, result: Any = None, session_i
     or MEMORY.md, is judged on marks and fingerprints, a fingerprint not counting for a line a non-private
     session wrote itself or the call itself carries; so a group's own note reads back the same whether or
     not it equals a Private line, and a Private line a DM copied into MEMORY.md stays hidden (review-b
-    ov#565 S1-r3). A MEMORY.md result holds the entries a non-private session wrote itself and the call's own
-    text, and no other entry; so does the result of a call whose `args` cannot be read. None leaves the
-    result as it is."""
+    ov#565 S1-r3). Every other MEMORY.md entry is in the answer, as it is in the prompt. None leaves the result
+    as it is."""
     try:
         if tool_name != "memory" or session_is_private_now(session_id):
             return None
-        store = written_store(args)
-        out = redact_memory_result(result, call_entry_digests(args), call_own_texts(args), store,
-                                   own_only=store == "memory" or not isinstance(args, dict))
+        out = redact_memory_result(result, call_entry_digests(args), call_own_texts(args), written_store(args))
         if out is not None:
-            _gate_log_once("user_gate:memory_result", "USER.md gate: entries left out of a memory result")
+            _gate_log_once("user_gate:memory_result", "USER.md gate: private entries left out of a memory result")
         uniform = uniform_result(result if out is None else out)
         out = out if uniform is None else uniform
         return out
@@ -1106,9 +1148,9 @@ def memory_write_directive(tool_name: Any = None, args: Any = None, session_id: 
     a marked write, and for a USER.md add whose text has a line opening with an app entry mark
     (`opens_app_entry`, R2: no session that is not private forges the app's tags entry);
     MEMORY_HEADING_REFUSAL for a text on either target that holds a heading of Hermes's memory blocks
-    (MEMORY_BLOCK_HEADINGS). An allowed call's
-    whole texts are recorded as self-written (`remember_self_written`, S1-r3, S1-r4 (b)); if that fails,
-    the call is refused (fail closed). A DM is never refused."""
+    (MEMORY_BLOCK_HEADINGS). An allowed call's whole texts that hold a fingerprinted line are recorded as
+    self-written (`remember_self_written`, S1-r3, S1-r4 (b)); if that fails, the call is refused (fail
+    closed). A DM is never refused."""
     block = {"action": "block", "message": MEMORY_WRITE_REFUSAL}
     try:
         if tool_name != "memory" or session_is_private_now(session_id):

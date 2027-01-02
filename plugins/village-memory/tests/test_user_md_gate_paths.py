@@ -178,33 +178,33 @@ PRIVATE_CHAT_NOTES = ("Synthetic note one, about tides.", "Synthetic note two, a
 
 
 @pytest.mark.parametrize(("calls", "kept"), [
-    ([{"action": "remove", "target": "memory", "old_text": "no such note anywhere in here"}], {"current_entries": []}),
-    ([{"action": "replace", "target": "memory", "content": "x"}], {"current_entries": []}),
-    ([{"action": "add", "target": "memory", "content": "Filler note. " * 40}], {"current_entries": []}),
-    ([{"action": "remove", "old_text": "note one"}], {"removed_entry": "MASK"}),
-    ([{"action": "replace", "target": "memory", "old_text": "note one", "content": "Likes kites."}], {"replaced_entry": "MASK"}),
+    ([{"action": "remove", "target": "memory", "old_text": "no such note anywhere in here"}],
+     {"current_entries": list(PRIVATE_CHAT_NOTES)}),
+    ([{"action": "replace", "target": "memory", "content": "x"}], {"current_entries": list(PRIVATE_CHAT_NOTES)}),
+    ([{"action": "add", "target": "memory", "content": "Filler note. " * 40}], {"current_entries": list(PRIVATE_CHAT_NOTES)}),
+    ([{"action": "remove", "old_text": "note one"}], {"removed_entry": PRIVATE_CHAT_NOTES[0]}),
+    ([{"action": "replace", "target": "memory", "old_text": "note one", "content": "Likes kites."}],
+     {"replaced_entry": PRIVATE_CHAT_NOTES[0]}),
     ([{"target": "memory", "operations": [{"action": "remove", "old_text": "note one"},
                                           {"action": "replace", "old_text": "note two", "content": "Likes kites."}]}],
-     {"removed_entries": {"1": "MASK"}, "replaced_entries": {"2": "MASK"}}),
+     {"removed_entries": {"1": PRIVATE_CHAT_NOTES[0]}, "replaced_entries": {"2": PRIVATE_CHAT_NOTES[1]}}),
     ([{"action": "add", "target": "memory", "content": "Meets on Fridays."},
       {"action": "remove", "target": "memory", "old_text": "no such note anywhere in here"}],
-     {"current_entries": ["Meets on Fridays."]}),
+     {"current_entries": [*PRIVATE_CHAT_NOTES, "Meets on Fridays."]}),
     ([{"action": "add", "target": "memory", "content": "Meets on Fridays."},
       {"action": "remove", "target": "memory", "old_text": "Fridays"}], {"removed_entry": "Meets on Fridays."}),
 ], ids=["no-match", "no-old_text", "over-limit", "removed", "replaced", "batch", "own-note-kept", "own-note-removed"])
-def test_a_memory_md_result_holds_only_what_was_written_outside_a_private_chat(gate_copy, outside, calls, kept):
-    """The session rule of the prompt on the memory tool: outside a private chat a MEMORY.md result holds the
-    entries such a session wrote itself, and the call's own text, and no other entry. Hermes's sentence stays, and
-    the write lands."""
+def test_the_memory_tool_answers_from_memory_md_in_every_session(gate_copy, outside, calls, kept):
+    """The prompt's rule on the memory tool: in a group or a scheduled run, as in the private chat, a MEMORY.md result
+    holds the agent's own notes, whichever session wrote them. Hermes's sentence stays, and the write lands."""
     store = FakeMemoryTool([NOTE], list(PRIVATE_CHAT_NOTES))
     twin = FakeMemoryTool([NOTE], list(PRIVATE_CHAT_NOTES))
     seen, _ = _run(gate_copy, outside, calls, store)
     raws = [json.loads(twin(**args)) for args in calls]
     assert [kind for kind, _ in seen] == ["ran"] * len(calls) and store.entries == twin.entries
     last = json.loads(seen[-1][1])
-    expected = json.loads(json.dumps(kept).replace('"MASK"', json.dumps(gate_copy.MEMORY_LEFT_OUT)))
-    assert {k: v for k, v in last.items() if k in gate_copy.ENTRY_RESULT_KEYS} == expected
-    assert last["success"] is raws[-1]["success"] and "Synthetic note" not in json.dumps(seen, ensure_ascii=False)
+    assert {k: v for k, v in last.items() if k in gate_copy.ENTRY_RESULT_KEYS} == kept
+    assert last["success"] is raws[-1]["success"]
 
 
 def test_a_private_chats_memory_md_result_is_hermess_own(gate_copy, dm_session):
@@ -399,8 +399,7 @@ def test_a_group_result_is_the_same_for_a_right_and_a_wrong_guess(gate_copy, gro
     """Review-b ov#563 S1-d and ov#565 S1-r3, the result half: a group's own note (USER.md or MEMORY.md)
     reads back unchanged even when it equals a setup-profile line (a fingerprint does not count for an
     entry a non-private session wrote itself or the call carries), so the answer is the same, with the
-    guess in place, for a right and a wrong guess. A MEMORY.md entry no such session wrote is left out of
-    both. An add's reply loses its size figures and reads
+    guess in place, for a right and a wrong guess. An add's reply loses its size figures and reads
     "Entry added." even when Hermes deduped it (ov#565 S1-r4 (a)); nothing else is touched."""
     user_md(SETUP, NOTE)
     answers = []
@@ -415,12 +414,7 @@ def test_a_group_result_is_the_same_for_a_right_and_a_wrong_guess(gate_copy, gro
         out = gate_copy.transform_memory_result(tool_name="memory", args=args, result=raw, session_id="tg-group")
         answers.append(None if out is None else out.replace(guess, "<guess>"))
     assert answers[0] == answers[1]
-    others = [entry for entry in (NOTE, "Likes kites.") if gate_copy.written_store(args) == "memory"
-              and json.dumps(entry) in raw]
-    if others:
-        assert answers[0] is not None and not [entry for entry in others if json.dumps(entry) in answers[0]]
-        assert ("<guess>" in answers[0]) is (guess in raw)
-    elif '"usage"' not in raw and '"entry_count"' not in raw and "already exists" not in raw and not re.search(r"\d/\d", raw):
+    if '"usage"' not in raw and '"entry_count"' not in raw and "already exists" not in raw and not re.search(r"\d/\d", raw):
         assert answers == [None, None]
     else:
         assert answers[0] is not None and '"usage"' not in answers[0] and '"entry_count"' not in answers[0]
@@ -437,14 +431,12 @@ def test_a_group_result_is_the_same_for_a_right_and_a_wrong_guess(gate_copy, gro
 def test_a_line_nobody_outside_a_private_session_wrote_is_lost_on_either_target(gate_copy, group_session, args):
     """A read-back on either store (or a call whose target is unknown: fail closed) still loses a mark-stripped
     line this process has seen marked, when no session that is not private wrote it (review-b ov#565 S1-r3:
-    MEMORY.md results are fingerprinted again). On MEMORY.md, and when the arguments cannot be read, no entry
-    stays that such a session did not write."""
+    MEMORY.md results are fingerprinted again)."""
     gate_copy.shared_user_block(user_block(SETUP, NOTE))
     raw = _result(success=True, current_entries=[RIGHT_GUESS, NOTE])
     out = json.loads(gate_copy.transform_memory_result(tool_name="memory", args=args, result=raw,
                                                        session_id="tg-group"))
-    user = isinstance(args, dict) and gate_copy.written_store(args) == "user"
-    assert out == {"success": True, "current_entries": [NOTE] if user else []}
+    assert out == {"success": True, "current_entries": [NOTE]}
 
 
 @pytest.mark.parametrize("target", ["memory", "user"])
@@ -453,12 +445,8 @@ def test_a_group_result_always_loses_every_marked_entry(gate_copy, group_session
     raw = _result(success=False, error="No entry matched 'nothing'.", current_entries=[SETUP, NOTE, GODCONST, VOTE],
                   replaced_entries={"1": SETUP, "2": NOTE})
     out = json.loads(gate_copy.transform_memory_result(tool_name="memory", args=args, result=raw, session_id="g"))
-    if target == "user":
-        assert out["current_entries"] == [NOTE, VOTE]
-        assert out["replaced_entries"] == {"1": gate_copy.LEFT_OUT, "2": NOTE}
-    else:
-        assert out["current_entries"] == []
-        assert out["replaced_entries"] == {"1": gate_copy.MEMORY_LEFT_OUT, "2": gate_copy.MEMORY_LEFT_OUT}
+    assert out["current_entries"] == [NOTE, VOTE]
+    assert out["replaced_entries"] == {"1": gate_copy.LEFT_OUT, "2": NOTE}
     assert gate_copy.transform_memory_result(tool_name="memory", args=args, result=f"oops {SETUP}") == json.dumps(
         {"success": False, "error": gate_copy.LEFT_OUT}, ensure_ascii=False)
 
@@ -1000,6 +988,110 @@ def _prompt(gate_mod, store, chat_type):
     return "\n\n".join(gate_mod.gate_memory_parts(_memory_parts)(agent))
 
 
+#: A line of the resident's own pages, tagged Private and too short for a fingerprint (synthetic).
+TAGGED = "- Sober (you, private)"
+#: What of MEMORY.md a session that is not private does not get: each is a copy of something marked Private.
+MARKED_NOTES = {
+    "marked entry": f"Copied from the app:\n{SETUP}",
+    "a line of a marked entry": f"About them:\n{RIGHT_GUESS}\nLikes tea.",
+    "a dropped tags line": "Seen in the app:\n- Looking for a housing co-op by the harbour (chat, guess)",
+    "the tags entry": "[Context tags, kept in the Agent Village app]\nHere to:\n- Housing (you, private)",
+    "tagged, short": TAGGED,
+    "tagged, no bullet": "Sober (you, private)",
+    "tagged, a guess": "Asked about it: Sober (chat, guess, private).",
+    "tagged, a profile line": "Notes\n- Sober (you, intros chat 0123456789ab; Private)  \nmore",
+    "tagged, bare": "Sober (PRIVATE)",
+    "tagged, a summary": "Summary (Private): a quiet year",
+    "full width": "- 禁酒中（you, private）",
+    "full width, a profile line": "メモ\n- 禁酒中（you； Private）。\n続き",
+    "full width, comma": "禁酒中（chat，guess，private）",
+    "full width, no space": "禁酒中（you、private）　",
+    "full width, semicolon": "禁酒中（you；Private）．",
+    "full width, bare": "禁酒中（PRIVATE）",
+    "full width inside plain brackets": "禁酒中 (you；private)",
+    "mixed brackets": "禁酒中（you, private)",
+    "full width, a summary": "Summary（Private）：静かな一年",
+    "full width, a summary's colon alone": "- Summary (Private)：静かな一年",
+    "full width, a private section": "（Private：for your human and you only; never shared）\n静かな一年",
+    "a full-width bracket inside the tag": "Sober (you（x）, private)",
+    "a private section": "## Setup profile\n(Private: for your human and you only; never shared)\nA quiet year",
+}
+#: The agent's own notes that only read like one.
+PLAIN_NOTES = ("Likes private dinners.", "Booked a room (private, floor 2) for Friday", "Told me (privately) to slow down",
+               "Private chats are where they relax.", "Kind person (you, village)", "Works on (private) keys daily",
+               "Prefers long replies", "静かな部屋（private，2階）を予約", "親切な人（you，village）",
+               "夜は一人（privately）", "Summary（village）：静かな一年、private な話は少ない")
+
+
+@pytest.mark.parametrize("chat_type", ["group", "forum", "", "dm"])
+@pytest.mark.parametrize("case", sorted(MARKED_NOTES))
+def test_a_private_line_copied_into_memory_md_stays_in_the_private_chats_prompt(gate_copy, case, chat_type):
+    """In a group, a scheduled run and any other session that is not private the prompt holds every note of the agent's
+    but the copy of something marked Private, and the header counts what is shown; the private chat's holds them all.
+    The process has seen nothing before this prompt: the USER.md beside it is what tells the marked lines."""
+    tags = "[Context tags, kept in the Agent Village app]\nHere to:\n- Looking for a housing co-op by the harbour (chat, guess)"
+    store = types.SimpleNamespace(entries={"memory": [PLAIN_NOTES[0], MARKED_NOTES[case], *PLAIN_NOTES[1:]],
+                                           "user": [NOTE, SETUP, tags]})
+    prompt = _prompt(gate_copy, store, chat_type)
+    if chat_type == "dm":
+        assert prompt == f"{memory_block(*store.entries['memory'])}\n\n{user_block(NOTE, SETUP, tags)}"
+    else:
+        assert prompt.startswith(memory_block(*PLAIN_NOTES) + "\n\n") and MARKED_NOTES[case] not in prompt
+
+
+@pytest.mark.parametrize("case", sorted(MARKED_NOTES))
+def test_the_memory_tool_leaves_out_a_private_line_copied_into_memory_md(gate_copy, outside, case):
+    """The same rule on the tool's answers; the private chat gets Hermes's own."""
+    gate_copy.shared_user_block(user_block(
+        NOTE, SETUP, "[Context tags, kept in the Agent Village app]\n- Looking for a housing co-op by the harbour (chat, guess)"))
+    store = FakeMemoryTool([NOTE], [PLAIN_NOTES[0], MARKED_NOTES[case], PLAIN_NOTES[1]], limits=(600, 2000))
+    seen, _ = _run(gate_copy, outside, [{"action": "remove", "target": "memory", "old_text": "no such note in here"}], store)
+    assert json.loads(seen[0][1])["current_entries"] == [PLAIN_NOTES[0], PLAIN_NOTES[1]]
+    raw = _result(success=True, removed_entry=MARKED_NOTES[case])
+    out = gate_copy.transform_memory_result(tool_name="memory", result=raw, session_id=outside,
+                                            args={"action": "remove", "target": "memory", "old_text": "x"})
+    assert json.loads(out)["removed_entry"] == gate_copy.LEFT_OUT
+
+
+def test_a_memory_md_of_marked_copies_alone_gives_no_block(gate_copy):
+    assert gate_copy.shared_memory_block(memory_block(TAGGED, SETUP)) == ""
+    for shape in (TAGGED, f"{SEP}\nA NEW TITLE [1%]\n{SEP}\nfine\n§\n{TAGGED}"):  # an unknown shape: left out whole
+        assert gate_copy.shared_memory_block(shape) == ""
+    assert gate_copy.shared_memory_block(None) is None and gate_copy.shared_memory_block("") == ""
+
+
+@pytest.mark.parametrize("case", sorted(MARKED_NOTES))
+def test_the_store_gate_leaves_out_a_private_line_copied_into_memory_md(gate_copy, monkeypatch, case):
+    """A Hermes without the `_memory_parts` seam: the store cannot tell the session, so the copy is in no prompt and
+    every other note is in all of them; when the filter itself fails, a block that holds a copy is left out whole."""
+    gate_copy.shared_user_block(user_block(
+        NOTE, SETUP, "[Context tags, kept in the Agent Village app]\n- Looking for a housing co-op by the harbour (chat, guess)"))
+    marked, plain = memory_block(PLAIN_NOTES[0], MARKED_NOTES[case], PLAIN_NOTES[1]), memory_block(*PLAIN_NOTES)
+    gated = gate_copy.gate_snapshot(lambda self, target: self if target == "memory" else None)
+    assert gated(marked, "memory") == memory_block(PLAIN_NOTES[0], PLAIN_NOTES[1]) and gated(plain, "memory") == plain
+    monkeypatch.setattr(gate_copy, "shared_memory_block", lambda _block: (_ for _ in ()).throw(RuntimeError("no")))
+    assert gated(marked, "memory") is None and gated(plain, "memory") == plain
+
+
+def test_a_note_that_names_the_tags_mark_costs_no_other_note(gate_copy):
+    """Judged entry by entry: the lines beside it are not taken for lines of the app's entry."""
+    others = ("Likes kites, and long walks by the harbour.", "Prefers calls before noon, never on a Friday.")
+    block = memory_block(others[0], "The app keeps [Context tags, kept in the Agent Village app]; leave it alone.", others[1])
+    for _ in range(2):
+        assert gate_copy.shared_memory_block(block) == memory_block(*others)
+
+
+def test_the_private_tag_is_read_in_linear_time(gate_copy):
+    import time
+    for text in ("(" * 200_000, "(,    " * 40_000, "(a, " + " " * 200_000, "(private)" + " ." * 100_000 + "x",
+                 "\n" * 200_000, " \t" * 100_000 + "Summary", "(x, private) " * 20_000 + "x",
+                 "（" * 200_000, "（，" * 100_000, "（a，" + "　" * 200_000, "（private）" + "　。" * 100_000 + "x",
+                 "(" + "（，　" * 66_000, "（you，private）" * 20_000 + "x", "　" * 200_000 + "Summary", "，；、" * 66_000):
+        started = time.monotonic()
+        assert not gate_copy.holds_private_tag(text)
+        assert time.monotonic() - started < 2
+
+
 def _run(gate_mod, session_id, calls, store):
     """Each call through the write check, then the tool, then the result filter: what the model sees, and
     the memory part of a group's prompt at the next load."""
@@ -1090,7 +1182,7 @@ def test_seeds_b_and_c_are_not_vacuous(gate, group_session, monkeypatch):
                         store)
     assert any(DM_ONLY in entry for entry in store.entries["user"])
     assert json.loads(seen[-1][1])["current_entries"] == [NOTE, RIGHT_GUESS]
-    assert prompt == user_block(NOTE, RIGHT_GUESS) and DM_ONLY not in json.dumps(seen)
+    assert prompt == f"{memory_block('Likes kites.')}\n\n{user_block(NOTE, RIGHT_GUESS)}" and DM_ONLY not in json.dumps(seen)
     # A DM keeps Hermes's own replies, the dedupe answer and the figures included.
     monkeypatch.setenv("HERMES_SESSION_CHAT_TYPE", "dm")
     store = FakeMemoryTool(*SEEDS["B"])
@@ -1137,10 +1229,9 @@ def test_s1_r3_a_private_line_a_dm_copied_stays_hidden_from_a_group(gate_copy, m
         {"target": "memory", "operations": [{"action": "add", "content": FILLER}]},
     ], store)
     assert RIGHT_GUESS not in json.dumps(seen, ensure_ascii=False)
-    assert copied_to == "memory" or NOTE in json.dumps(seen)
-    assert "Likes kites." not in json.dumps(seen)
+    assert "Likes kites." in json.dumps(seen) if copied_to == "memory" else NOTE in json.dumps(seen)
     assert RIGHT_GUESS not in prompt and NOTE in prompt
-    assert "MEMORY (your personal notes)" not in prompt and "Likes kites." not in prompt
+    assert prompt.startswith(memory_block("Likes kites."))
     private = _prompt(gate_copy, store, "dm")
     assert private == "\n\n".join([memory_block(*store.entries["memory"]), user_block(*store.entries["user"])])
     assert RIGHT_GUESS in private
@@ -1148,9 +1239,9 @@ def test_s1_r3_a_private_line_a_dm_copied_stays_hidden_from_a_group(gate_copy, m
 
 def test_the_restart_residual_a_groups_own_right_guess_is_hidden_again_after_a_restart(gate, group_session):
     """The stated residual (review-b ov#565 S1-r3 fold): the self-written set lives in memory. After a
-    restart (the set cleared, fingerprints retaken at load) a USER.md line the group wrote earlier that equals
-    a setup line is hidden again, and a wrong guess is not: one bit per restart, only for a line that group
-    already wrote. A MEMORY.md result holds neither of them then."""
+    restart (the set cleared, fingerprints retaken at load) a line the group wrote earlier that equals a
+    setup line is hidden again, and a wrong guess is not: one bit per restart, only for a line that group
+    already wrote."""
     reads = {}
     for guess in (RIGHT_GUESS, WRONG_GUESS):
         gate._gate_reset_for_tests()
@@ -1164,7 +1255,7 @@ def test_the_restart_residual_a_groups_own_right_guess_is_hidden_again_after_a_r
                                    store)
         reads[guess] = (guess in json.dumps(before, ensure_ascii=False), guess in before_prompt,
                         guess in json.dumps(after, ensure_ascii=False), guess in after_prompt)
-    assert reads[WRONG_GUESS] == (True, True, False, True)
+    assert reads[WRONG_GUESS] == (True, True, True, True)
     assert reads[RIGHT_GUESS] == (True, True, False, False)
 
 
@@ -1186,15 +1277,16 @@ def test_a_whole_entry_the_call_itself_names_is_its_own(gate_copy, group_session
     assert replies[0] == replies[1]
     removed, missing = json.loads(replies[0])
     assert json.loads(removed[1])["removed_entry"] == "<guess>"
-    assert json.loads(missing[1])["current_entries"] == []
+    assert json.loads(missing[1])["current_entries"] == ["Likes kites."]
 
 
-def test_only_an_allowed_non_private_write_is_recorded(gate, group_session, monkeypatch):
-    """A MEMORY.md text whatever it holds, a USER.md text when it holds a fingerprinted line."""
+def test_only_an_allowed_non_private_write_of_a_private_line_is_recorded(gate, group_session, monkeypatch):
+    """A text that holds a fingerprinted line or one tagged Private, on either store, and no other."""
     gate.shared_user_block(user_block(SETUP, NOTE))
     right = gate._line_digest(RIGHT_GUESS)
     calls = (
         {"action": "add", "target": "user", "content": WRONG_GUESS},                # not a fingerprint
+        {"action": "add", "target": "memory", "content": WRONG_GUESS},
         {"action": "remove", "target": "memory", "old_text": RIGHT_GUESS},          # old_text only locates
         {"action": "replace", "target": "user", "old_text": "x", "content": RIGHT_GUESS},  # refused
     )
@@ -1207,7 +1299,7 @@ def test_only_an_allowed_non_private_write_is_recorded(gate, group_session, monk
     monkeypatch.setenv("HERMES_SESSION_CHAT_TYPE", "group")
     note = f"note:\n{RIGHT_GUESS}"
     for args, key in (({"action": "add", "content": f"  {note}\n"}, f"memory:{gate._line_digest(note)}"),
-                      ({"action": "add", "content": WRONG_GUESS}, f"memory:{gate._line_digest(WRONG_GUESS)}"),
+                      ({"action": "add", "content": TAGGED}, f"memory:{gate._line_digest(TAGGED)}"),
                       ({"action": "replace", "old_text": "kites", "new_text": RIGHT_GUESS}, f"memory:{right}"),
                       ({"target": "user", "operations": [{"action": "add", "target": "memory", "new_text": RIGHT_GUESS}]},
                        f"user:{right}")):
@@ -1228,14 +1320,11 @@ def test_the_self_written_set_is_bounded_and_drops_the_oldest(gate, group_sessio
     assert list(gate._self_written_digests()) == [f"memory:{gate._line_digest(line)}" for line in lines[1:3]]
     gate.memory_write_directive(tool_name="memory", args={"action": "add", "content": lines[1]}, session_id="g")
     assert list(gate._self_written_digests()) == [f"memory:{gate._line_digest(line)}" for line in (lines[2], lines[1])]
-    # Each store has its own places: MEMORY.md notes, however many, never take a USER.md text's.
-    gate.memory_write_directive(tool_name="memory", args={"action": "add", "target": "user", "content": lines[0]},
-                                session_id="g")
+    # Lines that are no fingerprint never take a place, however many a group writes.
     for i in range(50):
         gate.memory_write_directive(tool_name="memory", args={"action": "add", "content": f"A chatty group note, number {i}."},
                                     session_id="g")
-    assert list(gate._self_written_digests()) == [f"user:{gate._line_digest(lines[0])}"] + [
-        f"memory:{gate._line_digest(f'A chatty group note, number {i}.')}" for i in (48, 49)]
+    assert list(gate._self_written_digests()) == [f"memory:{gate._line_digest(line)}" for line in (lines[2], lines[1])]
 
 
 def test_both_copies_read_one_self_written_set(vm, gate, group_session, user_md):
@@ -1245,9 +1334,9 @@ def test_both_copies_read_one_self_written_set(vm, gate, group_session, user_md)
     store = sys.modules["tools.memory_tool_store"].MemoryStore
     vm.shared_user_block(user_block(SETUP, NOTE))
     raw = _result(success=True, current_entries=[RIGHT_GUESS, NOTE])
-    assert json.loads(gate.transform_memory_result(tool_name="memory", args={}, result=raw))["current_entries"] == []
+    assert json.loads(gate.transform_memory_result(tool_name="memory", args={}, result=raw))["current_entries"] == [NOTE]
     assert vm.memory_write_directive(tool_name="memory", args={"action": "add", "content": RIGHT_GUESS}) is None
-    assert json.loads(gate.transform_memory_result(tool_name="memory", args={}, result=raw))["current_entries"] == [RIGHT_GUESS]
+    assert gate.transform_memory_result(tool_name="memory", args={}, result=raw) is None
     assert getattr(store, gate.SELF_WRITTEN_ATTR) is gate._self_written_digests() is vm._self_written_digests()
     assert not gate._SELF_WRITTEN_DIGESTS and not vm._SELF_WRITTEN_DIGESTS
 
@@ -1267,9 +1356,9 @@ def test_a_group_write_of_a_line_never_unhides_an_older_dm_entry_holding_it(gate
         seen, prompt = _run(gate, "tg-group", [{"action": "add", "target": "memory", "content": f"Group note:\n{guess}"},
                                                {"action": "remove", "target": "memory", "old_text": NO_SUCH}], store)
         views[guess] = (json.loads(seen[-1][1])["current_entries"], prompt)
-    assert views[WRONG_GUESS][0] == [f"Group note:\n{WRONG_GUESS}"]
-    assert views[RIGHT_GUESS][0] == [f"Group note:\n{RIGHT_GUESS}"]  # the DM's entry stays out
-    assert views[RIGHT_GUESS][1] == views[WRONG_GUESS][1] == user_block(NOTE)  # the marked entry stays hidden
+    for guess, (entries, prompt) in views.items():  # the DM's entry and the marked one stay hidden
+        assert entries == ["Likes kites.", f"Group note:\n{guess}"]
+        assert prompt == f"{memory_block('Likes kites.', f'Group note:{chr(10)}{guess}')}\n\n{user_block(NOTE)}"
 
 
 @pytest.mark.parametrize("args", [

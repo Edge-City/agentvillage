@@ -86,8 +86,8 @@ the provider block and the built-in snapshot move together. Outside a private se
 USER.md gate (review-b L32588) leaves the setup-profile entry out of the prompt's USER.md block; the exact
 test renders USER.md through the same gate (`village_user_gate` on the wrapped `_memory_parts`), so a
 group turn is not stale, and a group prompt stored before the gate is rebuilt once (reason `user_md`).
-MEMORY.md is part of the prompt in the member's private chat only: the exact test renders it through
-`village_memory_gate`, so outside a private session the current prompt is one with no MEMORY.md block.
+MEMORY.md is part of the prompt in every session: the exact test renders it through `village_memory_gate`, which
+outside a private session leaves out the entries marked Private and nothing else.
 
 THE SESSION RULE. Outside the member's private chat every prompt a turn uses was built through the USER.md gate, one
 restored from the session store included, whatever `AV_PROMPT_REFRESH`, `AV_MINIAPP_REFRESH` or `AV_HOOKS_DISABLED`
@@ -434,9 +434,9 @@ def _memory_header(target: str) -> Optional[str]:
 
 def _block_gate(attr: str) -> Optional[Callable[[Any, str], str]]:
     """The gate's render of one memory block (`village_user_gate`, `village_memory_gate` on the wrapped
-    `system_prompt._memory_parts`): outside a private session the prompt carries USER.md without the
-    setup-profile entry and no MEMORY.md, so the exact test renders both the same way (else every group
-    turn would read as stale). None when not installed."""
+    `system_prompt._memory_parts`): outside a private session the prompt carries both without the entries
+    marked Private, so the exact test renders both the same way (else such a group's every turn would
+    read as stale). None when not installed."""
     try:
         gate = getattr(importlib.import_module("agent.system_prompt")._memory_parts, attr, None)
     except Exception:  # noqa: BLE001
@@ -712,23 +712,26 @@ def _joined(*parts: Any) -> str:
 
 
 def _known_form(agent: Any, prompt: str) -> Optional[str]:
-    """`prompt` with each memory block, taken by its own extent, as the gate renders it outside a private chat: none
-    for MEMORY.md, `shared_user_block` for USER.md, every other byte kept. None when an extent is not known, or when
-    anything but what the gate rendered is left from the first block on."""
+    """`prompt` with each memory block, taken by its own extent, as the gate renders it outside a private chat
+    (`shared_user_block`, `shared_memory_block`), every other byte kept. None when an extent is not known, or when a
+    mark is left from the first block on in anything but what the gate rendered."""
     first, _target = _title_at(prompt)
-    done, rest, rendered = prompt[:first], prompt[first:], []
+    rest, pieces = prompt[first:], []  # (text, the block's target or "") in the prompt's order
     while (found := _title_at(rest))[0] >= 0:
         at, target = found
         end = _block_end(agent, rest, at, target)
         if end is None:
             return None
-        shared = _user_md_gate.shared_user_block(rest[at:end]) if target == "user" else ""
-        rendered.append(rest[:at])
-        done, rest = _joined(done, rest[:at], shared), rest[end:]
-    rendered.append(rest)
-    if any(_user_md_gate.holds_private_mark(text) or _user_md_gate.holds_tags_entry(text) for text in rendered):
+        pieces += [(rest[:at], ""), (rest[at:end], target)]
+        rest = rest[end:]
+    pieces.append((rest, ""))
+    if any(_user_md_gate.holds_private_mark(text) or _user_md_gate.holds_tags_entry(text)
+           for text, target in pieces if not target):
         return None
-    return _joined(done, rest)
+    # USER.md first, as in the gate: reading it is what makes its marked lines known.
+    pieces = [(_user_md_gate.shared_user_block(text) if target == "user" else text, target) for text, target in pieces]
+    return _joined(prompt[:first], *(_user_md_gate.shared_memory_block(text) if target == "memory" else text
+                                     for text, target in pieces))
 
 
 def _bare_form(agent: Any, prompt: str) -> str:
@@ -919,7 +922,7 @@ def check_and_refresh(agent: Any, loop: Any, system_message: Any, history: Any,
     if due and not _can_rebuild(agent):
         return  # nothing verified, nothing recorded: `_hold_to_the_rule` decides what this turn uses
     if due and not reasons:
-        reasons = ["memory_md" if _BLOCK_TITLES["memory"] in prompt else "user_md"]
+        reasons = ["user_md" if _BLOCK_TITLES["user"] in prompt else "memory_md"]
     if not reasons:
         if _unpersisted(session_id):
             # A cached agent kept the rebuilt prompt while its row kept the old bytes (a persist
