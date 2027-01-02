@@ -5,10 +5,10 @@ import { dirname, join } from "node:path";
 import { hostname, tmpdir } from "node:os";
 
 import { DIGEST_CRON_SPECS, reconcileDigestCronJobs } from "../install_index";
-import { EXIT, FIRE_WORST_CASE_MS, QUIESCE_KILL_GRACE_MS, QUIESCE_STEP_TIMEOUT_EXIT, QUIESCE_TURN_FRESH_MS, fireSlotsPath, hermesJobCommand, jobsBusy, quiesceCommand, runSleepCommand } from "../sleep";
+import { EXIT, FIRE_WORST_CASE_MS, NEXT_DUE_PAST_MS, QUIESCE_KILL_GRACE_MS, QUIESCE_STEP_TIMEOUT_EXIT, QUIESCE_TURN_FRESH_MS, fireSlotsPath, hermesJobCommand, jobsBusy, nextDue, quiesceCommand, runSleepCommand } from "../sleep";
 import { defaultFireContext, pauseRunningJobs } from "../sleep";
 import { tryAcquireLock } from "../../skills/index-network/scripts/state-lock";
-import { jobsLockPath } from "../../skills/index-network/scripts/message-labels";
+import { installedJobsPath, jobsLockPath } from "../../skills/index-network/scripts/message-labels";
 
 // spec v8 4.1 (S:206) and the Mox Fly path spec 2.4: quiesce answers busy while work runs, exit 4, and flushes
 // nothing then; the caller suspends only on exit 0 with busy false; a failed flush is never exit 0.
@@ -68,7 +68,8 @@ const none = (): string[][] => [];
 const defaultSweep: Parameters<typeof quiesceCommand>[4] = (budgetMs) => (process.env.AV_SLEEP_MODE ? pauseRunningJobs(defaultFireContext(home), budgetMs) : null);
 const q = (script = flushScript(), sweep: Parameters<typeof quiesceCommand>[4] = defaultSweep, commands: () => string[][] = none) =>
   quiet(() => quiesceCommand(home, "python3", 5, script, sweep, Date.now, commands));
-const done = { ok: true, busy: false, quiesce: "done", flush: "done" };
+// Only the installer's own jobs are in these homes, so no reminder is due (next_due, below).
+const done = { ok: true, busy: false, quiesce: "done", flush: "done", next_due: null };
 const busy = (reason: string, extra: Record<string, unknown> = {}) => ({ code: EXIT.busy, out: { ok: false, busy: true, error: "busy", quiesce: "busy", reason, ...extra } });
 
 test("nothing running: the flush runs and quiesce answers done, exit 0", () => {
@@ -221,7 +222,7 @@ test("the flush's outcomes: its timeout is exit 0, flush partial (busy false); i
   expect(reconcile()).toEqual([]);
   const line = "{'backup': 'unconfigured', 'events': 'left', 'sent': 0, 'left': 2, 'timedOut': True}";
   const exitWith = (code: number, out = line) => flushScript(`import json, os, sys\nsys.stdout.write(json.dumps(${out}) + "\\n")\nsys.stdout.flush()\nos._exit(${code})\n`);
-  expect(q(exitWith(QUIESCE_STEP_TIMEOUT_EXIT))).toEqual({ code: EXIT.done, out: { ok: true, busy: false, quiesce: "partial", flush: "partial", backup: "unconfigured", events: "left", sent: 0, left: 2, timedOut: true } });
+  expect(q(exitWith(QUIESCE_STEP_TIMEOUT_EXIT))).toEqual({ code: EXIT.done, out: { ok: true, busy: false, quiesce: "partial", flush: "partial", backup: "unconfigured", events: "left", sent: 0, left: 2, timedOut: true, next_due: null } });
   const errLine = "{'backup': 'failed', 'events': 'drained', 'sent': 1, 'left': 0, 'timedOut': False}";
   expect(q(exitWith(1, errLine))).toEqual({ code: EXIT.failed, out: { ok: false, busy: false, error: "flush-failed", quiesce: "error", flush: "failed", reason: "step-failed", exit: 1, backup: "failed", events: "drained", sent: 1, left: 0, timedOut: false } });
   // ov#652 S1: an error wins over a timeout. quiesce.py exits 1 for a failed send with events left and its time spent
@@ -246,7 +247,7 @@ test("a Python step that hangs is killed at budget + grace: exit 0, flush partia
   const started = Date.now();
   const result = quiet(() => quiesceCommand(home, "python3", 1, script, defaultSweep, Date.now, none));
   const took = Date.now() - started;
-  expect(result).toEqual({ code: EXIT.done, out: { ok: true, busy: false, quiesce: "partial", flush: "partial" } });
+  expect(result).toEqual({ code: EXIT.done, out: { ok: true, busy: false, quiesce: "partial", flush: "partial", next_due: null } });
   expect(took).toBeGreaterThanOrEqual(1000);
   expect(took).toBeLessThan(1000 + QUIESCE_KILL_GRACE_MS + 3000);
 }, 20_000);
@@ -300,3 +301,112 @@ test("the real process list (ps here, /proc on a box) sees a running `hermes cro
   }
   expect(jobsBusy(home, Date.now())?.reason === "process" ? "a hermes job runs on this machine" : null).toBeNull();
 }, 30_000);
+
+// ── next_due: when the box must be awake again for its member ──
+
+/** A job the agent made for its member, as Hermes stores it. */
+const reminder = (id: string, at: number | string, extra: Record<string, unknown> = {}) => ({
+  id, name: "Call the dentist", prompt: "Remind me to call the dentist", enabled: true, state: "scheduled", paused_at: null,
+  schedule: { kind: "once", run_at: typeof at === "string" ? at : iso(at) }, next_run_at: typeof at === "string" ? at : iso(at), ...extra,
+});
+const NOW = Date.parse("2027-01-02T09:00:00Z");
+const S = NOW / 1000;
+const due = (...rows: unknown[]) => {
+  mkdirSync(join(home, "cron"), { recursive: true });
+  save(rows);
+  return nextDue(home, NOW);
+};
+
+test("next_due is the earliest next run of the member's jobs, in whole unix seconds, whatever zone it is stored in", () => {
+  expect(due(reminder("aaaaaaaaaaaa", NOW + 7200_000), reminder("bbbbbbbbbbbb", NOW + 3600_000), reminder("cccccccccccc", NOW + 9000_000))).toBe(S + 3600);
+  // As Python's isoformat() writes it: a zone's offset, and microseconds (the second it falls in, never the one after).
+  expect(due(reminder("aaaaaaaaaaaa", "2027-01-02T19:30:00.987654+09:00"))).toBe(Date.parse("2027-01-02T10:30:00Z") / 1000);
+  // No zone: the box's local time, as Hermes reads it.
+  expect(due(reminder("aaaaaaaaaaaa", "2027-01-02T23:00:00"))).toBe(new Date(2027, 0, 2, 23).getTime() / 1000);
+  // A repeating job counts like a one-time one, and the id's or the name's shape decides nothing.
+  expect(due({ id: 7, name: null, schedule: { kind: "interval", minutes: 30 }, next_run_at: iso(NOW + 1800_000) })).toBe(S + 1800);
+});
+
+test("next_due is null when no counted job is due: none at all, or switched off, paused, finished, past, or with no readable time", () => {
+  expect(nextDue(home, NOW)).toBeNull(); // no cron/jobs.json: no jobs, as Hermes reads it
+  expect(due()).toBeNull();
+  const at = NOW + 3600_000;
+  for (const extra of [{ enabled: false }, { state: "paused" }, { paused_at: iso(NOW) }, { state: "completed" }, { state: "error" }, { next_run_at: null }, { next_run_at: undefined },
+    { next_run_at: 1798880400 }, { next_run_at: "tomorrow" }, { next_run_at: "5" }, { next_run_at: "2027-13-45T99:00:00+00:00" }]) expect(due(reminder("aaaaaaaaaaaa", at, extra))).toBeNull();
+  expect(due(null, "text", 3, [reminder("aaaaaaaaaaaa", at)])).toBeNull();
+  // A repeating job in `error` still has runs (Hermes repairs it at its next tick).
+  expect(due(reminder("aaaaaaaaaaaa", at, { state: "error", schedule: { kind: "cron", expr: "0 9 * * *" } }))).toBe(S + 3600);
+  // One odd row does not hide the others.
+  expect(due(null, reminder("aaaaaaaaaaaa", at, { next_run_at: "soon" }), reminder("bbbbbbbbbbbb", at))).toBe(S + 3600);
+});
+
+test("next_due counts a run up to 120 s past its time, which Hermes's next tick still takes, and none older", () => {
+  expect(NEXT_DUE_PAST_MS).toBe(120_000);
+  expect(due(reminder("aaaaaaaaaaaa", NOW))).toBe(S);
+  expect(due(reminder("aaaaaaaaaaaa", NOW - 120_000))).toBe(S - 120);
+  expect(due(reminder("aaaaaaaaaaaa", NOW - 120_001))).toBeNull();
+  expect(due(reminder("aaaaaaaaaaaa", NOW - 120_001), reminder("bbbbbbbbbbbb", NOW + 60_000))).toBe(S + 60);
+});
+
+test("next_due leaves out what the installer made: its jobs, its template jobs, its preview, the ZZZ jobs, and any id it recorded", () => {
+  const at = NOW + 60_000;
+  const names = [...DIGEST_CRON_SPECS.map((spec) => spec.name), "Edge — template: brief", "Edge — template: no-longer-shipped", "Edge — preview", "Edge — zzz pairs", "Edge — zzz event autonomy"];
+  for (const name of names) expect(due(reminder("aaaaaaaaaaaa", at, { name }))).toBeNull();
+  // Recorded by the installer under another name (renamed since): still the installer's.
+  mkdirSync(dirname(installedJobsPath(home)), { recursive: true });
+  writeFileSync(installedJobsPath(home), JSON.stringify({ ids: ["aaaaaaaaaaaa"] }));
+  expect(due(reminder("aaaaaaaaaaaa", at))).toBeNull();
+  expect(due(reminder("aaaaaaaaaaaa", at), reminder("bbbbbbbbbbbb", at + 60_000))).toBe(S + 120);
+  // A member's job that only starts like one of the installer's is the member's; so is one on a box whose record is broken.
+  expect(due(reminder("bbbbbbbbbbbb", at, { name: "Edge — call the venue" }))).toBe(S + 60);
+  writeFileSync(installedJobsPath(home), "{not json");
+  expect(due(reminder("bbbbbbbbbbbb", at), reminder("cccccccccccc", NOW, { name: "Edge — zzz event autonomy" }))).toBe(S + 60);
+});
+
+test("a job file that cannot be read gives no next_due at all, never null", () => {
+  mkdirSync(join(home, "cron"), { recursive: true });
+  for (const text of ["{not json", "[]", '{"jobs": {"a": {}}}', '"jobs"']) {
+    writeFileSync(join(home, "cron/jobs.json"), text);
+    expect(nextDue(home, NOW)).toBeUndefined();
+  }
+  rmSync(join(home, "cron/jobs.json"));
+  mkdirSync(join(home, "cron/jobs.json"));
+  expect(nextDue(home, NOW)).toBeUndefined();
+});
+
+test("quiesce names the time, done or partial, and only the time: no name, id or text of the job", () => {
+  expect(reconcile()).toEqual([]);
+  const at = Math.floor(Date.now() / 1000) + 3600;
+  save([...jobs(), reminder("abcdefabcdef", at * 1000)]);
+  const result = q();
+  expect(result).toEqual({ code: EXIT.done, out: { ...done, backup: "unchanged", events: "drained", sent: 0, left: 0, timedOut: false, next_due: at } });
+  expect(JSON.stringify(result.out)).not.toMatch(/dentist|abcdefabcdef/i);
+  expect(q(flushScript(`import os\nos._exit(${QUIESCE_STEP_TIMEOUT_EXIT})\n`)).out.next_due).toBeUndefined(); // no JSON line: the flush failed, exit 1
+  expect(q(flushScript(`import os, sys\nsys.stdout.write("{}\\n")\nsys.stdout.flush()\nos._exit(${QUIESCE_STEP_TIMEOUT_EXIT})\n`)).out).toEqual({ ok: true, busy: false, quiesce: "partial", flush: "partial", next_due: at });
+  // Sleep mode off: the same field.
+  delete process.env.AV_SLEEP_MODE;
+  expect(q().out.next_due).toBe(at);
+});
+
+test("next_due is read after the flush: a reminder made, moved or removed meanwhile is what the answer says", () => {
+  expect(reconcile()).toEqual([]);
+  const at = Math.floor(Date.now() / 1000) + 3600;
+  const rows = jobs();
+  const plant = (after: unknown[]) => flushScript(`import json\nopen(${JSON.stringify(join(home, "cron/jobs.json"))}, "w").write(${JSON.stringify(JSON.stringify({ jobs: after }))})\nprint("{}")\n`);
+  expect(q(plant([...rows, reminder("abcdefabcdef", at * 1000)])).out.next_due).toBe(at);
+  expect(q(plant([...rows, reminder("abcdefabcdef", at * 1000 + 60_000)])).out.next_due).toBe(at + 60);
+  expect(q(plant(rows)).out.next_due).toBeNull();
+});
+
+test("a busy answer and a failed flush carry no next_due", () => {
+  expect(reconcile()).toEqual([]);
+  save([...jobs(), reminder("abcdefabcdef", Date.now() + 3600_000)]);
+  expect(q(flushScript("import sys\nprint('{}')\nsys.exit(1)\n"))).toMatchObject({ code: EXIT.failed, out: { busy: false } });
+  expect("next_due" in q(flushScript("import sys\nprint('{}')\nsys.exit(1)\n")).out).toBe(false);
+  const lock = tryAcquireLock(jobsLockPath(home))!;
+  try {
+    expect(q()).toEqual(busy("jobs_lock"));
+  } finally {
+    lock.release();
+  }
+});
