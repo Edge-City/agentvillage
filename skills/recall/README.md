@@ -22,9 +22,8 @@ The index is built from notes and conversations already in the attendee's
 sandbox, is stored in that sandbox, and is read only by the attendee's own
 agent. When the agent searches it, the snippets it gets back become part of
 the agent's context for that turn. They go to the same language model as
-`MEMORY.md`, which is part of the agent's prompt in the attendee's private chat
-only, under the same terms, and to nothing else. The tool itself sends nothing
-anywhere else.
+`MEMORY.md`, which is part of the agent's prompt, under the same terms, and to
+nothing else. The tool itself sends nothing anywhere else.
 
 Beyond that, one thing leaves the sandbox, under the tenant's existing
 telemetry consent: one event per search, `memory.recalled`, through the

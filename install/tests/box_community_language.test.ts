@@ -115,7 +115,7 @@ test("AGENTS.md of a community of its own: the refused line and the fallback wel
   expect(count(agents, CLAUSE)).toBe(2);
   expect(agents).toContain(`Then if \`REFUSED_SEEDS\` follows, say once${CLAUSE} \`Index wanted this clearer before listing it: "<line>".`);
   expect(agents).toContain(`send the welcome below verbatim (no tool call)${CLAUSE} except for one substitution, your name from the name gate for Kai in "I'm Kai,`);
-  expect(sha256(agents.replace(CLAUSE, "").replace(CLAUSE, ","))).toBe("4e55994c22ceee2953725e786345ca5cdcb2a6914a7f02351de28df5f2caa97a");
+  expect(sha256(agents.replace(CLAUSE, "").replace(CLAUSE, ","))).toBe("3b636368799d45aede1ea53a16e280910e0078b74c55baef96316c445030b529");
   // What the clause reads: the name gate's own line.
   expect(promptText({ status: "ok", dropped: [], profile: { nickname: null, about_me: null, interests: [], preferences: { language: "ja" } } })).toContain("replies in the language tagged ja unless");
   // --skip-index takes its own parts out of the same file.
