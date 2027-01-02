@@ -24,6 +24,7 @@ the overlay install, and no build job or installer reads this folder.
 | `agent_home_check.py` | What approvald makes of the agent's own files, checked in the finished image by `image_check.sh`. Not in the image. |
 | `patch_gate_harden.py` | The gate hardening patch, behind `AV_GATE_HARDEN`, applied to the base's Hermes by the build, as root, sha256 pinned (below). |
 | `patch_relay_freeze.py` | The relay freeze patch (a suspended box dials the relay again at once on waking), applied to the base's Hermes by the build, as root (below). |
+| `patch_late_reminder.py` | The late reminder patch (a one-time job the box slept through still runs, up to 12 hours late, and says when it was due), applied to the base's Hermes by the build, as root (below). |
 
 ## The image
 
@@ -78,6 +79,7 @@ whatever the image put there):
 | Hermes | the base image | `HERMES_IMAGE_REPO` and `HERMES_IMAGE_DIGEST` (the image index that the release tag `v2026.9.24` named on Docker Hub when it was read, 3 Dec 2026; a tag can move, the digest cannot); passed as the build argument `HERMES_IMAGE`, with no default, which the build refuses unless it is exactly those two joined by `@` |
 | Two Hermes patches | the base's Hermes checkout (`/opt/hermes`), root's | the Telegram conflict patch (`patch_telegram_conflict.py`, build passes on `applied` or `upstream-fixed`) and the shell_hooks fail-closed patch (`vendor/hermes-shell-hooks-fail-closed.py`, sha256 pinned, build passes only on its `shell_hooks_patch applied` line) |
 | The home mode patch | `hermes_constants.py` in the same checkout | `patch_home_mode.py`, build passes only on `home_mode_patch=applied` |
+| The late reminder patch | `cron/jobs.py`, `cron/scheduler_prompt.py` and `cron/scheduler.py` in the same checkout | `patch_late_reminder.py`, build passes only on `late_reminder_patch=applied` |
 | Bytecode | the same checkout and Hermes's venv | `compileall` at build, after both patches; `hermes` cannot write `__pycache__` there |
 | Bun | `/opt/av-box/bin/bun`; linked as `/usr/local/bin/bun`, where the agent's own commands (`bun skills/...`) and the scheduled jobs' shims find it: the agent's terminal is a login shell, whose PATH is `/etc/profile`'s | `BUN_VERSION`, `BUN_SHA256` (the x64 zip) |
 | The overlay | `/opt/av-box/overlay`, read-only for `hermes`, with its `node_modules` from `bun.lock` | the commit being built, recorded in `/opt/av-box/OVERLAY_REF`; an image is built from a release tag |
@@ -134,11 +136,12 @@ build on anything unexpected. In order:
 4. `exec_programs`: `/usr/sbin/runuser`, `/bin/bash` (the control plane's host exec runs `runuser -u hermes --
    bash`) and `/bin/sh` (approvald's loop) are on the base, and each resolved file and every folder above it is
    root's and not writable by group or other.
-5. `telegram_conflict_patch`, then `shell_hooks_patch`, then `gate_harden_patch`, then `relay_freeze_patch`, all as root, against the checkout
+5. `telegram_conflict_patch`, then `shell_hooks_patch`, then `gate_harden_patch`, then `relay_freeze_patch`, then
+   `late_reminder_patch`, all as root, against the checkout
    Hermes's own Python finds (the folder above `hermes_cli`).
 6. `hermes_bytecode`: a lenient pass over the whole checkout and venv (as the control plane's checkpoint build,
    which ignores files that do not compile, such as test fixtures), then a strict pass: Hermes's `agent`,
-   `gateway` and `hermes_cli` packages and both patched files must compile.
+   `cron`, `gateway` and `hermes_cli` packages and the patched files must compile.
 7. `build_packages`: the distribution packages above.
 8. `bun_install`, `node_install`, `approval_md_install`, as the checkpoint build installs each: checksum before
    use, root-owned trees, versions read back. x86_64 only (`arch-unsupported` otherwise). Unlike the checkpoint
@@ -594,6 +597,36 @@ costs one reconnect. No switch: a box with no relay never runs it.
 passes only on `relay_freeze_patch=applied`**: a moved or doubled anchor, a base already patched, a foreign patch, a
 missing file, or a failed compile or write fails it. It is in the image only, so a box gets it when it is created from, or
 rolled to, an image built with it. `box-image/tests/test_relay_freeze_patch.py` holds it.
+
+## The late reminder patch (build step)
+
+**The fault.** Hermes throws a one-time job away when its time is over 120 s past at the scheduler's next look, and tells
+nobody: on a machine that is always up, nobody can want it any more. This box sleeps. The control plane can wake it two minutes
+before its next reminder (`next_due`, [docs/sleep-mode.md](../docs/sleep-mode.md)), but a wake can fail or come late, and
+then the reminder was lost. A repeating job is not: it runs once at the next look.
+
+**The patch.** A one-time job over 120 s and at most 12 hours past its time runs at the next look, if its run never began.
+Past 12 hours it is thrown away as before (the file Hermes leaves in `cron/output/<job>/` names the 12 hours). No switch.
+
+- **Once.** Hermes counts a one-time job's dispatch before the run does anything. A counted job never runs again, so a
+  process killed in the middle of a run does not send the reminder twice (it may then not have been sent at all, as
+  before); one killed before the run began leaves the job to the next look. A job that another process holds is left alone.
+  Two looks close together run it once, and the catch-up sweep for an outside scheduler (`fire_overdue_jobs`) leaves it to
+  the look.
+- **It says so.** The instruction the model gets for that one run says that the run is late and when it was due, in the
+  box's own time zone (`timezone` in `config.yaml`) with the offset, and that the message must begin by saying so in the
+  language the person writes. The due time is the stored instant, so it holds after a change of zone or clock.
+- **A job with no model** (`no_agent`: the output of a script is the message) has nobody to choose a language. Its late
+  message gets one line above it, in figures: `⏰ 2027-01-02 18:00 → 18:50 (Asia/Tokyo)`, the time it was due and the time
+  it is. A script that says nothing still says nothing.
+- **As upstream:** a run at most 120 s late, every repeating job, and the refusal to create, edit or resume a job for a time
+  over 120 s past.
+
+`patch_late_reminder.py` edits three files of the `cron` package (eight anchors, owner and mode kept), all or none. **The
+build passes only on `late_reminder_patch=applied`**: a moved or doubled anchor, a base already patched, a foreign patch, a
+missing file, or a failed compile or write fails it. It is in the image only, so a box gets it when it is created from, or
+rolled to, an image built with it. `box-image/tests/test_late_reminder_patch.py` holds it; its Hermes-backed half runs the
+real scheduler with its clock moved and needs the pinned checkout.
 
 ## Tests
 
